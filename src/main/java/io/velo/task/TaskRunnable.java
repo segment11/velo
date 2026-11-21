@@ -132,6 +132,20 @@ public class TaskRunnable implements Runnable {
         slotWorkerEventloop.delay(INTERVAL_MS, this);
     }
 
+    /**
+     * Arms this runnable on its own event loop.
+     * <p>
+     * The arming is handed over to the event loop thread: {@link Eventloop#delay} mutates an
+     * unsynchronized priority queue, so arming it from a foreign thread races the reactor, which
+     * can lose the arming or even kill the reactor thread.
+     *
+     * @param delayMillis the delay before the first run
+     */
+    public void arm(long delayMillis) {
+        var loop = slotWorkerEventloop;
+        loop.execute(() -> loop.delay(delayMillis, this));
+    }
+
     private volatile boolean isStopped = false;
     private volatile boolean isStartDone = false;
 

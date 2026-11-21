@@ -1036,7 +1036,7 @@ public class MultiWorkerServer extends Launcher {
         taskRunnable.chargeOneSlots(localPersist.oneSlots());
 
         // interval 1s
-        slotWorkerEventloop.delay(1000L, taskRunnable);
+        taskRunnable.arm(1000L);
     }
 
     @VisibleForTesting
@@ -1141,7 +1141,7 @@ public class MultiWorkerServer extends Launcher {
         });
         primaryScheduleRunnable.setPrimaryEventloop(primaryEventloop);
         // interval 1s
-        primaryEventloop.delay(1000L, primaryScheduleRunnable);
+        primaryScheduleRunnable.arm(1000L);
 
         // bind slot worker runtime state (eventloop / handler / thread id) and register scheduler
         // task runnables. replaces the old per-slot fixSlotThreadId loop; lazy slots created later

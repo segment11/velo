@@ -1,12 +1,14 @@
 package io.velo.task
 
 import io.activej.eventloop.Eventloop
+import io.activej.reactor.schedule.ScheduledPriorityQueue
 import io.velo.persist.Consts
 import io.velo.persist.OneSlot
 import spock.lang.Specification
 
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class TaskRunnableTest extends Specification {
     def 'test delay run task'() {
@@ -191,6 +193,124 @@ class TaskRunnableTest extends Specification {
 
         then: 'the scheduler kept rescheduling: doTask ran many more times'
         callCount.get() > 1
+    }
+
+    def 'test arm from a foreign thread does not mutate the reactor scheduled queue'() {
+        given:
+        def eventloop = Eventloop.builder()
+                .withThreadName('test-task-arm-foreign-thread')
+                .withIdleInterval(Duration.ofMillis(10))
+                .build()
+        eventloop.keepAlive(true)
+
+        def taskRunnable = new TaskRunnable((byte) 0, (byte) 1)
+        taskRunnable.slotWorkerEventloop = eventloop
+
+        when: 'the scheduler is armed from this thread, which is not the reactor thread'
+        taskRunnable.arm(1000L)
+
+        then: 'the reactor scheduled queue is untouched: the arming was handed over to the reactor thread'
+        reactorScheduledTaskCount(eventloop) == 0
+    }
+
+    def 'test arm from a foreign thread runs the slot task on the reactor thread'() {
+        given:
+        def tickThread = new AtomicReference<Thread>()
+        def oneSlot = new OneSlot((short) 0) {
+            @Override
+            void doTask(long loopCount) {
+                tickThread.compareAndSet(null, Thread.currentThread())
+            }
+        }
+        OneSlot[] oneSlots = [oneSlot] as OneSlot[]
+
+        def taskRunnable = new TaskRunnable((byte) 0, (byte) 1)
+        taskRunnable.chargeOneSlots(oneSlots)
+        taskRunnable.startDone(true)
+
+        def eventloop = Eventloop.builder()
+                .withThreadName('test-task-arm-tick-thread')
+                .withIdleInterval(Duration.ofMillis(10))
+                .build()
+        eventloop.keepAlive(true)
+        taskRunnable.slotWorkerEventloop = eventloop
+
+        and: 'the reactor runs on its own thread'
+        var loopThread = new Thread({ eventloop.run() }, 'test-task-arm-reactor')
+        loopThread.start()
+
+        when: 'the scheduler is armed from this thread, which is not the reactor thread'
+        taskRunnable.arm(0L)
+
+        and: 'the reactor runs for a while'
+        Thread.sleep(1000)
+        taskRunnable.stop()
+        Thread.sleep(200)
+        eventloop.breakEventloop()
+        loopThread.join(3000)
+
+        then: 'the slot task ran on the reactor thread that owns the scheduler'
+        tickThread.get() != null
+        tickThread.get() == loopThread
+    }
+
+    def 'test many cross thread armings do not corrupt the reactor'() {
+        given:
+        def eventloop = Eventloop.builder()
+                .withThreadName('test-task-arm-stress')
+                .withIdleInterval(Duration.ofMillis(1))
+                .build()
+        eventloop.keepAlive(true)
+
+        def loopFailure = new AtomicReference<Throwable>()
+        var loopThread = new Thread({
+            try {
+                eventloop.run()
+            } catch (Throwable t) {
+                loopFailure.set(t)
+            }
+        }, 'test-task-arm-stress-loop')
+        loopThread.start()
+
+        def taskRunnable = new TaskRunnable((byte) 0, (byte) 1)
+        taskRunnable.slotWorkerEventloop = eventloop
+        taskRunnable.startDone(true)
+        // the armed ticks must not re-arm, otherwise the scheduler would keep the reactor busy
+        // forever instead of stressing the arming itself
+        taskRunnable.stop()
+
+        when: 'the scheduler is armed many times from this foreign thread'
+        def armFailure = null
+        try {
+            for (int i = 0; i < 200000; i++) {
+                taskRunnable.arm(0L)
+            }
+        } catch (Throwable t) {
+            armFailure = t
+        }
+        Thread.sleep(500)
+
+        then: 'no exception escaped in the arming thread'
+        armFailure == null
+
+        and: 'the reactor thread is still alive: the scheduled queue was not corrupted'
+        loopThread.isAlive()
+        loopFailure.get() == null
+
+        cleanup:
+        eventloop.breakEventloop()
+        loopThread.join(3000)
+    }
+
+    /**
+     * The count of tasks in the ActiveJ reactor's scheduled queue. The queue is private in
+     * ActiveJ and has no public accessor, so explicit Java reflection is used to observe whether
+     * a foreign thread mutated it.
+     */
+    private static int reactorScheduledTaskCount(Eventloop eventloop) {
+        var field = Eventloop.getDeclaredField('scheduledTasks')
+        field.setAccessible(true)
+        return ((ScheduledPriorityQueue) field.get(eventloop)).size()
     }
 
     def 'test chargeOneSlots skips null entries'() {
