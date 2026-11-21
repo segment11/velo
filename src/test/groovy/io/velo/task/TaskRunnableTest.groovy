@@ -2,6 +2,7 @@ package io.velo.task
 
 import io.activej.eventloop.Eventloop
 import io.activej.reactor.schedule.ScheduledPriorityQueue
+import io.velo.RequestHandler
 import io.velo.persist.Consts
 import io.velo.persist.OneSlot
 import spock.lang.Specification
@@ -372,5 +373,59 @@ class TaskRunnableTest extends Specification {
         then:
         noExceptionThrown()
         worker1.oneSlots.size() == 2
+    }
+
+    def 'test chargeOneSlots and addOneSlotIfCharged bind slot before publishing to oneSlots'() {
+        given:
+        def eventloop = Eventloop.builder()
+                .withThreadName('test-task-bind-before-publish')
+                .withIdleInterval(Duration.ofMillis(10))
+                .build()
+        def taskRunnable = new TaskRunnable((byte) 0, (byte) 1)
+        taskRunnable.slotWorkerEventloop = eventloop
+
+        def chargePublishedBeforeEventloop = new AtomicReference<Boolean>()
+        def chargePublishedBeforeHandler = new AtomicReference<Boolean>()
+        def slot0 = new OneSlot((short) 0) {
+            @Override
+            void setSlotWorkerEventloop(Eventloop loop) {
+                chargePublishedBeforeEventloop.set(taskRunnable.oneSlots.contains(this))
+                super.setSlotWorkerEventloop(loop)
+            }
+
+            @Override
+            void setRequestHandler(RequestHandler handler) {
+                chargePublishedBeforeHandler.set(taskRunnable.oneSlots.contains(this))
+                super.setRequestHandler(handler)
+            }
+        }
+
+        def lazyPublishedBeforeEventloop = new AtomicReference<Boolean>()
+        def lazyPublishedBeforeHandler = new AtomicReference<Boolean>()
+        def slot1 = new OneSlot((short) 1) {
+            @Override
+            void setSlotWorkerEventloop(Eventloop loop) {
+                lazyPublishedBeforeEventloop.set(taskRunnable.oneSlots.contains(this))
+                super.setSlotWorkerEventloop(loop)
+            }
+
+            @Override
+            void setRequestHandler(RequestHandler handler) {
+                lazyPublishedBeforeHandler.set(taskRunnable.oneSlots.contains(this))
+                super.setRequestHandler(handler)
+            }
+        }
+
+        when:
+        taskRunnable.chargeOneSlots([slot0] as OneSlot[])
+        taskRunnable.addOneSlotIfCharged(slot1)
+
+        then: 'both setters run before the slot becomes visible in the CopyOnWriteArrayList'
+        chargePublishedBeforeEventloop.get() == false
+        chargePublishedBeforeHandler.get() == false
+        lazyPublishedBeforeEventloop.get() == false
+        lazyPublishedBeforeHandler.get() == false
+        taskRunnable.oneSlots.contains(slot0)
+        taskRunnable.oneSlots.contains(slot1)
     }
 }
