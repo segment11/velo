@@ -39,7 +39,9 @@ public class PrimaryTaskRunnable implements Runnable {
 
         try {
             task.accept(loopCount);
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // catch Throwable, not Exception: an Error (OOM, StackOverflowError, LinkageError)
+            // would skip the reschedule below and silently kill the primary scheduler
             log.error("Primary task error, loop count={}", loopCount, e);
         }
         loopCount++;

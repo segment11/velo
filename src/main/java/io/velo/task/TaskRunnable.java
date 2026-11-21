@@ -121,7 +121,9 @@ public class TaskRunnable implements Runnable {
         for (var oneSlot : oneSlots) {
             try {
                 oneSlot.doTask(loopCount);
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                // catch Throwable, not Exception: an Error (OOM, StackOverflowError, LinkageError)
+                // would skip the reschedule below and silently kill this worker's whole scheduler
                 log.error("Slot task error, slot worker id={}, loop count={}", slotWorkerId, loopCount, e);
             }
         }

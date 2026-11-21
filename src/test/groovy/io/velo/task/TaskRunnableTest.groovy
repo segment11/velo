@@ -141,6 +141,58 @@ class TaskRunnableTest extends Specification {
         callCount.get() > 1
     }
 
+    def 'test scheduler keeps running after a slot doTask throws an Error'() {
+        given:
+        // a slot whose doTask throws an Error (not an Exception) on the first tick
+        def callCount = new AtomicInteger()
+        def oneSlot = new OneSlot((short) 0) {
+            @Override
+            void doTask(long loopCount) {
+                if (callCount.getAndIncrement() == 0) {
+                    throw new Error('boom first tick')
+                }
+            }
+        }
+        OneSlot[] oneSlots = [oneSlot] as OneSlot[]
+
+        and:
+        def taskRunnable = new TaskRunnable((byte) 0, (byte) 1)
+        taskRunnable.chargeOneSlots(oneSlots)
+        taskRunnable.startDone(true)
+
+        def eventloop = Eventloop.builder()
+                .withThreadName('test-task-reschedule-after-error')
+                .withIdleInterval(Duration.ofMillis(10))
+                .build()
+        eventloop.keepAlive(true)
+        taskRunnable.slotWorkerEventloop = eventloop
+        taskRunnable.requestHandler = null
+
+        when: 'the first run() tick throws an Error inside doTask'
+        def escaped = null
+        try {
+            taskRunnable.run()
+        } catch (Throwable t) {
+            escaped = t
+        }
+
+        then: 'the Error must not escape the scheduler guard'
+        escaped == null
+
+        when: 'the eventloop keeps running for 1s'
+        def stopper = Thread.start {
+            Thread.currentThread().sleep(1000)
+            taskRunnable.stop()
+            Thread.currentThread().sleep(500)
+            eventloop.breakEventloop()
+        }
+        eventloop.run()
+        stopper.join()
+
+        then: 'the scheduler kept rescheduling: doTask ran many more times'
+        callCount.get() > 1
+    }
+
     def 'test chargeOneSlots skips null entries'() {
         given:
         // a sparse OneSlot[] where slot 1 is null (uninitialized, as in cluster lazy init)
