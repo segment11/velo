@@ -930,10 +930,6 @@ public class ZGroup extends BaseCommand {
         return new IntegerReply(size);
     }
 
-    private final static String inf = "+inf";
-
-    private final static String negInf = "-inf";
-
     /**
      * Whether the lex range is not empty, sentinel aware: '-' is the minimum member
      * and '+' is the maximum member, any member sorts between them.
@@ -975,6 +971,27 @@ public class ZGroup extends BaseCommand {
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /**
+     * Parses a score range bound the way redis zslParseRangeItem does: an optional '('
+     * (exclusive) or '[' (inclusive) prefix is consumed and reported through the one-element
+     * array (always written: true unless the '(' exclusive prefix was present), then the
+     * bound text is parsed with {@link #parseScore(String)} — the inf spellings are
+     * recognised by value, in either argument slot. Returns null when the text is not a
+     * valid float.
+     */
+    @VisibleForTesting
+    static Double parseScoreBound(byte[] boundBytes, boolean[] inclusiveOut) {
+        inclusiveOut[0] = true;
+        int beginIndex = 0;
+        if (boundBytes.length > 0 && boundBytes[0] == '(') {
+            inclusiveOut[0] = false;
+            beginIndex = 1;
+        } else if (boundBytes.length > 0 && boundBytes[0] == '[') {
+            beginIndex = 1;
+        }
+        return parseScore(new String(boundBytes, beginIndex, boundBytes.length - beginIndex));
     }
 
     private Reply zcount(boolean byLex) {
@@ -1033,39 +1050,17 @@ public class ZGroup extends BaseCommand {
         double min = 0;
         double max = 0;
         if (!byLex) {
-            if (negInf.equals(minStr)) {
-                min = Double.NEGATIVE_INFINITY;
-            } else {
-                int beginIndex = 0;
-                if (minBytes[0] == '(') {
-                    minInclusive = false;
-                    beginIndex = 1;
-                } else if (minBytes[0] == '[') {
-                    beginIndex = 1;
-                }
-                try {
-                    min = Double.parseDouble(minStr.substring(beginIndex));
-                } catch (NumberFormatException e) {
-                    return new ErrorReply("min or max is not a float");
-                }
+            var minInclusiveArr = new boolean[1];
+            var parsedMin = parseScoreBound(minBytes, minInclusiveArr);
+            minInclusive = minInclusiveArr[0];
+            var maxInclusiveArr = new boolean[1];
+            var parsedMax = parseScoreBound(maxBytes, maxInclusiveArr);
+            maxInclusive = maxInclusiveArr[0];
+            if (parsedMin == null || parsedMax == null) {
+                return new ErrorReply("min or max is not a float");
             }
-
-            if (inf.equals(maxStr)) {
-                max = Double.POSITIVE_INFINITY;
-            } else {
-                int beginIndex = 0;
-                if (maxBytes[0] == '(') {
-                    maxInclusive = false;
-                    beginIndex = 1;
-                } else if (maxBytes[0] == '[') {
-                    beginIndex = 1;
-                }
-                try {
-                    max = Double.parseDouble(maxStr.substring(beginIndex));
-                } catch (NumberFormatException e) {
-                    return new ErrorReply("min or max is not a float");
-                }
-            }
+            min = parsedMin;
+            max = parsedMax;
 
             if (min > max) {
                 return IntegerReply.REPLY_0;
@@ -2063,39 +2058,17 @@ public class ZGroup extends BaseCommand {
         double min = 0;
         double max = 0;
         if (byScore) {
-            if (negInf.equals(minStr)) {
-                min = Double.NEGATIVE_INFINITY;
-            } else {
-                int beginIndex = 0;
-                if (minBytes[0] == '(') {
-                    minInclusive = false;
-                    beginIndex = 1;
-                } else if (minBytes[0] == '[') {
-                    beginIndex = 1;
-                }
-                try {
-                    min = Double.parseDouble(minStr.substring(beginIndex));
-                } catch (NumberFormatException e) {
-                    return new ErrorReply("min or max is not a float");
-                }
+            var minInclusiveArr = new boolean[1];
+            var parsedMin = parseScoreBound(minBytes, minInclusiveArr);
+            minInclusive = minInclusiveArr[0];
+            var maxInclusiveArr = new boolean[1];
+            var parsedMax = parseScoreBound(maxBytes, maxInclusiveArr);
+            maxInclusive = maxInclusiveArr[0];
+            if (parsedMin == null || parsedMax == null) {
+                return new ErrorReply("min or max is not a float");
             }
-
-            if (inf.equals(maxStr)) {
-                max = Double.POSITIVE_INFINITY;
-            } else {
-                int beginIndex = 0;
-                if (maxBytes[0] == '(') {
-                    maxInclusive = false;
-                    beginIndex = 1;
-                } else if (maxBytes[0] == '[') {
-                    beginIndex = 1;
-                }
-                try {
-                    max = Double.parseDouble(maxStr.substring(beginIndex));
-                } catch (NumberFormatException e) {
-                    return new ErrorReply("min or max is not a float");
-                }
-            }
+            min = parsedMin;
+            max = parsedMax;
 
             if (isReverse) {
                 if (min > max) {
@@ -2469,39 +2442,17 @@ public class ZGroup extends BaseCommand {
         double min = 0;
         double max = 0;
         if (byScore) {
-            if (negInf.equals(minStr)) {
-                min = Double.NEGATIVE_INFINITY;
-            } else {
-                int beginIndex = 0;
-                if (minBytes[0] == '(') {
-                    minInclusive = false;
-                    beginIndex = 1;
-                } else if (minBytes[0] == '[') {
-                    beginIndex = 1;
-                }
-                try {
-                    min = Double.parseDouble(minStr.substring(beginIndex));
-                } catch (NumberFormatException e) {
-                    return new ErrorReply("min or max is not a float");
-                }
+            var minInclusiveArr = new boolean[1];
+            var parsedMin = parseScoreBound(minBytes, minInclusiveArr);
+            minInclusive = minInclusiveArr[0];
+            var maxInclusiveArr = new boolean[1];
+            var parsedMax = parseScoreBound(maxBytes, maxInclusiveArr);
+            maxInclusive = maxInclusiveArr[0];
+            if (parsedMin == null || parsedMax == null) {
+                return new ErrorReply("min or max is not a float");
             }
-
-            if (inf.equals(maxStr)) {
-                max = Double.POSITIVE_INFINITY;
-            } else {
-                int beginIndex = 0;
-                if (maxBytes[0] == '(') {
-                    maxInclusive = false;
-                    beginIndex = 1;
-                } else if (maxBytes[0] == '[') {
-                    beginIndex = 1;
-                }
-                try {
-                    max = Double.parseDouble(maxStr.substring(beginIndex));
-                } catch (NumberFormatException e) {
-                    return new ErrorReply("min or max is not a float");
-                }
-            }
+            min = parsedMin;
+            max = parsedMax;
 
             if (min > max) {
                 return IntegerReply.REPLY_0;

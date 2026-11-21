@@ -764,6 +764,34 @@ class ZGroupPart2Test extends Specification {
         def reply = zGroup.execute('zrevrangebyscore a (1 (4 limit 0 0')
         then:
         reply == MultiBulkReply.EMPTY
+
+        when:
+        def cv = Mock.prepareCompressedValueList(1)[0]
+        cv.dictSeqOrSpType = CompressedValue.SP_TYPE_ZSET
+        def rz = new RedisZSet()
+        rz.add(1.0, 'a')
+        rz.add(1024.0, 'b')
+        rz.add(2000.0, 'c')
+        cv.compressedData = rz.encode()
+        inMemoryGetSet.put('a', cv)
+        // -inf as the min (second slot) and +inf as the max (first slot) must parse
+        reply = zGroup.execute('zrevrangebyscore a 2000 -inf withscores')
+        then:
+        reply instanceof MultiBulkReply
+        (reply as MultiBulkReply).replies.collect { (it as BulkReply).asString() } == ['c', '2000', 'b', '1024', 'a', '1']
+
+        when:
+        reply = zGroup.execute('zrevrangebyscore a +inf -inf')
+        then:
+        reply instanceof MultiBulkReply
+        (reply as MultiBulkReply).replies.collect { (it as BulkReply).asString() } == ['c', 'b', 'a']
+
+        when:
+        // forward controls
+        reply = zGroup.execute('zrevrangebyscore a +inf (1024')
+        then:
+        reply instanceof MultiBulkReply
+        (reply as MultiBulkReply).replies.collect { (it as BulkReply).asString() } == ['c']
     }
 
     def 'test zrangestore rev limit'() {
@@ -994,6 +1022,13 @@ class ZGroupPart2Test extends Specification {
         zGroup.slotWithKeyHashListParsed = _ZGroup.parseSlots('zremrangebyscore', data4, zGroup.slotNumber)
         inMemoryGetSet.remove(slot, 'a')
         def reply = zGroup.zremrangebyscore(true, false, false)
+        then:
+        reply == IntegerReply.REPLY_0
+
+        when:
+        // -inf as the max is an empty range (min > max), not a float error
+        data4[3] = '-inf'.bytes
+        reply = zGroup.zremrangebyscore(true, false, false)
         then:
         reply == IntegerReply.REPLY_0
 

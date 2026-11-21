@@ -606,6 +606,24 @@ zunionstore
         ['NaN', '+NaN', '-NaN', 'nan', 'a'].every { _ZGroup.parseScore(it) == null }
 
         when:
+        // parseScoreBound consumes the '(' / '[' prefix and parses the inf spellings by value
+        def inclusive = new boolean[1]
+        then:
+            // prefix stripped, value parsed
+        _ZGroup.parseScoreBound('(5'.bytes, inclusive) == 5d && !inclusive[0]
+        _ZGroup.parseScoreBound('[5'.bytes, inclusive) == 5d && inclusive[0]
+        _ZGroup.parseScoreBound('5'.bytes, inclusive) == 5d && inclusive[0]
+            // inf spellings work through the prefix too, in either slot
+        _ZGroup.parseScoreBound('-inf'.bytes, inclusive) == Double.NEGATIVE_INFINITY && inclusive[0]
+        _ZGroup.parseScoreBound('(-inf'.bytes, inclusive) == Double.NEGATIVE_INFINITY && !inclusive[0]
+        _ZGroup.parseScoreBound('+inf'.bytes, inclusive) == Double.POSITIVE_INFINITY && inclusive[0]
+        _ZGroup.parseScoreBound('INF'.bytes, inclusive) == Double.POSITIVE_INFINITY && inclusive[0]
+            // not a float / empty bound
+        _ZGroup.parseScoreBound('a'.bytes, inclusive) == null
+        _ZGroup.parseScoreBound(''.bytes, inclusive) == null
+        _ZGroup.parseScoreBound('('.bytes, inclusive) == null
+
+        when:
         reply = zGroup.execute('zadd a ch 1 member0')
         then:
         reply instanceof IntegerReply
@@ -768,6 +786,18 @@ zunionstore
 
         when:
         reply = zGroup.execute('zcount a 3 2')
+        then:
+        reply == IntegerReply.REPLY_0
+
+        when:
+        // -inf in the max slot / +inf in the min slot are empty ranges, not float errors —
+        // redis parses the inf spellings by value in either slot
+        reply = zGroup.execute('zcount a 8 -inf')
+        then:
+        reply == IntegerReply.REPLY_0
+
+        when:
+        reply = zGroup.execute('zcount a +inf 5')
         then:
         reply == IntegerReply.REPLY_0
 
