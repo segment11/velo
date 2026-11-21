@@ -258,3 +258,20 @@ $ for P in 7379 6379; do redis-cli -p $P ZADD leak2 299.99999999999994 just-belo
 velo 7379: 1 / just-below / 1
 redis 6379: 1 / (empty) / 0
 ```
+
+## Post-fix re-run (2026-11-21 01:21, after 614a03c4 + fa832475 + 9b0961f7 + bc1090e2, jar rebuilt)
+
+Both servers FLUSHALLed first, then the same diff93.sh script on velo 7379 vs redis 7.2.14 6379:
+
+    $ diff <(cat -v velo-postfix.out) <(cat -v redis-postfix.out)
+    == diff93.sh transcripts IDENTICAL ==
+
+Exclusive-bound leak recheck (1-ulp-below exclusive min / 1-ulp-above exclusive max):
+
+    ZRANGEBYSCORE leak2 (300 +inf   (member scored 299.99999999999994)  velo: (empty)  redis: (empty)
+    ZCOUNT leak2 (300 +inf                                                 velo: 0        redis: 0
+    ZRANGEBYSCORE leak3 -inf (300   (member scored 300.00000000000006)  velo: (empty)  redis: (empty)
+    ZCOUNT leak3 -inf (300                                                 velo: 0        redis: 0
+
+Every divergent line from the pre-fix run (STRLEN 8/8/14/8 vs 1/1/13/4, GETRANGE padding,
+ZCOUNT 1/0 vs 2/1, ZRANGEBYSCORE missing b/c, the leak member) is now byte-identical.
