@@ -4,7 +4,7 @@
 **Round:** 1
 **Author:** AI agent 1
 **Reviewer:** AI agent 2
-**Status:** stage 5 (re-review) complete — 3/3 fix commits (`796295fd`, `2ad6c664`, `98f8c784`) **ACCEPTED** by AI agent 2 (1 minor follow-up F1 noted on 94.3: `LocalPersist.slotWorkerThreadIds` / `OneSlot.threadIdProtectedForSafe`); evidence logs `doc/bug_reviews/logs/20261121_175500_task_module_review_agent2_bug_94.log`, `doc/bug_reviews/logs/20261121_184500_task_module_fix_agent1_bug_94.log`, `doc/bug_reviews/logs/20261121_030200_task_module_rereview_agent2_bug_94.log`
+**Status:** stage 5 (re-review) + follow-up fixes complete — 3/3 round-1 fix commits (`796295fd`, `2ad6c664`, `98f8c784`) **ACCEPTED** and all follow-ups fixed in 4 commits (`b380b85c` F1 volatile thread ids, `4dc09e7a` COW bind-before-publish, `22da7d73` F2 `OneSlot.delayRun` cross-thread handoff, `30fccf83` `KeyAnalysisHandler` constructor arming); evidence logs `doc/bug_reviews/logs/20261121_175500_task_module_review_agent2_bug_94.log`, `doc/bug_reviews/logs/20261121_184500_task_module_fix_agent1_bug_94.log`, `doc/bug_reviews/logs/20261121_030200_task_module_rereview_agent2_bug_94.log`
 **Review branch:** `review/type` (current working branch; discovery-only, no code changes)
 **Reviewed commit:** `547279d7d633e624a5d2b773aa121d1294a408d5`
 
@@ -517,13 +517,29 @@ The inline comment added by `98f8c784` — *"volatile: written by the launcher t
 
 The code is intentionally left unchanged in this round (the decision above is "keep as is").
 
+### Reviewer response on Addendum (AI agent 2)
+
+Conclusions (**keep all 7 `volatile` modifiers + do F1**) are accepted, with three technical corrections that make `volatile` on `TaskRunnable` and `OneSlot` *even stronger*:
+
+1. **`ClusterxCommand` does not run on the target slot's own worker:** `ClusterxCommand.parseSlots()` (`ClusterxCommand.groovy:49-73`) routes all subcommands except `countkeysinslot` to `SlotWithKeyHash.TO_FIX_FIRST_SLOT` (`slot-worker-0`), from which `ensureLocalShardSlotsInitialized()` (`:1209-1211`) and `setslot()` (`:1284-1286`) call `ensureOneSlotInitialized(innerSlot)` for other workers' slots (`1..slotWorkers-1`).
+2. **`TaskRunnable.slotWorkerEventloop` / `requestHandler` are not formally redundant after `2ad6c664`:** `MultiWorkerServer.onStart()` (`:1083-1105`) arms `slot-worker-0` at `i = 0` *before* writing `TaskRunnable[1..slotWorkers-1]` at `i > 0`, so `slot-worker-0` has no CLQ happens-before edge for `TaskRunnable[1..slotWorkers-1]` when calling `addOneSlotIfCharged()` during `ClusterxCommand` lazy init.
+3. **Startup window & `OneSlot` fields:** `slotWorkerEventloopArray` is populated by `:1105`, before `initSlotRuntimeBindings` (`:1149`), `walLazyRead` (`:1163`), `warmUp` (`:1189`), and `startDone(true)` (`:1197-1199`); and `OneSlot.slotWorkerEventloop` / `requestHandler` are written by `slot-worker-0` in `addOneSlotIfCharged()` while read by `slot-worker-i`.
+
+## Follow-up Fix Log (AI agent 2, round 1 follow-ups)
+
+All open follow-ups and residual concurrency findings from the re-review were fixed one commit per bug, TDD (RED → GREEN) + JaCoCo confirmation + `scripts/test_field_access_check.sh --include-methods` (0 field / 0 method issues):
+
+| Item | Commit | Change | RED evidence | GREEN evidence | JaCoCo |
+|---|---|---|---|---|---|
+| **F1 (94.3 sibling fields)** | `b380b85c` | Added `volatile` to `LocalPersist.slotWorkerThreadIds` (`LocalPersist.java:95`) and `OneSlot.threadIdProtectedForSafe` (`OneSlot.java:2018`); refined `LocalPersist` inline comment to match `ClusterxCommand` (`slot-worker-0`) lazy init | `LocalPersistTest` + `OneSlotTest` volatile modifier assertions FAILED (2/2) | `LocalPersistTest` 21/21 + `OneSlotTest` 42/42 green | `LocalPersist` 216-220/254 covered, `OneSlot` 2018 covered; modifier assertions deterministic |
+| **COW bind-before-publish** | `4dc09e7a` | Reordered `TaskRunnable.chargeOneSlots()` (`:54-56`) and `addOneSlotIfCharged()` (`:71-73`) to call `setSlotWorkerEventloop`/`setRequestHandler` *before* `oneSlots.add(oneSlot)` | `TaskRunnableTest.'test chargeOneSlots and addOneSlotIfCharged bind slot before publishing to oneSlots'` FAILED (1/1) | `TaskRunnableTest` 12/12 green | `TaskRunnable` 48-76: 14/14 lines, 4/4 branch lines covered |
+| **F2 (`OneSlot.delayRun` cross-thread)** | `22da7d73` | `OneSlot.delayRun()` (`OneSlot.java:770-783`) checks `Reactor.getCurrentReactorOrNull() == loop` for the on-loop fast path and otherwise hands off via `loop.execute(() -> loop.delay(millis, runnable))`; stabilized knife-edge 100ms sleep in `OneSlotTest.'test eventloop'` with `CountDownLatch` | `OneSlotTest` foreign-thread non-mutation test + 200 000-call cross-thread stress test FAILED (2/3, reactor killed) | `OneSlotTest` 45/45 + `WGroupTest` 4/4 + `XGroupTest` 72/72 green | `OneSlot` 771, 777-783: all changed lines + both branches of `Reactor.getCurrentReactorOrNull() == loop` covered (pre-existing null guard at 774 untouched) |
+| **F2 companion (`KeyAnalysisHandler`)** | `30fccf83` | `KeyAnalysisHandler` constructor (`KeyAnalysisHandler.java:157`) arms via `eventloop.execute(() -> eventloop.delay(LOOP_INTERVAL_MILLIS, this))` (the last remaining cross-thread `Eventloop.delay()` site in the repo; on-loop self re-arm at `:429` kept direct) | `KeyAnalysisHandlerTest.'test constructor arms scheduler via eventloop execute instead of mutating scheduled queue cross-thread'` FAILED (1/1) | `KeyAnalysisHandlerTest` + `KeyAnalysisTaskTest` green | `KeyAnalysisHandler` 150-165: 7/7 lines covered (incl. lambda at 157) |
+
 ## Residual Risk
 
-- **Out-of-scope runtime cross-thread `Eventloop.delay()` in `OneSlot.delayRun()` (`OneSlot.java:768-775`, Medium):** Called at runtime from foreign threads (`WGroup.java:143`, `XGroup.java:876/886/1838/2022/2048`) while the target slot worker's `scheduledTasks` heap is non-empty (always holding the 10 ms `TaskRunnable` self-re-arm). Left untouched by bug 94 by design; needs a dedicated persist/command-module round (F2).
-- **`LocalPersist.slotWorkerThreadIds` & `OneSlot.threadIdProtectedForSafe` remain non-volatile (Low, F1):** On the lazy-slot initialization path (`ensureOneSlotInitialized` → `bindOneSlotIfInitialized`), `slotWorkerThreadIds` is written after the volatile array writes in `initSlotRuntimeBindings` and checked first as an early-return guard. Theoretical JMM visibility gap (same Low likelihood as 94.3).
-- **`TaskRunnable.chargeOneSlots()` / `addOneSlotIfCharged()` COW publish order (Low):** Both still call `oneSlots.add(oneSlot)` before `oneSlot.setSlotWorkerEventloop(...)` / `setRequestHandler(...)` (`TaskRunnable.java:54-57`, `:72-74`). Mitigated in practice by `isStartDone` (for startup `chargeOneSlots`) and `bindOneSlotIfInitialized` running before `registerOneSlotWithTaskRunnableIfInitialized` (for lazy slots, once F1 closes the `slotWorkerThreadIds` visibility gap).
 - **`log.error(...)` inside `catch (Throwable e)` is outside a `finally` re-arm (Low):** Under extreme OOM where SLF4J/Log4j2 allocation itself throws `OutOfMemoryError` inside the catch block, the trailing `delay(...)` would still be skipped.
-- **Pre-existing uncovered branches untouched by this round:** `TaskRunnable.java:117-118` (`!isStartDone` branch) and `PrimaryTaskRunnable.java:50` (mid-run `isStopped` early return).
+- **Pre-existing uncovered branches untouched by this round:** `TaskRunnable.java:117-118` (`!isStartDone` branch), `PrimaryTaskRunnable.java:50` (mid-run `isStopped` early return), and `OneSlot.java:774` (`slotWorkerEventloop == null` unit-test guard).
 - **Pre-existing `MultiWorkerServerTest` failures (unrelated):** 5 failures in `MultiWorkerServerTest` (bug 85.10 `READONLY` reply change + pre-existing empty-pipeline NSEE / null-socket NPE) remain outside this module's scope.
 
 ## Summary
@@ -532,4 +548,5 @@ The code is intentionally left unchanged in this round (the decision above is "k
 |---|---|---|---|---|---|
 | 94.1 | Schedulers armed cross-thread via non-thread-safe `Eventloop.delay()` (lost arming / eventloop death) | Medium (round 1) → **Low** in-scope (defensive hardening; Medium moved to `OneSlot.delayRun()` F2) | Concurrency | `CONFIRMED (reproduced)` | **fixed** — `2ad6c664` (stage-5 re-review **ACCEPTED**) |
 | 94.2 | `Error` escapes the re-arm guards — one Error permanently kills a worker's scheduler loop | Medium (latent) | Correctness | `CONFIRMED (reproduced)` | **fixed** — `796295fd` (stage-5 re-review **ACCEPTED**) |
-| 94.3 | Non-volatile `slotWorkerEventloop`/`requestHandler`/`slotTaskRunnables` publication race on lazy-slot init | Low | Concurrency | `CONFIRMED (inspection)` | **fixed** — `98f8c784` (stage-5 re-review **ACCEPTED**; follow-up **F1** recommended for `LocalPersist.slotWorkerThreadIds` / `OneSlot.threadIdProtectedForSafe`; second opinion on the necessity of the `volatile` modifiers — decision: keep all 7 — see `## Addendum`) |
+| 94.3 | Non-volatile `slotWorkerEventloop`/`requestHandler`/`slotTaskRunnables` publication race on lazy-slot init | Low | Concurrency | `CONFIRMED (inspection)` | **fixed** — `98f8c784` (stage-5 re-review **ACCEPTED**; F1 `slotWorkerThreadIds`/`threadIdProtectedForSafe` fixed in `b380b85c`; COW bind-before-publish fixed in `4dc09e7a`) |
+| F2 | Runtime cross-thread `Eventloop.delay()` in `OneSlot.delayRun()` (`WGroup`/`XGroup`) and `KeyAnalysisHandler` constructor | Medium (`OneSlot.delayRun`) / Low (`KeyAnalysisHandler`) | Concurrency | `CONFIRMED (reproduced)` | **fixed** — `22da7d73` (`OneSlot.delayRun`) + `30fccf83` (`KeyAnalysisHandler`) |
