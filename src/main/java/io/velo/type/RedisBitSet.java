@@ -14,7 +14,7 @@ public class RedisBitSet {
      * @param valueBytes the value bytes of the RedisBitSet
      */
     public RedisBitSet(byte[] valueBytes) {
-        this.valueBytes = valueBytes == null ? new byte[8] : valueBytes;
+        this.valueBytes = valueBytes == null ? new byte[0] : valueBytes;
         this.isExpandedWhenInit = valueBytes == null;
     }
 
@@ -24,7 +24,8 @@ public class RedisBitSet {
     }
 
     private boolean expand(int offset) {
-        var newByteLength = (offset + 7) / 8 + 1;
+        // exactly the byte redis persists: bitoffset >> 3 + 1, no slack byte
+        var newByteLength = offset / 8 + 1;
         if (newByteLength > valueBytes.length) {
             var newValueBytes = new byte[newByteLength];
             System.arraycopy(valueBytes, 0, newValueBytes, 0, valueBytes.length);
