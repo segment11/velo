@@ -88,10 +88,11 @@ public class LocalPersist implements NeedCleanUp {
     private boolean binlogOn;
 
     // runtime worker binding, populated by initSlotRuntimeBindings(...) / initSlotTaskRunnables(...)
-    // volatile: written by the launcher thread, read by the threads that lazily initialize a slot
+    // volatile: written by the launcher thread during startup (after scheduler arming), read by slot
+    // worker reactors (including slot-worker-0 during ClusterxCommand lazy init)
     private volatile Eventloop[] slotWorkerEventloopArray;
     private volatile RequestHandler[] requestHandlerArray;
-    private long[] slotWorkerThreadIds;
+    private volatile long[] slotWorkerThreadIds;
     private volatile TaskRunnable[] slotTaskRunnables;
 
     /**

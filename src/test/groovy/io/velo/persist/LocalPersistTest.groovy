@@ -41,6 +41,7 @@ class LocalPersistTest extends Specification {
         Modifier.isVolatile(LocalPersist.getDeclaredField('slotTaskRunnables').modifiers)
         Modifier.isVolatile(LocalPersist.getDeclaredField('slotWorkerEventloopArray').modifiers)
         Modifier.isVolatile(LocalPersist.getDeclaredField('requestHandlerArray').modifiers)
+        Modifier.isVolatile(LocalPersist.getDeclaredField('slotWorkerThreadIds').modifiers)
     }
 
     def 'test all'() {

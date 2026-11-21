@@ -24,6 +24,7 @@ class OneSlotTest extends Specification {
         expect: 'the write-once slot bindings must be published safely to the other threads'
         Modifier.isVolatile(OneSlot.getDeclaredField('slotWorkerEventloop').modifiers)
         Modifier.isVolatile(OneSlot.getDeclaredField('requestHandler').modifiers)
+        Modifier.isVolatile(OneSlot.getDeclaredField('threadIdProtectedForSafe').modifiers)
     }
 
     def 'test mock'() {

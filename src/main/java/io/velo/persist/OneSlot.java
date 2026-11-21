@@ -2015,7 +2015,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         }
     }
 
-    long threadIdProtectedForSafe = -1;
+    volatile long threadIdProtectedForSafe = -1;
 
     @VisibleForTesting
     long ttlTotalInSecond = 0;
