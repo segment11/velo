@@ -140,4 +140,100 @@ class ZipListTest extends Specification {
         results.size() == 1
         results[0] == payloadBytes
     }
+
+    static byte[] buildZipListWithCount(int headerCount, int entryCount) {
+        // minimal entries: prevlen 0x00 + encoding 0x00 (6-bit string, length 0) = 2 bytes each
+        def ziplistSize = 10 + entryCount * 2 + 1
+        def buf = ByteBuffer.allocate(ziplistSize).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(ziplistSize)
+        buf.putInt(0)
+        buf.putShort((short) headerCount)
+        entryCount.times {
+            buf.put((byte) 0x00)
+            buf.put((byte) 0x00)
+        }
+        buf.put((byte) 0xFF)
+        return buf.array()
+    }
+
+    def 'test 0xFFFF entry count scans to the end marker'() {
+        given:
+        // 0xFFFF means "count unknown, scan to the 0xFF end marker" (UINT16_MAX sentinel)
+        def zipListBytes = buildZipListWithCount(0xFFFF, 65536)
+        def nettyBuf = Unpooled.wrappedBuffer(zipListBytes)
+
+        when:
+        int decoded = 0
+        ZipList.decode(nettyBuf, { valueBytes, index -> decoded++ })
+
+        then:
+        decoded == 65536
+    }
+
+    def 'test 32-bit string negative length throws controlled error'() {
+        given:
+        def ziplistSize = 10 + 1 + 1 + 4 + 1
+        def buf = ByteBuffer.allocate(ziplistSize).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(ziplistSize)
+        buf.putInt(0)
+        buf.putShort((short) 1)
+        buf.put((byte) 0)
+        buf.put((byte) 0x80)
+        // 32-bit string length is big-endian
+        buf.put((byte) 0xFF)
+        buf.put((byte) 0xFF)
+        buf.put((byte) 0xFF)
+        buf.put((byte) 0xFF)
+        buf.put((byte) 0xFF)
+        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+
+        when:
+        ZipList.decode(nettyBuf, { valueBytes, index -> })
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('Invalid ziplist entry length')
+    }
+
+    def 'test 6-bit string length beyond buffer throws controlled error'() {
+        given:
+        // claims a 63-byte payload but nothing follows
+        def ziplistSize = 10 + 1 + 1
+        def buf = ByteBuffer.allocate(ziplistSize).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(ziplistSize)
+        buf.putInt(0)
+        buf.putShort((short) 1)
+        buf.put((byte) 0)
+        buf.put((byte) 0x3F)
+        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+
+        when:
+        ZipList.decode(nettyBuf, { valueBytes, index -> })
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('Invalid ziplist entry length')
+    }
+
+    def 'test count beyond available entries stops at exhausted buffer'() {
+        given:
+        // header claims 3 entries, only 2 exist and there is no end marker
+        def ziplistSize = 10 + 2 * 2
+        def buf = ByteBuffer.allocate(ziplistSize).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(ziplistSize)
+        buf.putInt(0)
+        buf.putShort((short) 3)
+        2.times {
+            buf.put((byte) 0x00)
+            buf.put((byte) 0x00)
+        }
+        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+
+        when:
+        int decoded = 0
+        ZipList.decode(nettyBuf, { valueBytes, index -> decoded++ })
+
+        then:
+        decoded == 2
+    }
 }

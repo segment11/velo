@@ -21,6 +21,8 @@ public class ZipList {
     private static final int ZIP_INT_IMM_MAX = 0xFD;
     private static final int ZIP_LIST_HEADER_SIZE = 10;
 
+    private static final int ZIP_END = 0xFF;
+
     /**
      * @param nettyBuf  the buffer to decode
      * @param consumer  callback for each entry (bytes, index)
@@ -28,8 +30,14 @@ public class ZipList {
     public static void decode(ByteBuf nettyBuf, BiConsumer<byte[], Integer> consumer) {
         nettyBuf.skipBytes(8);
 
+        // 0xFFFF means the count is unknown — scan to the 0xFF end marker
         int numEntries = nettyBuf.readUnsignedShortLE();
-        for (int i = 0; i < numEntries; i++) {
+        int limit = numEntries == 0xFFFF ? Integer.MAX_VALUE : numEntries;
+        for (int i = 0; i < limit; i++) {
+            if (!nettyBuf.isReadable() || nettyBuf.getUnsignedByte(nettyBuf.readerIndex()) == ZIP_END) {
+                break;
+            }
+
             int prevLen = nettyBuf.readUnsignedByte();
             if (prevLen >= 254) {
                 nettyBuf.skipBytes(4);
@@ -46,6 +54,11 @@ public class ZipList {
                     len = nettyBuf.readInt();
                 } else {
                     throw new IllegalStateException("Invalid string encoding");
+                }
+
+                if (len < 0 || len > nettyBuf.readableBytes()) {
+                    throw new IllegalArgumentException(
+                            "Invalid ziplist entry length: " + len + ", exceeds remaining buffer");
                 }
 
                 var bytes = new byte[len];

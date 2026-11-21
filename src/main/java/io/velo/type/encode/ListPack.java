@@ -74,11 +74,17 @@ public class ListPack {
             throw new IllegalArgumentException("Invalid listpack length");
         }
 
-        int len = nettyBuf.readShortLE();
-        for (int i = 0; i < len; i++) {
+        // the element count is an unsigned 16-bit field; 0xFFFF means unknown — scan to the end marker
+        int len = nettyBuf.readShortLE() & 0xFFFF;
+        int limit = len == 0xFFFF ? Integer.MAX_VALUE : len;
+        for (int i = 0; i < limit; i++) {
             int valueLen;
             long intValue;
             byte[] valueBytes;
+
+            if (!nettyBuf.isReadable() || nettyBuf.getUnsignedByte(nettyBuf.readerIndex()) == ListPackEOF) {
+                break;
+            }
 
             int c = nettyBuf.getUnsignedByte(nettyBuf.readerIndex());
 
@@ -89,6 +95,10 @@ public class ListPack {
             } else if ((c & ListPack6BitStringMask) == ListPack6BitString) {
                 valueLen = c & 0x3F;
                 nettyBuf.skipBytes(1);
+                if (valueLen > nettyBuf.readableBytes()) {
+                    throw new IllegalArgumentException(
+                            "Invalid listpack entry length: " + valueLen + ", exceeds remaining buffer");
+                }
                 valueBytes = new byte[valueLen];
                 nettyBuf.readBytes(valueBytes);
                 nettyBuf.skipBytes(encodeBackLen(valueLen + 1));
@@ -123,17 +133,23 @@ public class ListPack {
             } else if ((c & ListPack12BitStringMask) == ListPack12BitString) {
                 nettyBuf.skipBytes(1);
                 valueLen = ((c & 0xF) << 8) | nettyBuf.readUnsignedByte();
+                if (valueLen > nettyBuf.readableBytes()) {
+                    throw new IllegalArgumentException(
+                            "Invalid listpack entry length: " + valueLen + ", exceeds remaining buffer");
+                }
                 valueBytes = new byte[valueLen];
                 nettyBuf.readBytes(valueBytes);
                 nettyBuf.skipBytes(encodeBackLen(valueLen + 2));
             } else if ((c & ListPack32BitStringMask) == ListPack32BitString) {
                 nettyBuf.skipBytes(1);
                 valueLen = nettyBuf.readIntLE();
+                if (valueLen < 0 || valueLen > nettyBuf.readableBytes()) {
+                    throw new IllegalArgumentException(
+                            "Invalid listpack entry length: " + valueLen + ", exceeds remaining buffer");
+                }
                 valueBytes = new byte[valueLen];
                 nettyBuf.readBytes(valueBytes);
                 nettyBuf.skipBytes(encodeBackLen(valueLen + 5));
-            } else if (c == ListPackEOF) {
-                break;
             } else {
                 throw new IllegalArgumentException("Invalid listpack entry");
             }
