@@ -1,0 +1,149 @@
+# Bug 94 — io.velo.task module — AI agent 2 stage 5 re-review evidence (round 1)
+# Date: 2026-11-21 02:55-03:03 PST
+# Branch: review/type
+# Reviewed commits:
+#   796295fd  fix: scheduler keeps rescheduling when a slot task throws an Error (94.2)
+#   2ad6c664  fix: arm the schedulers on their own reactor thread (94.1)
+#   98f8c784  fix: publish the slot runtime bindings with volatile (94.3)
+#   c83632ff  docs: bug 94 task module review and fix phase evidence (HEAD)
+# Methods:
+#   1. Per-commit independent RED re-derivation (revert production diff only, keep HEAD tests)
+#   2. Focused GREEN suite at HEAD (TaskRunnableTest, PrimaryTaskRunnableTest, TaskChainTest,
+#      LocalPersistTest, OneSlotTest, plus MultiWorkerServerTest onStart test)
+#   3. JaCoCo line/branch confirmation via scripts/jacoco_cover.py
+#   4. scripts/test_field_access_check.sh --include-methods
+#   5. Code inspection of ActiveJ ScheduledPriorityQueue / ScheduledRunnable and LocalPersist /
+#      OneSlot / TaskRunnable / PrimaryTaskRunnable / MultiWorkerServer
+
+## 1. Independent RED re-derivation (production change reversed per commit, HEAD tests kept)
+
+### 94.2 — 796295fd reversed (`git show 796295fd -- src/main/ | git apply -R`)
+```
+$ ./gradlew :test --rerun \
+    --tests "io.velo.task.TaskRunnableTest.test scheduler keeps running after a slot doTask throws an Error" \
+    --tests "io.velo.task.PrimaryTaskRunnableTest.test scheduler keeps running after the task callback throws an Error"
+  (first attempt hit known :compileTestGroovy incremental flake; immediate re-run executed tests)
+  PrimaryTaskRunnableTest > test scheduler keeps running after the task callback throws an Error FAILED
+  TaskRunnableTest > test scheduler keeps running after a slot doTask throws an Error FAILED
+  2 tests completed, 2 failed
+  > Task :test FAILED
+```
+
+### 94.1 — 2ad6c664 arm() body reverted to pre-fix direct `loop.delay(delayMillis, this)`
+```
+$ ./gradlew :test --rerun \
+    --tests "io.velo.task.TaskRunnableTest.test arm from a foreign thread does not mutate the reactor scheduled queue" \
+    --tests "io.velo.task.TaskRunnableTest.test many cross thread armings do not corrupt the reactor" \
+    --tests "io.velo.task.PrimaryTaskRunnableTest.test arm from a foreign thread does not mutate the reactor scheduled queue"
+  (first attempt hit known :compileTestGroovy incremental flake; immediate re-run executed tests)
+  PrimaryTaskRunnableTest > test arm from a foreign thread does not mutate the reactor scheduled queue FAILED
+  TaskRunnableTest > test arm from a foreign thread does not mutate the reactor scheduled queue FAILED
+  TaskRunnableTest > test many cross thread armings do not corrupt the reactor FAILED
+  3 tests completed, 3 failed
+  > Task :test FAILED
+```
+
+### 94.3 — 98f8c784 production files reverted to `98f8c784^`
+```
+$ git checkout 98f8c784^ -- src/main/java/io/velo/persist/LocalPersist.java \
+    src/main/java/io/velo/persist/OneSlot.java src/main/java/io/velo/task/TaskRunnable.java
+$ ./gradlew :test --rerun \
+    --tests "io.velo.task.TaskRunnableTest.test scheduler fields published to foreign threads are volatile" \
+    --tests "io.velo.persist.LocalPersistTest.test slot runtime bindings published to foreign threads are volatile" \
+    --tests "io.velo.persist.OneSlotTest.test slot worker bindings published to foreign threads are volatile"
+  (first attempt hit known :compileTestGroovy incremental flake; immediate re-run executed tests)
+  TaskRunnableTest > test scheduler fields published to foreign threads are volatile FAILED
+  LocalPersistTest > test slot runtime bindings published to foreign threads are volatile FAILED
+  OneSlotTest > test slot worker bindings published to foreign threads are volatile FAILED
+  3 tests completed, 3 failed
+  > Task :test FAILED
+```
+All production files restored to HEAD immediately after each step (`git diff -- src/` empty).
+
+## 2. Focused GREEN at HEAD (c83632ff)
+```
+$ ./gradlew :test --rerun --tests "io.velo.task.*" --tests "io.velo.persist.LocalPersistTest" --tests "io.velo.persist.OneSlotTest"
+  io.velo.persist.LocalPersistTest              tests= 21 failures=0 errors=0
+  io.velo.persist.OneSlotTest                   tests= 42 failures=0 errors=0
+  io.velo.task.PrimaryTaskRunnableTest          tests=  6 failures=0 errors=0
+  io.velo.task.TaskChainTest                    tests=  2 failures=0 errors=0
+  io.velo.task.TaskRunnableTest                 tests= 11 failures=0 errors=0
+  TOTAL 82 tests, 0 failures, 0 errors
+
+$ ./gradlew :test --rerun --tests "io.velo.MultiWorkerServerTest.test shutdown command requests server stop when acl permits"
+  BUILD SUCCESSFUL (covers MultiWorkerServer.onStart() -> eventloopAsScheduler() + primaryScheduleRunnable.arm(1000L))
+```
+Note: Running the entire `MultiWorkerServerTest` class hits 5 pre-existing unrelated failures (3 from bug 85.10's `READONLY` cluster-disabled reply change in `RGroup.java:450`, 1 known empty-pipeline NSEE in `test mock inject and handle`, 1 null socket NPE in `test cluster slot cross shards`).
+
+## 3. JaCoCo on changed lines (`scripts/jacoco_cover.py`)
+```
+$ python3 scripts/jacoco_cover.py io.velo.task.TaskRunnable 80 163 --src
+  Lines: 32 | Covered: 29 | Partial: 1 | Not-covered: 2
+  Changed lines covered:
+    124  ✓ covered         } catch (Throwable e) {
+    127  ✓ covered         log.error("Slot task error, slot worker id={}, loop count={}", slotWorkerId, loopCount, e);
+    130  ✓ covered         loopCount++;
+    132  ✓ covered         slotWorkerEventloop.delay(INTERVAL_MS, this);
+    145  ✓ covered         var loop = slotWorkerEventloop;
+    146  ✓ covered         loop.execute(() -> loop.delay(delayMillis, this));
+    147  ✓ covered         }
+  Setter lines covered: 91, 92, 99, 100
+  Pre-existing uncovered (untouched): 117, 118 (!isStartDone branch)
+
+$ python3 scripts/jacoco_cover.py io.velo.task.PrimaryTaskRunnable 25 77 --src
+  Lines: 21 | Covered: 19 | Partial: 1 | Not-covered: 1
+  Changed lines covered:
+    41  ✓ covered          task.accept(loopCount);
+    42  ✓ covered          } catch (Throwable e) {
+    45  ✓ covered          log.error("Primary task error, loop count={}", loopCount, e);
+    47  ✓ covered          loopCount++;
+    53  ✓ covered          primaryEventloop.delay(1000L, this);
+    66  ✓ covered          var loop = primaryEventloop;
+    67  ✓ covered          loop.execute(() -> loop.delay(delayMillis, this));
+    68  ✓ covered          }
+  Pre-existing uncovered (untouched): 50 (mid-run isStopped return)
+
+$ python3 scripts/jacoco_cover.py io.velo.persist.OneSlot 642 662 --src
+  Lines: 4 | Covered: 4 | Partial: 0 | Not-covered: 0 (setSlotWorkerEventloop 644-645, setRequestHandler 655-656)
+
+$ python3 scripts/jacoco_cover.py io.velo.MultiWorkerServer 1032 1041 --src
+  Lines: 6 | Covered: 6 | Partial: 0 | Not-covered: 0 (1039: taskRunnable.arm(1000L) covered)
+
+$ python3 scripts/jacoco_cover.py io.velo.MultiWorkerServer 1140 1152 --src
+  1142 ✓ covered   primaryScheduleRunnable.setPrimaryEventloop(primaryEventloop);
+  1144 ✓ covered   primaryScheduleRunnable.arm(1000L);
+  1149 ✓ covered   localPersist.initSlotRuntimeBindings(...);
+  1150 ✓ covered   localPersist.initSlotTaskRunnables(...);
+```
+
+## 4. Field-access & repo-gate check
+```
+$ scripts/test_field_access_check.sh --include-methods
+  Files scanned : 206  |  Classes loaded : 2113  |  Expressions : 15187 (13976 resolved)
+  Field issues  : 0
+  Method issues : 0
+  [OK] No non-accessible field/property accesses found.
+```
+
+## 5. Repo-wide `.delay(` call-site check & 94.3 follow-up inspection
+```
+$ rg -n '\.delay\(' src/main/java/io/velo/ src/main/groovy/ dyn/src/
+  PrimaryTaskRunnable.java:53,67  (on-loop / via execute)
+  TaskRunnable.java:117,132,146   (on-loop / via execute)
+  KeyAnalysisHandler.java:156,428 (out of module)
+  BGroup.java:1340,1365,1650,1878,1903,2035 (on-reactor timeouts)
+  RGroup.java:905                 (on-reactor timeout)
+  OneSlot.java:774                (out of module, known follow-up for WGroup/XGroup)
+```
+Follow-up F1 found during code inspection of commit 98f8c784:
+  `LocalPersist.java:92-95`:
+    private volatile Eventloop[] slotWorkerEventloopArray;
+    private volatile RequestHandler[] requestHandlerArray;
+    private long[] slotWorkerThreadIds;          // <-- STILL NOT VOLATILE!
+    private volatile TaskRunnable[] slotTaskRunnables;
+  In `initSlotRuntimeBindings()` (`LocalPersist.java:251-253`), `slotWorkerThreadIds` is written
+  AFTER the two volatile writes (no piggybacked happens-before), and in `bindOneSlotIfInitialized()`
+  (`LocalPersist.java:215`), `if (slotWorkerThreadIds == null) return;` is the FIRST check — gating
+  the volatile reads of `slotWorkerEventloopArray` and `requestHandlerArray`.
+  Also `OneSlot.java:2018`: `long threadIdProtectedForSafe = -1;` is non-volatile for pre-existing
+  slots bound in `initSlotRuntimeBindings` (lines 254-256).

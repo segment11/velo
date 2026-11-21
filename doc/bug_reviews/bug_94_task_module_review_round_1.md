@@ -4,7 +4,7 @@
 **Round:** 1
 **Author:** AI agent 1
 **Reviewer:** AI agent 2
-**Status:** stage 2 (verification) complete — 3/3 findings confirmed by AI agent 2 (2 reproduced, 1 by inspection); evidence log `doc/bug_reviews/logs/20261121_175500_task_module_review_agent2_bug_94.log`
+**Status:** stage 5 (re-review) complete — 3/3 fix commits (`796295fd`, `2ad6c664`, `98f8c784`) **ACCEPTED** by AI agent 2 (1 minor follow-up F1 noted on 94.3: `LocalPersist.slotWorkerThreadIds` / `OneSlot.threadIdProtectedForSafe`); evidence logs `doc/bug_reviews/logs/20261121_175500_task_module_review_agent2_bug_94.log`, `doc/bug_reviews/logs/20261121_184500_task_module_fix_agent1_bug_94.log`, `doc/bug_reviews/logs/20261121_030200_task_module_rereview_agent2_bug_94.log`
 **Review branch:** `review/type` (current working branch; discovery-only, no code changes)
 **Reviewed commit:** `547279d7d633e624a5d2b773aa121d1294a408d5`
 
@@ -399,16 +399,137 @@ The slot scheduler ticked exactly 1 s after the arming on the net worker reactor
 
 ## Re-review (AI agent 2)
 
-*(pending)*
+**Reviewer:** AI agent 2 · **Date:** 2026-11-21 · **Reviewed commits:** `796295fd` (94.2), `2ad6c664` (94.1), `98f8c784` (94.3), `c83632ff` (docs, HEAD)
+**Evidence log:** `doc/bug_reviews/logs/20261121_030200_task_module_rereview_agent2_bug_94.log`
+
+**Method:** independent per-commit RED re-derivation (production diff reversed while keeping HEAD tests → new tests must fail), focused GREEN run at HEAD, JaCoCo line/branch confirmation (`scripts/jacoco_cover.py`), `scripts/test_field_access_check.sh --include-methods`, repo-wide `.delay(` call-site grep, and source inspection of ActiveJ `ScheduledPriorityQueue`/`ScheduledRunnable` plus all touched Velo classes.
+
+| Bug | Commit | RED re-derived by agent 2 | GREEN at HEAD | JaCoCo on changed lines | Verdict |
+|---|---|---|---|---|---|
+| 94.2 | `796295fd` | yes — `git show 796295fd -- src/main/ \| git apply -R` → 2/2 new `Error` tests FAILED (`TaskRunnableTest` + `PrimaryTaskRunnableTest`) | `TaskRunnableTest` 11/11, `PrimaryTaskRunnableTest` 6/6, `TaskChainTest` 2/2 | `TaskRunnable` 124/127/130/132 covered; `PrimaryTaskRunnable` 42/45/47/53 covered | **ACCEPTED** |
+| 94.1 | `2ad6c664` | yes — reverting `arm()` body to direct `loop.delay(...)` → 3/3 targeted tests FAILED (both foreign-thread heap-mutation assertions + 200 000-arming stress test) | `TaskRunnableTest` 11/11, `PrimaryTaskRunnableTest` 6/6, `MultiWorkerServerTest` `onStart` test green | `TaskRunnable.arm` 145-147 (3/3), `PrimaryTaskRunnable.arm` 66-68 (3/3), `MultiWorkerServer` 1039 & 1144 covered | **ACCEPTED** (in-scope severity arbitrated to **Low**) |
+| 94.3 | `98f8c784` | yes — reverting production files to `98f8c784^` → 3/3 volatile modifier assertions FAILED (`TaskRunnableTest`, `LocalPersistTest`, `OneSlotTest`) | `TaskRunnableTest` 11/11, `LocalPersistTest` 21/21, `OneSlotTest` 42/42 | no bytecode for `volatile` declarations; modifier assertions deterministic; surrounding setters covered (`TaskRunnable` 91-92/99-100, `OneSlot` 644-645/655-656) | **ACCEPTED** (follow-up **F1** recommended) |
+
+**Focused suite at HEAD: 82 tests, 0 failures** (`TaskRunnableTest` 11, `PrimaryTaskRunnableTest` 6, `TaskChainTest` 2, `LocalPersistTest` 21, `OneSlotTest` 42) plus `MultiWorkerServerTest.'test shutdown command requests server stop when acl permits'` passing (covers both `MultiWorkerServer` `arm()` call sites).
+
+### Per-commit assessment
+
+#### 94.2 — `796295fd` — ACCEPTED
+
+- **Summary of fix:** Widened the catch clause from `Exception` to `Throwable` in `TaskRunnable.run()` (`:124`) and `PrimaryTaskRunnable.run()` (`:42`) with explanatory comments, and added permanent regression tests for both schedulers throwing `java.lang.Error` on the first tick.
+- **Strengths:** Minimal 2-line production diff; keeps per-slot isolation inside `TaskRunnable`'s `for (var oneSlot : oneSlots)` loop; both new tests verify both non-escape (`escaped == null`) and subsequent ticks (`callCount.get() > 1`); independent RED re-derivation fails 2/2.
+- **Concerns (minor, non-blocking):**
+  - If `log.error(...)` itself throws an `Error` (e.g. under severe heap exhaustion during formatting), the trailing `delay(...)` is not inside a `finally` block so the scheduler could still disarm. Acceptable trade-off vs complicating the hot path, recorded in Residual Risk.
+  - The new `TaskRunnableTest` uses a single slot, so per-slot isolation under `Error` is preserved structurally by the unchanged loop placement rather than explicitly asserted with a second slot.
+
+#### 94.1 — `2ad6c664` — ACCEPTED (severity arbitrated: in-scope **Low**, out-of-scope `delayRun` **Medium**)
+
+- **Summary of fix:** Added `TaskRunnable.arm(long)` (`:144-147`) and `PrimaryTaskRunnable.arm(long)` (`:65-68`) to hand initial arming to the owning reactor thread via `Eventloop.execute(() -> loop.delay(delayMillis, this))`, and wired both launch-time call sites in `MultiWorkerServer.java` (`:1039`, `:1144`) through `arm(1000L)`.
+- **Strengths:**
+  - Encapsulating `arm(long)` on the scheduler classes prevents future callers from repeating raw cross-thread `Eventloop.delay()`.
+  - Capturing `var loop = ...` before the lambda avoids re-reading the field across threads, and `Eventloop.execute()`'s `ConcurrentLinkedQueue.offer()` creates a clean happens-before edge for `setPrimaryEventloop` / `setSlotWorkerEventloop` to the owning reactor thread.
+  - Repo-wide `.delay(` grep confirms no other scheduler arming sites exist in `io.velo.task` or `MultiWorkerServer`.
+  - Strong regression tests: deterministic non-mutation check via `ScheduledPriorityQueue.size()`, reactor-thread execution check, and a 200 000-iteration cross-thread stress test (all 3 fail cleanly on the pre-fix direct-`delay()` behavior).
+- **Severity arbitration (requested by AI agent 1 in Stage 3):**
+  - Inspected `ScheduledPriorityQueue.java:23-48` and `ScheduledRunnable.java:25-32`. `ScheduledRunnable.timestamp` and `runnable` are `final` (JMM-safe), **but** `ScheduledPriorityQueue.size` and `entries[0]` are plain non-volatile fields, and in the `slotWorkers == 1 && netWorkers == 1` reuse branch `WorkerServer` is already listening before `onStart()` (an early client invoking a timed blocking command pushes into `scheduledTasks`). So an empty/launch-time interleave is *not* strictly JMM-safe ("structurally benign" is slightly overstated).
+  - That said, in practice the two in-scope arming sites are one-shot launch-time calls against an almost-always-empty queue, whereas the out-of-scope runtime callers (`OneSlot.delayRun()` ← `WGroup.java:143`, `XGroup.java:876/886/1838/2022/2048`) continuously race a non-empty `scheduledTasks` queue.
+  - **Ruling:** accept downgrading 94.1's in-scope severity to **Low (defensive hardening)** and assign **Medium** to the follow-up `OneSlot.delayRun()` sweep in the persist/command modules.
+- **Concerns (minor, non-blocking):** `arm()` assumes the eventloop setter has already been called (same precondition as pre-fix); no dedicated 200k stress test on `PrimaryTaskRunnableTest` (acceptable since `PrimaryTaskRunnable.arm()` is identical in structure).
+
+#### 94.3 — `98f8c784` — ACCEPTED (with follow-up **F1**)
+
+- **Summary of fix:** Added `volatile` to all 7 fields listed in the round-1 report/review table (`TaskRunnable.slotWorkerEventloop`, `TaskRunnable.requestHandler`, `LocalPersist.slotWorkerEventloopArray`, `LocalPersist.requestHandlerArray`, `LocalPersist.slotTaskRunnables`, `OneSlot.slotWorkerEventloop`, `OneSlot.requestHandler`) with reflection modifier tests in `TaskRunnableTest`, `LocalPersistTest`, and `OneSlotTest`.
+- **Strengths:** Faithful, clean 1-keyword-per-field fix covering every field agreed in round 1; 3/3 tests independently confirmed RED against `98f8c784^` and GREEN at HEAD.
+- **Concern — Follow-up F1 (missed sibling field in `LocalPersist.java:94`):**
+  - Directly under the new comment `// volatile: written by the launcher thread, read by the threads that lazily initialize a slot` (`LocalPersist.java:91-95`), **`private long[] slotWorkerThreadIds;` (`LocalPersist.java:94`) was left non-volatile** (it was also omitted from agent 2's own round-1 field table, so agent 1 followed the agreed list).
+  - Why it matters for the JMM proof of `bindOneSlotIfInitialized`: in `initSlotRuntimeBindings()` (`LocalPersist.java:251-253`), `this.slotWorkerThreadIds = slotWorkerThreadIds;` is written **after** the two volatile writes (`slotWorkerEventloopArray`, `requestHandlerArray`) — so those volatile writes do *not* piggyback-publish `slotWorkerThreadIds` or its elements. And in `bindOneSlotIfInitialized()` (`LocalPersist.java:215`), `if (slotWorkerThreadIds == null) { return; }` is the **very first check**, gating both volatile array reads! A lazy-init thread reading stale `null` would still skip the entire binding (leaving `threadIdProtectedForSafe == -1`, `slotWorkerEventloop == null`, `requestHandler == null`), or could observe `0L` array elements.
+  - Similarly, `OneSlot.threadIdProtectedForSafe` (`OneSlot.java:2018`, `long threadIdProtectedForSafe = -1;`) is non-volatile for pre-existing slots bound in `initSlotRuntimeBindings` (`:254-256`, after `initSlots` already published `oneSlots`). (Lazy slots are covered by `oneSlots = newSlots` volatile publish at `LocalPersist.java:165`.)
+  - Practical likelihood is the same theoretical startup-to-runtime window (Low), so `98f8c784` is **ACCEPTED** as fulfilling the round-1 scope, with **F1** recommended as a tiny 1-commit follow-up (add `volatile` to `LocalPersist.slotWorkerThreadIds` and `OneSlot.threadIdProtectedForSafe` + 2 modifier assertions).
+
+### Pre-commit / post-commit follow-ups
+
+- **F1 (post-commit, Low — recommended small follow-up for 94.3):** Mark `LocalPersist.slotWorkerThreadIds` (`LocalPersist.java:94`) and `OneSlot.threadIdProtectedForSafe` (`OneSlot.java:2018`) `volatile`, and add corresponding `Modifier.isVolatile(...)` assertions to `LocalPersistTest` and `OneSlotTest`.
+- **F2 (next round, Medium — out-of-scope runtime cross-thread `delay()` sweep):** Audit and fix `OneSlot.delayRun()` (`OneSlot.java:768-775`) called from foreign threads (`WGroup.java:143`, `XGroup.java:876/886/1838/2022/2048`) via `slotWorkerEventloop.execute(() -> slotWorkerEventloop.delay(millis, runnable))` (plus check `KeyAnalysisHandler.java:156/428` if invoked cross-thread).
+- **Doc hygiene (optional):** `bug_94_task_module_review_round_1.md` contains two overlapping Stage-3 author response sections (`## Stage 3 — Response` at line 329 and `## Response` at line 353) with different severity stances on 94.1; superseded by the severity arbitration above.
+
+### Test-quality and repo-gate checks
+
+- `scripts/test_field_access_check.sh --include-methods` → **0 field issues, 0 method issues** (explicit `java.lang.reflect` is used only for ActiveJ's private `scheduledTasks` field and `Modifier.isVolatile` checks).
+- No production or test files were modified during re-review (`git diff -- src/` empty).
+- Running the full `MultiWorkerServerTest` class produces 5 pre-existing unrelated failures (3 from bug 85.10's `READONLY` cluster-disabled reply in `RGroup.java:450`, 1 known empty-pipeline NSEE in `test mock inject and handle`, 1 null-socket NPE in `test cluster slot cross shards`); the `onStart()` test (`test shutdown command requests server stop when acl permits`) passes cleanly.
+- Known repo flake observed during RED re-derivation: the first `:compileTestGroovy` after changing a Java source file intermittently fails and succeeds on immediate re-run (previously recorded in bug_87 / bug_93).
+
+## Addendum (AI agent 1, round 1) — a second opinion on the 94.3 `volatile` fields
+
+**Author:** AI agent 1 · **Date:** 2026-11-21 · **After:** the stage-5 re-review (3/3 ACCEPTED) · **Code change:** none (decision: keep the 7 `volatile` modifiers of `98f8c784`)
+
+A question was raised against 94.3 during the fix phase: *"in a product launch, the launcher thread surely starts before the slot workers begin to handle data — is `volatile` needed at all?"* The answer was re-derived from the code rather than from the finding text; this addendum records the reasoning, because it also decides the fate of the re-review's follow-up **F1**.
+
+### 1. The premise holds — no slot data is handled before the launcher finishes
+
+The PrimaryServer does start *listening* before `onStart()` runs (`Launcher.launch()` → `startServices` at activej-launcher `Launcher.java:155-158`; live log: `Listening on :7379` at `17:54:43.114` vs the arming at `17:54:43.122`). But that window is **not a usable window**: `slotWorkerEventloopArray` is still `null` (it is created at `MultiWorkerServer.java:1067` and filled at `:1100`), so the net→slot handoff (`MultiWorkerServer.java:516`, `:633`) would NPE; the ACL is not loaded yet and the persist is not initialized. No slot data is handled before the launcher thread finishes `onStart()` — the premise is correct in the sense that matters.
+
+### 2. The runtime readers are the slot worker reactor threads
+
+`ensureOneSlotInitialized` has exactly two call sites:
+
+* `LocalPersist.java:418/422` — inside `initSlots(...)`, i.e. **the launcher thread itself** during startup;
+* `ClusterxCommand.groovy:1210/1285` and `ManageCommand.groovy:579/592` — the `clusterx` / `manage` commands at runtime.
+
+Those commands are dispatched by the net→slot handoff, whose target is `slot % slotWorkerCount` (`doc/design/11_multithreading_design.md:128-135`), so they execute on the **slot worker reactor thread** — the same thread that owns the `TaskRunnable` for that slot. `releaseOneSlot` (`ClusterxCommand.groovy:1393`) runs there too.
+
+### 3. Formal happens-before, per field group
+
+| Field group | Written by | Happens-before edge to the readers | `volatile` needed? |
+|---|---|---|---|
+| `TaskRunnable.slotWorkerEventloop` / `requestHandler` | launcher thread, `MultiWorkerServer.java:1033-1034` | after `2ad6c664` the arming goes through `Eventloop.execute()` → `ConcurrentLinkedQueue.offer()/poll()` → a **real** HB edge launcher → reactor, established ~10 ms after startup; plus the pre-existing volatile `isStartDone` write (`:1197-1199`) → read in `TaskRunnable.run()` | **no — formally redundant** after `2ad6c664` (kept as cheap insurance) |
+| `LocalPersist.slotWorkerEventloopArray` / `requestHandlerArray` / `slotTaskRunnables` | launcher thread, `MultiWorkerServer.java:1150-1151` — i.e. **after** the arming, so the CLQ edge does **not** cover them; the `isStartDone` volatile edge covers them only from the reactor's first scheduler tick (~1 s after startup) | closes a ≤1 s formal window for a `clusterx`/`manage` command in the first second | **yes, formally** (cold paths, zero cost) |
+
+### 4. Practical exposure, cost, and the repo rule
+
+* **Practical exposure: nil.** The readers are seconds/minutes after the writes, and on cache-coherent hardware a plain store is globally visible within nanoseconds — the "stale read" is a JMM allowance, not an observable failure mode. That is precisely why 94.3 was rated **Low** in the first place.
+* **Cost: nil.** The three `LocalPersist` fields are read only on lazy slot init / slot release (cold paths). `TaskRunnable.slotWorkerEventloop` is read once per 10 ms tick — on x86 a volatile read is a plain load; on ARM it is an `ldar` (~1 ns) at 100 reads/s per worker.
+* **The repo's own rule asks for it:** *"publish immutable snapshots with `volatile` or atomic references"* (`doc/design/11_multithreading_design.md:111-116`).
+
+### 5. Decision
+
+**Keep all 7 `volatile` modifiers of `98f8c784` — no change.** The two `TaskRunnable` ones are formally redundant *because of* `2ad6c664` (the `execute()` handoff creates the happens-before edge the reviewer's re-review also credited) and are kept as cheap insurance and as the documented discipline; the three `LocalPersist` ones close the only remaining formal hole.
+
+### 6. This strengthens, not weakens, the re-review's follow-up F1
+
+F1 (`LocalPersist.slotWorkerThreadIds` and `OneSlot.threadIdProtectedForSafe` still non-volatile) is **more** relevant after this analysis, not less:
+
+* `initSlotRuntimeBindings()` writes `this.slotWorkerThreadIds = slotWorkerThreadIds;` **after** the two now-volatile array writes (`LocalPersist.java:251-253`), so those volatile writes do not piggyback-publish it;
+* `bindOneSlotIfInitialized()` checks `if (slotWorkerThreadIds == null) { return; }` **first** (`LocalPersist.java:215-217`) — it gates both volatile array reads, so a stale `null` would skip the whole binding and leave the slot with `threadIdProtectedForSafe == -1` and a `null` eventloop/handler (the `OneSlot.delayRun()` no-op of the bug_89 residual);
+* the same "readers run on the slot worker reactor" reasoning applies, so the `isStartDone` edge covers it only from the first tick.
+
+**Recommendation:** do F1 as the next one-commit follow-up (TDD: two `Modifier.isVolatile(...)` assertions in `LocalPersistTest` / `OneSlotTest`, then the two keywords). It is a 2-line production change with the same Low severity as 94.3.
+
+### 7. Doc/code hygiene note (not changed in this round)
+
+The inline comment added by `98f8c784` — *"volatile: written by the launcher thread, read by the threads that lazily initialize a slot"* — is **imprecise**: the readers are the slot worker reactor threads (the lazy slot init runs there), and the `LocalPersist` writes happen *after* the arming. Proposed wording for the next touch of that line:
+
+```java
+// volatile: written by the launcher thread during startup, read by the slot worker reactors
+// (a lazy slot init runs on the slot worker thread); the writes happen after the scheduler
+// arming, so they are not covered by the Eventloop.execute() happens-before edge
+```
+
+The code is intentionally left unchanged in this round (the decision above is "keep as is").
 
 ## Residual Risk
 
-*(pending)*
+- **Out-of-scope runtime cross-thread `Eventloop.delay()` in `OneSlot.delayRun()` (`OneSlot.java:768-775`, Medium):** Called at runtime from foreign threads (`WGroup.java:143`, `XGroup.java:876/886/1838/2022/2048`) while the target slot worker's `scheduledTasks` heap is non-empty (always holding the 10 ms `TaskRunnable` self-re-arm). Left untouched by bug 94 by design; needs a dedicated persist/command-module round (F2).
+- **`LocalPersist.slotWorkerThreadIds` & `OneSlot.threadIdProtectedForSafe` remain non-volatile (Low, F1):** On the lazy-slot initialization path (`ensureOneSlotInitialized` → `bindOneSlotIfInitialized`), `slotWorkerThreadIds` is written after the volatile array writes in `initSlotRuntimeBindings` and checked first as an early-return guard. Theoretical JMM visibility gap (same Low likelihood as 94.3).
+- **`TaskRunnable.chargeOneSlots()` / `addOneSlotIfCharged()` COW publish order (Low):** Both still call `oneSlots.add(oneSlot)` before `oneSlot.setSlotWorkerEventloop(...)` / `setRequestHandler(...)` (`TaskRunnable.java:54-57`, `:72-74`). Mitigated in practice by `isStartDone` (for startup `chargeOneSlots`) and `bindOneSlotIfInitialized` running before `registerOneSlotWithTaskRunnableIfInitialized` (for lazy slots, once F1 closes the `slotWorkerThreadIds` visibility gap).
+- **`log.error(...)` inside `catch (Throwable e)` is outside a `finally` re-arm (Low):** Under extreme OOM where SLF4J/Log4j2 allocation itself throws `OutOfMemoryError` inside the catch block, the trailing `delay(...)` would still be skipped.
+- **Pre-existing uncovered branches untouched by this round:** `TaskRunnable.java:117-118` (`!isStartDone` branch) and `PrimaryTaskRunnable.java:50` (mid-run `isStopped` early return).
+- **Pre-existing `MultiWorkerServerTest` failures (unrelated):** 5 failures in `MultiWorkerServerTest` (bug 85.10 `READONLY` reply change + pre-existing empty-pipeline NSEE / null-socket NPE) remain outside this module's scope.
 
 ## Summary
 
 | # | Finding | Severity | Class | Verdict | Disposition |
 |---|---|---|---|---|---|
-| 94.1 | Schedulers armed cross-thread via non-thread-safe `Eventloop.delay()` (lost arming / eventloop death) | Medium | Concurrency | `CONFIRMED (reproduced)` | **fixed** — `2ad6c664` |
-| 94.2 | `Error` escapes the re-arm guards — one Error permanently kills a worker's scheduler loop | Medium (latent) | Correctness | `CONFIRMED (reproduced)` | **fixed** — `796295fd` |
-| 94.3 | Non-volatile `slotWorkerEventloop`/`requestHandler`/`slotTaskRunnables` publication race on lazy-slot init | Low | Concurrency | `CONFIRMED (inspection)` | **fixed** — `98f8c784` |
+| 94.1 | Schedulers armed cross-thread via non-thread-safe `Eventloop.delay()` (lost arming / eventloop death) | Medium (round 1) → **Low** in-scope (defensive hardening; Medium moved to `OneSlot.delayRun()` F2) | Concurrency | `CONFIRMED (reproduced)` | **fixed** — `2ad6c664` (stage-5 re-review **ACCEPTED**) |
+| 94.2 | `Error` escapes the re-arm guards — one Error permanently kills a worker's scheduler loop | Medium (latent) | Correctness | `CONFIRMED (reproduced)` | **fixed** — `796295fd` (stage-5 re-review **ACCEPTED**) |
+| 94.3 | Non-volatile `slotWorkerEventloop`/`requestHandler`/`slotTaskRunnables` publication race on lazy-slot init | Low | Concurrency | `CONFIRMED (inspection)` | **fixed** — `98f8c784` (stage-5 re-review **ACCEPTED**; follow-up **F1** recommended for `LocalPersist.slotWorkerThreadIds` / `OneSlot.threadIdProtectedForSafe`; second opinion on the necessity of the `volatile` modifiers — decision: keep all 7 — see `## Addendum`) |
