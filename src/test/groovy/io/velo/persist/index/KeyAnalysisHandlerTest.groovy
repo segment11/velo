@@ -2,6 +2,7 @@ package io.velo.persist.index
 
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
+import io.activej.reactor.schedule.ScheduledPriorityQueue
 import io.velo.ConfForGlobal
 import io.velo.persist.Consts
 import spock.lang.Specification
@@ -241,5 +242,38 @@ class KeyAnalysisHandlerTest extends Specification {
         keyAnalysisHandler.cleanUp()
         Thread.sleep(1000)
         eventloop.breakEventloop()
+    }
+
+    def 'test constructor arms scheduler via eventloop execute instead of mutating scheduled queue cross-thread'() {
+        given:
+        KeyAnalysisHandler.keyAnalysisGauge.clearRawGetterList()
+        def keyDir = new File(Consts.persistDir, 'keys-for-analysis-arm')
+        keyDir.deleteDir()
+        keyDir.mkdirs()
+
+        def eventloop = Eventloop.builder()
+                .withThreadName('test-key-analysis-arm-foreign')
+                .withIdleInterval(Duration.ofMillis(10))
+                .build()
+        eventloop.keepAlive(true)
+
+        when: 'constructed from a foreign thread while eventloop is not on this thread'
+        def keyAnalysisHandler = new KeyAnalysisHandler(keyDir, eventloop, Config.create())
+
+        then: 'the reactor scheduled queue is untouched until the reactor thread runs the handoff'
+        reactorScheduledTaskCount(eventloop) == 0
+
+        cleanup:
+        if (keyAnalysisHandler != null) {
+            keyAnalysisHandler.cleanUp()
+        }
+        KeyAnalysisHandler.keyAnalysisGauge.clearRawGetterList()
+        keyDir.deleteDir()
+    }
+
+    private static int reactorScheduledTaskCount(Eventloop eventloop) {
+        var field = Eventloop.getDeclaredField('scheduledTasks')
+        field.setAccessible(true)
+        return ((ScheduledPriorityQueue) field.get(eventloop)).size()
     }
 }

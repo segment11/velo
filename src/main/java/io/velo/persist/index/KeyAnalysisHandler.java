@@ -153,7 +153,8 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
         log.warn("Key analysis number total={}, do add when add loop increase count={}",
                 keyAnalysisNumberTotal, doAddWhenAddLoopIncreaseCount);
 
-        eventloop.delay(LOOP_INTERVAL_MILLIS, this);
+        // hand arming to the owning event loop thread because Eventloop.delay mutates an unsynchronized queue
+        eventloop.execute(() -> eventloop.delay(LOOP_INTERVAL_MILLIS, this));
 
         this.initMetricsCollect();
     }
