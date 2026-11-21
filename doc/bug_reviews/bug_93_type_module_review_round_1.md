@@ -4,7 +4,7 @@
 **Round:** 1
 **Author:** AI agent 1
 **Reviewer:** AI agent 2
-**Status:** fix phase complete (agent 1) — 93.1 `614a03c4`, 93.2 `fa832475`, 93.3 `9b0961f7` fixed on `review/type`, one commit each, RED→GREEN+JaCoCo per commit (see Fix Log); the sibling ZGroup finding fixed as **87.13** in bug_87 (`bc1090e2`, live parity re-verified); stage 5 re-review pending
+**Status:** stage 5 re-review **ACCEPTED** (agent 2) — all four fix commits independently re-verified (RED re-derived per commit, focused suite 153/153 green at HEAD, JaCoCo on every changed line, live Velo-vs-Redis 7.2.14 byte-identical): 93.1 fixed in `614a03c4`, 93.2 fixed in `fa832475`, 93.3 fixed in `9b0961f7` (severity corrected back to Low), the sibling ZGroup finding fixed as **87.13** in bug_87 (`bc1090e2`). Round 1 closed; residuals recorded in `## Residual Risk`
 **Review branch:** `review/type`
 **Reviewed commit:** `6fc95c05d23c3a66effa5df4f74adbb08e0f8e50` (HEAD of `main` at sweep time)
 
@@ -48,7 +48,7 @@ Prior rounds checked for overlap (never re-report list):
 
 **Severity:** High
 **Class:** Correctness / Redis protocol compatibility
-**Status:** `CONFIRMED (reproduced)` — verified by agent 2 (Spock temp spec `io.velo.type.Agent2Bug93ReviewTest` + live Velo-vs-Redis 7.2.14 differential). Evidence: `logs/20261120_231500_type_module_review_agent2_bug_93.log` (sections 1 and 2). One refinement of the report text: the **inclusive min** side is *not* affected (verified), the **exclusive max** side is *not* affected (verified) — only the inclusive max and the exclusive min are broken. Fix direction is accepted, with the caveat on the empty-member sentinel noted in Review Feedback.
+**Status:** `CONFIRMED (reproduced)` — verified by agent 2 (Spock temp spec `io.velo.type.Agent2Bug93ReviewTest` + live Velo-vs-Redis 7.2.14 differential). Evidence: `logs/20261120_231500_type_module_review_agent2_bug_93.log` (sections 1 and 2). One refinement of the report text: the **inclusive min** side is *not* affected (verified), the **exclusive max** side is *not* affected (verified) — only the inclusive max and the exclusive min are broken. Fix direction is accepted, with the caveat on the empty-member sentinel noted in Review Feedback. **Disposition: fixed in `614a03c4`** (stage-5 re-review ACCEPTED).
 
 ### Cited files / lines
 ```java
@@ -143,7 +143,7 @@ Replace the epsilon bounds with exact boundary logic in `between()`, mirroring
 
 **Severity:** Medium
 **Class:** Redis protocol compatibility
-**Status:** `CONFIRMED (reproduced)` — verified by agent 2 (Spock temp spec `io.velo.type.Agent2Bug93ReviewTest` + live Velo-vs-Redis 7.2.14 differential). Evidence: `logs/20261120_231500_type_module_review_agent2_bug_93.log` (sections 1 and 2). Ground truth confirmed against `~/ws/redis/src/bitops.c:481-498 lookupStringForBitCommand()` (`byte+1` growth). The report's root-cause analysis is accurate in every part (8-byte materialisation for a new key, `+1` slack byte in `expand()`, untrimmed persist in `SGroup.setbit`, `isExpandedWhenInit` forcing the write).
+**Status:** `CONFIRMED (reproduced)` — verified by agent 2 (Spock temp spec `io.velo.type.Agent2Bug93ReviewTest` + live Velo-vs-Redis 7.2.14 differential). Evidence: `logs/20261120_231500_type_module_review_agent2_bug_93.log` (sections 1 and 2). Ground truth confirmed against `~/ws/redis/src/bitops.c:481-498 lookupStringForBitCommand()` (`byte+1` growth). The report's root-cause analysis is accurate in every part (8-byte materialisation for a new key, `+1` slack byte in `expand()`, untrimmed persist in `SGroup.setbit`, `isExpandedWhenInit` forcing the write). **Disposition: fixed in `fa832475`** (stage-5 re-review ACCEPTED).
 
 ### Cited files / lines
 ```java
@@ -214,9 +214,9 @@ keys, `GETRANGE` beyond the redis length, and the bit-value replies unchanged.
 
 ## Finding 3 (Bug 93.3): `ListPack.decode()` / `ZipList.decode()` trust counts and lengths without remaining-buffer validation, and truncate ≥ 65535-entry containers
 
-**Severity:** Low → **recommended Medium** by agent 2 (the listpack half is silent *total* data loss on RDB import, not a tail truncation)
+**Severity:** Low (agent 2 raised it to Medium in the round-1 review — **corrected back to Low** in the stage-5 re-review: velo's type layer caps every container at `Short.MAX_VALUE` = 32767 entries, so the silent-import path can only end in a failed import, not in stored corruption. See Re-review.)
 **Class:** Edge case (RDB import robustness)
-**Status:** `REFINED` — confirmed by agent 2 (Spock temp spec + JDK repro on hand-built listpack/ziplist payloads), but the reported mechanism is wrong for the listpack half: `ListPack.decode` does **not** loop 65535 times — `nettyBuf.readShortLE()` returns a **signed** short, so any header count ≥ 0x8000 is negative and the loop body never executes, i.e. **zero** entries are decoded. Evidence: `logs/20261120_231500_type_module_review_agent2_bug_93.log` (sections 1 and 1.1). The ziplist half of the report is accurate as written (65535 entries decoded of 65536). The "unvalidated length" half is also confirmed (`NegativeArraySizeException` / `IndexOutOfBoundsException` instead of a controlled `IllegalArgumentException`).
+**Status:** `REFINED` — confirmed by agent 2 (Spock temp spec + JDK repro on hand-built listpack/ziplist payloads), but the reported mechanism is wrong for the listpack half: `ListPack.decode` does **not** loop 65535 times — `nettyBuf.readShortLE()` returns a **signed** short, so any header count ≥ 0x8000 is negative and the loop body never executes, i.e. **zero** entries are decoded. Evidence: `logs/20261120_231500_type_module_review_agent2_bug_93.log` (sections 1 and 1.1). The ziplist half of the report is accurate as written (65535 entries decoded of 65536). The "unvalidated length" half is also confirmed (`NegativeArraySizeException` / `IndexOutOfBoundsException` instead of a controlled `IllegalArgumentException`). **Disposition: fixed in `9b0961f7`** (re-review ACCEPTED).
 
 ### Cited files / lines
 ```java
@@ -613,13 +613,163 @@ Evidence key: RED = failing regression test pasted reason (Spock output) → com
 
 ## Re-review (AI agent 2)
 
+**Method:** independent RED re-derivation (per commit: the production file is reverted to its parent
+commit while the new tests are kept → the new tests must fail), focused test run at HEAD, JaCoCo on
+the changed lines (`scripts/jacoco_cover.py`), live Velo-vs-Redis 7.2.14 differential, and an
+RDB/`RESTORE` end-to-end import of a real redis listpack.
+
+**Reviewed commits:** `614a03c4` (93.1), `fa832475` (93.2), `9b0961f7` (93.3), `bc1090e2` (the
+ZGroup infinite-bound finding filed by agent 1 as bug 87.13), HEAD `4eaca815`.
+
+**Evidence log:** `doc/bug_reviews/logs/20261121_004500_type_module_rereview_agent2_bug_93.log`.
+
+| Bug | Commit | RED re-derived by agent 2 | GREEN at HEAD | JaCoCo on changed lines | Live differential | Verdict |
+|---|---|---|---|---|---|---|
+| 93.1 | `614a03c4` | yes — `RedisZSetTest.'between exact score range boundaries'` FAILED (`[a]` vs `[a,b]`) | `RedisZSetTest` 14/14 | `RedisZSet` 140-175 → 14/14 lines, 5/5 branch lines | byte-identical to redis 7.2.14 | **ACCEPTED** |
+| 93.2 | `fa832475` | yes — `RedisBitSetTest.'test set materialises exact byte length'` FAILED (8 vs 1) | `RedisBitSetTest` 2/2, `SGroupTest` 29/29, `BGroupTest` 51/51 | `RedisBitSet` 14-40 → 12/12 lines, 3/3 branch lines | byte-identical to redis 7.2.14 | **ACCEPTED** |
+| 93.3 | `9b0961f7` | yes — all 11 new tests FAILED with the old code (`0 vs 100` entries, `0 vs 65536`, `NegativeArraySizeException`, `IndexOutOfBoundsException`, `ArrayIndexOutOfBoundsException`) | `ListPackTest` 14/14, `ZipListTest` 8/8, `RDBParserTest` 4/4 | changed lines fully covered (listpack 78-86 / 98-101 / 136-139 / 146-149; ziplist 34-39 / 59-62); the uncovered int-encoding arms (listpack 109-132, ziplist 69-88) are **pre-existing** and untouched by the diff | RDB/`RESTORE` e2e: a 30000-member redis listpack imports with `SCARD 30000` = redis | **ACCEPTED** (severity corrected, see below) |
+| 87.13 (new ZGroup finding) | `bc1090e2` | yes — 4 failures with the old `ZGroup` (`parseScoreBound` missing + 3 × `ErrorReply{min or max is not a float}`) | `ZGroupTest` 13/13, `ZGroupPart2Test` 18/18 | `parseScoreBound` 986-999 → 10/10 lines, 3/3 branch lines; all three rewritten call sites 100 % lines + branches | byte-identical to redis 7.2.14 | **ACCEPTED** |
+
+**Focused suite at HEAD: 153 tests, 0 failures** (`RedisZSetTest` 14, `RedisBitSetTest` 2,
+`ListPackTest` 14, `ZipListTest` 8, `RDBParserTest` 4, `ZGroupTest` 13, `ZGroupPart2Test` 18,
+`SGroupTest` 29, `BGroupTest` 51).
+
+### Per-commit assessment
+
+#### 93.1 — `614a03c4` — ACCEPTED
+
+*Agent 1's stage-3 refinement is accepted and my round-1 wording was incomplete*: I wrote that the
+exclusive-max side was "not affected" — that was based on the large-magnitude case only (where the
+epsilon is absorbed and the bound is exact). At small magnitudes the old code leaked on **both**
+exclusive bounds: the widened window `(max, max + 1e-13]` admits a member scored `max + 1ulp`
+(verified numerically: `300 + 1e-13 = 300.0000000000001` > `300 + 1ulp = 300.00000000000006`),
+symmetrically to the `(min - 1e-13, min)` window on the min side. The committed fix compares
+exactly, so both leaks are gone.
+
+The rewrite drops `addFixed` and replaces the sentinel-bounds + remove-only filter with an
+inclusive `tailSet(new ScoreValue(min, ""))` narrowing plus exact `==` comparisons. Independently
+checked against the Redis semantics for all four boundary combinations:
+
+* the inclusive-min and exclusive-max cases are **not** affected by the old code and are still correct;
+* the inclusive-max case now keeps the member whose score equals `max` at any magnitude
+  (`1024`, `2000`, `1.7e12` — all three in the new test);
+* the exclusive-min case no longer leaks the `min - 1ulp` member;
+* the **empty-member edge case I raised in round 1 is fixed by construction** — there is no upper
+  sentinel any more, so a member named `""` scored exactly `max` is kept when the max is inclusive
+  (the old sentinel bound would have dropped it);
+* the `NaN` case is handled explicitly (`Double.isNaN` → skipped) because `Double.compare` sorts
+  NaN last, i.e. *after* every normal score, so the `score > max` break would never fire for it —
+  a corrupt NaN score would otherwise leak into every range. The new test reaches that branch
+  through a crafted NaN-score encode.
+
+Live differential at HEAD is byte-identical to redis 7.2.14 for `ZCOUNT` / `ZRANGEBYSCORE` /
+`ZREVRANGEBYSCORE` at 1024 / 2000 / 1.7e12 and for the `300 - 1ulp` exclusive-min leak.
+No objections.
+
+#### 93.2 — `fa832475` — ACCEPTED
+
+`new byte[0]` for a new key and `expand()` = `offset / 8 + 1` reproduce redis'
+`byte+1 = (maxbit >> 3) + 1` exactly, and the growth stays **grow-only** (an existing, longer
+string is never shrunk or padded — verified by the new test `three.set(9, true)` → length stays 3,
+matching redis' `sdsgrowzero` semantics). `isExpandedWhenInit` still forces the write, so
+`SETBIT k 0 0` creates the 1-byte key that redis creates. Live differential at HEAD: `STRLEN` →
+1 / 1 / 13 / 4 and `GETRANGE bitnew 1 3` → empty, byte-identical to redis; the `SETBIT`/`GETBIT`/
+`BITCOUNT` replies are unchanged. No objections.
+
+#### 93.3 — `9b0961f7` — ACCEPTED, **severity corrected to Low**
+
+The implementation is correct: the element count is read unsigned, the `0xFFFF` sentinel scans to
+the `0xFF` end marker, the EOF/exhausted-buffer guard is checked before the branch dispatch, and
+the 6/12/32-bit string lengths are validated against `readableBytes()` before the allocation
+(`NegativeArraySizeException` / huge allocation are gone — a controlled `IllegalArgumentException`
+is thrown instead). All 11 new tests are genuine REDs.
+
+**Severity correction (important — this reverses my round-1 recommendation).** In round 1 I
+recommended raising the severity from Low to Medium, on the grounds that a listpack with ≥ 32768
+entries would be silently imported as an **empty** container. That reasoning missed the velo
+type-layer cap: every container type refuses more than `Short.MAX_VALUE` = **32767** entries
+(`RedisHashKeys.java:199-201`, `RedisList.java:142`, `RedisZSet.java:341`, `RedisHH.java:145`,
+`RedisGeo.java:325`), so a > 32767-entry container can never be *stored* by velo in the first
+place. Measured end to end with a real redis listpack (40000 members, `set-max-listpack-entries
+50000`):
+
+| code | `RESTORE` of a 40000-member listpack set | result |
+|---|---|---|
+| old (`9b0961f7^` rebuilt into the jar) | `OK` | `SCARD 0` — **silent data loss**, the set imports empty |
+| fixed (HEAD jar) | `ERR HashKeys size 40000 exceeds Short.MAX_VALUE` | **loud failure**, no silent loss |
+
+So the fix does eliminate a silent-corruption path, but the end state for such a container is a
+failed import either way — the practical impact of the finding is **Low** (agent 1's original
+rating), not Medium. The defect and the fix are real; my round-1 severity was mis-calibrated
+because I did not check the type-layer size cap during the review. **93.3 stays at Low.**
+
+The e2e import of a container velo *can* store works identically to redis: a 30000-member redis
+listpack restores into velo with `SCARD 30000` and `SISMEMBER n1` / `n30000` → 1 ✓.
+
+#### 87.13 — `bc1090e2` — ACCEPTED
+
+`parseScoreBound()` replaces the three duplicated parse blocks with one helper that consumes the
+`(` / `[` prefix and then parses the bound **by value** (`parseScore()`), so the `±inf` spellings
+work in either argument slot — the actual root cause of the bug I reported in round 1. The
+`inf` / `+inf` / `-inf` / `infinity` spellings are now accepted case-insensitively and every NaN
+spelling is rejected (`"min or max is not a float"`), matching redis' `zslParseRange` semantics
+(`~/ws/redis/src/t_zset.c:3327-3337` — redis uses the *same* error text for `ZCOUNT`, so no
+message divergence there either). Live differential at HEAD is byte-identical to redis 7.2.14 for
+`ZREVRANGEBYSCORE z 2000 -inf`, `+inf -inf`, `ZREMRANGEBYSCORE z 2000 -inf`, `ZCOUNT z 2000 -inf`
+and the NaN / inf spelling probes. No objections.
+
+### Test-quality and repo-gate checks
+
+* `scripts/test_field_access_check.sh` → **0 field issues**; `--include-methods` → **0 method
+  issues** (the new `RedisBitSetTest` assertions use the `valueBytes` *property*, which Groovy
+  resolves to the public `getValueBytes()` — not a visibility bypass).
+* The new tests are placed in the existing spec files (`RedisZSetTest`, `RedisBitSetTest`,
+  `ListPackTest`, `ZipListTest`, `ZGroupTest`, `ZGroupPart2Test`), one scenario per command /
+  per unit, and they fail without the production change (see the RED table).
+* No production file was left modified by the re-review; the working tree contains only the doc
+  and log changes.
+* Known repo flake observed again: the first `:compileTestGroovy` after a production-source change
+  intermittently fails; an immediate re-run succeeds (already recorded in bug_87's Residual Risk).
+
 ## Residual Risk
+
+- **Velo cannot import redis containers with more than 32767 entries** (the type-layer
+  `Short.MAX_VALUE` cap in `RedisHashKeys`/`RedisList`/`RedisZSet`/`RedisHH`/`RedisGeo`). With the
+  93.3 fix such an RDB import now fails loudly (`ERR HashKeys size 40000 exceeds Short.MAX_VALUE`)
+  instead of silently importing an empty container — better, but the container still cannot be
+  imported. This is a **product limit**, not a bug of this round; if large-container import is
+  required, the cap (and the 16-bit count fields in velo's own container format) must be revisited
+  in a dedicated round.
+- **Listpack/ziplist length validation is one byte short of complete**: the check compares
+  `valueLen` against `readableBytes()` but the entry also consumes the backlen byte(s), so a
+  payload that exactly fills the remaining buffer still ends in an uncontrolled
+  `IndexOutOfBoundsException` from `skipBytes(...)` instead of a clean `IllegalArgumentException`.
+  Hardening follow-up, not a blocker (no OOM, no data corruption).
+- **The pre-existing integer-encoding arms of `ListPack.decode` / `ZipList.decode` remain
+  uncovered** (listpack 109-132, ziplist 69-88) and are still unvalidated against the remaining
+  buffer (a crafted 24/32/64-bit int entry cannot overflow, but the branches are untested).
+  Unchanged by these commits; a candidate for a follow-up hardening round.
+- **The 93.1 fix is now O(result size)** instead of O(log n + result) — it iterates the tail of the
+  sorted set and filters, so a very wide range scans the whole tail. The old implementation had
+  the same asymptotics (`subSet` + copy), so this is not a regression; a `subSet` with correctly
+  chosen inclusive/exclusive sentinels would be faster but is the sentinel edge case discussed in
+  round 1.
+- **`ZGroup.parseScoreBound` now accepts every `parseScore` spelling** — including the Java
+  leniencies that `parseScore` keeps (`1.5f`, hex floats, surrounding whitespace) — in the range
+  bound parsers, which previously used a bare `Double.parseDouble`. Redis' `string2d` rejects
+  those. The leniency is pre-existing (the old code used `Double.parseDouble`, which accepts the
+  same forms) and unchanged by `bc1090e2`; redis' `zslParseRange` also uses `string2d`, so a
+  divergence such as `ZRANGEBYSCORE key 1.5f 10` (velo accepts, redis answers *"min or max is not
+  a float"*) is a known, pre-existing gap — not re-reported here, but worth a dedicated finding.
+- **The `RedisZSet.between()` NaN handling** now skips NaN scores instead of including them. A NaN
+  score can only enter velo through corrupt persisted bytes (the command layer rejects NaN — bug
+  87.10), so the branch is defensive only.
 
 ## Summary
 
 | # | Finding | Severity | Class | Verdict | Disposition |
 |---|---|---|---|---|---|
-| 93.1 | `RedisZSet.between()` epsilon: inclusive max drops exact-score members at \|max\| ≥ 1024, both exclusive bounds leak sub-epsilon scores | High | Correctness / Redis protocol compatibility | `CONFIRMED (reproduced)` — Spock temp spec + live Redis 7.2.14 differential; stage 3: both-bound leak refinement | **fixed** — `614a03c4` |
-| 93.2 | `RedisBitSet` padding persisted by SETBIT (8-byte minimum + slack byte) → STRLEN/GETRANGE/DUMP diverge | Medium | Redis protocol compatibility | `CONFIRMED (reproduced)` — Spock temp spec + live Redis 7.2.14 differential | **fixed** — `fa832475` (live parity re-verified) |
-| 93.3 | `ListPack`/`ZipList` decode trust counts/lengths (OOM/NASE on crafted RDB); listpack count read as **signed** short → containers with ≥ 32768 entries import as **empty**; ziplist 0xFFFF count truncates the tail | Medium | Edge case / RDB import robustness | `REFINED` — listpack half worse than reported (agent 1's mechanism corrected in Author Response), ziplist half and length validation as reported | **fixed** — `9b0961f7` |
-| (new) | `ZREVRANGEBYSCORE` / `ZREMRANGEBYSCORE` / `ZCOUNT` with an infinite bound in the other slot → `ERR min or max is not a float` | High | Redis protocol compatibility (ZGroup, out of this module) | `CONFIRMED (reproduced)` — live Redis 7.2.14 differential (Additional observation 1); mechanism re-verified by agent 1 | **fixed as 87.13** in `bug_87_zgroup_commands_review_round_1.md` — `bc1090e2` |
+| 93.1 | `RedisZSet.between()` epsilon: inclusive max drops exact-score members at \|max\| ≥ 1024, both exclusive bounds leak sub-epsilon scores | High | Correctness / Redis protocol compatibility | `CONFIRMED (reproduced)` — Spock temp spec + live Redis 7.2.14 differential; stage 3: both-bound leak refinement (agent 1's correction accepted — my round-1 "exclusive max unaffected" wording was based on the large-magnitude case only) | **fixed** — `614a03c4` (stage-5 re-review **ACCEPTED**) |
+| 93.2 | `RedisBitSet` padding persisted by SETBIT (8-byte minimum + slack byte) → STRLEN/GETRANGE/DUMP diverge | Medium | Redis protocol compatibility | `CONFIRMED (reproduced)` — Spock temp spec + live Redis 7.2.14 differential | **fixed** — `fa832475` (stage-5 re-review **ACCEPTED**) |
+| 93.3 | `ListPack`/`ZipList` decode trust counts/lengths (OOM/NASE on crafted RDB); listpack count read as **signed** short → containers with ≥ 32768 entries import as **empty**; ziplist 0xFFFF count truncates the tail | Medium (agent 1) → **Low** (agent 2 re-review correction — velo's type layer caps containers at 32767 entries, so the outcome is a failed import, not stored corruption) | Edge case / RDB import robustness | `REFINED` — listpack half worse than reported (agent 1's mechanism corrected in Author Response), ziplist half and length validation as reported | **fixed** — `9b0961f7` (stage-5 re-review **ACCEPTED**) |
+| (new) | `ZREVRANGEBYSCORE` / `ZREMRANGEBYSCORE` / `ZCOUNT` with an infinite bound in the other slot → `ERR min or max is not a float` | High | Redis protocol compatibility (ZGroup, out of this module) | `CONFIRMED (reproduced)` — live Redis 7.2.14 differential (Additional observation 1); mechanism re-verified by agent 1 | **fixed as 87.13** in `bug_87_zgroup_commands_review_round_1.md` — `bc1090e2` (stage-5 re-review **ACCEPTED**) |

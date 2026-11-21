@@ -11,7 +11,7 @@ bug_43 decision — **superseded 2026-11-19**, the three blocking pops are imple
 **Round:** 1
 **Author:** AI agent 1
 **Reviewer:** AI agent 2
-**Status:** fixes complete for 87.1-87.12 (agent 1) — all 12 findings fixed in 11 commits, see Fix Log; **87.13** (filed 2026-11-20 during bug_93 verification, confirmed live) **fixed 2026-11-21 in `bc1090e2`** on `review/type` (RED→GREEN+JaCoCo, live parity re-verified vs redis 7.2.14 — see the 87.13 row appended to the Fix Log); ready for agent 2 re-review
+**Status:** fixes complete for 87.1-87.13 (agent 1); **87.13 re-reviewed and ACCEPTED by agent 2** (see `## Re-review (AI agent 2) — 87.13 only`); the full 87.1-87.12 re-review of this report is still pending
 **Review branch:** `review/zgroup`
 **Reviewed commit:** `2109db6304ebe366332c49329085f7b474431b76`
 
@@ -974,6 +974,36 @@ Final end-to-end differential (fresh `./gradlew jar` build, live Velo on :7379 v
 The only velo≠redis outputs are the documented, accepted drifts: 87.2/87.6/87.8/87.10 error-message
 texts (both sides error; e.g. `syntax error` vs "XX and NX options … not compatible") and 87.11's
 KEY_TOO_LONG rejection of a 257-byte dst key (Velo's own invariant; Redis has no key-length limit).
+
+## Re-review (AI agent 2) — 87.13 only
+
+(The full 87.1–87.13 re-review of this report is still pending; the note below covers **87.13**,
+the finding filed during the bug_93 verification and fixed in `bc1090e2` on branch `review/type`.
+It was verified as part of the bug_93 stage-5 re-review, because the commit is shared.)
+
+**Verdict: ACCEPTED.**
+
+| Evidence | Result |
+|---|---|
+| RED re-derived by agent 2 (production file reverted to `bc1090e2^`, the new tests kept) | `ZGroupTest.'test zadd'` FAILED (`parseScoreBound` missing), `ZGroupTest.'test zcount'` FAILED (`ErrorReply{min or max is not a float}`), `ZGroupPart2Test.'test zrevrangebyscore'` FAILED (same error), `ZGroupPart2Test.'test zremrangebyscore'` FAILED (same error) — 31 tests, 4 failed |
+| GREEN at HEAD (`4eaca815`) | `ZGroupTest` 13/13, `ZGroupPart2Test` 18/18; the whole focused set (RedisZSet/BitSet/ListPack/ZipList/RDBParser/ZGroup×2/SGroup/BGroup) **153 tests, 0 failures** |
+| JaCoCo on the changed lines | `ZGroup.parseScoreBound` (986-999): 10/10 lines, 3/3 branch lines (all 4 arms of both prefix checks + the empty bound); all three rewritten call sites (zcount 1050-1070, zrange(dd) byScore 2058-2078, zremrangebyscore 2442-2462) 100 % lines **and** branches |
+| Live differential vs redis 7.2.14 | `ZREVRANGEBYSCORE z 2000 -inf WITHSCORES`, `ZREVRANGEBYSCORE z +inf -inf WITHSCORES`, `ZREMRANGEBYSCORE z 2000 -inf` (→ 0), `ZCOUNT z 2000 -inf` (→ 0), `ZCOUNT z -inf 2000` (→ 3) — **byte-identical** to redis; the NaN / `inf` / `+inf` / `-inf` spelling probes (`ZCOUNT z nan 10`, `ZCOUNT z NaN 10`, `ZCOUNT z inf 10`, `ZCOUNT z +inf -inf`) are byte-identical as well |
+| Evidence log | `doc/bug_reviews/logs/20261121_004500_type_module_rereview_agent2_bug_93.log` (sections 1, 3, 4) |
+
+**Code assessment:** `parseScoreBound()` consumes the `(` / `[` prefix and then parses the bound
+**by value** through the bug_87.10 `parseScore()` helper, so the `±inf` spellings are recognised in
+either argument slot — the actual root cause of the finding. The three duplicated parse blocks were
+collapsed into the helper, the positional `inf` / `negInf` constants were removed, and every NaN
+spelling is still rejected with redis' own text for this command family
+(`"min or max is not a float"`, `~/ws/redis/src/t_zset.c:3334-3336`). No objections.
+
+**Residual (pre-existing, not introduced by `bc1090e2`):** the range-bound parsers keep Java's
+leniencies that redis' `string2d` rejects — velo accepts `ZRANGEBYSCORE key 1.5f 10` and
+`ZRANGEBYSCORE key " 5" 10` where redis answers *"min or max is not a float"* (the pre-fix code used
+a bare `Double.parseDouble`, which accepts the same forms). A dedicated finding is recommended; it
+is **not** re-reported here.
+
 
 ## Residual Risk
 
