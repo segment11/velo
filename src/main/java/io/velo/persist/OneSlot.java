@@ -761,17 +761,25 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
     /**
      * Schedules the given runnable to run on this slot's event loop after the given delay.
+     * Hands off via {@link Eventloop#execute} when called from a foreign thread because
+     * {@link Eventloop#delay} mutates an unsynchronized priority queue.
      *
      * @param millis   the delay in milliseconds
      * @param runnable the work to run
      */
     public void delayRun(int millis, @NotNull Runnable runnable) {
+        var loop = slotWorkerEventloop;
         // for unit test
-        if (slotWorkerEventloop == null) {
+        if (loop == null) {
             return;
         }
 
-        slotWorkerEventloop.delay(millis, runnable);
+        if (Reactor.getCurrentReactorOrNull() == loop) {
+            loop.delay(millis, runnable);
+            return;
+        }
+
+        loop.execute(() -> loop.delay(millis, runnable));
     }
 
     final ArrayList<HandlerWhenCvExpiredOrDeleted> handlersRegisteredList = new ArrayList<>();

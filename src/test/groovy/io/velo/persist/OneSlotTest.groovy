@@ -3,6 +3,7 @@ package io.velo.persist
 import io.activej.common.function.RunnableEx
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
+import io.activej.reactor.schedule.ScheduledPriorityQueue
 import io.velo.*
 import io.velo.monitor.BigKeyTopK
 import io.velo.repl.Binlog
@@ -15,6 +16,10 @@ import spock.lang.Specification
 import java.lang.reflect.Modifier
 import java.nio.ByteBuffer
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class OneSlotTest extends Specification {
     final short slot = 0
@@ -741,12 +746,14 @@ class OneSlotTest extends Specification {
 
         when:
         int[] array = [0]
+        def delayLatch = new CountDownLatch(1)
         oneSlot.delayRun(100, () -> {
             println 'delay run'
             array[0] = 1
+            delayLatch.countDown()
         })
         eventloopCurrent.run()
-        Thread.sleep(100)
+        delayLatch.await(2, TimeUnit.SECONDS)
         then:
         array[0] == 1
 
@@ -2486,4 +2493,109 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
+    def 'test delayRun from a foreign thread does not mutate the reactor scheduled queue'() {
+        given:
+        def eventloop = Eventloop.builder()
+                .withThreadName('test-oneslot-delayrun-foreign')
+                .withIdleInterval(Duration.ofMillis(10))
+                .build()
+        eventloop.keepAlive(true)
+
+        def oneSlot = new OneSlot(slot)
+        oneSlot.slotWorkerEventloop = eventloop
+
+        when: 'delayRun is called from a thread that is not the owning reactor thread'
+        oneSlot.delayRun(1000, () -> {})
+
+        then: 'the reactor scheduled queue is untouched: handoff went through execute()'
+        reactorScheduledTaskCount(eventloop) == 0
+    }
+
+    def 'test delayRun executes on reactor thread from foreign and on-loop callers'() {
+        given:
+        def eventloop = Eventloop.builder()
+                .withThreadName('test-oneslot-delayrun-reactor')
+                .withIdleInterval(Duration.ofMillis(10))
+                .build()
+        eventloop.keepAlive(true)
+
+        def oneSlot = new OneSlot(slot)
+        oneSlot.slotWorkerEventloop = eventloop
+
+        def outerThread = new AtomicReference<Thread>()
+        def innerThread = new AtomicReference<Thread>()
+        def onLoopScheduledCount = new AtomicInteger(-1)
+        def done = new CountDownLatch(1)
+
+        var loopThread = new Thread({ eventloop.run() }, 'test-oneslot-delayrun-loop')
+        loopThread.start()
+
+        when: 'delayRun is called from a foreign thread, and its callback calls delayRun on-loop'
+        oneSlot.delayRun(0, () -> {
+            outerThread.set(Thread.currentThread())
+            oneSlot.delayRun(0, () -> {
+                innerThread.set(Thread.currentThread())
+                done.countDown()
+            })
+            onLoopScheduledCount.set(reactorScheduledTaskCount(eventloop))
+        })
+
+        then: 'both callbacks run on the owning reactor thread, and the on-loop call schedules directly'
+        done.await(3, TimeUnit.SECONDS)
+        outerThread.get() == loopThread
+        innerThread.get() == loopThread
+        onLoopScheduledCount.get() > 0
+
+        cleanup:
+        eventloop.breakEventloop()
+        loopThread.join(3000)
+    }
+
+    def 'test many cross thread delayRun calls do not corrupt the reactor'() {
+        given:
+        def eventloop = Eventloop.builder()
+                .withThreadName('test-oneslot-delayrun-stress')
+                .withIdleInterval(Duration.ofMillis(1))
+                .build()
+        eventloop.keepAlive(true)
+
+        def loopFailure = new AtomicReference<Throwable>()
+        var loopThread = new Thread({
+            try {
+                eventloop.run()
+            } catch (Throwable t) {
+                loopFailure.set(t)
+            }
+        }, 'test-oneslot-delayrun-stress-loop')
+        loopThread.start()
+
+        def oneSlot = new OneSlot(slot)
+        oneSlot.slotWorkerEventloop = eventloop
+
+        when: 'delayRun is called many times from a foreign thread against a live reactor'
+        def callFailure = null
+        try {
+            for (int i = 0; i < 200000; i++) {
+                oneSlot.delayRun(0, () -> {})
+            }
+        } catch (Throwable t) {
+            callFailure = t
+        }
+        Thread.sleep(500)
+
+        then: 'neither the calling thread nor the reactor thread fails'
+        callFailure == null
+        loopThread.isAlive()
+        loopFailure.get() == null
+
+        cleanup:
+        eventloop.breakEventloop()
+        loopThread.join(3000)
+    }
+
+    private static int reactorScheduledTaskCount(Eventloop eventloop) {
+        var field = Eventloop.getDeclaredField('scheduledTasks')
+        field.setAccessible(true)
+        return ((ScheduledPriorityQueue) field.get(eventloop)).size()
+    }
 }
