@@ -644,7 +644,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         this.slotWorkerEventloop = slotWorkerEventloop;
     }
 
-    private Eventloop slotWorkerEventloop;
+    private volatile Eventloop slotWorkerEventloop;
 
     /**
      * Sets the request handler used for replication pair initialization.
@@ -655,7 +655,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         this.requestHandler = requestHandler;
     }
 
-    private RequestHandler requestHandler;
+    private volatile RequestHandler requestHandler;
 
     /**
      * Whether the current thread owns this slot, ie. whether it may read and write it directly.

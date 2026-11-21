@@ -12,12 +12,19 @@ import org.jetbrains.annotations.NotNull
 import org.jetbrains.annotations.Nullable
 import spock.lang.Specification
 
+import java.lang.reflect.Modifier
 import java.nio.ByteBuffer
 import java.time.Duration
 
 class OneSlotTest extends Specification {
     final short slot = 0
     final short slotNumber = 1
+
+    def 'test slot worker bindings published to foreign threads are volatile'() {
+        expect: 'the write-once slot bindings must be published safely to the other threads'
+        Modifier.isVolatile(OneSlot.getDeclaredField('slotWorkerEventloop').modifiers)
+        Modifier.isVolatile(OneSlot.getDeclaredField('requestHandler').modifiers)
+    }
 
     def 'test mock'() {
         given:

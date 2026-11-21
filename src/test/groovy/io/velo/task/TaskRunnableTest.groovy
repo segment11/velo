@@ -6,11 +6,18 @@ import io.velo.persist.Consts
 import io.velo.persist.OneSlot
 import spock.lang.Specification
 
+import java.lang.reflect.Modifier
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class TaskRunnableTest extends Specification {
+    def 'test scheduler fields published to foreign threads are volatile'() {
+        expect: 'the write-once scheduler references must be published safely to the other threads'
+        Modifier.isVolatile(TaskRunnable.getDeclaredField('slotWorkerEventloop').modifiers)
+        Modifier.isVolatile(TaskRunnable.getDeclaredField('requestHandler').modifiers)
+    }
+
     def 'test delay run task'() {
         given:
         final short slot = 0

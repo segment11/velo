@@ -12,6 +12,8 @@ import io.velo.reply.IntegerReply
 import io.velo.task.TaskRunnable
 import spock.lang.Specification
 
+import java.lang.reflect.Modifier
+
 import java.time.Duration
 import java.util.concurrent.TimeUnit
 
@@ -33,6 +35,13 @@ class LocalPersistTest extends Specification {
 
     final short slot = 0
     final short slot1 = 1
+
+    def 'test slot runtime bindings published to foreign threads are volatile'() {
+        expect: 'the write-once runtime bindings must be published safely to the other threads'
+        Modifier.isVolatile(LocalPersist.getDeclaredField('slotTaskRunnables').modifiers)
+        Modifier.isVolatile(LocalPersist.getDeclaredField('slotWorkerEventloopArray').modifiers)
+        Modifier.isVolatile(LocalPersist.getDeclaredField('requestHandlerArray').modifiers)
+    }
 
     def 'test all'() {
         given:

@@ -84,7 +84,7 @@ public class TaskRunnable implements Runnable {
     }
 
     /** The Eventloop for this slot worker. */
-    private Eventloop slotWorkerEventloop;
+    private volatile Eventloop slotWorkerEventloop;
 
     /** @param slotWorkerEventloop the Eventloop for this worker */
     public void setSlotWorkerEventloop(Eventloop slotWorkerEventloop) {
@@ -92,7 +92,7 @@ public class TaskRunnable implements Runnable {
     }
 
     /** The RequestHandler for this slot worker. */
-    private RequestHandler requestHandler;
+    private volatile RequestHandler requestHandler;
 
     /** @param requestHandler the RequestHandler for this worker */
     public void setRequestHandler(RequestHandler requestHandler) {
