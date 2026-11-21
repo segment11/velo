@@ -139,8 +139,6 @@ public class RedisZSet {
         return memberMap;
     }
 
-    private static final double addFixed = 0.0000000000001;
-
     /**
      * @param min          minimum score
      * @param minInclusive whether minimum is inclusive
@@ -149,22 +147,27 @@ public class RedisZSet {
      * @return navigable set of score-value pairs in range
      */
     public NavigableSet<ScoreValue> between(double min, boolean minInclusive,
-                                           double max, boolean maxInclusive) {
-        double minFixed = min != Double.NEGATIVE_INFINITY ? min - addFixed : Double.NEGATIVE_INFINITY;
-        double maxFixed = max != Double.POSITIVE_INFINITY ? max + addFixed : Double.POSITIVE_INFINITY;
-
-        var subSet = set.subSet(new ScoreValue(minFixed, ""), false,
-                new ScoreValue(maxFixed, ""), false);
-        var copySet = new TreeSet<>(subSet);
-        var itTmp = copySet.iterator();
-        while (itTmp.hasNext()) {
-            var sv = itTmp.next();
-            if (sv.score() == min && !minInclusive) {
-                itTmp.remove();
+                                            double max, boolean maxInclusive) {
+        var copySet = new TreeSet<ScoreValue>();
+        // the inclusive tail from the empty-member sentinel holds every candidate with
+        // score >= min (any real member sorts after ""), so the bounds can be applied with
+        // exact comparisons — no epsilon widening, immune to double ulp absorption
+        for (var sv : set.tailSet(new ScoreValue(min, ""))) {
+            double score = sv.score();
+            if (Double.isNaN(score)) {
+                // a corrupt NaN sorts last; it belongs to no range
+                continue;
             }
-            if (sv.score() == max && !maxInclusive) {
-                itTmp.remove();
+            if (score > max) {
+                break;
             }
+            if (score == min && !minInclusive) {
+                continue;
+            }
+            if (score == max && !maxInclusive) {
+                continue;
+            }
+            copySet.add(sv);
         }
         return copySet;
     }

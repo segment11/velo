@@ -66,6 +66,61 @@ class RedisZSetTest extends Specification {
         rz.size() == 0
     }
 
+    def 'between exact score range boundaries'() {
+        given:
+        def rz = new RedisZSet()
+        rz.add(1.0, 'a')
+        rz.add(1024.0, 'b')
+        rz.add(2000.0, 'c')
+
+        expect:
+        // an inclusive max must include the member whose score equals max, at any magnitude
+        rz.between(Double.NEGATIVE_INFINITY, true, 1024.0, true).collect { it.member() } == ['a', 'b']
+        rz.between(1000.0, true, 2000.0, true).collect { it.member() } == ['b', 'c']
+        rz.between(1000.0, false, 2000.0, true).collect { it.member() } == ['b', 'c']
+        rz.between(1000.0, true, 2000.0, false).collect { it.member() } == ['b']
+
+        and:
+        // ms-timestamp magnitude
+        def ts = new RedisZSet()
+        ts.add(1700000000000.0, 'epoch')
+        ts.between(Double.NEGATIVE_INFINITY, true, 1700000000000.0, true).collect { it.member() } == ['epoch']
+        ts.between(1700000000000.0, true, Double.POSITIVE_INFINITY, true).collect { it.member() } == ['epoch']
+        ts.between(1700000000000.0, false, Double.POSITIVE_INFINITY, true).isEmpty()
+
+        and:
+        // an exclusive min must not leak the member scored one ulp below it
+        // (the old epsilon widened window admitted it); the member above stays in range
+        def leakers = new RedisZSet()
+        leakers.add(299.99999999999994, 'below') // 300 - 1 ulp
+        leakers.add(300.00000000000006, 'above') // 300 + 1 ulp
+        leakers.between(300.0, false, Double.POSITIVE_INFINITY, true).collect { it.member() } == ['above']
+        leakers.between(Double.NEGATIVE_INFINITY, true, 300.0, false).collect { it.member() } == ['below']
+        leakers.between(300.0, true, 300.0, true).isEmpty()
+
+        and:
+        // controls below the old epsilon-absorption threshold keep working
+        def small = new RedisZSet()
+        small.add(1.0, 'a')
+        small.add(1023.5, 'b')
+        small.between(Double.NEGATIVE_INFINITY, true, 1023.5, true).collect { it.member() } == ['a', 'b']
+        small.between(1.0, true, 1023.5, false).collect { it.member() } == ['a']
+
+        and:
+        // a corrupt NaN score (only reachable from bad persisted bytes, decode skips the crc)
+        // sorts last and belongs to no range
+        def nanRz = new RedisZSet()
+        nanRz.add(1.0, 'a')
+        nanRz.add(2.0, 'b')
+        def nanEncoded = nanRz.encodeButDoNotCompress()
+        // entry layout: short memberLen + double score + member bytes; entry 0 is 'a' (1 byte)
+        def nanBuffer = ByteBuffer.wrap(nanEncoded)
+        nanBuffer.putDouble(RedisZSet.HEADER_LENGTH + 2 + 8 + 1 + 2, Double.NaN)
+        def nanDecoded = RedisZSet.decode(nanEncoded, false)
+        nanDecoded.size() == 2
+        nanDecoded.between(Double.NEGATIVE_INFINITY, true, 5.0, true).collect { it.member() } == ['a']
+    }
+
     def 'encode'() {
         given:
         def rz = new RedisZSet()
