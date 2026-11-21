@@ -1,0 +1,362 @@
+================================================================================
+bug_94 (task module) — stage 4 FIX phase — AI agent 1 (implementer) — round 1
+================================================================================
+Date       : 2026-11-21 18:00 - 18:40 (local)
+Branch     : review/type
+Base commit: 9362b835 (stage 2 verification, agent 2)
+Commits    : 796295fd (94.2)  2ad6c664 (94.1)  98f8c784 (94.3)
+Report     : doc/bug_reviews/bug_94_task_module_review_round_1.md
+Order      : as agreed with the reviewer — 94.2 -> 94.1 -> 94.3, one commit per bug,
+             TDD (RED -> GREEN) + JaCoCo confirmation per commit.
+Temp spec  : none committed (the reviewer's temp spec stayed temporary; the permanent
+             regression tests below were written from scratch, test first).
+================================================================================
+
+
+--------------------------------------------------------------------------------
+BUG 94.2 — an Error escapes the re-arm guards and kills the scheduler loop
+--------------------------------------------------------------------------------
+
+Commit: 796295fd  "fix: scheduler keeps rescheduling when a slot task throws an Error"
+Files : src/main/java/io/velo/task/TaskRunnable.java
+        src/main/java/io/velo/task/PrimaryTaskRunnable.java
+        src/test/groovy/io/velo/task/TaskRunnableTest.groovy
+        src/test/groovy/io/velo/task/PrimaryTaskRunnableTest.groovy
+
+RED (before the production change)
+----------------------------------
+New permanent tests:
+  TaskRunnableTest     'test scheduler keeps running after a slot doTask throws an Error'
+  PrimaryTaskRunnableTest 'test scheduler keeps running after the task callback throws an Error'
+
+  ./gradlew :test --tests "io.velo.task.TaskRunnableTest" --tests "io.velo.task.PrimaryTaskRunnableTest"
+
+  PrimaryTaskRunnableTest > test scheduler keeps running after the task callback throws an Error FAILED
+  TaskRunnableTest > test scheduler keeps running after a slot doTask throws an Error FAILED
+  > Task :test FAILED
+
+  TaskRunnableTest failure (build/test-results/test/TEST-io.velo.task.TaskRunnableTest.xml):
+
+    Condition not satisfied:
+
+    escaped == null
+    |       |
+    |       false
+    java.lang.Error: boom first tick
+        at io.velo.task.TaskRunnableTest$2.doTask(TaskRunnableTest.groovy:152)
+        at io.velo.task.TaskRunnable.run(TaskRunnable.java:123)
+        at io.velo.task.TaskRunnableTest.$spock_feature_0_4(TaskRunnableTest.groovy:174)
+
+  => the Error escapes `run()` (the guard caught only Exception) and the re-arm statement
+     is skipped -> the scheduler chain is dead.
+
+GREEN (after the production change)
+-----------------------------------
+Production change (the whole fix, 2 lines):
+
+  TaskRunnable.run():
+  -            } catch (Exception e) {
+  +            } catch (Throwable e) {
+                   // catch Throwable, not Exception: an Error (OOM, StackOverflowError, LinkageError)
+                   // would skip the reschedule below and silently kill this worker's whole scheduler
+                   log.error("Slot task error, slot worker id={}, loop count={}", slotWorkerId, loopCount, e);
+
+  PrimaryTaskRunnable.run():
+  -        } catch (Exception e) {
+  +        } catch (Throwable e) {
+               // catch Throwable, not Exception: an Error (OOM, StackOverflowError, LinkageError)
+               // would skip the reschedule below and silently kill the primary scheduler
+               log.error("Primary task error, loop count={}", loopCount, e);
+
+  The per-slot isolation of the bug_59.1 fix is kept: one failing slot does not stop the
+  other slots of the same worker, and the re-arm is now unconditional.
+
+  ./gradlew :test --tests "io.velo.task.TaskRunnableTest" --tests "io.velo.task.PrimaryTaskRunnableTest"
+  BUILD SUCCESSFUL
+
+  io.velo.task.PrimaryTaskRunnableTest.xml tests=4 failures=0 errors=0
+     test stopped runnable does not execute task callback                             PASS
+     test run                                                                         PASS
+     test scheduler keeps running after the task callback throws                       PASS
+     test scheduler keeps running after the task callback throws an Error              PASS
+  io.velo.task.TaskRunnableTest.xml tests=7 failures=0 errors=0
+     test delay run task                                                               PASS
+     test some branches                                                                PASS
+     test removeOneSlot                                                                PASS
+     test scheduler keeps running after a slot doTask throws                           PASS
+     test scheduler keeps running after a slot doTask throws an Error                  PASS
+     test chargeOneSlots skips null entries                                            PASS
+     test addOneSlotIfCharged routes to owning worker and is idempotent                PASS
+
+JaCoCo (scripts/jacoco_cover.py)
+--------------------------------
+  $ python3 scripts/jacoco_cover.py io.velo.task.TaskRunnable 109 135
+    121  ✓ covered       All 2 branches covered.     <- the try of the per-slot guard
+    123  ✓ covered                                  <- oneSlot.doTask(loopCount)
+    124  ✓ covered                                  <- catch (Throwable e)  <- CHANGED
+    127  ✓ covered                                  <- log.error(...)
+    128  ✓ covered                                  <- }
+    129  ✓ covered                                  <- }
+    130  ✓ covered                                  <- loopCount++
+    132  ✓ covered                                  <- slotWorkerEventloop.delay(INTERVAL_MS, this)  <- the re-arm
+    Not-covered lines: 117, 118   (pre-existing: the !isStartDone branch, not touched)
+
+  $ python3 scripts/jacoco_cover.py io.velo.task.PrimaryTaskRunnable 33 55
+    41  ✓ covered       <- task.accept(loopCount)
+    42  ✓ covered       <- catch (Throwable e)  <- CHANGED
+    45  ✓ covered       <- log.error(...)
+    46  ✓ covered       <- }
+    47  ✓ covered       <- if (isStopped)
+    53  ✓ covered       <- primaryEventloop.delay(1000L, this)  <- the re-arm
+    Not-covered lines: 50  (pre-existing: the mid-run isStopped return, same as in bug_59 r1)
+
+  The changed catch branches are executed; the RED->GREEN pair proves the Error path
+  (not only the Exception path) is covered.
+
+
+--------------------------------------------------------------------------------
+BUG 94.1 — the schedulers were armed cross-thread via the unsynchronized
+           ActiveJ ScheduledPriorityQueue
+--------------------------------------------------------------------------------
+
+Commit: 2ad6c664  "fix: arm the schedulers on their own reactor thread"
+Files : src/main/java/io/velo/task/TaskRunnable.java
+        src/main/java/io/velo/task/PrimaryTaskRunnable.java
+        src/main/java/io/velo/MultiWorkerServer.java
+        src/test/groovy/io/velo/task/TaskRunnableTest.groovy
+        src/test/groovy/io/velo/task/PrimaryTaskRunnableTest.groovy
+
+RED phase 1 — the cross-thread-safe arming API does not exist yet
+------------------------------------------------------------------
+New permanent tests:
+  TaskRunnableTest         'test arm from a foreign thread does not mutate the reactor scheduled queue'
+  TaskRunnableTest         'test arm from a foreign thread runs the slot task on the reactor thread'
+  TaskRunnableTest         'test many cross thread armings do not corrupt the reactor'
+  PrimaryTaskRunnableTest  'test arm from a foreign thread does not mutate the reactor scheduled queue'
+  PrimaryTaskRunnableTest  'test arm from a foreign thread runs the callback on the reactor thread'
+
+  groovy.lang.MissingMethodException: No signature of method: arm for class: io.velo.task.TaskRunnable
+  is applicable for argument types: (Long) values: [1000]
+  Possible solutions: any(), wait(long), any(groovy.lang.Closure), wait(), run(), dump()
+
+RED phase 2 — the tests must catch the ORIGINAL bug, not only a missing method
+-------------------------------------------------------------------------------
+The new `arm()` was first implemented with the pre-fix behaviour (a direct
+`eventloop.delay(...)` from the calling thread) to prove the regression tests have
+teeth. With that implementation:
+
+  PrimaryTaskRunnableTest > test arm from a foreign thread does not mutate the reactor scheduled queue FAILED
+  TaskRunnableTest > test arm from a foreign thread does not mutate the reactor scheduled queue FAILED
+
+    Condition not satisfied:
+
+    reactorScheduledTaskCount(eventloop) == 0
+    |                         |          |
+    1                         |          false
+                              Eventloop(test-task-arm-foreign-thread){loop=0, scheduledTasks=1}
+
+  => the foreign thread DID mutate the reactor's scheduled heap (scheduledTasks=1).
+
+  and the stress test (200 000 cross-thread armings against a live reactor) failed with
+  the reactor thread DEAD — the exact bug_94.1 impact:
+
+    Condition not satisfied:
+
+    loopThread.isAlive()
+    |          |
+    |          false
+    Thread[#70,test-task-arm-stress,5,]
+
+  (reproduced in 2 of 2 runs; the same race reproduced 3 of 3 times in the reviewer's
+   standalone JDK repro, see logs/20261121_175500_task_module_review_agent2_bug_94.log)
+
+GREEN — the production change
+-----------------------------
+  TaskRunnable.java (new public API):
+
+    /**
+     * Arms this runnable on its own event loop.
+     * <p>
+     * The arming is handed over to the event loop thread: {@link Eventloop#delay} mutates an
+     * unsynchronized priority queue, so arming it from a foreign thread races the reactor, which
+     * can lose the arming or even kill the reactor thread.
+     *
+     * @param delayMillis the delay before the first run
+     */
+    public void arm(long delayMillis) {
+        var loop = slotWorkerEventloop;
+        loop.execute(() -> loop.delay(delayMillis, this));
+    }
+
+  PrimaryTaskRunnable.java — the same `arm(long)` with `primaryEventloop`.
+
+  MultiWorkerServer.java:1039 (eventloopAsScheduler)
+  -        slotWorkerEventloop.delay(1000L, taskRunnable);
+  +        taskRunnable.arm(1000L);
+
+  MultiWorkerServer.java:1144 (onStart, primary scheduler)
+  -        primaryEventloop.delay(1000L, primaryScheduleRunnable);
+  +        primaryScheduleRunnable.arm(1000L);
+
+  The reactor thread is captured in a local (`var loop = ...`) so the lambda does not re-read
+  the (then still non-volatile) field from another thread — the 94.3 commit makes it volatile
+  anyway.  The self re-arming inside run() is unchanged: it already runs on the reactor thread.
+
+  ./gradlew :test --tests "io.velo.task.TaskRunnableTest" --tests "io.velo.task.PrimaryTaskRunnableTest"
+  BUILD SUCCESSFUL
+
+  io.velo.task.PrimaryTaskRunnableTest.xml tests=6 failures=0 errors=0
+     test stopped runnable does not execute task callback                             PASS
+     test run                                                                         PASS
+     test scheduler keeps running after the task callback throws                       PASS
+     test scheduler keeps running after the task callback throws an Error              PASS
+     test arm from a foreign thread does not mutate the reactor scheduled queue        PASS
+     test arm from a foreign thread runs the callback on the reactor thread            PASS
+  io.velo.task.TaskRunnableTest.xml tests=10 failures=0 errors=0
+     test delay run task                                                               PASS
+     test some branches                                                                PASS
+     test removeOneSlot                                                                PASS
+     test scheduler keeps running after a slot doTask throws                           PASS
+     test scheduler keeps running after a slot doTask throws an Error                  PASS
+     test arm from a foreign thread does not mutate the reactor scheduled queue        PASS
+     test arm from a foreign thread runs the slot task on the reactor thread           PASS
+     test many cross thread armings do not corrupt the reactor                         PASS
+     test chargeOneSlots skips null entries                                            PASS
+     test addOneSlotIfCharged routes to owning worker and is idempotent                PASS
+
+  The stress test was re-run twice after the fix: BUILD SUCCESSFUL both times.
+
+JaCoCo (scripts/jacoco_cover.py)
+--------------------------------
+  $ python3 scripts/jacoco_cover.py io.velo.task.TaskRunnable 140 152
+    Lines: 5 | Covered: 5 | Partial: 0 | Not-covered: 0
+    145  ✓ covered      <- public void arm(long delayMillis)
+    146  ✓ covered      <- var loop = slotWorkerEventloop;
+    147  ✓ covered      <- loop.execute(() -> loop.delay(delayMillis, this));
+    149  ✓ covered
+    150  ✓ covered
+
+  $ python3 scripts/jacoco_cover.py io.velo.task.PrimaryTaskRunnable 60 72
+    Lines: 4 | Covered: 4 | Partial: 0 | Not-covered: 0
+    66  ✓ covered      <- var loop = primaryEventloop;
+    67  ✓ covered      <- loop.execute(() -> loop.delay(delayMillis, this));   (lambda body executed)
+    68  ✓ covered
+    70  ✓ covered
+
+  The new wiring is covered by the server start-up path (MultiWorkerServerTest calls
+  MultiWorkerServer.onStart()):
+
+  $ python3 scripts/jacoco_cover.py io.velo.MultiWorkerServer 1028 1045
+    Lines: 6 | Covered: 6 | Partial: 0 | Not-covered: 0
+    1033 ✓ 1034 ✓ 1035 ✓ 1036 ✓ 1039 ✓ 1040 ✓    (1040 = taskRunnable.arm(1000L))
+  $ python3 scripts/jacoco_cover.py io.velo.MultiWorkerServer 1140 1148
+    1142 ✓ covered      <- primaryScheduleRunnable.setPrimaryEventloop(primaryEventloop)
+    1144 ✓ covered      <- primaryScheduleRunnable.arm(1000L)      <- CHANGED
+
+Live verification (the arming is now asynchronous — the scheduler must still tick)
+-----------------------------------------------------------------------------
+  ./gradlew jar && java -XX:+UseZGC -jar velo-1.2.0.jar   (log: /tmp/opencode/velo-run/velo-fix.log)
+
+    18:27:45.381 [main]         WARN  [io.velo.MultiWorkerServer(1072)] - Slot worker thread reuse net worker thread
+    18:27:45.381 [main]         INFO  [io.velo.MultiWorkerServer(1107)] - Slot worker eventloop scheduler started
+    18:27:46.381 [net-worker-0] INFO  [io.velo.persist.OneSlot(1456)] - Task repl pair slave ping run, slot=0, loop count=0
+    18:27:46.393 [primary]      INFO  [io.velo.dyn.RefreshLoader(118)] - begin refresh ConfigCommand.groovy
+
+  => the slot scheduler ticked exactly 1 s after the arming, on the net worker reactor thread,
+     and the primary scheduler ticked on the primary reactor thread — identical cadence to
+     the pre-fix run (armed 17:54:43.123 -> tick 17:54:44.122).
+
+  The delayed WAL persist (a slot scheduler task) still runs and the data is durable:
+
+    $ redis-cli -p 7379 set livek livev
+    -rw-rw-r-- 1 kerry kerry 480968775 02:32:42 /var/lib/velo/persist/slot-0/wal-short-value.dat
+    (the WAL was flushed by the scheduler ~6 s after the write)
+
+  $ redis-cli -p 7379 shutdown nosave ; restart the server
+    GET livek -> livev
+    GET fixk  -> fixv        (written by the previous run)
+
+
+--------------------------------------------------------------------------------
+BUG 94.3 — the write-once publication fields were not volatile
+--------------------------------------------------------------------------------
+
+Commit: 98f8c784  "fix: publish the slot runtime bindings with volatile"
+Files : src/main/java/io/velo/task/TaskRunnable.java
+        src/main/java/io/velo/persist/LocalPersist.java
+        src/main/java/io/velo/persist/OneSlot.java
+        src/test/groovy/io/velo/task/TaskRunnableTest.groovy
+        src/test/groovy/io/velo/persist/LocalPersistTest.groovy
+        src/test/groovy/io/velo/persist/OneSlotTest.groovy
+
+RED
+---
+New permanent tests:
+  TaskRunnableTest    'test scheduler fields published to foreign threads are volatile'
+  LocalPersistTest    'test slot runtime bindings published to foreign threads are volatile'
+  OneSlotTest         'test slot worker bindings published to foreign threads are volatile'
+
+  ./gradlew :test --tests "io.velo.task.TaskRunnableTest" --tests "io.velo.persist.LocalPersistTest" --tests "io.velo.persist.OneSlotTest"
+
+  LocalPersistTest > test slot runtime bindings published to foreign threads are volatile FAILED
+  OneSlotTest > test slot worker bindings published to foreign threads are volatile FAILED
+  TaskRunnableTest > test scheduler fields published to foreign threads are volatile FAILED
+  > Task :test FAILED          (all three: "Condition not satisfied")
+
+GREEN — the production change
+-----------------------------
+  TaskRunnable.java:87    private Eventloop slotWorkerEventloop;   ->  private volatile Eventloop slotWorkerEventloop;
+  TaskRunnable.java:95    private RequestHandler requestHandler;   ->  private volatile RequestHandler requestHandler;
+  LocalPersist.java:92    private Eventloop[] slotWorkerEventloopArray;      -> private volatile Eventloop[] ...
+  LocalPersist.java:93    private RequestHandler[] requestHandlerArray;      -> private volatile RequestHandler[] ...
+  LocalPersist.java:95    private TaskRunnable[] slotTaskRunnables;           -> private volatile TaskRunnable[] ...
+  OneSlot.java:647        private Eventloop slotWorkerEventloop;   ->  private volatile Eventloop slotWorkerEventloop;
+  OneSlot.java:658        private RequestHandler requestHandler;   ->  private volatile RequestHandler requestHandler;
+
+  (LocalPersist carries the comment "volatile: written by the launcher thread, read by the
+   threads that lazily initialize a slot".)
+
+  ./gradlew :test --tests "io.velo.task.TaskRunnableTest" --tests "io.velo.persist.LocalPersistTest" --tests "io.velo.persist.OneSlotTest"
+  BUILD SUCCESSFUL
+  io.velo.persist.LocalPersistTest.xml tests=21 failures=0 errors=0
+  io.velo.persist.OneSlotTest.xml      tests=42 failures=0 errors=0
+  io.velo.task.TaskRunnableTest.xml    tests=11 failures=0 errors=0
+
+  Regression over both touched packages:
+  ./gradlew :test --tests "io.velo.persist.*" --tests "io.velo.task.*"
+  BUILD SUCCESSFUL — 206 tests, 0 failures, 0 errors
+  (one `OneSlotTest > test get short type` flake was seen in the first run and passed on
+   re-run — the known OneSlotTest isolation flake recorded in STATE.md)
+
+JaCoCo
+------
+  A `volatile` modifier produces no bytecode, so the declaration lines are not executable
+  lines in the JaCoCo report; the deterministic proof of this fix is the modifier assertion
+  test itself (RED -> GREEN above).  The surrounding setter lines stay covered:
+
+  $ python3 scripts/jacoco_cover.py io.velo.task.TaskRunnable 86 96
+    91 ✓ covered    92 ✓ covered      (setSlotWorkerEventloop / setRequestHandler bodies)
+  $ python3 scripts/jacoco_cover.py io.velo.persist.OneSlot 645 660
+    645 ✓ covered   655 ✓ covered      656 ✓ covered
+
+
+--------------------------------------------------------------------------------
+COMPLIANCE GATE (stage 4)
+--------------------------------------------------------------------------------
+| bug | failing-test evidence | commit | focused test pass | JaCoCo confirmation |
+|-----|-----------------------|--------|--------------------|----------------------|
+| 94.2 | `escaped == null` failed — the Error escaped `TaskRunnable.run()` / `PrimaryTaskRunnable.run()` (TaskRunnableTest + PrimaryTaskRunnableTest) | 796295fd | 11/11 task specs green | catch (Throwable) branch + the re-arm lines covered (TaskRunnable 121-132, PrimaryTaskRunnable 41-53) |
+| 94.1 | `reactorScheduledTaskCount(eventloop) == 0` failed (scheduledTasks=1 — the foreign thread mutated the reactor heap) and the stress test found the reactor thread DEAD | 2ad6c664 | 16/16 task specs green (+ the MultiWorkerServer wiring covered) | `arm()` bodies fully covered (TaskRunnable 145-150, PrimaryTaskRunnable 66-70) + the wiring (MultiWorkerServer 1040, 1144) |
+| 94.3 | the three modifier assertions failed (fields not volatile) | 98f8c784 | 74/74 (task + persist + OneSlot specs) green, 206/206 over both packages | declaration lines carry no bytecode; the modifier assertions are the deterministic proof, the neighbouring setter lines stay covered |
+
+Additional checks
+----------------
+  scripts/test_field_access_check.sh            -> 0 field issues
+  scripts/test_field_access_check.sh --include-methods -> 0 issues (the new tests only use
+      public API: TaskRunnable.arm(), PrimaryTaskRunnable.arm(), the public setters and
+      explicit java.lang.reflect for the ActiveJ queue size)
+  No production file outside the three fixes was touched.
+
+================================================================================
+END OF LOG
+================================================================================

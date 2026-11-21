@@ -1,0 +1,314 @@
+================================================================================
+bug_94 (task module) — stage 2 VERIFICATION — AI agent 2 (reviewer) — round 1
+================================================================================
+Date            : 2026-11-21 17:50 - 18:05 (local)
+Reviewed commit : 9362b835595605e599eef0354ad5c9b58a0c89d1  (report baseline 547279d7)
+Report          : doc/bug_reviews/bug_94_task_module_review_round_1.md
+Branch          : review/type (no code change by the reviewer)
+ActiveJ         : 6.0-beta2 (sources extracted from ~/.gradle/caches to
+                  /tmp/opencode/all/activej-*-6.0-beta2-sources)
+Evidence kinds  : (1) static inspection of the ActiveJ sources
+                  (2) live Velo server thread-name evidence
+                  (3) standalone JDK repro (cross-thread Eventloop.delay race)
+                  (4) Spock temp spec io.velo.task.Agent2Bug94ReviewTest
+                  (5) reflection check of the field modifiers
+Artifacts       : /tmp/opencode/bug94/RaceDelayRepro.java  (standalone JDK repro)
+                  /tmp/opencode/bug94/Agent2Bug94ReviewTest.groovy (temp spec, NOT committed)
+================================================================================
+
+
+--------------------------------------------------------------------------------
+SECTION 1 — STATIC INSPECTION (ActiveJ 6.0-beta2 sources)
+--------------------------------------------------------------------------------
+
+1.1 The scheduled queue is a plain, unsynchronized array heap
+    io/activej/reactor/schedule/ScheduledPriorityQueue.java
+
+        12:  public final class ScheduledPriorityQueue {
+        13:      private ScheduledRunnable[] entries = new ScheduledRunnable[10];
+        14:      private int size;
+        ...
+        23:      public void add(ScheduledRunnable entry) {
+        24:          checkArgument(entry.queue == null);
+        25:          entry.queue = this;
+        26:          if (size >= entries.length) {
+        27:              entries = Arrays.copyOf(entries, entries.length * 3 / 2);
+        28:          }
+        29:          siftUp(entries, entry, size++);
+        30:      }
+        ...
+        38:      public ScheduledRunnable take(long now) {
+        39:          ScheduledRunnable entry = entries[0];
+        40:          if (entry == null || entry.timestamp > now) return null;
+        41:          size--;
+        42:          ScheduledRunnable entryLast = entries[size];
+        43:          entries[size] = null;
+        44:          if (size > 0) {
+        45:              siftDown(entries, size, entryLast, 0);
+        46:          }
+        47:          entry.queue = null;
+        48:          return entry;
+        49:      }
+        71:          set(entries, index, entryParent);   // siftUp  -> NPE if entryParent == null
+        94:              entryL.timestamp              // siftDown-> NPE if entryL == null
+
+    No lock, no volatile, no atomic. `size` is a plain int updated by a
+    non-atomic read-modify-write (`size++` in add(), `size--` in take()).
+
+1.2 `Eventloop.schedule()` is the unsynchronized path; `Eventloop.execute()` is the
+    documented cross-thread path
+    io/activej/eventloop/Eventloop.java
+
+        104:  private final ConcurrentLinkedQueue<Runnable> concurrentTasks = new ConcurrentLinkedQueue<>();
+        110:  private final ScheduledPriorityQueue scheduledTasks = new ScheduledPriorityQueue();
+        ...
+        986:  public void execute(@Async.Schedule Runnable runnable) {
+        987:      concurrentTasks.offer(runnable);
+        988:      if (selector != null) {
+        989:          selector.wakeup();
+        990:      }
+        991:  }
+        ...
+        994:  public void schedule(ScheduledRunnable scheduledTask) {
+        995:      scheduledTasks.add(scheduledTask);
+        996:  }
+
+    Javadoc of execute(): "Posts a new task from other threads. This is the preferred
+    method of communicating with eventloop from other threads."
+    `schedule()` has no javadoc, no assert, no wakeup.
+    io/activej/reactor/schedule/ReactorScheduler.java:43
+        default ScheduledRunnable delay(long delayMillis, Runnable runnable) {
+            return schedule(currentTimeMillis() + delayMillis, runnable);   // -> Eventloop.schedule()
+        }
+
+1.3 `take()` sits OUTSIDE the try/catch that wraps `executeTask`
+    io/activej/eventloop/Eventloop.java
+
+        476:      int concurrentTasks = executeConcurrentTasks();
+        477:      int scheduledTasks = executeScheduledTasks();
+        ...
+        680:          ScheduledRunnable runnable = taskQueue.take(currentTimeMillis());   // <-- outside try
+        ...
+        688:          try {
+        689:              executeTask(runnable);
+        690:              tick++;
+        ...
+        697:          } catch (Throwable e) {
+        698:              handleError(fatalErrorHandler, e, runnable);
+        699:          }
+
+    => an exception thrown by take() propagates out of executeScheduledTasks() and out
+       of Eventloop.run(): the eventloop thread DIES.  (Confirmed live in section 3.)
+    => the default fatalErrorHandler is `this::logFatalError` (Eventloop.java:155), it only
+       logs.  So an exception thrown INSIDE executeTask (i.e. inside our Runnable.run())
+       is swallowed: the eventloop survives but the runnable is never re-armed
+       (relevant for finding 94.2).
+
+CONCLUSION SECTION 1: the report's ActiveJ ground truth is accurate, line for line.
+
+
+--------------------------------------------------------------------------------
+SECTION 2 — LIVE VELO EVIDENCE (which thread arms which eventloop)
+--------------------------------------------------------------------------------
+
+Started the built server (build/libs/velo-1.2.0.jar, default slotWorkers=1 netWorkers=1):
+
+    cd build/libs && setsid nohup java -XX:+UseZGC -jar velo-1.2.0.jar > velo.log 2>&1 &
+
+Relevant log lines (thread name in brackets):
+
+    17:54:43.114 [primary] INFO  [io.activej.net.PrimaryServer(239)] - Listening on [/[0:0:0:0:0:0:0:0]:7379]
+    17:54:43.116 [primary] INFO  [io.activej.service.ServiceGraph(397)] - Started io.activej.net.PrimaryServer
+    17:54:43.122 [main]    WARN  [io.velo.MultiWorkerServer(1072)] - Slot worker thread reuse net worker thread
+    17:54:43.123 [main]    INFO  [io.velo.MultiWorkerServer(1107)] - Slot worker eventloop scheduler started
+    17:54:44.122 [net-worker-0] INFO [io.velo.persist.OneSlot(1456)] - Task repl pair slave ping run, slot=0, loop count=0
+    17:54:44.136 [primary] INFO  [io.velo.dyn.RefreshLoader(118)] - begin refresh ConfigCommand.groovy
+
+    (shutdown, after the checks above)
+    17:55:51.342 [pool-2-thread-2] INFO [io.activej.service.ServiceGraph(397)] - Stopped io.activej.reactor.nio.NioReactor[1]
+    17:55:52.253 [pool-2-thread-1] INFO [io.activej.service.ServiceGraph(397)] - Stopped io.activej.reactor.nio.NioReactor in 912.9 ms
+
+Reading:
+  * the launcher thread is "main"  -> MultiWorkerServer.onStart() runs on "main"
+    (ActiveJ Launcher.launch() -> onStart() on the main thread, Launcher.java:129/157).
+  * the primary eventloop runs on the thread named "primary"
+    (Eventloop.run() renames the thread, Eventloop.java:443-445; the reactor instance is
+     built with .withThreadName("primary") in MultiWorkerServer.primaryReactor():251-257).
+  * the net worker eventloop runs on "net-worker-0" (withThreadName("net-worker-"+workerId),
+    MultiWorkerServer.workerReactor():272-274; the reactor is started by the ActiveJ
+    ServiceGraph adapter, ServiceAdapters.forEventloop -> threadFactory.newThread(...).start()).
+  * therefore MultiWorkerServer.java:1039  `slotWorkerEventloop.delay(1000L, taskRunnable)`
+    (the reuse branch, armed from "main" into the already running "net-worker-0" reactor —
+     the code even asserts the target thread is alive at MultiWorkerServer.java:1077)
+    and MultiWorkerServer.java:1144 `primaryEventloop.delay(1000L, primaryScheduleRunnable)`
+    (armed from "main" into the running "primary" reactor)
+    are BOTH cross-thread calls into the unsynchronized ScheduledPriorityQueue.
+
+  * the arming took effect (both schedulers fired ~1s later, on their own threads):
+    "Task repl pair slave ping run, slot=0" on net-worker-0 at 17:54:44.122 (armed 17:54:43.123)
+    "begin refresh ConfigCommand.groovy"       on primary      at 17:54:44.136 (armed 17:54:43.123)
+    => the race is a narrow window, not a deterministic failure: it needs the foreign add()
+       to interleave inside the reactor thread's take().
+
+  REFINEMENT of the report wording: the report says "the primary reactor is the running
+  ActiveJ launcher reactor".  The primary reactor is NOT the launcher thread's reactor — it
+  runs on its own "primary" thread and the launcher thread is "main".  The conclusion
+  (cross-thread arming) is unchanged, only the description of the thread was imprecise.
+
+  Server stopped afterwards with `redis-cli -p 7379 shutdown nosave` (reply OK).
+
+
+--------------------------------------------------------------------------------
+SECTION 3 — JDK REPRO of the cross-thread arming race (finding 94.1)
+--------------------------------------------------------------------------------
+
+Source: /tmp/opencode/bug94/RaceDelayRepro.java
+  mode "direct"  : foreign thread calls eventloop.delay(...)            <- what velo does today
+  mode "execute" : foreign thread calls eventloop.execute(() -> eventloop.delay(...))
+                   <- ActiveJ's documented cross-thread handoff (the proposed fix)
+
+3.1 mode = direct  (velo's current code)
+
+    mode                       = direct
+    added (armed)              = 111677
+    executed                   = 354
+    lost (armed but not run)   = 111323
+    eventloop thread alive     = false
+    eventloop thread failure   = java.lang.NullPointerException: Cannot read field "timestamp" because "entry" is null
+    --- eventloop thread failure stack ---
+    java.lang.NullPointerException: Cannot read field "timestamp" because "entry" is null
+        at io.activej.reactor.schedule.ScheduledPriorityQueue.siftDown(ScheduledPriorityQueue.java:94)
+        at io.activej.reactor.schedule.ScheduledPriorityQueue.take(ScheduledPriorityQueue.java:45)
+        at io.activej.eventloop.Eventloop.executeScheduledTasks(Eventloop.java:680)
+        at io.activej.eventloop.Eventloop.executeScheduledTasks(Eventloop.java:665)
+        at io.activej.eventloop.Eventloop.run(Eventloop.java:477)
+    arming thread failure      = java.lang.NullPointerException: Cannot read field "timestamp" because "entryParent" is null
+    --- arming thread failure stack ---
+    java.lang.NullPointerException: Cannot read field "timestamp" because "entryParent" is null
+        at io.activej.reactor.schedule.ScheduledPriorityQueue.siftUp(ScheduledPriorityQueue.java:71)
+        at io.activej.reactor.schedule.ScheduledPriorityQueue.add(ScheduledPriorityQueue.java:29)
+        at io.activej.eventloop.Eventloop.schedule(Eventloop.java:995)
+        at io.activej.reactor.schedule.ReactorScheduler.schedule(ReactorScheduler.java:32)
+        at io.activej.reactor.schedule.ReactorScheduler.delay(ReactorScheduler.java:43)
+    VERDICT                    = RACE OBSERVED (lost arming / heap corruption)
+
+    => three distinct effects of the one cross-thread add(), all reproduced:
+       (a) the armed runnable is LOST (111323 of 111677 never ran),
+       (b) the REACTOR THREAD DIES (NPE in siftDown, thrown by take() at Eventloop.java:680,
+           which is outside the try that wraps executeTask -> escapes Eventloop.run()),
+       (c) the ARMING THREAD ITSELF dies with an NPE in siftUp -> in velo that NPE would be
+           thrown inside MultiWorkerServer.onStart() (lines 1039 / 1144) and would abort the
+           server start-up.  (The report lists only (a) and (b); (c) is an additional impact
+           vector discovered by the reviewer.)
+
+3.2 mode = execute  (the proposed fix)
+
+    mode                       = execute
+    added (armed)              = 19470896
+    executed                   = 19470896
+    lost (armed but not run)   = 0
+    eventloop thread alive     = true
+    eventloop thread failure   = null
+    arming thread failure      = null
+    VERDICT                    = no loss observed in this run
+
+    => 19.47 M cross-thread armings through Eventloop.execute(): 0 lost, 0 failures.
+       The suggested fix direction of finding 94.1 is verified.
+
+
+--------------------------------------------------------------------------------
+SECTION 4 — SPOCK TEMP SPEC (findings 94.1 / 94.2 / 94.3)
+--------------------------------------------------------------------------------
+
+Temp spec (NOT a permanent test, deleted after the review; copy kept at
+/tmp/opencode/bug94/Agent2Bug94ReviewTest.groovy):
+
+    src/test/groovy/io/velo/task/Agent2Bug94ReviewTest.groovy
+
+Command:
+
+    ./gradlew :test --tests "io.velo.task.Agent2Bug94ReviewTest" --rerun
+
+Result (build/test-results/test/TEST-io.velo.task.Agent2Bug94ReviewTest.xml):
+
+    tests=5 failures=0 errors=0 skipped=0
+      test 94.2 an Error escaping a slot doTask permanently disarms the slot scheduler                PASS
+      test 94.2 control an Exception escaping a slot doTask keeps the scheduler alive                 PASS
+      test 94.2 an Error escaping the primary callback permanently disarms the primary scheduler      PASS
+      test 94.1 a cross-thread armed slot scheduler can be lost and kill the eventloop thread         PASS
+      test 94.3 the scheduler fields are published to foreign threads without volatile                PASS
+
+    BUILD SUCCESSFUL in 18s
+
+4.1 94.2 — slot worker scheduler
+    The spec arms a real TaskRunnable on a real Eventloop, the slot's doTask throws
+    `new Error('boom first tick')` on the first tick, and then the eventloop is left running
+    for 1s.
+      * the Error ESCAPES run() (asserted: escaped instanceof Error) — the guard is
+        `catch (Exception e)` (TaskRunnable.java:124);
+      * afterwards `callCount.get() == 1` — the slot's doTask is NEVER called again:
+        the trailing `slotWorkerEventloop.delay(INTERVAL_MS, this)` (TaskRunnable.java:130)
+        is skipped, so the scheduler chain is dead forever, while the eventloop itself
+        keeps running (ActiveJ logs the Error through handleError and swallows it).
+    Control test in the same spec: the same slot throwing a RuntimeException instead
+    keeps the scheduler alive (`callCount.get() > 1`) — the existing bug_59.1 behaviour.
+
+4.2 94.2 — primary scheduler
+    Same shape with PrimaryTaskRunnable: the callback throws `new Error('boom first tick')`,
+    the Error escapes run() (PrimaryTaskRunnable.java:42 catches Exception only) and the
+    callback is never invoked again (`callCount.get() == 1`) although the eventloop ran for
+    1.5s.
+    Production trigger path for the primary (verified by inspection):
+      MultiWorkerServer.onStart():1128-1141 -> primaryScheduleRunnable callback ->
+        `refreshLoader.refresh()`  (comment in the code says "will not throw exception")
+      -> RefreshLoader.refresh():88-102 -> refreshFile():113-129 -> `gcl.parseClass(file)`
+      wrapped in `catch (Exception e)` only (RefreshLoader.java:127) — a Groovy
+      LinkageError / NoClassDefFoundError / StackOverflowError raised by the dynamically
+      loaded script escapes and permanently disarms the primary scheduler.
+
+4.3 94.1 — velo level
+    The spec arms a real TaskRunnable from the test thread (a foreign thread) into a
+    running real Eventloop — the exact MultiWorkerServer.eventloopAsScheduler() pattern —
+    and then widens the race window with further foreign-thread armings.
+      * the add() or the reactor thread throws (heap corruption),
+      * `loopThread.isAlive() == false` — the reactor thread DIED,
+      * `ticks.get() == 0` — the velo slot scheduler NEVER ticked: the whole worker
+        maintenance chain (WAL delayed persist flush, chunk merge, expire cleanup, chunk
+        truncation, big string reaping, repl catch-up) never starts.
+
+4.4 94.3 — field modifiers (reflection)
+      TaskRunnable.slotWorkerEventloop   -> NOT volatile
+      TaskRunnable.requestHandler         -> NOT volatile
+      LocalPersist.slotTaskRunnables      -> NOT volatile
+      control: TaskRunnable.isStopped / isStartDone / PrimaryTaskRunnable.isStopped -> volatile
+    (also verified by inspection: OneSlot.slotWorkerEventloop:647 and
+     OneSlot.requestHandler:658 are plain non-volatile fields; LocalPersist.slotWorkerEventloopArray:91
+     and LocalPersist.requestHandlerArray:92 likewise; LocalPersist.initSlotRuntimeBindings():247
+     and initSlotTaskRunnables():264 are NOT synchronized while the reader
+     ensureOneSlotInitialized():145 IS synchronized -> no lock-derived happens-before.)
+
+
+--------------------------------------------------------------------------------
+SECTION 5 — VERDICTS
+--------------------------------------------------------------------------------
+
+94.1  CONFIRMED (reproduced)   cross-thread Eventloop.delay() arming corrupts ActiveJ's
+                                unsynchronized ScheduledPriorityQueue -> lost arming and
+                                reactor-thread death (section 3.1 + section 4.3).
+                                Refinements: (i) the primary reactor runs on its own
+                                "primary" thread, not on the launcher thread (section 2);
+                                (ii) the observed corruption mode is an NPE, not an AIOOBE;
+                                (iii) a third impact vector exists — the arming thread
+                                itself can die with an NPE inside add() (section 3.1 (c)),
+                                which in velo would abort onStart().
+94.2  CONFIRMED (reproduced)   an Error escaping doTask / the primary callback escapes the
+                                Exception-only guard and permanently disarms the scheduler
+                                (section 4.1 + 4.2).
+94.3  CONFIRMED (inspection)    the three publication fields are non-volatile while the
+                                flags of the same class are volatile; the COW publish
+                                precedes the binding writes, so the COW happens-before edge
+                                does not cover them (section 4.4).
+
+================================================================================
+END OF LOG
+================================================================================
