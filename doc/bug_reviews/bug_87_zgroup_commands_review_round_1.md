@@ -11,7 +11,7 @@ bug_43 decision — **superseded 2026-11-19**, the three blocking pops are imple
 **Round:** 1
 **Author:** AI agent 1
 **Reviewer:** AI agent 2
-**Status:** fixes complete (agent 1) — all 12 findings fixed in 11 commits, see Fix Log; ready for agent 2 re-review
+**Status:** fixes complete for 87.1-87.12 (agent 1) — all 12 findings fixed in 11 commits, see Fix Log; **87.13** (filed 2026-11-20 during bug_93 verification, confirmed live) **fixed 2026-11-21 in `bc1090e2`** on `review/type` (RED→GREEN+JaCoCo, live parity re-verified vs redis 7.2.14 — see the 87.13 row appended to the Fix Log); ready for agent 2 re-review
 **Review branch:** `review/zgroup`
 **Reviewed commit:** `2109db6304ebe366332c49329085f7b474431b76`
 
@@ -872,6 +872,76 @@ reproduced too, otherwise `87.2`'s fix and this one fight each other.
 assertions at 715, 1515, 1564, 1578, 1647, 2451, 2771, 2876-3036 — every one of them must be
 updated in the same commit as its finding, and the corresponding `JaCoCo` line coverage re-checked.
 
+### 87.13 — NEW FINDING (found during bug_93 verification, filed by agent 1 after re-verifying): infinite range bounds are recognised **positionally** — `ZREVRANGEBYSCORE` / `ZREMRANGEBYSCORE` / `ZCOUNT` answer `ERR min or max is not a float` for `±inf` in the "wrong" slot
+
+**Severity:** High
+**Class:** Redis protocol compatibility
+**Status:** `CONFIRMED (reproduced)` — live Velo-vs-Redis 7.2.14 differential by agent 2 during bug_93 round-1 verification (`doc/bug_reviews/logs/20261120_231500_type_module_review_agent2_bug_93.log` §3); code path and `parseDouble` behaviour independently re-verified by agent 1 (bug_93 stage 3, 2026-11-20). This is the concrete filed instance of this report's Residual Risk entry "range-bound parsers (`zrangebyscore` etc.) still use raw `parseDouble` behind the `±inf` constant checks — unchanged".
+
+### Cited files / lines
+
+```java
+// ZGroup.java:933-935 — the only two recognised spellings, positional
+private final static String inf = "+inf";
+private final static String negInf = "-inf";
+
+// ZGroup.java:614-630 — zrevrangebyscore passes the raw argv order into zrange(dd):
+// dd[2] = data[2] = the MAX, dd[3] = data[3] = the MIN ("rev" only flips iteration)
+// ZGroup.java:2066-2098 — zrange(dd) byScore parse: negInf is tested only against the
+// FIRST slot (minStr), inf only against the SECOND slot (maxStr); the reverse swap at
+// 2100-2105 happens only AFTER parsing
+if (negInf.equals(minStr)) { min = Double.NEGATIVE_INFINITY; } else {
+    try { min = Double.parseDouble(minStr.substring(beginIndex)); }
+    catch (NumberFormatException e) { return new ErrorReply("min or max is not a float"); }
+}
+if (inf.equals(maxStr)) { max = Double.POSITIVE_INFINITY; } else {
+    try { max = Double.parseDouble(maxStr.substring(beginIndex)); }
+    catch (NumberFormatException e) { return new ErrorReply("min or max is not a float"); }
+}
+
+// ZGroup.java:2472-2503 (zremrangebyscore) and ZGroup.java:1036-1067 (zcount): same pattern
+```
+
+`Double.parseDouble("inf" | "+inf" | "-inf")` throws `NumberFormatException` on the repo's JDK 21
+(Java accepts only the `Infinity` spellings) — verified directly.
+
+### Root cause
+
+The `±inf` recognition is attached to argument **positions** (`-inf` → first slot, `+inf` → second
+slot) instead of to the **value**. `ZREVRANGEBYSCORE key max min` puts the minimum in the second
+slot, so `-inf` there (and `+inf`/`inf` in the first slot) falls through to `parseDouble` →
+`NumberFormatException` → `ERR min or max is not a float`. `ZREMRANGEBYSCORE` / `ZCOUNT` take
+`min max` in forward order, but `-inf` as the max (an empty range: min > max) hits the same hole.
+Redis's `getDoubleFromObject` accepts `inf`/`+inf`/`-inf`/`infinity` case-insensitively in either
+slot.
+
+### Trigger / impact
+
+Live differential (agent 2, log §3; oracle redis 7.2.14):
+
+```
+ZREVRANGEBYSCORE z 2000 -inf WITHSCORES   velo: ERR min or max is not a float
+                                          redis: c/2000, b/1024, a/1
+ZREVRANGEBYSCORE z +inf -inf WITHSCORES   velo: ERR (same)
+                                          redis: c/2000, b/1024, a/1
+ZREMRANGEBYSCORE z 2000 -inf              velo: ERR (same)
+                                          redis: 0
+```
+
+Any client paginating a zset with `ZREVRANGEBYSCORE key +inf <cursor>` — the idiomatic redis
+pattern — gets an error from velo instead of data. Forward-direction `ZRANGEBYSCORE z -inf 1024`
+and `… 1000 +inf` work (the positional checks happen to match), which is why bug_93's differential
+passed those controls.
+
+### Suggested fix direction
+
+Replace the positional constant checks with value-based parsing: strip the optional `(`/`[` prefix,
+then reuse `parseScore` (ZGroup.java:963, added by the 87.10 fix `3ca49a65` — already accepts
+`inf/+inf/infinity/-inf/...` case-insensitively) at all three range-bound parse sites
+(`zrange(dd)` byScore, `zremrangebyscore`, `zcount`). Keep the prefix semantics (`(` → exclusive).
+Regression: the three live cases above on both servers plus forward controls. Note: `parseScore`
+returns `Double` or null — map null to the existing `min or max is not a float` error.
+
 ## Fix Log (AI agent 1, round 1 fix phase)
 
 Evidence key: each row shows RED (failing regression test, pasted reason) → commit → GREEN (focused
@@ -893,6 +963,7 @@ the same red-green-refactor cycle on branch `review/zgroup`).
 | 87.10 NaN/inf parsing | `'test zadd'`: `zadd a NaN member2` expected `INVALID_FLOAT`, got success; `zadd a inf member2` expected success, got `INVALID_FLOAT`; `'test zincrby'`/`'test zdiff'` weights the same shape | `3ca49a65` (new `parseScore` helper: accepts `inf/+inf/infinity/+infinity/-inf/-infinity` case-insensitively, rejects every NaN spelling; wired into zadd score, zincrby increment, WEIGHTS) | `'test zadd'`, `'test zincrby'`, `'test zdiff'` (weights inf case via the async path) | `parseScore` 9/9 lines, all spelling branches; three call sites fully covered |
 | 87.11 dst key length | `'test zrange'`: `zrangestore >key a 0 -1` expected `KEY_TOO_LONG`, got success (key stored); `'test zdiff'`: `zunionstore >key 2 a b` the same | `bf0d527e` (one guard in `zdiff()` under `doStore` covering zdiffstore/zinterstore/zunionstore, one in handle()'s zrangestore branch; tests use the `>key` execute placeholder) | `'test zrange'`, `'test zdiff'` | both guards fully covered incl. the previously-never-covered handle() zrangestore happy path (line 610) |
 | (repo hygiene) | — behavior-identical refactor requested during the session: `VALUE_NOT_POSITIVE` and `INVALID_INTEGER` carried the identical message text | `c1840e48` (all 9 production usages + 7 test assertions across ZGroup/HGroup/LGroup/BGroup/GGroup/SGroup merged onto `INVALID_INTEGER`, duplicate constant deleted; follows the `96c9a6b9` precedent) | `'test zpopmax'`, `'test zmpop'`, `'test srandmember'`, `'test geosearch and geosearchstore'`, `'test hrandfield'` — all green | no behavior change (same wire bytes) |
+| 87.13 ±inf positional bounds | `ZGroupTest.'test zcount'`: `zcount a 8 -inf` → `ErrorReply{min or max is not a float}` (expected `REPLY_0`); `ZGroupPart2Test.'test zrevrangebyscore'`: `zrevrangebyscore a 2000 -inf withscores` → the same error (expected 6 bulk replies); `.'test zremrangebyscore'`: `-inf` in the max slot → the same error | `bc1090e2` `fix: zset range inf bounds parse value not position` (new `parseScoreBound()` helper — '(' / '[' prefix + value-based `parseScore()` in either slot, always writes the inclusive flag; wired into `zcount` / `zrange(dd)` byScore / `zremrangebyscore`; positional `inf`/`negInf` constants removed; direct unit rows added to `'test zadd'` alongside the parseScore rows) | `ZGroupTest` 13/13, `ZGroupPart2Test` 18/18 | `parseScoreBound()` 9/9 lines, 3/3 branch lines (all 4 arms of both prefix checks incl. empty bound); all three rewritten call sites fully covered (15/15 + 17/17 + 15/15, every branch); live re-verified vs redis 7.2.14: `ZREVRANGEBYSCORE z 2000 -inf WITHSCORES` / `+inf -inf` / `ZREMRANGEBYSCORE z 2000 -inf` → 0 / `ZCOUNT z 2000 -inf` → 0 / `ZCOUNT z 8 -inf` → 0 / `ZREVRANGEBYSCORE z +inf (1024` → [c], byte-identical |
 
 Full-class verification after all fixes: `./gradlew :test --tests "io.velo.command.ZGroupTest"` →
 **32 tests, 0 failures, 0 errors** (2026-11-17T12:00:38Z).
@@ -942,6 +1013,7 @@ KEY_TOO_LONG rejection of a 257-byte dst key (Velo's own invariant; Redis has no
 | 87.10 | NaN accepted as score / increment / weight | Low | Edge case | `CONFIRMED (reproduced)` — mechanism corrected (`parseDouble` rejects lower-case `nan`; the hole is `NaN`/`+NaN`/`-NaN`, and Velo wrongly rejects `inf`) | **fixed** — `3ca49a65` |
 | 87.11 | *STORE dst key length not validated | Low | Edge case | `CONFIRMED (reproduced)` — trigger corrected (needs `numkeys = 2`) | **fixed** — `bf0d527e` |
 | 87.12 | **NEW (agent 2): `ZADD`'s `GT`/`LT` comparison is inverted — `GT` lowers the score, `LT` raises it** | High | Protocol / data corruption | `CONFIRMED (reproduced)` | **fixed** — `2088e0f7` |
+| 87.13 | **NEW (agent 2 during bug_93 verification, filed by agent 1): `±inf` bound recognition is positional — `ZREVRANGEBYSCORE`/`ZREMRANGEBYSCORE`/`ZCOUNT` error on infinite bounds in the other slot** | High | Protocol | `CONFIRMED (reproduced)` — live differential `logs/20261120_231500_type_module_review_agent2_bug_93.log` §3 | **fixed** — `bc1090e2` (live parity re-verified) |
 
-All 12 findings fixed (12/12, no won't-fix). Extra commits produced during the fix phase:
+All 13 findings fixed (13/13, no won't-fix; 87.13 fixed 2026-11-21 in `bc1090e2` on `review/type`). Extra commits produced during the fix phase:
 `b273d43a` (cosmetic, prior session), `c1840e48` (error-reply constant merge).

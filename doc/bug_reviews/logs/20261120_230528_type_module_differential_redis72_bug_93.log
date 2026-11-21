@@ -1,0 +1,260 @@
+# Bug 93 — io.velo.type module live Velo-vs-Redis differential
+# Date: 2026-11-20 23:04-23:05, velo port 7379 (jar velo-1.2.0.jar @ commit 6fc95c05), oracle redis 7.2.14 port 6379
+
+## Script (diff93.sh)
+```bash
+#!/bin/bash
+# differential for bug_93: SETBIT padding (93.2) + zset between() epsilon (93.1)
+P=${1:-7379}
+r() { echo "### $*"; redis-cli -p $P "$@" 2>&1; echo; }
+
+r SETBIT bitnew 0 1
+r STRLEN bitnew
+r SETBIT bitgrow 7 1
+r STRLEN bitgrow
+r SETBIT bit100 100 1
+r STRLEN bit100
+r SETBIT bitzero 30 0
+r STRLEN bitzero
+r SET plain abc
+r SETBIT plain 9 1
+r STRLEN plain
+r GETRANGE bitnew 1 3 | cat -v
+r GETRANGE bitnew 1 3
+
+r ZADD z 1 a 1024 b 2000 c
+r ZCOUNT z -inf 1024
+r ZRANGEBYSCORE z -inf 1024
+r ZCOUNT z 1000 2000
+r ZRANGEBYSCORE z 1000 2000 WITHSCORES
+r ZADD ts 1700000000000 epoch
+r ZCOUNT ts -inf 1700000000000
+r ZCOUNT ts 1700000000000 +inf
+r ZRANGEBYSCORE ts 1700000000000 +inf
+# control below absorption threshold
+r ZADD small 1 a 1023.5 b
+r ZCOUNT small -inf 1023.5
+# exclusive min leak (min side, small magnitude)
+r ZADD leak 299.99999999999994 just-below
+r ZRANGEBYSCORE leak (300 +inf
+r ZCOUNT leak (300 +inf
+```
+
+## velo.out (cat -v)
+```
+### SETBIT bitnew 0 1
+0
+
+### STRLEN bitnew
+8
+
+### SETBIT bitgrow 7 1
+0
+
+### STRLEN bitgrow
+8
+
+### SETBIT bit100 100 1
+0
+
+### STRLEN bit100
+14
+
+### SETBIT bitzero 30 0
+0
+
+### STRLEN bitzero
+8
+
+### SET plain abc
+OK
+
+### SETBIT plain 9 1
+1
+
+### STRLEN plain
+3
+
+### GETRANGE bitnew 1 3
+^@^@^@
+
+### GETRANGE bitnew 1 3
+^@^@^@
+
+### ZADD z 1 a 1024 b 2000 c
+3
+
+### ZCOUNT z -inf 1024
+1
+
+### ZRANGEBYSCORE z -inf 1024
+a
+
+### ZCOUNT z 1000 2000
+1
+
+### ZRANGEBYSCORE z 1000 2000 WITHSCORES
+b
+1024
+
+### ZADD ts 1700000000000 epoch
+1
+
+### ZCOUNT ts -inf 1700000000000
+0
+
+### ZCOUNT ts 1700000000000 +inf
+1
+
+### ZRANGEBYSCORE ts 1700000000000 +inf
+epoch
+
+### ZADD small 1 a 1023.5 b
+2
+
+### ZCOUNT small -inf 1023.5
+2
+
+### ZADD leak 299.99999999999994 just-below
+1
+
+diff93.sh: M-hM-!M-^L 34: M-fM-^\M-*M-iM-"M-^DM-fM-^\M-^_M-gM-^ZM-^DM-hM-.M-0M-eM-^OM-7 "(" M-iM-^YM-^DM-hM-?M-^QM-fM-^\M-^IM-hM-/M--M-fM-3M-^UM-iM-^TM-^YM-hM-/M-/
+diff93.sh: M-hM-!M-^L 34: `r ZRANGEBYSCORE leak (300 +inf'
+```
+
+## redis.out (cat -v)
+```
+### SETBIT bitnew 0 1
+0
+
+### STRLEN bitnew
+1
+
+### SETBIT bitgrow 7 1
+0
+
+### STRLEN bitgrow
+1
+
+### SETBIT bit100 100 1
+0
+
+### STRLEN bit100
+13
+
+### SETBIT bitzero 30 0
+0
+
+### STRLEN bitzero
+4
+
+### SET plain abc
+OK
+
+### SETBIT plain 9 1
+1
+
+### STRLEN plain
+3
+
+### GETRANGE bitnew 1 3
+
+
+### GETRANGE bitnew 1 3
+
+
+### ZADD z 1 a 1024 b 2000 c
+3
+
+### ZCOUNT z -inf 1024
+2
+
+### ZRANGEBYSCORE z -inf 1024
+a
+b
+
+### ZCOUNT z 1000 2000
+2
+
+### ZRANGEBYSCORE z 1000 2000 WITHSCORES
+b
+1024
+c
+2000
+
+### ZADD ts 1700000000000 epoch
+1
+
+### ZCOUNT ts -inf 1700000000000
+1
+
+### ZCOUNT ts 1700000000000 +inf
+1
+
+### ZRANGEBYSCORE ts 1700000000000 +inf
+epoch
+
+### ZADD small 1 a 1023.5 b
+2
+
+### ZCOUNT small -inf 1023.5
+2
+
+### ZADD leak 299.99999999999994 just-below
+1
+
+diff93.sh: M-hM-!M-^L 34: M-fM-^\M-*M-iM-"M-^DM-fM-^\M-^_M-gM-^ZM-^DM-hM-.M-0M-eM-^OM-7 "(" M-iM-^YM-^DM-hM-?M-^QM-fM-^\M-^IM-hM-/M--M-fM-3M-^UM-iM-^TM-^YM-hM-/M-/
+diff93.sh: M-hM-!M-^L 34: `r ZRANGEBYSCORE leak (300 +inf'
+```
+
+## diff (velo vs redis)
+```
+5c5
+< 8
+---
+> 1
+11c11
+< 8
+---
+> 1
+17c17
+< 14
+---
+> 13
+23c23
+< 8
+---
+> 4
+35c35
+< ^@^@^@
+---
+> 
+38c38
+< ^@^@^@
+---
+> 
+44c44
+< 1
+---
+> 2
+47a48
+> b
+50c51
+< 1
+---
+> 2
+54a56,57
+> c
+> 2000
+60c63
+< 0
+---
+> 1
+```
+
+## exclusive-min leak follow-up (proper quoting)
+```
+$ for P in 7379 6379; do redis-cli -p $P ZADD leak2 299.99999999999994 just-below; redis-cli -p $P ZRANGEBYSCORE leak2 "(300" +inf; redis-cli -p $P ZCOUNT leak2 "(300" +inf; done
+velo 7379: 1 / just-below / 1
+redis 6379: 1 / (empty) / 0
+```

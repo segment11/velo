@@ -1,0 +1,862 @@
+# Bug 93 — io.velo.type module — AI agent 2 verification evidence (round 1)
+# Date: 2026-11-20 23:13-23:25 PST
+# velo: build/libs/velo-1.2.0.jar (type module unchanged since 2026-11-17 18:58 +0800, HEAD 6fc95c05) on port 7379
+# oracle: ~/ws/redis/src/redis-server (Redis 7.2.14, sha f2262ecc) on port 6379
+# methods: Spock temp spec (io.velo.type.Agent2Bug93ReviewTest) + live Velo-vs-Redis differential
+
+## 1. Spock temp spec (agent 2, temporary file, NOT a permanent test)
+```
+$ ./gradlew :test --tests "io.velo.type.Agent2Bug93ReviewTest"
+17 tests completed, 14 failed
+```
+```
+Agent2Bug93ReviewTest > 93_1 between inclusive max drops exact score member at 1024 STANDARD_OUT
+    between(-inf,1024] -> [a]
+
+Agent2Bug93ReviewTest > 93_1 between inclusive max drops exact score member at 1024 FAILED
+    org.spockframework.runtime.SpockComparisonFailure at Agent2Bug93ReviewTest.groovy:23
+
+Agent2Bug93ReviewTest > 93_1 between inclusive max drops exact score member at 2000 and 1.7e12 STANDARD_OUT
+    between(-inf,2000] -> []
+    between(-inf,1.7e12] -> []
+
+Agent2Bug93ReviewTest > 93_1 between inclusive max drops exact score member at 2000 and 1.7e12 FAILED
+    org.spockframework.runtime.SpockComparisonFailure at Agent2Bug93ReviewTest.groovy:36
+
+Agent2Bug93ReviewTest > 93_1 exclusive min leaks sub epsilon member STANDARD_OUT
+    300 - 1e-13 = 299.9999999999999 ; member score = 299.99999999999994
+    between((300,+inf) -> [just-below]
+
+Agent2Bug93ReviewTest > 93_1 exclusive min leaks sub epsilon member FAILED
+    org.spockframework.runtime.SpockComparisonFailure at Agent2Bug93ReviewTest.groovy:59
+
+Agent2Bug93ReviewTest > 93_1 exclusive max and inclusive min are correct at large magnitude STANDARD_OUT
+    between[1.7e12,+inf) -> [epoch]
+    between(-inf,1.7e12) -> []
+
+Agent2Bug93ReviewTest > 93_2 RedisBitSet new key backing array is 8 bytes STANDARD_OUT
+    new key len after set(0,1) = 8
+
+Agent2Bug93ReviewTest > 93_2 RedisBitSet new key backing array is 8 bytes FAILED
+    org.spockframework.runtime.SpockComparisonFailure at Agent2Bug93ReviewTest.groovy:83
+
+Agent2Bug93ReviewTest > 93_2 RedisBitSet expand adds one slack byte STANDARD_OUT
+    new key len after set(100,1) = 14
+
+Agent2Bug93ReviewTest > 93_2 RedisBitSet expand adds one slack byte FAILED
+    org.spockframework.runtime.SpockComparisonFailure at Agent2Bug93ReviewTest.groovy:95
+
+Agent2Bug93ReviewTest > 93_2 RedisBitSet setbit on 30 offset zero bit STANDARD_OUT
+    new key len after set(30,0) = 8
+
+Agent2Bug93ReviewTest > 93_2 RedisBitSet setbit on 30 offset zero bit FAILED
+    org.spockframework.runtime.SpockComparisonFailure at Agent2Bug93ReviewTest.groovy:107
+
+Agent2Bug93ReviewTest > 93_2 RedisBitSet existing key expansion STANDARD_OUT
+    existing key len after set(100,1) = 14
+
+Agent2Bug93ReviewTest > 93_2 RedisBitSet existing key expansion FAILED
+    org.spockframework.runtime.SpockComparisonFailure at Agent2Bug93ReviewTest.groovy:119
+
+Agent2Bug93ReviewTest > 93_3 listpack count 100 control STANDARD_OUT
+    listpack entries decoded (count field 100) = 100
+
+Agent2Bug93ReviewTest > 93_3 listpack with count 40000 must decode all entries STANDARD_OUT
+    listpack entries decoded (count field 40000) = 0
+
+Agent2Bug93ReviewTest > 93_3 listpack with count 40000 must decode all entries FAILED
+    org.spockframework.runtime.SpockComparisonFailure at Agent2Bug93ReviewTest.groovy:179
+
+Agent2Bug93ReviewTest > 93_3 listpack with unknown element count must decode all entries STANDARD_OUT
+    listpack entries decoded (count field 0xFFFF) = 0
+
+Agent2Bug93ReviewTest > 93_3 listpack with unknown element count must decode all entries FAILED
+    org.spockframework.runtime.SpockComparisonFailure at Agent2Bug93ReviewTest.groovy:192
+
+Agent2Bug93ReviewTest > 93_3 listpack 32bit string negative length STANDARD_OUT
+    listpack 32bit negative length -> java.lang.NegativeArraySizeException : -1
+
+Agent2Bug93ReviewTest > 93_3 listpack 32bit string negative length FAILED
+    org.spockframework.runtime.ConditionNotSatisfiedError at Agent2Bug93ReviewTest.groovy:211
+
+Agent2Bug93ReviewTest > 93_3 listpack 32bit string huge length STANDARD_OUT
+    listpack 32bit huge length -> java.lang.IndexOutOfBoundsException : readerIndex(11) + length(134217728) exceeds writerIndex(11): UnpooledHeapByteBuf(ridx: 11, widx: 11, cap: 11/11)
+
+Agent2Bug93ReviewTest > 93_3 listpack 32bit string huge length FAILED
+    org.spockframework.runtime.ConditionNotSatisfiedError at Agent2Bug93ReviewTest.groovy:230
+
+Agent2Bug93ReviewTest > 93_3 listpack 12bit string length beyond remaining buffer STANDARD_OUT
+    listpack 12bit oversized length -> java.lang.IndexOutOfBoundsException : readerIndex(8) + length(4095) exceeds writerIndex(9): UnpooledHeapByteBuf(ridx: 8, widx: 9, cap: 9/9)
+
+Agent2Bug93ReviewTest > 93_3 listpack 12bit string length beyond remaining buffer FAILED
+    org.spockframework.runtime.ConditionNotSatisfiedError at Agent2Bug93ReviewTest.groovy:248
+
+Agent2Bug93ReviewTest > 93_3 ziplist with unknown entry count must decode all entries STANDARD_OUT
+    ziplist entries decoded (count field 0xFFFF) = 65535
+
+Agent2Bug93ReviewTest > 93_3 ziplist with unknown entry count must decode all entries FAILED
+    org.spockframework.runtime.SpockComparisonFailure at Agent2Bug93ReviewTest.groovy:280
+
+Agent2Bug93ReviewTest > 93_3 ziplist 32bit string negative length STANDARD_OUT
+    ziplist 32bit negative length -> java.lang.NegativeArraySizeException : -1
+
+Agent2Bug93ReviewTest > 93_3 ziplist 32bit string negative length FAILED
+    org.spockframework.runtime.ConditionNotSatisfiedError at Agent2Bug93ReviewTest.groovy:308
+
+17 tests completed, 14 failed
+
+[Incubating] Problems report is available at: file:///home/kerry/ws/velo/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':test'.
+> There were failing tests. See the report at: file:///home/kerry/ws/velo/build/reports/tests/test/index.html
+
+* Try:
+> Run with --scan to get full insights.
+```
+
+### 1.1 listpack/ziplist decode probe (JDK repro, /tmp/opencode/bug93/LpDebug.java)
+```
+$ java -cp build/classes/java/main:netty-buffer.jar LpDebug
+listpack size=196615 total field=196615
+listpack decoded entries = 0 (expected 65536)      <-- count field 0xFFFF (unknown)
+ziplist size=196619
+ziplist decoded entries = 65535 (expected 65536)    <-- count field 0xFFFF (unknown)
+```
+
+## 2. Live differential #1 — 93.1 (zset between) + 93.2 (SETBIT padding)
+script: diff93_agent2.sh
+```bash
+#!/bin/bash
+P=${1:-7379}
+r() { echo "### $*"; redis-cli -p $P "$@" 2>&1; echo; }
+r FLUSHALL
+r SETBIT bitnew 0 1
+r STRLEN bitnew
+r SETBIT bitgrow 7 1
+r STRLEN bitgrow
+r SETBIT bit100 100 1
+r STRLEN bit100
+r SETBIT bitzero 30 0
+r STRLEN bitzero
+r GETRANGE bitnew 1 3
+r GETRANGE bitnew 0 0
+r ZADD z 1 a 1024 b 2000 c
+r ZCOUNT z -inf 1024
+r ZRANGEBYSCORE z -inf 1024
+r ZCOUNT z 1000 2000
+r ZRANGEBYSCORE z 1000 2000 WITHSCORES
+r ZREVRANGEBYSCORE z 2000 -inf WITHSCORES
+r ZADD ts 1700000000000 epoch
+r ZCOUNT ts -inf 1700000000000
+r ZCOUNT ts 1700000000000 +inf
+r ZADD small 1 a 1023.5 b
+r ZCOUNT small -inf 1023.5
+r ZADD leak 299.99999999999994 just-below
+r ZRANGEBYSCORE leak "(300" +inf
+r ZCOUNT leak "(300" +inf
+r ZRANGE z 0 -1 WITHSCORES
+```
+### velo.out (port 7379)
+```
+### FLUSHALL
+OK
+
+### SETBIT bitnew 0 1
+0
+
+### STRLEN bitnew
+8
+
+### SETBIT bitgrow 7 1
+0
+
+### STRLEN bitgrow
+8
+
+### SETBIT bit100 100 1
+0
+
+### STRLEN bit100
+14
+
+### SETBIT bitzero 30 0
+0
+
+### STRLEN bitzero
+8
+
+### GETRANGE bitnew 1 3
+^@^@^@
+
+### GETRANGE bitnew 0 0
+M-oM-?M-=
+
+### ZADD z 1 a 1024 b 2000 c
+3
+
+### ZCOUNT z -inf 1024
+1
+
+### ZRANGEBYSCORE z -inf 1024
+a
+
+### ZCOUNT z 1000 2000
+1
+
+### ZRANGEBYSCORE z 1000 2000 WITHSCORES
+b
+1024
+
+### ZREVRANGEBYSCORE z 2000 -inf WITHSCORES
+ERR min or max is not a float
+
+
+### ZADD ts 1700000000000 epoch
+1
+
+### ZCOUNT ts -inf 1700000000000
+0
+
+### ZCOUNT ts 1700000000000 +inf
+1
+
+### ZADD small 1 a 1023.5 b
+2
+
+### ZCOUNT small -inf 1023.5
+2
+
+### ZADD leak 299.99999999999994 just-below
+1
+
+### ZRANGEBYSCORE leak (300 +inf
+just-below
+
+### ZCOUNT leak (300 +inf
+1
+
+### ZRANGE z 0 -1 WITHSCORES
+a
+1
+b
+1024
+c
+2000
+```
+### redis.out (port 6379, Redis 7.2.14)
+```
+### FLUSHALL
+OK
+
+### SETBIT bitnew 0 1
+0
+
+### STRLEN bitnew
+1
+
+### SETBIT bitgrow 7 1
+0
+
+### STRLEN bitgrow
+1
+
+### SETBIT bit100 100 1
+0
+
+### STRLEN bit100
+13
+
+### SETBIT bitzero 30 0
+0
+
+### STRLEN bitzero
+4
+
+### GETRANGE bitnew 1 3
+
+
+### GETRANGE bitnew 0 0
+M-oM-?M-=
+
+### ZADD z 1 a 1024 b 2000 c
+3
+
+### ZCOUNT z -inf 1024
+2
+
+### ZRANGEBYSCORE z -inf 1024
+a
+b
+
+### ZCOUNT z 1000 2000
+2
+
+### ZRANGEBYSCORE z 1000 2000 WITHSCORES
+b
+1024
+c
+2000
+
+### ZREVRANGEBYSCORE z 2000 -inf WITHSCORES
+c
+2000
+b
+1024
+a
+1
+
+### ZADD ts 1700000000000 epoch
+1
+
+### ZCOUNT ts -inf 1700000000000
+1
+
+### ZCOUNT ts 1700000000000 +inf
+1
+
+### ZADD small 1 a 1023.5 b
+2
+
+### ZCOUNT small -inf 1023.5
+2
+
+### ZADD leak 299.99999999999994 just-below
+1
+
+### ZRANGEBYSCORE leak (300 +inf
+
+
+### ZCOUNT leak (300 +inf
+0
+
+### ZRANGE z 0 -1 WITHSCORES
+a
+1
+b
+1024
+c
+2000
+```
+### diff velo vs redis
+```
+二进制文件 velo.out 和 redis.out 不同
+```
+
+## 3. Live differential #2 — ZREVRANGEBYSCORE / ZREMRANGEBYSCORE with an infinite bound
+script: diff93b_agent2.sh
+```bash
+#!/bin/bash
+P=${1:-7379}
+r() { echo "### $*"; redis-cli -p $P "$@" 2>&1; echo; }
+r FLUSHALL
+r ZADD z 1 a 1024 b 2000 c
+r ZREVRANGEBYSCORE z 2000 1 WITHSCORES
+r ZREVRANGEBYSCORE z 2000 -inf WITHSCORES
+r ZREVRANGEBYSCORE z +inf -inf WITHSCORES
+r ZREVRANGEBYSCORE z 2000 "(1" WITHSCORES
+r ZRANGEBYSCORE z -inf +inf WITHSCORES
+r ZRANGE z -inf +inf BYSCORE WITHSCORES
+r ZCOUNT z -inf +inf
+r ZRANGESTORE dst z BYSCORE -inf +inf
+r ZRANGE dst 0 -1 WITHSCORES
+r ZREMRANGEBYSCORE z 2000 -inf
+r ZCARD z
+```
+### velo.out (port 7379)
+```
+### FLUSHALL
+OK
+
+### ZADD z 1 a 1024 b 2000 c
+3
+
+### ZREVRANGEBYSCORE z 2000 1 WITHSCORES
+b
+1024
+a
+1
+
+### ZREVRANGEBYSCORE z 2000 -inf WITHSCORES
+ERR min or max is not a float
+
+
+### ZREVRANGEBYSCORE z +inf -inf WITHSCORES
+ERR min or max is not a float
+
+
+### ZREVRANGEBYSCORE z 2000 (1 WITHSCORES
+b
+1024
+
+### ZRANGEBYSCORE z -inf +inf WITHSCORES
+a
+1
+b
+1024
+c
+2000
+
+### ZRANGE z -inf +inf BYSCORE WITHSCORES
+a
+1
+b
+1024
+c
+2000
+
+### ZCOUNT z -inf +inf
+3
+
+### ZRANGESTORE dst z BYSCORE -inf +inf
+ERR syntax error
+
+
+### ZRANGE dst 0 -1 WITHSCORES
+
+
+### ZREMRANGEBYSCORE z 2000 -inf
+ERR min or max is not a float
+
+
+### ZCARD z
+3
+```
+### redis.out (port 6379, Redis 7.2.14)
+```
+### FLUSHALL
+OK
+
+### ZADD z 1 a 1024 b 2000 c
+3
+
+### ZREVRANGEBYSCORE z 2000 1 WITHSCORES
+c
+2000
+b
+1024
+a
+1
+
+### ZREVRANGEBYSCORE z 2000 -inf WITHSCORES
+c
+2000
+b
+1024
+a
+1
+
+### ZREVRANGEBYSCORE z +inf -inf WITHSCORES
+c
+2000
+b
+1024
+a
+1
+
+### ZREVRANGEBYSCORE z 2000 (1 WITHSCORES
+c
+2000
+b
+1024
+
+### ZRANGEBYSCORE z -inf +inf WITHSCORES
+a
+1
+b
+1024
+c
+2000
+
+### ZRANGE z -inf +inf BYSCORE WITHSCORES
+a
+1
+b
+1024
+c
+2000
+
+### ZCOUNT z -inf +inf
+3
+
+### ZRANGESTORE dst z BYSCORE -inf +inf
+ERR syntax error
+
+
+### ZRANGE dst 0 -1 WITHSCORES
+
+
+### ZREMRANGEBYSCORE z 2000 -inf
+0
+
+### ZCARD z
+3
+```
+### diff velo vs redis
+```
+--- velo2.out	2026-11-20 23:15:21.570465490 -0800
++++ redis2.out	2026-11-20 23:15:21.586465500 -0800
+@@ -5,20 +5,32 @@
+ 3
+ 
+ ### ZREVRANGEBYSCORE z 2000 1 WITHSCORES
++c
++2000
+ b
+ 1024
+ a
+ 1
+ 
+ ### ZREVRANGEBYSCORE z 2000 -inf WITHSCORES
+-ERR min or max is not a float
+-
++c
++2000
++b
++1024
++a
++1
+ 
+ ### ZREVRANGEBYSCORE z +inf -inf WITHSCORES
+-ERR min or max is not a float
+-
++c
++2000
++b
++1024
++a
++1
+ 
+ ### ZREVRANGEBYSCORE z 2000 (1 WITHSCORES
++c
++2000
+ b
+ 1024
+ 
+@@ -49,8 +61,7 @@
+ 
+ 
+ ### ZREMRANGEBYSCORE z 2000 -inf
+-ERR min or max is not a float
+-
++0
+ 
+ ### ZCARD z
+ 3
+```
+
+## 4. Appendix — agent 2 temporary Spock spec source (delete this file; rebuild as permanent regression tests)
+```groovy
+package io.velo.type
+
+import io.netty.buffer.Unpooled
+import spock.lang.Specification
+
+import java.nio.ByteOrder
+
+/**
+ * TEMP spec written by AI agent 2 to verify bug 93 findings.
+ * NOT a permanent regression test.
+ */
+class Agent2Bug93ReviewTest extends Specification {
+
+    def '93_1 between inclusive max drops exact score member at 1024'() {
+        given:
+        def rz = new RedisZSet()
+        rz.add(1.0d, 'a')
+        rz.add(1024.0d, 'b')
+        rz.add(2000.0d, 'c')
+
+        expect:
+        println "between(-inf,1024] -> " + rz.between(Double.NEGATIVE_INFINITY, true, 1024.0d, true).collect { it.member() }
+        rz.between(Double.NEGATIVE_INFINITY, true, 1024.0d, true).collect { it.member() } == ['a', 'b']
+    }
+
+    def '93_1 between inclusive max drops exact score member at 2000 and 1.7e12'() {
+        given:
+        def rz = new RedisZSet()
+        rz.add(2000.0d, 'c')
+        def rz2 = new RedisZSet()
+        rz2.add(1700000000000.0d, 'epoch')
+
+        expect:
+        println "between(-inf,2000] -> " + rz.between(Double.NEGATIVE_INFINITY, true, 2000.0d, true).collect { it.member() }
+        println "between(-inf,1.7e12] -> " + rz2.between(Double.NEGATIVE_INFINITY, true, 1700000000000.0d, true).collect { it.member() }
+        rz.between(Double.NEGATIVE_INFINITY, true, 2000.0d, true).collect { it.member() } == ['c']
+        rz2.between(Double.NEGATIVE_INFINITY, true, 1700000000000.0d, true).collect { it.member() } == ['epoch']
+    }
+
+    def '93_1 between control below absorption threshold'() {
+        given:
+        def rz = new RedisZSet()
+        rz.add(1.0d, 'a')
+        rz.add(1023.5d, 'b')
+
+        expect:
+        rz.between(Double.NEGATIVE_INFINITY, true, 1023.5d, true).collect { it.member() } == ['a', 'b']
+    }
+
+    def '93_1 exclusive min leaks sub epsilon member'() {
+        given:
+        def rz = new RedisZSet()
+        rz.add(299.99999999999994d, 'just-below')
+        rz.add(300.0d, 'exact')
+
+        expect:
+        println "300 - 1e-13 = " + (300.0d - 0.0000000000001d) + " ; member score = " + 299.99999999999994d
+        println "between((300,+inf) -> " + rz.between(300.0d, false, Double.POSITIVE_INFINITY, false).collect { it.member() }
+        rz.between(300.0d, false, Double.POSITIVE_INFINITY, false).collect { it.member() } == ['exact']
+    }
+
+    def '93_1 exclusive max and inclusive min are correct at large magnitude'() {
+        given:
+        def rz = new RedisZSet()
+        rz.add(1700000000000.0d, 'epoch')
+
+        expect:
+        println "between[1.7e12,+inf) -> " + rz.between(1700000000000.0d, true, Double.POSITIVE_INFINITY, false).collect { it.member() }
+        println "between(-inf,1.7e12) -> " + rz.between(Double.NEGATIVE_INFINITY, false, 1700000000000.0d, false).collect { it.member() }
+        rz.between(1700000000000.0d, true, Double.POSITIVE_INFINITY, false).collect { it.member() } == ['epoch']
+        rz.between(Double.NEGATIVE_INFINITY, false, 1700000000000.0d, false).collect { it.member() } == []
+    }
+
+    def '93_2 RedisBitSet new key backing array is 8 bytes'() {
+        given:
+        def bs = new RedisBitSet(null)
+
+        when:
+        bs.set(0, true)
+
+        then:
+        println "new key len after set(0,1) = " + bs.getValueBytes().length
+        bs.getValueBytes().length == 1
+    }
+
+    def '93_2 RedisBitSet expand adds one slack byte'() {
+        given:
+        def bs = new RedisBitSet(null)
+
+        when:
+        bs.set(100, true)
+
+        then:
+        println "new key len after set(100,1) = " + bs.getValueBytes().length
+        bs.getValueBytes().length == 13
+    }
+
+    def '93_2 RedisBitSet setbit on 30 offset zero bit'() {
+        given:
+        def bs = new RedisBitSet(null)
+
+        when:
+        bs.set(30, false)
+
+        then:
+        println "new key len after set(30,0) = " + bs.getValueBytes().length
+        bs.getValueBytes().length == 4
+    }
+
+    def '93_2 RedisBitSet existing key expansion'() {
+        given:
+        def bs = new RedisBitSet('abc'.bytes)
+
+        when:
+        bs.set(100, true)
+
+        then:
+        println "existing key len after set(100,1) = " + bs.getValueBytes().length
+        bs.getValueBytes().length == 13
+    }
+
+    /** redis listpack header: 4 bytes total-bytes (LE) + 2 bytes num-elements (LE) */
+    private static byte[] listPackHeader(int total, int numElements) {
+        def out = new ByteArrayOutputStream()
+        def bb = java.nio.ByteBuffer.wrap(new byte[4]).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putInt(total)
+        out.write(bb.array(), 0, 4)
+        def sb = java.nio.ByteBuffer.wrap(new byte[2]).order(ByteOrder.LITTLE_ENDIAN)
+        sb.putShort((short) numElements)
+        out.write(sb.array(), 0, 2)
+        return out.toByteArray()
+    }
+
+    private static byte[] buildListPack(int numElements, int realEntries) {
+        def body = new ByteArrayOutputStream()
+        realEntries.times {
+            body.write(0x81) // 6 bit string, len 1
+            body.write(97) // 'a'
+            body.write(0x01) // back len
+        }
+        body.write(0xFF) // EOF
+        def entries = body.toByteArray()
+        def out = new ByteArrayOutputStream()
+        out.write(listPackHeader(6 + entries.length, numElements), 0, 6)
+        out.write(entries, 0, entries.length)
+        return out.toByteArray()
+    }
+
+    private static byte[] listPackWithEntry(byte[] entryBytes) {
+        def out = new ByteArrayOutputStream()
+        out.write(listPackHeader(6 + entryBytes.length, 1), 0, 6)
+        out.write(entryBytes, 0, entryBytes.length)
+        return out.toByteArray()
+    }
+
+    def '93_3 listpack count 100 control'() {
+        given:
+        def bytes = buildListPack(100, 100)
+        def count = 0
+
+        when:
+        io.velo.type.encode.ListPack.decode(Unpooled.wrappedBuffer(bytes)) { b, i -> count++ }
+
+        then:
+        println "listpack entries decoded (count field 100) = " + count
+        count == 100
+    }
+
+    def '93_3 listpack with count 40000 must decode all entries'() {
+        given:
+        def bytes = buildListPack(40000, 40000)
+        def count = 0
+
+        when:
+        io.velo.type.encode.ListPack.decode(Unpooled.wrappedBuffer(bytes)) { b, i -> count++ }
+
+        then:
+        println "listpack entries decoded (count field 40000) = " + count
+        count == 40000
+    }
+
+    def '93_3 listpack with unknown element count must decode all entries'() {
+        given:
+        def bytes = buildListPack(0xFFFF, 65536)
+        def count = 0
+
+        when:
+        io.velo.type.encode.ListPack.decode(Unpooled.wrappedBuffer(bytes)) { b, i -> count++ }
+
+        then:
+        println "listpack entries decoded (count field 0xFFFF) = " + count
+        count == 65536
+    }
+
+    def '93_3 listpack 32bit string negative length'() {
+        given:
+        def body = new ByteArrayOutputStream()
+        body.write(0xF0)
+        body.write(0xFF)
+        body.write(0xFF)
+        body.write(0xFF)
+        body.write(0xFF) // length = -1
+        def bytes = listPackWithEntry(body.toByteArray())
+
+        when:
+        io.velo.type.encode.ListPack.decode(Unpooled.wrappedBuffer(bytes)) { b, i -> }
+
+        then:
+        def e = thrown(Exception)
+        println "listpack 32bit negative length -> " + e.getClass().name + " : " + e.message
+        e instanceof IllegalArgumentException
+    }
+
+    def '93_3 listpack 32bit string huge length'() {
+        given:
+        def body = new ByteArrayOutputStream()
+        body.write(0xF0)
+        body.write(0x00)
+        body.write(0x00)
+        body.write(0x00)
+        body.write(0x08) // length = 0x08000000 = 134217728
+        def bytes = listPackWithEntry(body.toByteArray())
+
+        when:
+        io.velo.type.encode.ListPack.decode(Unpooled.wrappedBuffer(bytes)) { b, i -> }
+
+        then:
+        def e = thrown(Exception)
+        println "listpack 32bit huge length -> " + e.getClass().name + " : " + e.message
+        e instanceof IllegalArgumentException
+    }
+
+    def '93_3 listpack 12bit string length beyond remaining buffer'() {
+        given:
+        // 0xE? | len -> 12 bit string, len = 0xFFF
+        def body = new ByteArrayOutputStream()
+        body.write(0xEF)
+        body.write(0xFF) // len = 0xFFF = 4095
+        body.write(65)
+        def bytes = listPackWithEntry(body.toByteArray())
+
+        when:
+        io.velo.type.encode.ListPack.decode(Unpooled.wrappedBuffer(bytes)) { b, i -> }
+
+        then:
+        def e = thrown(Exception)
+        println "listpack 12bit oversized length -> " + e.getClass().name + " : " + e.message
+        e instanceof IllegalArgumentException
+    }
+
+    private static byte[] buildZipList(int numEntries, int realEntries) {
+        def body = new ByteArrayOutputStream()
+        realEntries.times {
+            body.write(0x01) // prev len
+            body.write(0x01) // encoding: 6 bit string, len 1
+            body.write(97) // 'a'
+        }
+        body.write(0xFF) // zlend
+        def entries = body.toByteArray()
+        def out = new ByteArrayOutputStream()
+        def bb = java.nio.ByteBuffer.wrap(new byte[10])
+        bb.putInt(10 + entries.length)
+        bb.putInt(10 + entries.length - 1)
+        bb.putShort((short) numEntries)
+        out.write(bb.array(), 0, 10)
+        out.write(entries, 0, entries.length)
+        return out.toByteArray()
+    }
+
+    def '93_3 ziplist with unknown entry count must decode all entries'() {
+        given:
+        def bytes = buildZipList(0xFFFF, 65536)
+        def count = 0
+
+        when:
+        io.velo.type.encode.ZipList.decode(Unpooled.wrappedBuffer(bytes)) { b, i -> count++ }
+
+        then:
+        println "ziplist entries decoded (count field 0xFFFF) = " + count
+        count == 65536
+    }
+
+    def '93_3 ziplist 32bit string negative length'() {
+        given:
+        def body = new ByteArrayOutputStream()
+        body.write(0x01) // prev len
+        body.write(0x80) // encoding: ZIP_STR_32B
+        body.write(0xFF)
+        body.write(0xFF)
+        body.write(0xFF)
+        body.write(0xFF) // len = -1
+        def entries = body.toByteArray()
+        def out = new ByteArrayOutputStream()
+        def bb = java.nio.ByteBuffer.wrap(new byte[10])
+        bb.putInt(10 + entries.length)
+        bb.putInt(10 + entries.length - 1)
+        bb.putShort((short) 1)
+        out.write(bb.array(), 0, 10)
+        out.write(entries, 0, entries.length)
+        def bytes = out.toByteArray()
+
+        when:
+        io.velo.type.encode.ZipList.decode(Unpooled.wrappedBuffer(bytes)) { b, i -> }
+
+        then:
+        def e = thrown(Exception)
+        println "ziplist 32bit negative length -> " + e.getClass().name + " : " + e.message
+        e instanceof IllegalArgumentException
+    }
+}
+```
