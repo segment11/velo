@@ -1,0 +1,554 @@
+package io.velo.repl.v2
+
+import spock.lang.Specification
+import spock.lang.TempDir
+
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+
+class SeqBinlogTest extends Specification {
+
+    @TempDir
+    File tempDir
+
+    private static List<SeqBinlogRecord> decodeAll(byte[] batchBytes) {
+        def result = new ArrayList<SeqBinlogRecord>()
+        def buf = ByteBuffer.wrap(batchBytes)
+        while (buf.hasRemaining()) {
+            def rec = SeqBinlogRecord.decode(buf)
+            result.add(rec)
+        }
+        return result
+    }
+
+    private static SeqBinlogRecord walRecord(String text) {
+        return new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, text.getBytes(StandardCharsets.UTF_8))
+    }
+
+    def 'test fresh directory init creates meta and initial log file and persists replId across reopen'() {
+        given:
+        def slotDir = new File(tempDir, 'slot-0')
+        long explicitReplId = 0x1122334455667788L
+
+        when:
+        def binlog = new SeqBinlog((short) 0, slotDir, 4096L, 10, explicitReplId)
+
+        then:
+        binlog.slot() == (short) 0
+        binlog.binlogDir() == new File(slotDir, SeqBinlog.DIR_NAME)
+        binlog.replId() == explicitReplId
+        binlog.headLsn() == 0L
+        binlog.earliestLsn() == 0L
+        binlog.fileCount() == 1
+
+        and: 'binlog.meta has exact 16-byte layout [8B VBINLOG2][8B big-endian replId]'
+        def metaFile = new File(binlog.binlogDir(), SeqBinlog.META_FILE_NAME)
+        metaFile.isFile()
+        def metaBytes = Files.readAllBytes(metaFile.toPath())
+        metaBytes.length == 16
+        new String(metaBytes, 0, 8, StandardCharsets.US_ASCII) == 'VBINLOG2'
+        ByteBuffer.wrap(metaBytes, 8, 8).getLong() == explicitReplId
+
+        and: 'initial log file is zero-padded to 20 digits'
+        new File(binlog.binlogDir(), 'binlog-00000000000000000000.log').isFile()
+
+        when: 'closed and reopened with a different initialReplId parameter'
+        binlog.cleanUp()
+        def reopened = new SeqBinlog((short) 0, slotDir, 4096L, 10, 999L)
+
+        then: 'persisted replId is loaded from binlog.meta'
+        reopened.replId() == explicitReplId
+        reopened.headLsn() == 0L
+        reopened.earliestLsn() == 0L
+        reopened.fileCount() == 1
+
+        cleanup:
+        reopened?.cleanUp()
+    }
+
+    def 'test fresh init with zero initialReplId generates non-zero replId and convenience constructor works'() {
+        given:
+        def slotDir = new File(tempDir, 'slot-auto')
+
+        when:
+        def binlog = new SeqBinlog((short) 2, slotDir)
+        def generatedId = binlog.replId()
+
+        then:
+        binlog.slot() == (short) 2
+        generatedId != 0L
+        binlog.headLsn() == 0L
+        binlog.earliestLsn() == 0L
+        binlog.fileCount() == 1
+
+        when: 'reopened via convenience constructor'
+        binlog.cleanUp()
+        def reopened = new SeqBinlog((short) 2, slotDir)
+
+        then:
+        reopened.replId() == generatedId
+
+        cleanup:
+        reopened?.cleanUp()
+    }
+
+    def 'test append advances headLsn by exact encodedLength and survives reopen'() {
+        given:
+        def slotDir = new File(tempDir, 'slot-append')
+        def binlog = new SeqBinlog((short) 1, slotDir, 4096L, 10, 42L)
+        def r1 = walRecord('first-entry')
+        def r2 = new SeqBinlogRecord(SeqBinlogRecord.Type.DICT, 'dict-payload'.getBytes(StandardCharsets.UTF_8))
+        def r3 = new SeqBinlogRecord(SeqBinlogRecord.Type.FLUSH, new byte[0])
+
+        when:
+        def lsn1 = binlog.append(r1)
+        def lsn2 = binlog.append(r2)
+        def lsn3 = binlog.append(r3)
+
+        then:
+        lsn1 == (long) r1.encodedLength()
+        lsn2 == (long) (r1.encodedLength() + r2.encodedLength())
+        lsn3 == (long) (r1.encodedLength() + r2.encodedLength() + r3.encodedLength())
+        binlog.headLsn() == lsn3
+        binlog.earliestLsn() == 0L
+        binlog.fileCount() == 1
+
+        when: 'closed and reopened, then append one more record'
+        binlog.cleanUp()
+        def reopened = new SeqBinlog((short) 1, slotDir, 4096L, 10, 0L)
+        def r4 = new SeqBinlogRecord(SeqBinlogRecord.Type.ACL_UPDATE, 'acl-data'.getBytes(StandardCharsets.UTF_8))
+        def lsn4 = reopened.append(r4)
+        def read = reopened.readBatch(0L, 65536)
+        def decoded = decodeAll(read.bytes())
+
+        then:
+        reopened.replId() == 42L
+        reopened.headLsn() == lsn3 + r4.encodedLength()
+        lsn4 == lsn3 + r4.encodedLength()
+        !read.expired()
+        read.nextLsn() == lsn4
+        decoded.size() == 4
+        decoded[0].type() == r1.type() && decoded[0].payload() == r1.payload()
+        decoded[1].type() == r2.type() && decoded[1].payload() == r2.payload()
+        decoded[2].type() == r3.type() && decoded[2].payload() == r3.payload()
+        decoded[3].type() == r4.type() && decoded[3].payload() == r4.payload()
+
+        cleanup:
+        reopened?.cleanUp()
+    }
+
+    def 'test rotation creates zero-padded files and handles oversized single record without infinite rotation'() {
+        given:
+        def slotDir = new File(tempDir, 'slot-rotate')
+        def smallPayload = new byte[11] // encodedLength = 5 + 11 + 4 = 20 bytes
+        def r1 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, smallPayload)
+        def r2 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, smallPayload)
+        def r3 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, smallPayload)
+        // maxFileLength = 45 -> r1(20) + r2(20) = 40 <= 45; r3 triggers rotation to startLsn=40
+        def binlog = new SeqBinlog((short) 0, slotDir, 45L, 10, 100L)
+
+        when:
+        def lsn1 = binlog.append(r1)
+        def lsn2 = binlog.append(r2)
+        def lsn3 = binlog.append(r3)
+
+        then:
+        lsn1 == 20L
+        lsn2 == 40L
+        lsn3 == 60L
+        binlog.fileCount() == 2
+        new File(binlog.binlogDir(), 'binlog-00000000000000000000.log').isFile()
+        new File(binlog.binlogDir(), 'binlog-00000000000000000040.log').isFile()
+
+        when: 'append an oversized record larger than maxFileLength (rotates once, then writes into empty new file)'
+        def oversized = new SeqBinlogRecord(SeqBinlogRecord.Type.BIG_STRING_REF, new byte[80]) // encodedLength = 89 > 45
+        def lsn4 = binlog.append(oversized)
+        def r5 = walRecord('after-big')
+        def lsn5 = binlog.append(r5)
+
+        then:
+        lsn4 == 60L + oversized.encodedLength()
+        lsn5 == lsn4 + r5.encodedLength()
+        binlog.fileCount() == 4
+        new File(binlog.binlogDir(), 'binlog-00000000000000000060.log').isFile()
+        new File(binlog.binlogDir(), String.format('binlog-%020d.log', lsn4)).isFile()
+
+        and: 'oversized record on completely fresh empty active file writes directly without rotating'
+        def freshSlotDir = new File(tempDir, 'slot-oversized-first')
+        def freshBinlog = new SeqBinlog((short) 0, freshSlotDir, 30L, 5, 101L)
+        def firstBigLsn = freshBinlog.append(oversized)
+
+        expect:
+        firstBigLsn == (long) oversized.encodedLength()
+        freshBinlog.fileCount() == 1
+        decodeAll(freshBinlog.readBatch(0L, 1024).bytes())[0].payload() == oversized.payload()
+
+        cleanup:
+        binlog?.cleanUp()
+        freshBinlog?.cleanUp()
+    }
+
+    def 'test retention deletes oldest sealed files, advances earliestLsn, and marks expired reads'() {
+        given:
+        def slotDir = new File(tempDir, 'slot-retain')
+        // Each record is 20 bytes (11-byte payload); maxFileLength = 25 -> 1 record per file
+        // maxKeepFiles = 3 -> keep at most 3 files total (2 sealed + 1 active)
+        def binlog = new SeqBinlog((short) 0, slotDir, 25L, 3, 77L)
+        def records = (0..<6).collect { int i ->
+            def p = String.format('rec-%07d', i).getBytes(StandardCharsets.UTF_8) // 11 bytes -> frame 20 bytes
+            new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, p)
+        }
+
+        when:
+        records.each { binlog.append(it) }
+
+        then: 'only the last 3 files remain (LSNs 60, 80, 100)'
+        binlog.fileCount() == 3
+        binlog.earliestLsn() == 60L
+        binlog.headLsn() == 120L
+        !new File(binlog.binlogDir(), 'binlog-00000000000000000000.log').exists()
+        !new File(binlog.binlogDir(), 'binlog-00000000000000000020.log').exists()
+        !new File(binlog.binlogDir(), 'binlog-00000000000000000040.log').exists()
+        new File(binlog.binlogDir(), 'binlog-00000000000000000060.log').isFile()
+        new File(binlog.binlogDir(), 'binlog-00000000000000000080.log').isFile()
+        new File(binlog.binlogDir(), 'binlog-00000000000000000100.log').isFile()
+
+        when: 'reading from an expired LSN'
+        def expiredRead = binlog.readBatch(20L, 1024)
+
+        then:
+        expiredRead.expired()
+        expiredRead.bytes().length == 0
+        expiredRead.nextLsn() == 20L
+
+        when: 'reading from earliestLsn returns the remaining 3 records'
+        def validRead = binlog.readBatch(60L, 1024)
+        def decoded = decodeAll(validRead.bytes())
+
+        then:
+        !validRead.expired()
+        validRead.nextLsn() == 120L
+        decoded.size() == 3
+        decoded[0].payload() == records[3].payload()
+        decoded[1].payload() == records[4].payload()
+        decoded[2].payload() == records[5].payload()
+
+        when: 'reading from a sealed file caches its channel, then further rotations expire and delete it cleanly'
+        def cachedRetainDir = new File(tempDir, 'slot-retain-cached')
+        def cachedRetain = new SeqBinlog((short) 0, cachedRetainDir, 25L, 2, 79L)
+        cachedRetain.append(records[0]) // file 0..20
+        cachedRetain.append(records[1]) // rotates -> file 20..40 (file 0..20 is now sealed)
+        def sealedBeforeExpire = cachedRetain.readBatch(0L, 20) // opens & caches sealed file 0..20
+        cachedRetain.append(records[2]) // rotates -> file 40..60, expires & closes cached file 0..20
+
+        then:
+        decodeAll(sealedBeforeExpire.bytes())[0].payload() == records[0].payload()
+        cachedRetain.fileCount() == 2
+        cachedRetain.earliestLsn() == 20L
+        !new File(cachedRetain.binlogDir(), 'binlog-00000000000000000000.log').exists()
+        cachedRetain.readBatch(0L, 20).expired()
+
+        when: 'reopening a rotated multi-file binlog directory restores earliestLsn, headLsn, fileCount, and reads cleanly'
+        cachedRetain.cleanUp()
+        def reopenedMulti = new SeqBinlog((short) 0, cachedRetainDir, 25L, 2, 0L)
+        def multiRead = reopenedMulti.readBatch(20L, 1024)
+        def multiDecoded = decodeAll(multiRead.bytes())
+
+        then:
+        reopenedMulti.replId() == 79L
+        reopenedMulti.fileCount() == 2
+        reopenedMulti.earliestLsn() == 20L
+        reopenedMulti.headLsn() == 60L
+        multiDecoded.size() == 2
+        multiDecoded[0].payload() == records[1].payload()
+        multiDecoded[1].payload() == records[2].payload()
+
+        when: 'maxKeepFiles = 1 never deletes the active file'
+        def keepOneDir = new File(tempDir, 'slot-keep-one')
+        def keepOne = new SeqBinlog((short) 0, keepOneDir, 25L, 1, 78L)
+        keepOne.append(records[0])
+        keepOne.append(records[1])
+        keepOne.append(records[2])
+
+        then:
+        keepOne.fileCount() == 1
+        keepOne.earliestLsn() == 40L
+        keepOne.headLsn() == 60L
+        decodeAll(keepOne.readBatch(40L, 1024).bytes())[0].payload() == records[2].payload()
+
+        cleanup:
+        binlog?.cleanUp()
+        cachedRetain?.cleanUp()
+        reopenedMulti?.cleanUp()
+        keepOne?.cleanUp()
+    }
+
+    def 'test readBatch spans rotated files, respects maxBytes without splitting, handles oversized first record, and validates args'() {
+        given:
+        def slotDir = new File(tempDir, 'slot-readbatch')
+        // Records of varying sizes across multiple files
+        def r0 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, new byte[11]) // 20 bytes, LSN 0..20
+        def r1 = new SeqBinlogRecord(SeqBinlogRecord.Type.DICT, new byte[16])    // 25 bytes, LSN 20..45
+        def r2 = new SeqBinlogRecord(SeqBinlogRecord.Type.DYN_CONFIG, new byte[21]) // 30 bytes, LSN 45..75 (file 2)
+        def r3 = new SeqBinlogRecord(SeqBinlogRecord.Type.ACL_UPDATE, new byte[11]) // 20 bytes, LSN 75..95 (file 2)
+        def r4 = new SeqBinlogRecord(SeqBinlogRecord.Type.UPDATE_SEQ, new byte[41]) // 50 bytes, LSN 95..145 (file 3)
+        def allRecords = [r0, r1, r2, r3, r4]
+
+        def binlog = new SeqBinlog((short) 0, slotDir, 50L, 10, 55L)
+        allRecords.each { binlog.append(it) }
+
+        expect: '3 rotated files exist'
+        binlog.fileCount() == 3
+        binlog.headLsn() == 145L
+
+        when: 'read all across 3 files in one batch'
+        def full = binlog.readBatch(0L, 4096)
+        def fullDecoded = decodeAll(full.bytes())
+
+        then:
+        !full.expired()
+        full.nextLsn() == 145L
+        fullDecoded.size() == 5
+        (0..<5).every { fullDecoded[it].type() == allRecords[it].type() && fullDecoded[it].payload() == allRecords[it].payload() }
+
+        when: 'read with maxBytes = 50 -> fits r0(20) + r1(25) = 45, stops before r2(30) without splitting'
+        def batch1 = binlog.readBatch(0L, 50)
+        def batch2 = binlog.readBatch(batch1.nextLsn(), 50)
+        def batch3 = binlog.readBatch(batch2.nextLsn(), 50)
+        def atHead = binlog.readBatch(batch3.nextLsn(), 50)
+
+        then:
+        !batch1.expired()
+        batch1.nextLsn() == 45L
+        batch1.bytes().length == 45
+        decodeAll(batch1.bytes()).size() == 2
+
+        and: 'second batch fits r2(30) + r3(20) = 50 exact'
+        !batch2.expired()
+        batch2.nextLsn() == 95L
+        batch2.bytes().length == 50
+        decodeAll(batch2.bytes()).size() == 2
+
+        and: 'third batch fits r4(50) exact'
+        !batch3.expired()
+        batch3.nextLsn() == 145L
+        batch3.bytes().length == 50
+        decodeAll(batch3.bytes()).size() == 1
+
+        and: 'reading at headLsn returns empty non-expired result'
+        !atHead.expired()
+        atHead.bytes().length == 0
+        atHead.nextLsn() == 145L
+
+        when: 'first record is larger than maxBytes (r4 is 50 bytes, maxBytes = 10)'
+        def singleOversized = binlog.readBatch(95L, 10)
+        def singleDecoded = decodeAll(singleOversized.bytes())
+
+        then: 'emits that 1 complete record so replication never stalls'
+        !singleOversized.expired()
+        singleOversized.nextLsn() == 145L
+        singleOversized.bytes().length == 50
+        singleDecoded.size() == 1
+        singleDecoded[0].type() == r4.type()
+        singleDecoded[0].payload() == r4.payload()
+
+        when: 'fromLsn > headLsn'
+        binlog.readBatch(146L, 100)
+
+        then:
+        thrown(IllegalArgumentException)
+
+        when: 'fromLsn < 0'
+        binlog.readBatch(-1L, 100)
+
+        then:
+        thrown(IllegalArgumentException)
+
+        when: 'maxBytes <= 0'
+        binlog.readBatch(0L, 0)
+
+        then:
+        thrown(IllegalArgumentException)
+
+        when: 'maxBytes negative'
+        binlog.readBatch(0L, -5)
+
+        then:
+        thrown(IllegalArgumentException)
+
+        cleanup:
+        binlog?.cleanUp()
+    }
+
+    def 'test reading across more than READ_CHANNEL_CACHE_MAX sealed files evicts old channels without affecting activeChannel'() {
+        given:
+        def slotDir = new File(tempDir, 'slot-lru')
+        int totalFiles = SeqBinlog.READ_CHANNEL_CACHE_MAX + 6 // 22 files: 21 sealed + 1 active
+        // Each record is 20 bytes; maxFileLength = 25 -> 1 record per file
+        def binlog = new SeqBinlog((short) 0, slotDir, 25L, totalFiles + 5, 888L)
+        def records = new ArrayList<SeqBinlogRecord>()
+        for (int i = 0; i < totalFiles; i++) {
+            def rec = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT,
+                    String.format('msg-%07d', i).getBytes(StandardCharsets.UTF_8))
+            records.add(rec)
+            binlog.append(rec)
+        }
+
+        expect:
+        binlog.fileCount() == totalFiles
+
+        when: 'read all files from 0 to head (opens all 21 sealed files in LRU cache, forcing eviction)'
+        def firstPass = binlog.readBatch(0L, 1024 * 1024)
+        def firstDecoded = decodeAll(firstPass.bytes())
+
+        then:
+        !firstPass.expired()
+        firstPass.nextLsn() == binlog.headLsn()
+        firstDecoded.size() == totalFiles
+        (0..<totalFiles).every { firstDecoded[it].payload() == records[it].payload() }
+
+        when: 'append a new record to activeChannel after LRU evictions and read both active and evicted oldest sealed file'
+        def extraRec = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'after-evict'.getBytes(StandardCharsets.UTF_8))
+        def prevHead = binlog.headLsn()
+        def newHead = binlog.append(extraRec)
+        def activeRead = binlog.readBatch(prevHead, 1024)
+        def evictedOldestRead = binlog.readBatch(0L, 20)
+
+        then:
+        newHead == prevHead + extraRec.encodedLength()
+        decodeAll(activeRead.bytes())[0].payload() == extraRec.payload()
+        decodeAll(evictedOldestRead.bytes())[0].payload() == records[0].payload()
+
+        cleanup:
+        binlog?.cleanUp()
+    }
+
+    def 'test invalid binlog.meta magic or length throws IOException on open'() {
+        given:
+        def badMagicSlot = new File(tempDir, 'slot-bad-magic')
+        def badMagicDir = new File(badMagicSlot, SeqBinlog.DIR_NAME)
+        badMagicDir.mkdirs()
+        def badMagicBytes = new byte[16]
+        System.arraycopy('BADMAGIC'.getBytes(StandardCharsets.US_ASCII), 0, badMagicBytes, 0, 8)
+        Files.write(new File(badMagicDir, SeqBinlog.META_FILE_NAME).toPath(), badMagicBytes)
+
+        when:
+        new SeqBinlog((short) 0, badMagicSlot, 4096L, 10, 1L)
+
+        then:
+        thrown(IOException)
+
+        when: 'truncated binlog.meta'
+        def shortMetaSlot = new File(tempDir, 'slot-short-meta')
+        def shortMetaDir = new File(shortMetaSlot, SeqBinlog.DIR_NAME)
+        shortMetaDir.mkdirs()
+        Files.write(new File(shortMetaDir, SeqBinlog.META_FILE_NAME).toPath(), 'VBINLOG2'.getBytes(StandardCharsets.US_ASCII))
+        new SeqBinlog((short) 0, shortMetaSlot, 4096L, 10, 1L)
+
+        then:
+        thrown(IOException)
+    }
+
+    def 'test invalid constructor arguments, null record, unrelated files ignored, and idempotent cleanUp'() {
+        when:
+        new SeqBinlog((short) 0, null, 1024L, 2, 1L)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        new SeqBinlog((short) 0, new File(tempDir, 'bad-len'), 0L, 2, 1L)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        new SeqBinlog((short) 0, new File(tempDir, 'bad-keep'), 1024L, 0, 1L)
+        then:
+        thrown(IllegalArgumentException)
+
+        when: 'append null throws IllegalArgumentException'
+        def slotDir = new File(tempDir, 'slot-misc')
+        def binlog = new SeqBinlog((short) 0, slotDir, 1024L, 5, 123L)
+        def rec = walRecord('hello')
+        binlog.append(rec)
+        // Create unrelated files that should be ignored on reopen
+        Files.writeString(new File(binlog.binlogDir(), 'notes.txt').toPath(), 'ignore')
+        Files.writeString(new File(binlog.binlogDir(), 'binlog-123.log').toPath(), 'short-name')
+        Files.writeString(new File(binlog.binlogDir(), 'binlog-0000000000000000000x.log').toPath(), 'non-digit')
+        Files.writeString(new File(binlog.binlogDir(), 'other--00000000000000000000.log').toPath(), 'bad-prefix')
+        Files.writeString(new File(binlog.binlogDir(), 'binlog-00000000000000000000.txt').toPath(), 'bad-suffix')
+        Files.writeString(new File(binlog.binlogDir(), 'binlog-99999999999999999999.log').toPath(), 'long-overflow')
+        new File(binlog.binlogDir(), 'binlog-00000000000000000099.log').mkdir()
+        binlog.append(null)
+        then:
+        thrown(IllegalArgumentException)
+
+        when: 'cleanUp is idempotent and subsequent operations throw IllegalStateException'
+        binlog.cleanUp()
+        binlog.cleanUp()
+        binlog.append(rec)
+        then:
+        thrown(IllegalStateException)
+
+        when:
+        binlog.readBatch(0L, 100)
+        then:
+        thrown(IllegalStateException)
+
+        when: 'reopen ignores unrelated files and reads original record cleanly'
+        def reopened = new SeqBinlog((short) 0, slotDir, 1024L, 5, 0L)
+        def read = reopened.readBatch(0L, 1024)
+
+        then:
+        reopened.fileCount() == 1
+        reopened.headLsn() == (long) rec.encodedLength()
+        decodeAll(read.bytes())[0].payload() == rec.payload()
+
+        cleanup:
+        reopened?.cleanUp()
+    }
+
+    def 'test readBatch throws CorruptRecordException on truncated or malformed record on disk'() {
+        given: 'a log file with only 3 bytes (truncated header)'
+        def truncHeaderSlot = new File(tempDir, 'slot-trunc-header')
+        def b1 = new SeqBinlog((short) 0, truncHeaderSlot, 1024L, 5, 1L)
+        b1.cleanUp()
+        Files.write(new File(b1.binlogDir(), 'binlog-00000000000000000000.log').toPath(), [1, 2, 3] as byte[])
+        def reopened1 = new SeqBinlog((short) 0, truncHeaderSlot, 1024L, 5, 0L)
+
+        when:
+        reopened1.readBatch(0L, 1024)
+
+        then:
+        thrown(SeqBinlogRecord.CorruptRecordException)
+
+        when: 'a log file with negative payload length in header'
+        def badLenSlot = new File(tempDir, 'slot-bad-len')
+        def b2 = new SeqBinlog((short) 0, badLenSlot, 1024L, 5, 2L)
+        b2.cleanUp()
+        def negHeader = ByteBuffer.allocate(9).putInt(-5).put(SeqBinlogRecord.Type.WAL_PUT.code).putInt(0).array()
+        Files.write(new File(b2.binlogDir(), 'binlog-00000000000000000000.log').toPath(), negHeader)
+        def reopened2 = new SeqBinlog((short) 0, badLenSlot, 1024L, 5, 0L)
+        reopened2.readBatch(0L, 1024)
+
+        then:
+        thrown(SeqBinlogRecord.CorruptRecordException)
+
+        when: 'a log file with truncated body (header claims 50 bytes but file has only 10 bytes)'
+        def truncBodySlot = new File(tempDir, 'slot-trunc-body')
+        def b3 = new SeqBinlog((short) 0, truncBodySlot, 1024L, 5, 3L)
+        b3.cleanUp()
+        def shortBody = ByteBuffer.allocate(10).putInt(50).put(SeqBinlogRecord.Type.WAL_PUT.code).put(new byte[5]).array()
+        Files.write(new File(b3.binlogDir(), 'binlog-00000000000000000000.log').toPath(), shortBody)
+        def reopened3 = new SeqBinlog((short) 0, truncBodySlot, 1024L, 5, 0L)
+        reopened3.readBatch(0L, 1024)
+
+        then:
+        thrown(SeqBinlogRecord.CorruptRecordException)
+
+        cleanup:
+        reopened1?.cleanUp()
+        reopened2?.cleanUp()
+        reopened3?.cleanUp()
+    }
+}
