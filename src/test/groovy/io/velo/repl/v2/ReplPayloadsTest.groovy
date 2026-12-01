@@ -705,6 +705,12 @@ class ReplPayloadsTest extends Specification {
         then:
         thrown(IllegalArgumentException)
 
+        when: 'AclUpdatePayload encoded size exceeds SeqBinlogRecord.MAX_PAYLOAD_LENGTH'
+        def bigAclLine = 'a' * 1024
+        new BinlogPayloadCodec.AclUpdatePayload(Collections.nCopies(70_000, bigAclLine)).encode()
+        then:
+        thrown(IllegalArgumentException)
+
         when: 'UpdateSeqPayload invalid args'
         new BinlogPayloadCodec.UpdateSeqPayload(-1L, 0L)
         then:
@@ -897,6 +903,12 @@ class ReplPayloadsTest extends Specification {
 
         when: 'offset + bytes.length > totalLen'
         new BinlogPayloadCodec.WireBigChunkItem(1L, 0, 0L, 5, 3, new byte[3])
+        then:
+        thrown(IllegalArgumentException)
+
+        when: 'WireBigChunkItem bytes exceed MAX_CHUNK_BYTES'
+        def overMaxChunkLen = BinlogPayloadCodec.WireBigChunkItem.MAX_CHUNK_BYTES + 1
+        new BinlogPayloadCodec.WireBigChunkItem(1L, 0, 0L, overMaxChunkLen, 0, new byte[overMaxChunkLen])
         then:
         thrown(IllegalArgumentException)
 

@@ -401,13 +401,17 @@ public final class BinlogPayloadCodec {
          * Encodes this payload into its binary representation.
          *
          * @return the encoded payload bytes
+         * @throws IllegalArgumentException if the encoded payload length exceeds {@link SeqBinlogRecord#MAX_PAYLOAD_LENGTH}
          */
         public byte[] encode() {
-            int total = 4;
+            long total = 4L;
             for (var line : lines) {
-                total += 4 + utf8EncodedLength(line);
+                total += 4L + utf8EncodedLength(line);
+                if (total > SeqBinlogRecord.MAX_PAYLOAD_LENGTH) {
+                    throw new IllegalArgumentException("AclUpdatePayload encoded length exceeds max: " + total);
+                }
             }
-            var bytes = new byte[total];
+            var bytes = new byte[(int) total];
             var buf = ByteBuffer.wrap(bytes);
             buf.putInt(lines.size());
             for (var line : lines) {
@@ -626,6 +630,9 @@ public final class BinlogPayloadCodec {
             byte[] bytes
     ) implements WireItem {
 
+        /** Maximum chunk byte length that fits within {@link SeqBinlogRecord#MAX_PAYLOAD_LENGTH}. */
+        public static final int MAX_CHUNK_BYTES = SeqBinlogRecord.MAX_PAYLOAD_LENGTH - BIG_CHUNK_FIXED_LENGTH;
+
         /**
          * Validates chunk bounds and non-null byte array.
          *
@@ -643,6 +650,10 @@ public final class BinlogPayloadCodec {
             }
             if (bytes == null) {
                 throw new IllegalArgumentException("bytes must not be null");
+            }
+            if (bytes.length > MAX_CHUNK_BYTES) {
+                throw new IllegalArgumentException("Chunk bytes length exceeds max (" + MAX_CHUNK_BYTES
+                        + "): " + bytes.length);
             }
             if ((long) offset + bytes.length > totalLen) {
                 throw new IllegalArgumentException("Chunk range exceeds totalLen: offset=" + offset
