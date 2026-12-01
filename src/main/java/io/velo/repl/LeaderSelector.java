@@ -654,7 +654,7 @@ public class LeaderSelector implements NeedCleanUp {
                         }
 
                         localPersist.setRoleTransitionWriteFenced(false);
-                        MultiWorkerServer.STATIC_GLOBAL_V.masterFailoverState = prevFailoverState;
+                        MultiWorkerServer.STATIC_GLOBAL_V.masterFailoverState = "no-failover";
                         ConfForGlobal.masterSlotNumber = 0;
                         var oldMaster = HostAndPort.parse(lastGetMasterListenAddressAsSlave);
                         var self = ConfForGlobal.announcedHostPort();
@@ -678,6 +678,7 @@ public class LeaderSelector implements NeedCleanUp {
     private boolean shouldPromoteSlot(LocalPersist localPersist, OneSlot oneSlot) {
         return oneSlot.getOnlyOneReplPairAsSlave() != null
                 || oneSlot.isReadonly()
+                || !oneSlot.isCanRead()
                 || (localPersist.isAsSlaveScaleUp() && oneSlot.slot() >= ConfForGlobal.masterSlotNumber);
     }
 
@@ -874,7 +875,7 @@ public class LeaderSelector implements NeedCleanUp {
                 }
 
                 localPersist.setRoleTransitionWriteFenced(false);
-                MultiWorkerServer.STATIC_GLOBAL_V.masterFailoverState = prevFailoverState;
+                MultiWorkerServer.STATIC_GLOBAL_V.masterFailoverState = "no-failover";
                 var selfAsOldMasterHostAndPort = ConfForGlobal.announcedHostPort();
                 publishMasterSwitchMessage(selfAsOldMasterHostAndPort, new HostAndPort(host, port), false);
                 callback.accept(null);

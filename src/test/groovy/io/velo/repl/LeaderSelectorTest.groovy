@@ -1552,4 +1552,75 @@ class LeaderSelectorTest extends Specification {
         ConfForGlobal.replicaAnnounceIp = savedAnnounceIp
         ConfForGlobal.replicaAnnouncePort = savedAnnouncePort
     }
+
+    def 'test FAILED_FENCED recovery clears masterFailoverState and promotes canRead false slot (bug 95-12)'() {
+        given:
+        def savedSlotNumber = ConfForGlobal.slotNumber
+        def savedMasterSlotNumber = ConfForGlobal.masterSlotNumber
+        def savedListen = ConfForGlobal.netListenAddress
+        ConfForGlobal.slotNumber = (short) 1
+        ConfForGlobal.masterSlotNumber = 0
+        ConfForGlobal.netListenAddress = 'localhost:7380'
+
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.socketInspector = new SocketInspector()
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+        oneSlot.doMockWhenCreateReplPairAsSlave = true
+
+        def leaderSelector = LeaderSelector.instance
+        def savedMockedAddr = leaderSelector.masterAddressLocalMocked
+        leaderSelector.masterAddressLocalMocked = null
+
+        when: 'resetAsMaster recovers from failed-fenced on a partially committed slot (readonly=false, canRead=false)'
+        MultiWorkerServer.STATIC_GLOBAL_V.masterFailoverState = 'failed-fenced'
+        localPersist.setRoleTransitionWriteFenced(true)
+        oneSlot.setReadonly(false)
+        oneSlot.setCanRead(false)
+
+        def masterErr = new AtomicReference<Exception>()
+        def masterDone = new CountDownLatch(1)
+        leaderSelector.resetAsMaster(true) { e ->
+            masterErr.set(e)
+            masterDone.countDown()
+        }
+
+        then: 'promotion succeeds, masterFailoverState resets to no-failover, and slot becomes readable'
+        masterDone.await(5, TimeUnit.SECONDS)
+        masterErr.get() == null
+        !localPersist.isRoleTransitionWriteFenced()
+        MultiWorkerServer.STATIC_GLOBAL_V.masterFailoverState == 'no-failover'
+        oneSlot.isCanRead()
+        !oneSlot.isReadonly()
+
+        when: 'resetAsSlave recovers from failed-fenced'
+        leaderSelector.setMasterConfigCheckValuesForTest(ConfForSlot.global.getSlaveCheckValues())
+        MultiWorkerServer.STATIC_GLOBAL_V.masterFailoverState = 'failed-fenced'
+        localPersist.setRoleTransitionWriteFenced(true)
+
+        def slaveErr = new AtomicReference<Exception>()
+        def slaveDone = new CountDownLatch(1)
+        leaderSelector.resetAsSlave('127.0.0.1', 7379) { e ->
+            slaveErr.set(e)
+            slaveDone.countDown()
+        }
+
+        then: 'demotion succeeds and masterFailoverState resets to no-failover'
+        slaveDone.await(5, TimeUnit.SECONDS)
+        slaveErr.get() == null
+        !localPersist.isRoleTransitionWriteFenced()
+        MultiWorkerServer.STATIC_GLOBAL_V.masterFailoverState == 'no-failover'
+
+        cleanup:
+        leaderSelector.setMasterConfigCheckValuesForTest(null)
+        leaderSelector.masterAddressLocalMocked = savedMockedAddr
+        MultiWorkerServer.STATIC_GLOBAL_V.masterFailoverState = 'no-failover'
+        localPersist.setRoleTransitionWriteFenced(false)
+        ConfForGlobal.slotNumber = savedSlotNumber
+        ConfForGlobal.masterSlotNumber = savedMasterSlotNumber
+        ConfForGlobal.netListenAddress = savedListen
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
 }
