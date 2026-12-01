@@ -225,15 +225,16 @@ public class RoleController implements NeedCleanUp {
         instance = new RoleController();
     }
 
+    private record RoleSnapshot(@NotNull Role role, @Nullable HostAndPort masterEndpoint) {
+    }
+
     private final Object transitionLock = new Object();
 
     private @Nullable SlotRoleOperations ops;
     private @Nullable RoleTransitionState.Store store;
 
-    private volatile @NotNull Role role = Role.MASTER;
+    private volatile @NotNull RoleSnapshot roleSnapshot = new RoleSnapshot(Role.MASTER, null);
     private volatile boolean writeFenced;
-    private volatile @Nullable String masterHost;
-    private volatile int masterPort;
     private volatile @NotNull String masterFailoverState = NO_FAILOVER;
     private volatile @Nullable RoleTransitionState currentTransitionState;
     private volatile boolean inProgress;
@@ -265,6 +266,8 @@ public class RoleController implements NeedCleanUp {
             }
             this.ops = ops;
             this.store = new RoleTransitionState.Store(persistDir);
+            this.currentTransitionState = null;
+            this.lastEpoch = 0L;
         }
     }
 
@@ -339,7 +342,7 @@ public class RoleController implements NeedCleanUp {
                         boolean hasActiveFencedState = writeFenced || isNonTerminal(pending);
                         wasFenced = hasActiveFencedState;
 
-                        if (!hasActiveFencedState && role == Role.MASTER && !anySlotNeedsPromotion(slotOps, allSlots)) {
+                        if (!hasActiveFencedState && roleSnapshot.role() == Role.MASTER && !anySlotNeedsPromotion(slotOps, allSlots)) {
                             masterFailoverState = NO_FAILOVER;
                             immediateDone = true;
                         } else {
@@ -470,10 +473,13 @@ public class RoleController implements NeedCleanUp {
                             boolean hasActiveFencedState = writeFenced || isNonTerminal(pending);
                             wasFenced = hasActiveFencedState;
 
+                            var currentSnapshot = roleSnapshot;
+                            var currentMaster = currentSnapshot.masterEndpoint();
                             if (!hasActiveFencedState
-                                    && role == Role.SLAVE
-                                    && validHost.equals(masterHost)
-                                    && port == masterPort
+                                    && currentSnapshot.role() == Role.SLAVE
+                                    && currentMaster != null
+                                    && validHost.equals(currentMaster.host)
+                                    && port == currentMaster.port
                                     && allSlotsSlaveOf(slotOps, allSlots, validHost, port)) {
                                 masterFailoverState = NO_FAILOVER;
                                 immediateDone = true;
@@ -681,7 +687,7 @@ public class RoleController implements NeedCleanUp {
      * @return {@link Role#MASTER} or {@link Role#SLAVE}
      */
     public @NotNull Role role() {
-        return role;
+        return roleSnapshot.role();
     }
 
     /**
@@ -690,7 +696,7 @@ public class RoleController implements NeedCleanUp {
      * @return {@code true} if master
      */
     public boolean isMaster() {
-        return role == Role.MASTER;
+        return roleSnapshot.role() == Role.MASTER;
     }
 
     /**
@@ -699,7 +705,7 @@ public class RoleController implements NeedCleanUp {
      * @return {@code true} if slave
      */
     public boolean isSlave() {
-        return role == Role.SLAVE;
+        return roleSnapshot.role() == Role.SLAVE;
     }
 
     /**
@@ -717,7 +723,8 @@ public class RoleController implements NeedCleanUp {
      * @return master host or {@code null}
      */
     public @Nullable String masterHost() {
-        return masterHost;
+        var endpoint = roleSnapshot.masterEndpoint();
+        return endpoint != null ? endpoint.host : null;
     }
 
     /**
@@ -726,7 +733,8 @@ public class RoleController implements NeedCleanUp {
      * @return master port or {@code 0}
      */
     public int masterPort() {
-        return masterPort;
+        var endpoint = roleSnapshot.masterEndpoint();
+        return endpoint != null ? endpoint.port : 0;
     }
 
     /**
@@ -735,9 +743,7 @@ public class RoleController implements NeedCleanUp {
      * @return master {@link HostAndPort} or {@code null}
      */
     public @Nullable HostAndPort masterHostAndPort() {
-        var host = masterHost;
-        var port = masterPort;
-        return host == null || port <= 0 ? null : new HostAndPort(host, port);
+        return roleSnapshot.masterEndpoint();
     }
 
     /**
@@ -1113,8 +1119,14 @@ public class RoleController implements NeedCleanUp {
                         throw t;
                     }
                 } else {
-                    if (skipped > 0 && remaining.addAndGet(-skipped) == 0) {
-                        onAllDone.run();
+                    if (skipped > 0) {
+                        Exception wrapped = t instanceof Exception ex
+                                ? ex
+                                : new IllegalStateException("Unexpected dispatch error on slot=" + slot, t);
+                        firstError.compareAndSet(null, wrapped);
+                        if (remaining.addAndGet(-skipped) == 0) {
+                            onAllDone.run();
+                        }
                     }
                     throw t;
                 }
@@ -1130,12 +1142,13 @@ public class RoleController implements NeedCleanUp {
         try {
             slotOps.runOnSlot(slot, () -> {
                 taskStarted.set(true);
+                Exception failure = null;
                 try {
                     action.run();
-                    notifyCallback(cb, null);
                 } catch (Exception ex) {
-                    notifyCallback(cb, ex);
+                    failure = ex;
                 }
+                notifyCallback(cb, failure);
             });
         } catch (RuntimeException ex) {
             if (!taskStarted.get()) {
@@ -1159,13 +1172,10 @@ public class RoleController implements NeedCleanUp {
 
     private void applyStableRoleState(@NotNull RoleTransitionState stableState) {
         if (stableState.targetRole() == RoleTransitionState.TargetRole.MASTER) {
-            role = Role.MASTER;
-            masterHost = null;
-            masterPort = 0;
+            roleSnapshot = new RoleSnapshot(Role.MASTER, null);
         } else {
-            role = Role.SLAVE;
-            masterHost = stableState.upstreamHost();
-            masterPort = stableState.upstreamPort();
+            roleSnapshot = new RoleSnapshot(
+                    Role.SLAVE, new HostAndPort(stableState.upstreamHost(), stableState.upstreamPort()));
         }
     }
 

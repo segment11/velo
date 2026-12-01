@@ -7,6 +7,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
@@ -62,6 +63,7 @@ class RoleControllerTest extends Specification {
         Short failDispatchSlot
         Short errorPrepareSlot
         Short errorDispatchSlot
+        Short throwAfterTaskDispatchSlot
         boolean returnZeroReplId
 
         FakeSlotRoleOperations(File dir, int slotCount = 4) {
@@ -138,6 +140,9 @@ class RoleControllerTest extends Specification {
                 deferredTasks.add(task)
             } else {
                 task.run()
+                if (throwAfterTaskDispatchSlot != null && throwAfterTaskDispatchSlot == slot) {
+                    throw new RuntimeException("post-task dispatch error on slot ${slot}")
+                }
             }
         }
 
@@ -1399,6 +1404,49 @@ class RoleControllerTest extends Specification {
         (0..3).every { ops.slotState(it).fenced }
     }
 
+    def 'test dispatchOnSlots records error when runOnSlot throws after synchronous task with skipped slots'() {
+        given:
+        def ops = newOps('post-task-dispatch-throw')
+        ops.markAllAsSlave('10.0.0.10', 7379)
+        ops.throwAfterTaskDispatchSlot = (short) 0
+        def controller = new RoleController(ops)
+        def cbErr = new AtomicReference<Exception>()
+
+        when: 'runOnSlot executes slot 0 task synchronously and then throws before dispatching slots 1..3'
+        controller.promoteToMaster(false, { ex -> cbErr.set(ex) })
+
+        then: 'error is recorded so transition aborts instead of falsely advancing to STABLE'
+        thrown(RuntimeException)
+        cbErr.get() != null
+        cbErr.get().message.contains('post-task dispatch error on slot 0')
+        !controller.isTransitionInProgress()
+        !controller.isWriteFenced()
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
+        ops.slotState(0).prepareMasterCount == 1
+        ops.slotState(0).rollbackCount == 1
+        (0..3).every { ops.slotState(it).commitMasterCount == 0 }
+        (1..3).every { ops.slotState(it).prepareMasterCount == 0 }
+    }
+
+    def 'test dispatchSingleSlot invokes throwing callback exactly once'() {
+        given:
+        def ops = newOps('single-slot-cb-throws')
+        def controller = new RoleController(ops)
+        def callCount = new AtomicInteger(0)
+
+        when: 'attachUpstream callback throws RuntimeException on success'
+        controller.attachUpstream((short) 1, '10.0.0.77', 7379, { ex ->
+            callCount.incrementAndGet()
+            throw new RuntimeException('cb boom')
+        })
+
+        then: 'exception propagates and callback is never invoked a second time'
+        def thrownEx = thrown(RuntimeException)
+        thrownEx.message == 'cb boom'
+        callCount.get() == 1
+        ops.slotState(1).attachUpstreamCount == 1
+    }
+
     def 'test RoleController has zero ZooKeeper Curator or Jedis imports'() {
         given:
         def source = Files.readString(Path.of('src/main/java/io/velo/repl/v2/RoleController.java'))
@@ -1406,6 +1454,7 @@ class RoleControllerTest extends Specification {
         expect:
         !source.contains('org.apache.curator')
         !source.contains('org.apache.zookeeper')
+        !source.contains('redis.clients.jedis')
         !source.contains('JedisPoolHolder')
         !source.contains('LeaderSelector')
         !source.contains('ReplPair')
