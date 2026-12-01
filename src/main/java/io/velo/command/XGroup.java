@@ -1027,12 +1027,7 @@ public class XGroup extends BaseCommand {
 
     @VisibleForTesting
     static short targetSlotForReplKey(@NotNull String key) {
-        if (ConfForGlobal.clusterEnabled) {
-            return BaseCommand.slot(Wal.keyBytes(key), ConfForGlobal.slotNumber).slot();
-        }
-
-        var keyHash = KeyHash.hash(Wal.keyBytes(key));
-        return BaseCommand.calcSlotByKeyHash(keyHash, ConfForGlobal.slotNumber);
+        return BaseCommand.slot(Wal.keyBytes(key), ConfForGlobal.slotNumber).slot();
     }
 
     private Reply s_exists_chunk_segments(short slot, byte[] contentBytes) {

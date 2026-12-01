@@ -76,6 +76,37 @@ class XGroupTest extends Specification {
         ConfForGlobal.slotNumber = savedSlotNumber
     }
 
+    def 'test replication target slot honors hash tags in non-cluster mode (bug 95-6)'() {
+        given:
+        def savedClusterEnabled = ConfForGlobal.clusterEnabled
+        def savedSlotNumber = ConfForGlobal.slotNumber
+        ConfForGlobal.clusterEnabled = false
+        ConfForGlobal.slotNumber = (short) 4
+
+        and: 'find a hash-tagged key whose tag-based slot differs from its full-key hash slot'
+        String taggedKey = null
+        short expectedSlot = -1
+        for (int i = 0; i < 1000; i++) {
+            def candidate = "user:{tag${i}}:profile_${i}"
+            def sTag = BaseCommand.slot(Wal.keyBytes(candidate), 4).slot()
+            def sRaw = BaseCommand.calcSlotByKeyHash(KeyHash.hash(Wal.keyBytes(candidate)), 4)
+            if (sTag != sRaw) {
+                taggedKey = candidate
+                expectedSlot = sTag
+                break
+            }
+        }
+        assert taggedKey != null
+
+        expect: 'targetSlotForReplKey matches BaseCommand.slot for both hash-tagged and plain keys'
+        XGroup.targetSlotForReplKey(taggedKey) == expectedSlot
+        XGroup.targetSlotForReplKey('plain_key_1') == BaseCommand.slot(Wal.keyBytes('plain_key_1'), 4).slot()
+
+        cleanup:
+        ConfForGlobal.clusterEnabled = savedClusterEnabled
+        ConfForGlobal.slotNumber = savedSlotNumber
+    }
+
     def 'test exists big string replay uses redis cluster slot when cluster enabled'() {
         given:
         def savedClusterEnabled = ConfForGlobal.clusterEnabled
