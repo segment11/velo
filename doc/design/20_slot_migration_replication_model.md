@@ -1,257 +1,171 @@
 # Velo Slot-Migration Replication Model — Dual-Role `OneSlot` (Upstream / Downstream)
 
-**Status:** Phase 1 (bug 61) shipped. Phase 2 **Tier A implemented** (Tasks 6–13: dual-role primitives,
-catch_up relay, wiring, import rollback, the durability-window closure, and `releaseOneSlot` — all committed,
-process-tested). Only Tier B (no full re-sync) remains.
-**Related:** [`09_replication_design.md`](/home/kerry/ws/velo/doc/design/09_replication_design.md),
-[`16_cluster_management_design.md`](/home/kerry/ws/velo/doc/design/16_cluster_management_design.md),
-[`18_scale_up_design.md`](/home/kerry/ws/velo/doc/design/18_scale_up_design.md),
-bug reviews `bug_60_*`, `bug_61_*`.
+**Status:** Implemented in Velo Replication v2  
+**Related:** [Velo Replication Design (v2)](09_replication_design.md), [Velo Replication v2 Design Spec](../../docs/plans/2026-12-01-velo-replication-v2-design.md), [Cluster Management](16_cluster_management_design.md)
 
-## Goal
+---
 
-Make slot migration treat a [`OneSlot`](/home/kerry/ws/velo/src/main/java/io/velo/persist/OneSlot.java) as
-holding **two orthogonal links at once**, instead of flipping its whole role:
+## 1. Goal & Core Invariant
 
-- an **upstream** link — a source it *fetches data from* (its own master, or the migration source shard).
-- one or more **downstream** links — replicas it *serves data to* (its own shard's replicas).
+Velo's cluster slot migration is **replication-based** rather than Redis-style key-by-key migration. In Replication v2, every [`OneSlot`](../../src/main/java/io/velo/persist/OneSlot.java) natively supports holding **two orthogonal replication links simultaneously** on its owning slot-worker thread:
 
-Today `resetAsSlave` collapses both into a single "I am now a slave" role. That collapse is the root of the
-migrate-time repl-pair churn (bug 61), the post-cutover no-replica durability window, and a full re-sync of
-the whole slot on the downstream replica after cutover.
+- **0 or 1 Upstream link** ([`UpstreamSession`](../../src/main/java/io/velo/repl/v2/UpstreamSession.java)) — fetches data from a master or a cluster migration source shard.
+- **0..N Downstream links** ([`DownstreamRegistry`](../../src/main/java/io/velo/repl/v2/DownstreamRegistry.java) holding [`DownstreamSession`](../../src/main/java/io/velo/repl/v2/DownstreamSession.java)s) — serves data from this slot's [`SeqBinlog`](../../src/main/java/io/velo/repl/v2/SeqBinlog.java) to its shard's replicas.
 
-## Terminology — upstream / downstream vs master / slave
+A migration target imports a slot by **adding a temporary upstream while keeping its downstream registry and `binlogOn = true` intact**, rather than performing a full failover demotion (`prepareForSlaveRole` / `commitAsSlaveRole`) that would tear down downstream replicas and disable binlog propagation.
 
-The existing code names repl pairs by *this node's role in the pair* (`ReplPairAsMaster` / `ReplPairAsSlave`),
-which reads ambiguously because "master/slave" also names the intra-shard role. This doc uses **direction of
-data flow** instead, which is unambiguous and composes cleanly when a slot has both at once:
+---
 
-| Data-flow term (this doc) | Meaning | Current code |
+## 2. Terminology — Upstream / Downstream vs Failover Role Swap
+
+Replication v2 uses **data-flow direction** consistently across `OneSlot`, `RoleController`, `UpstreamSession`, and `DownstreamRegistry`:
+
+| Concept | Meaning | Implementation in v2 |
 |---|---|---|
-| **upstream** | a peer this slot *fetches from* (its master / migration source) | `ReplPairAsSlave`, `getOnlyOneReplPairAsSlave()`, `createReplPairAsSlave()` |
-| **downstream** | a peer this slot *serves* (a replica of this slot) | `ReplPairAsMaster`, `getReplPairAsMasterList()`, `createIfNotExistReplPairAsMaster()` |
+| **Upstream** | Peer this slot *fetches from* (intra-shard master or migration source) | `OneSlot.getUpstreamSession()`, `OneSlot.addUpstream(host, port)`, `OneSlot.dropUpstream()`, `RoleController.attachUpstream(slot, host, port)` / `detachUpstream(slot)` |
+| **Downstream** | Peers this slot *serves* (this shard's replicas) | `OneSlot.getDownstreamRegistry()`, `DownstreamSession` (keyed by 64-bit `sessionId`), `OneSlot.hasDownstream()`, `OneSlot.downstreamAllCaughtUp()` |
+| **Dual-role migration** | Fetch from migration source while keeping downstream sessions and `binlogOn = true` | `OneSlot.addUpstream` → snapshot + live relay → `OneSlot.dropUpstream` (soft-promote) |
+| **Failover demotion** | Full role swap: drop all downstream sessions, disable binlog, attach upstream | `RoleController.demoteToSlave` → `OneSlot.prepareForSlaveRole()` + `OneSlot.commitAsSlaveRole(host, port)` |
 
-So "keep serving my replicas while importing from the source" becomes simply **keep downstream, add upstream**.
-Adopting this vocabulary in the API (below) is part of the proposal; renaming the underlying repl-pair methods
-is an optional follow-up (see Decision points).
+---
 
-## Background — the migration data flow
+## 3. Dual-Role Migration Data Flow (v2 Protocol)
 
-Migration is **replication-based**, not Redis-style key-by-key. The target temporarily becomes a slave of the
-source for one inner slot, full-syncs, then is promoted at cutover. It reuses the ordinary repl message
-primitives (`hello → hi → exists_* → catch_up`):
+Migration reuses the exact same `X-REPL` v2 protocol primitives (`HELLO → HI → SNAPSHOT_NEXT/SNAPSHOT_DATA → FETCH/FETCH_BATCH`) as normal replication:
 
-```
- controller             node-1 (TARGET / importer)                     node-0 (SOURCE / owner)
-   manage migrate_from ─▶| ensureOneSlotInitialized(0)                    |
-                         | resetAsSlave(node-0) → import migrating slot    |
-                         | ── hello ─────────────────────────────────────▶|
-                         | ◀─ hi (masterUuid, binlog fo) ─────────────────|
-                         |   exists phase (bulk one-shot):                 |
-                         | ── exists_dict / big_string / short_string ────▶|
-                         | ── exists_chunk_segments / exists_wal ─────────▶|
-                         | ◀─ s_exists_* payloads applied to target ──────|
-                         | ── exists_all_done ───────────────────────────▶|
-                         |   catch_up phase (incremental, loops):          |
-                         | ── catch_up (from binlog offset) ─────────────▶|
-                         | ◀─ s_catch_up (binlog segments) ───────────────|
+```text
+ controller                 node-1 (TARGET / importer)                     node-0 (SOURCE / owner)
+   manage slot S
+   migrate_from node-0 ───▶ ensureOneSlotInitialized(innerSlot)
+                            oneSlot.addUpstream(node-0):
+                              clearUpstreamCheckpoint()
+                              readonly=true, canRead=false, binlogOn=true
+                              KEEP downstreamRegistry
+                            ── HELLO (savedReplId=0, savedLsn=0) ─────────▶|
+                            ◀─ HI (FULL_SNAPSHOT, replId, baseLsn) ────────|
+                            ── SNAPSHOT_NEXT (1 MiB) ─────────────────────▶|
+                            ◀─ SNAPSHOT_DATA (DICTS, BUCKETS+BIG_CHUNK, ───|
+                                              WAL, done=true)
+                              SnapshotApplier applies with appendToBinlog=false
+                              on done=true: seqBinlog.rebase(0L)
+                                (forces any existing downstream to resync
+                                 via ERROR(REPLID_MISMATCH) -> FULL_SNAPSHOT)
+                            ── FETCH (fromLsn=baseLsn, waitMs=1000) ──────▶|
+                            ◀─ FETCH_BATCH (WireBigChunkItem + records) ───|
+                              live applied writes append to target SeqBinlog
+                              -> immediately wake target's downstream FetchWaiters
    clusterx migrate ──────────────────────────────────────────────────────▶ set exportMigratingSlot
-   wait migrating_state:success (source sees target allCaughtUp)            |
-   clusterx setslot ────▶| removeReplPairAsSlave → resetAsMaster(0) ══════▶ flush slot 0
-   (broadcast, epoch)    | now OWNS slot 0                                 |
+   wait migrating_state:success (source sees target caught up)             |
+   resync node-1's replica (node-3):
+     node-1 now serves (isServingSlotForDownstream() == hasCaughtUpUpstream())
+     node-3 fetches SNAPSHOT + live FETCH_BATCH from node-1's SeqBinlog
+   clusterx setslot ──────▶ Durability gate on node-1:
+   (target first,             if shardHasReplica && hasUpstream():
+    source last)                require hasDownstream() && downstreamAllCaughtUp()
+                            Soft-promote on node-1:
+                              oneSlot.detachUpstream()
+                                -> closes UpstreamSession (sends BYE)
+                                -> readonly=false, canRead=true
+                                -> KEEPS SeqBinlog continuity & DownstreamSessions
+   clusterx setslot ──────────────────────────────────────────────────────▶ closeReplicationForRelease()
+   (on source last)                                                         oneSlot.flush()
+                                                                            localPersist.releaseOneSlot(innerSlot)
 ```
 
-## Current model and why it caps
+---
 
-`resetAsSlave` performs a **full role swap**
-([`OneSlot.java:2654`](/home/kerry/ws/velo/src/main/java/io/velo/persist/OneSlot.java)):
+## 4. Key v2 Dual-Role Mechanics
 
-```
-resetAsSlave(host, port, openReplStream):
-    metaChunkSegmentIndex.clearMasterBinlogFileIndexAndOffset()
-    binlog.moveToNextSegment()
-    removeReplPairAsMaster()          // ← drops downstream replicas   (demotion)
-    if (openReplStream) createReplPairAsSlave(source)
-    setReadonly(true); setCanRead(false)
-    binlogOn = false                  // ← stops downstream propagation
-```
+### 4.1 `OneSlot.addUpstream` vs `dropUpstream` (`RoleController.attachUpstream` / `detachUpstream`)
 
-Two of these steps are the problem for a **migration** import (as opposed to a **failover** demotion):
+[`RoleController`](../../src/main/java/io/velo/repl/v2/RoleController.java) exposes per-slot `attachUpstream(short slot, String host, int port)` and `detachUpstream(short slot)` backed by [`LocalPersistSlotRoleOperations`](../../src/main/java/io/velo/repl/v2/LocalPersistSlotRoleOperations.java):
 
-- `removeReplPairAsMaster()` tears down this node's pairs to its own replicas. During migrate_from the target
-  had just created a pair to its replica (via that replica's topology-driven subscription), so the sequence is
-  create → demote → recreate. See bug 61.
-- `binlogOn = false` means nothing the target imports is written to its binlog, so its replicas cannot follow
-  the import; they can only re-sync **after** cutover.
+- **`OneSlot.addUpstream(host, port)`:**
+  - Clears `metaChunkSegmentIndex.clearUpstreamCheckpoint()` so the import starts with a clean `FULL_SNAPSHOT` from the migration source.
+  - Sets `readonly = true`, `canRead = false`, and ensures `dynConfig.setBinlogOn(true)`.
+  - **Does not** close or clear `downstreamRegistry`.
+  - Creates and starts a new `UpstreamSession` connected to `(host, port)`.
+- **`OneSlot.dropUpstream()` / `detachUpstream()` (soft-promote at cutover):**
+  - Closes the `UpstreamSession` (sending best-effort `BYE` and detaching it from `oneSlot`).
+  - Sets `readonly = false` and `canRead = true`.
+  - **Does not** call `seqBinlog.rebase(...)` and **does not** disconnect downstream sessions — downstream replicas already following the target's `SeqBinlog` keep streaming continuously across cutover with zero re-sync.
 
-The structure does **not** force this. `replPairs` is a single list holding master pairs *and* slave pairs,
-filtered by `isAsMaster()`
-([`OneSlot.java:340`](/home/kerry/ws/velo/src/main/java/io/velo/persist/OneSlot.java)); a slot can already hold
-both. There is also a relay precedent: 2N scale-up uses `resetAsSlave(host, port, openReplStream=false)` for
-"target slots whose data arrives via **fan-out from stream slots** rather than their own master connection"
-([`OneSlot.java:2643`](/home/kerry/ws/velo/src/main/java/io/velo/persist/OneSlot.java)).
+### 4.2 Snapshot Binlog Suppression & Post-Snapshot `seqBinlog.rebase(0L)`
 
-## Proposed model — dual-role via `addUpstream` / `dropUpstream`
+Bulk snapshot items must not be echoed into the target's `SeqBinlog`, yet any downstream replica connected to the target must never observe a partial gap between pre-migration and post-snapshot state:
 
-Model migration as **adding a temporary upstream to a slot that stays a master**, rather than swapping roles.
-Prefer explicit operations over a `resetAsSlave(..., keepMaster)` flag, so "migration import" and "failover
-demotion" stay distinct:
+1. **Snapshot suppression:** [`SnapshotApplier`](../../src/main/java/io/velo/repl/v2/SnapshotApplier.java) invokes `oneSlot.putIfSeqBigger(..., ignoreReadonly = true, appendToBinlog = false)` and `oneSlot.removeIfSeqBigger(..., ignoreReadonly = true, appendToBinlog = false)` while ingesting `SNAPSHOT_DATA` batches.
+2. **Post-snapshot rebase:** As soon as the final `SNAPSHOT_DATA(done = true)` batch is applied inside `UpstreamSession.handleSnapshotData(...)`, if the slot has `binlogOn == true` (or an explicit `relayBinlog`), `UpstreamSession` calls:
+   ```java
+   seqBinlog.rebase(0L);
+   ```
+   `rebase(0L)` assigns a new random `replId`, resets the target's binlog files cleanly to LSN `0`, and cancels all parked downstream `FetchWaiter`s. Any downstream replica that had previously followed an older `replId` receives `ERROR(REPLID_MISMATCH)` on its next `FETCH` (or wakes immediately from a parked `FETCH`), clears its checkpoint, and performs a clean `FULL_SNAPSHOT` from the newly populated target.
 
-```
-addUpstream(source):                 // migrate_from target: fetch from source, keep serving replicas
-    createReplPairAsSlave(source)     // add the upstream link
-    // KEEP downstream links (do NOT removeReplPairAsMaster)
-    // KEEP binlogOn = true           // imported writes propagate to downstream replicas
-    setReadonly(true); setCanRead(false)   // no client writes; not readable yet
+### 4.3 Inline Big-String Atomic Staging & Live `BIG_STRING_REF` Relay
 
-dropUpstream():                      // at cutover: drop the upstream, become a plain master again
-    removeReplPairAsSlave()           // remove the upstream link
-    setReadonly(false); setCanRead(true)
-    // downstream links were never dropped → replicas are already near-synced
+In v1, out-of-band `XBigStrings` queues created missing-file races when a migration target attempted to relay big strings to downstream replicas. In v2 this hazard is eliminated by construction:
 
-resetAsSlave(...):                   // unchanged: full role swap (drop downstream + add upstream), failover only
-```
+1. During both `SNAPSHOT_DATA` and `FETCH_BATCH`, the source sends 256 KiB big-string chunks inline (`BigChunkItem` / `WireBigChunkItem`) **before** the metadata commit item (`KvEntryItem` / `BIG_STRING_REF`).
+2. [`BigStringStaging`](../../src/main/java/io/velo/repl/v2/BigStringStaging.java) writes chunks to `<bigStringDir>/<bucket>/<uuid>_<keyHash>.tmp` and atomically commits via `BigStringFiles.commitStagedFile(...)` on the final chunk — strictly **before** `oneSlot.putIfSeqBigger(...)` executes.
+3. During `STREAMING`, `oneSlot.putIfSeqBigger(...)` (with `appendToBinlog = true` when `binlogOn == true`) writes a compact `BIG_STRING_REF` record to the target's `SeqBinlog` and wakes parked downstream `FetchWaiter`s. When `DownstreamRegistry` expands that `BIG_STRING_REF` for a downstream replica, the committed backing file is guaranteed to exist on disk.
 
-Read plainly: `addUpstream` = "**add an upstream, keep the downstream**"; `resetAsSlave` = "**drop the
-downstream, swap to an upstream**". The migration import wants the former; failover wants the latter.
+### 4.4 Serve Predicate & Chained Readiness
 
-### What Tier A actually implements (vs the ideal live relay chain)
+[`OneSlot.isServingSlotForDownstream()`](../../src/main/java/io/velo/persist/OneSlot.java) controls whether `DownstreamRegistry` accepts downstream `HELLO` / serves `FETCH`:
 
-The ideal would be a pure **relay chain** where the downstream follows the whole import live (source → target →
-downstream) and is already fully in sync at cutover. That is **Tier B** — it needs raw-segment binlog content
-types (the exists/historical bulk has no binlog representation today; see Hard problems). **Tier A** — what is
-built — gets the downstream synced *before* cutover a different way:
-
-```
- node-0 (SOURCE)     node-1 (TARGET, master-and-slave)                 node-3 (node-1's replica)
-   ── exists/catch_up ─▶ import locally; relay only catch_up to binlog  |  (not subscribed during import:
-   (target upstream not caught up → does NOT serve slot to downstream)  |   hasCaughtUpUpstream=false)
-   ─ migrating_state:success → target upstream caught up ──────────────▶|
-   resync: node-3 migrate_from(node-1) ◀───────────────────────────────┤  fresh physical exists-fetch
-   (now serves: hasCaughtUpUpstream=true) ── exists + catch_up ────────▶|  → node-3 caught up
-   ═ setslot (charge node first) ═▶ gate: wait downstream allCaughtUp,   |
-                                    then dropUpstream/soft-promote       |  already synced ⇒ serving
-   ═ setslot (source last) ═▶ node-0 flushes only after node-1 promoted  |
+```java
+public boolean isServingSlotForDownstream() {
+    if (isAsSlave() && (dynConfig == null || !dynConfig.isBinlogOn())) {
+        return false;
+    }
+    var localPersist = LocalPersist.getInstance();
+    if (localPersist.isInnerSlotOwnedByMySelfShard(slot)) {
+        return true;
+    }
+    return hasCaughtUpUpstream();
+}
 ```
 
-Benefits **delivered by Tier A**:
+- A pure replica (`isAsSlave() && !binlogOn`) never serves downstream sessions (`ERROR(NOT_SERVING)`).
+- A migration target (`binlogOn == true`) refuses downstream subscriptions while still importing its snapshot/backlog (`hasCaughtUpUpstream() == false`), preventing downstream replicas from syncing an incomplete slot. Once `upstreamSession.isCaughtUp()` becomes `true`, the target serves downstream replicas cleanly.
+- If a slot is no longer served mid-stream, `DownstreamRegistry` sets `serveSlot = false` in `FETCH_BATCH`, causing the remote `UpstreamSession` to close cleanly instead of spinning.
 
-- **No create→demote→recreate churn** — the master pair is never dropped (`addUpstream` keeps downstream).
-- **No post-cutover no-replica window (when replicas are configured)** — if the shard has replica nodes, the
-  target defers cutover until it has an **established and caught-up** downstream pair
-  (`hasDownstream() && downstreamAllCaughtUp()`; `downstreamAllCaughtUp` alone is vacuously true before any
-  replica subscribes), and the source flushes last — so the slot always has a synced replica at the moment of
-  promotion (verified by test T3). For a shard with **no replicas configured** there is no such window, so
-  cutover proceeds immediately — this is a weaker-durability-by-configuration mode, not a gap.
+---
 
-Benefit **not** delivered by Tier A (needs Tier B):
+## 5. Command & Cutover Integration
 
-- **Avoiding the full replica re-sync** — the replica still does a physical exists-fetch during the resync; Tier
-  A moves it *before* cutover rather than eliminating it. For a very large slot this is still a full copy.
+### 5.1 `ManageCommand` (`migrate_from` & `migrate_from_abort`)
 
-## Hard problems / open questions
+Implemented in [`ManageCommand.groovy`](../../dyn/src/io/velo/command/ManageCommand.groovy):
 
-1. **Getting the exists (historical) bulk to the downstream — Tier A vs Tier B.** *(Design fork.)* The binlog is
-   a **logical write-log**: its only data content types are `XWalV`, `XBigStrings`, `XDict`
-   (`src/main/java/io/velo/repl/incremental/`) — there is **no raw chunk-segment type**. The exists phase copies
-   **physical, already-persisted historical segments** whose originating writes have rotated out of the binlog,
-   so they cannot be replayed as binlog records. Both `XWalV.apply` (catch_up) and the exists apply write via
-   `targetWal.put` directly, bypassing the binlog. Two ways forward:
-   - **Tier A (recommended):** the **downstream re-fetches the exists phase physically from the target** (reuse
-     existing exists machinery) once the target holds the data, and the target relays only the **incremental
-     `catch_up`** window as binlog records (`XWalV`/`XBigStrings` appended when `binlogOn`). Closes the
-     post-cutover **no-replica window** (downstream syncs before cutover). Does **not** avoid the exists
-     physical copy — it moves it earlier. Moderate effort, no new on-disk format.
-   - **Tier B:** add raw-segment binlog content types (`XChunkSegments`, big-string files, dict) so the whole
-     import — exists + catch_up — relays as binlog records; the downstream never physically re-fetches. Also
-     achieves the **no-full-re-sync** benefit, but is a large new-format change with its own compatibility and
-     compaction concerns.
-2. **Chained readiness.** *(Resolved for Tier A.)* Rather than a live two-hop chain, Tier A keeps the target
-   from serving the slot until its own upstream has caught up (`hasCaughtUpUpstream`), so a downstream never
-   subscribes to a still-importing (empty) slot and stalls. The downstream resyncs *after* import, and the
-   target gates cutover on `downstreamAllCaughtUp` — so readiness is a single check on the target, not a
-   composed two-hop lag.
-3. **`masterUuid` identity across cutover.** *(Resolved.)* The target slot's `masterUuid` is `final`
-   ([`OneSlot.java:329`](/home/kerry/ws/velo/src/main/java/io/velo/persist/OneSlot.java)) — stable across
-   `addUpstream`/`dropUpstream`. So a downstream that follows the **target's** binlog under the target's stable
-   `masterUuid` keeps tracking one identity through migration *and* cutover. The one requirement this imposes:
-   `dropUpstream` must be a **soft promote** — unlike `resetAsMaster`, it must *not* rebase/reopen the binlog to
-   the source's offset (that would break a downstream mid-follow). It only clears the catch-up-from-source
-   bookkeeping and lifts readonly, keeping the binlog position continuous. Implemented in `OneSlot.dropUpstream`.
-4. **Rollback.** *(Done — Task 11.)* `manage slot N migrate_from_abort` reverts the target (drop upstream, drop
-   relay downstream, discard partial data, clear the import marker); `clusterx migrate N cancel` clears the
-   source's export marker **and lifts the readonly the caught-up export set** (bug 64), so the source keeps
-   ownership *and* stays writable — otherwise the slot was left stuck returning `ERR readonly`. *Known gap
-   (bug 65):* cancel does not yet tear down the source's export repl pair (it is only bye'd, delayed-close), so
-   an immediate re-migrate to the same target can reuse the stale already-caught-up pair and cut over before the
-   new data syncs — see `doc/bug_reviews/bug_65_cluster_module_review_round_1.md`.
-5. **Ownership still matters.** A node must not relay a slot it will never own (e.g. the always-initialized
-   fallback inner slot 0). The bug-61 ownership gate remains the guard for that; `addUpstream` applies only to
-   the migrate_from target, which *will* own the slot.
+- **`manage slot <toClientSlot> migrate_from <host> <port> [force]`:**
+  - Rejects concurrent imports of a different slot (`Shard.importMigratingSlot`).
+  - Initializes the target `OneSlot` lazily via `localPersist.ensureOneSlotInitialized(innerSlot)`.
+  - Calls `oneSlot.addUpstream(host, port)` to attach/replace the upstream session while preserving downstream replicas and `binlogOn = true`. With `force`, clears the checkpoint and forces a fresh full snapshot even from the same master (used to resync the target shard's replicas after import).
+- **`manage slot <toClientSlot> migrate_from_abort`:**
+  - Runs on the slot worker thread: calls `oneSlot.closeReplicationForRelease()`, `oneSlot.flush()`, and resets `importShard.importMigratingSlot = Shard.NO_MIGRATING_SLOT`.
+  - Combined with `clusterx migrate <slot> cancel` on the source (which clears the export marker and lifts readonly), rollback leaves both sides clean. Because v2 tears down sessions immediately on `BYE`/disconnect (with no 60-second `delayNeedCloseReplPairs` graveyard), an immediate re-migration to the same target starts with a brand-new `sessionId` and never reuses stale state.
 
-## Relationship to bug 60 / bug 61
+### 5.2 `ClusterxCommand` (`SETSLOT` Cutover)
 
-- **Bug 60** — a transient null master pair during the topology switch NPE'd; fixed with a central
-  empty-reply guard in `handleReplInner`. Remains a defensive net.
-- **Bug 61** — the replica subscribed to a slot its master did not own, causing the create→demote→recreate
-  churn; fixed with a cluster-only ping/pong sync-topology exchange (master declines an unowned slot; slave
-  drops it, guarded by newest epoch). This is **Phase 1**: correct and churn-free, but it re-subscribes only at
-  cutover, so it keeps the no-replica window and the full re-sync.
-- **`addUpstream` / dual-role** is **Phase 2**: complementary, not competing. Bug 61 keeps a node from serving a
-  slot it will never own; Phase 2 lets the migrate target serve a slot it *has* acquired, closing the churn and
-  the durability window. (Tier A does **not** close the re-sync cost — that is Tier B.)
+Implemented in [`ClusterxCommand.groovy`](../../dyn/src/io/velo/command/ClusterxCommand.groovy):
 
-## Phased plan
+1. **Durability gate (no post-cutover no-replica window):** When the target charge node receives `CLUSTERX SETSLOT` and its shard has configured replica nodes (`shardHasReplica`), it verifies on the slot worker:
+   ```groovy
+   boolean downstreamReady = shardHasReplica
+           ? (oneSlot.hasDownstream() && oneSlot.downstreamAllCaughtUp())
+           : true
+   ```
+   If `oneSlot.hasUpstream() && !downstreamReady`, `SETSLOT` returns a retryable error (`downstream replica not caught up, retry setslot`) *before* mutating cluster ownership metadata. The controller broadcasts `SETSLOT` **target first, source last**, guaranteeing a synced replica exists before the source sheds the slot.
+2. **Target charge node promotion:** Calls `oneSlot.detachUpstream()` (soft-promote), preserving `SeqBinlog` continuity and connected `DownstreamSession`s.
+3. **Target shard's replica node:** If its `UpstreamSession` is already connected to the new master (`toMasterNode`) and `upstream.isCaughtUp()` is `true`, it simply sets `oneSlot.canRead = true` without triggering a re-fetch. Otherwise it detaches any old upstream and runs `prepareForSlaveRole()` + `commitAsSlaveRole(toMasterNode.host, toMasterNode.port)`.
+4. **Source node shedding:** Runs `oneSlot.closeReplicationForRelease()`, `oneSlot.flush()`, and `localPersist.releaseOneSlot(innerSlot)` (reclaiming resources and restoring the lazy-init invariant; inner slot `0` is exempt as the fallback barrier).
 
-- **Phase 1 (done):** bug 61 ownership gating — stop the churn/NPE, keep migration correct. Shipped, T1-green.
-- **Phase 2 Tier A (done & committed, T1/T2/T3-green):** dual-role migration via `addUpstream`/`dropUpstream`.
-  - `OneSlot.addUpstream`/`dropUpstream` primitives (dual-role; soft-promote preserves binlog continuity).
-  - Identity model resolved: target slot `masterUuid` is stable, so a downstream tracks it through cutover.
-  - `catch_up` relay: `XWalV.apply` re-logs applied writes (self-gated on `binlogOn`); big-string catch_up
-    already relays via `OneSlot.put`.
-  - Wiring: `migrate_from`→`addUpstream`, `setslot`→`dropUpstream`.
-  - Serve predicate = `owned || hasCaughtUpUpstream` — a slot is served to a downstream only once the target has
-    finished importing it, so a replica never subscribes to a still-importing (empty) slot and stalls.
-  - **Durability-window closure (node-internal, no new command):** the target's own `setslot` gates on its
-    downstream `ReplPair.allCaughtUp` (`downstreamAllCaughtUp`), deferring (retryable) until synced, then
-    soft-promotes. The migrate sequence resyncs the target's replicas after import (`migrate_from force` forces a
-    fresh fetch even from the same master) and broadcasts cutover **charge node first, source last** (the source
-    flushes only after the new owner has promoted with a synced replica). No external "downstream-caught-up"
-    query and no `migrating_state` change — the target owns the information and the wait lives where the state is.
-  - Import rollback (Task 11): `migrate_from_abort` / `clusterx migrate ... cancel`.
-- **Task 13 (done):** `releaseOneSlot` reclaims a shed slot's resources at cutover and restores the lazy-init
-  invariant. Inner slot 0 is exempt (it is the always-initialized fallback slot). Process-tested by T4 (migrate
-  a non-zero inner slot out → the source logs `Released shed one slot`, and its sibling inner slots keep serving).
-- **Remaining:**
-  - **Tier B** — raw-segment binlog content types so the whole import relays and the downstream never does a full
-    physical re-fetch (the one Tier-A benefit still outstanding). Large, new on-disk format.
+---
 
-> *Deeper alternative (Tier B):* relay the exists phase via new binlog content types, so the replica follows the
-> target as an ordinary slave with no explicit re-fetch trigger or cutover wait at all — at the cost of a new
-> on-disk binlog format (see the Tier A/B fork above).
+## 6. Verification Coverage
 
-## Test plan (Phase 2)
+The dual-role migration relay and cutover behaviors are verified by:
 
-- **Durability:** kill the new owner immediately after `setslot`; assert the migrated slot's data survives on
-  its replica (no no-replica window).
-- **Efficiency (Tier B only):** migrate a large slot; assert the downstream replica does **not** perform a full
-  physical fetch (it followed the relay). Not applicable to Tier A, which still does a physical exists-fetch (the
-  resync), just before cutover instead of after.
-- **Churn/identity:** assert the target's master pair to its replica is never dropped during migration, and the
-  downstream's `(masterUuid, offset)` bookkeeping survives the promotion without a forced full re-fetch.
-- **Rollback:** abort an in-flight import; assert both target and downstream revert cleanly.
-- **Regression:** existing `ClusterMigrationStressManualTest` T1/T2 stay green with the flag on and off.
-
-## Decision points
-
-- **Explicit ops vs a flag** — `addUpstream`/`dropUpstream` (recommended) vs `resetAsSlave(..., keepMaster)`.
-  Explicit ops keep failover-demotion and migration-import from sharing one overloaded method with divergent
-  invariants, and the upstream/downstream vocabulary states the intent directly.
-- **Whether to also rename the repl-pair API** — optional follow-up: `getReplPairAsMasterList` → downstream
-  getters, `createReplPairAsSlave` → `createUpstream`, `removeReplPairAsMaster` → `dropDownstream`, etc. This
-  makes the whole replication layer read in one vocabulary, but touches many call sites; can land separately
-  from the Phase-2 behavior change so the rename stays a pure, reviewable refactor.
-- **Relay via binlog vs via 2N fan-out** — reuse the existing fan-out apply path rather than a parallel relay,
-  to avoid a second propagation mechanism.
-- **Whether to keep the bug-61 gate once Phase 2 lands** — yes: it still governs the fallback-slot-0 and any
-  never-owned slot, which Phase 2 does not address.
+- Unit tests in `UpstreamSessionTest`, `DownstreamRegistryTest`, `RoleControllerTest`, `ClusterxCommandTest`, and `ManageCommandTest`.
+- Live 3-node E2E migration tests (`Source → Target (dual-role) → Downstream`) in `SlaveofTest` verifying snapshot suppression + post-snapshot `rebase(0L)` resync, live incremental writes, multi-MB big-string relay, `detachUpstream()` cutover continuity, and durability.

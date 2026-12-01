@@ -1,171 +1,255 @@
-# Velo Replication Design
+# Velo Replication Design (v2)
 
-## Overview
+**Status:** Implemented (Velo Replication v2)  
+**Design Spec:** [2026-12-01-velo-replication-v2-design.md](../../docs/plans/2026-12-01-velo-replication-v2-design.md)  
+**Related:** [Slot Migration Replication Model](20_slot_migration_replication_model.md), [Protocol Decoding](05_protocol_decoding_design.md), [Cluster Management](16_cluster_management_design.md)
 
-Replication is implemented in Java under
-[`src/main/java/io/velo/repl`](/home/kerry/ws/velo/src/main/java/io/velo/repl)
-and the replication command entry point is
-[`XGroup`](/home/kerry/ws/velo/src/main/java/io/velo/command/XGroup.java).
+---
 
-The current design combines:
+## 1. Overview & Architectural Invariant
 
-- a custom `X-REPL` wire protocol
-- per-slot replication state
-- optional per-slot binlogs
-- a fetch-existing-data phase followed by incremental catch-up
-- ZooKeeper-based leadership decisions
+Velo Replication v2 replaces the v1 replication stack (`ReplPair`, fixed-segment `Binlog`, 5-phase `exists_*`, out-of-band `XBigStrings`, ZooKeeper `LeaderSelector`, and 2N scale-up fan-out) with a clean, self-contained, slot-isolated design under [`src/main/java/io/velo/repl/v2`](../../src/main/java/io/velo/repl/v2) and [`src/main/java/io/velo/repl`](../../src/main/java/io/velo/repl).
 
-## Wire Protocol
+### Guiding Invariant
 
-[`Repl`](/home/kerry/ws/velo/src/main/java/io/velo/repl/Repl.java) encodes and decodes frames with:
+Every physical [`OneSlot`](../../src/main/java/io/velo/persist/OneSlot.java) is an independent replication unit executing on its own slot-worker thread:
 
-- protocol marker `X-REPL`
-- slave UUID
-- slot
-- [`ReplType`](/home/kerry/ws/velo/src/main/java/io/velo/repl/ReplType.java)
-- encoded content payload
+- **0 or 1** [`UpstreamSession`](../../src/main/java/io/velo/repl/v2/UpstreamSession.java) — fetches snapshot and incremental binlog streams from a master or migration source.
+- **0..N** [`DownstreamSession`](../../src/main/java/io/velo/repl/v2/DownstreamSession.java)s inside [`DownstreamRegistry`](../../src/main/java/io/velo/repl/v2/DownstreamRegistry.java) — serves replicas of this slot from its [`SeqBinlog`](../../src/main/java/io/velo/repl/v2/SeqBinlog.java).
+- Holding both simultaneously is the entire dual-role cluster slot migration model (see [20_slot_migration_replication_model.md](20_slot_migration_replication_model.md)).
 
-The type enum distinguishes:
+### Supported Topologies
 
-- handshake messages such as `hello`, `hi`, `ping`, `pong`
-- fetch-existing-data requests and responses
-- incremental catch-up traffic
-- error and test messages
+1. **Equal-slot Master → N Replicas** (`REPLICAOF` / `SLAVEOF` / `FAILOVER` / Redis Sentinel).
+2. **Dual-role Cluster Slot Migration** (`Source → Target (upstream + downstream) → Downstream Replicas`).
 
-## Replication State
+---
 
-The key state holders are:
+## 2. Component Map
 
-- [`ReplPair`](/home/kerry/ws/velo/src/main/java/io/velo/repl/ReplPair.java)
-- [`SlaveNeedReplay`](/home/kerry/ws/velo/src/main/java/io/velo/repl/SlaveNeedReplay.java)
-- [`SlaveReplay`](/home/kerry/ws/velo/src/main/java/io/velo/repl/SlaveReplay.java)
-- [`MasterReset`](/home/kerry/ws/velo/src/main/java/io/velo/repl/MasterReset.java)
-- [`SlaveReset`](/home/kerry/ws/velo/src/main/java/io/velo/repl/SlaveReset.java)
+| Component | Package | Responsibility | Execution Thread |
+|---|---|---|---|
+| [`SeqBinlogRecord`](../../src/main/java/io/velo/repl/v2/SeqBinlogRecord.java) | `io.velo.repl.v2` | Self-framed on-disk record `[4B payloadLen][1B type][payload][4B crc32]` and strict/lenient CRC32 decoding | Slot worker |
+| [`SeqBinlog`](../../src/main/java/io/velo/repl/v2/SeqBinlog.java) | `io.velo.repl.v2` | Monotonic LSN append-only log files, rotation, retention, CRC32 torn-tail crash recovery, `onFlushDb()`, `rebase()`, parked long-poll `FetchWaiter`s | Slot worker |
+| [`BinlogPayloadCodec`](../../src/main/java/io/velo/repl/v2/BinlogPayloadCodec.java) | `io.velo.repl.v2` | Binary encoders/decoders for the 7 binlog record payload types plus wire items (`WireRecordItem`, `WireBigChunkItem`) | Slot worker |
+| [`Repl`](../../src/main/java/io/velo/repl/Repl.java) / [`ReplRequest`](../../src/main/java/io/velo/repl/ReplRequest.java) | `io.velo.repl` | 21-byte `"X-REPL"` header framing/decoding, `ReplReply`, `ReplReplyFromBytes`, structured `Repl.error(...)` | Network / Slot worker |
+| [`ReplMessageType`](../../src/main/java/io/velo/repl/v2/ReplMessageType.java) / [`ReplErrorCode`](../../src/main/java/io/velo/repl/v2/ReplErrorCode.java) / [`ReplPayloads`](../../src/main/java/io/velo/repl/v2/ReplPayloads.java) | `io.velo.repl.v2` | Explicit 1-byte opcodes, structured 1-byte error codes, and typed request/response wire payloads | Network / Slot worker |
+| [`BigStringStaging`](../../src/main/java/io/velo/repl/v2/BigStringStaging.java) | `io.velo.repl.v2` | Ordered 256 KiB chunk staging into `.tmp` files and atomic rename commit into `BigStringFiles` | Slot worker |
+| [`SnapshotItem`](../../src/main/java/io/velo/repl/v2/SnapshotItem.java) / [`SnapshotReader`](../../src/main/java/io/velo/repl/v2/SnapshotReader.java) / [`SnapshotApplier`](../../src/main/java/io/velo/repl/v2/SnapshotApplier.java) | `io.velo.repl.v2` | Unified 1-phase logical snapshot cursor (`DICTS → BUCKETS → WAL → DONE`) and idempotent applier with inline chunked big strings | Slot worker |
+| [`UpstreamSession`](../../src/main/java/io/velo/repl/v2/UpstreamSession.java) | `io.velo.repl.v2` | Explicit client state machine (`INIT → HANDSHAKING → SNAPSHOT → STREAMING → CLOSED`), single readiness invariant, backoff reconnect, checkpoint persistence | Slot worker |
+| [`UpstreamTransport`](../../src/main/java/io/velo/repl/v2/UpstreamTransport.java) / [`TcpClient`](../../src/main/java/io/velo/repl/TcpClient.java) | `io.velo.repl.v2` / `io.velo.repl` | Outbound ActiveJ `TcpSocket` transport decoding `X-REPL` frames via `ReplDecoder` directly into `UpstreamSession.onMessage` | Slot worker eventloop |
+| [`DownstreamSession`](../../src/main/java/io/velo/repl/v2/DownstreamSession.java) / [`DownstreamRegistry`](../../src/main/java/io/velo/repl/v2/DownstreamRegistry.java) | `io.velo.repl.v2` | Session table keyed strictly by 64-bit `sessionId`, snapshot cursor ownership, sync/deferred long-poll `FETCH`, inline big-string expansion, `WAIT` listeners | Slot worker |
+| [`RoleController`](../../src/main/java/io/velo/repl/v2/RoleController.java) / [`LocalPersistSlotRoleOperations`](../../src/main/java/io/velo/repl/v2/LocalPersistSlotRoleOperations.java) / [`RoleTransitionState`](../../src/main/java/io/velo/repl/RoleTransitionState.java) | `io.velo.repl.v2` / `io.velo.repl` | Zero-ZooKeeper 2-phase node role transition state machine (`PREPARING → PREPARED → COMMITTING → STABLE`), write fencing, crash recovery, dual-role migration hooks | Coordinator + per-slot `runOnSlot` |
+| [`XGroup`](../../src/main/java/io/velo/command/XGroup.java) | `io.velo.command` | Thin (~260-line) server-side `X-REPL` frame dispatcher to `DownstreamRegistry` + `GET x_repl,...` admin helpers | Slot worker |
+| [`WGroup`](../../src/main/java/io/velo/command/WGroup.java) | `io.velo.command` | Event-driven Redis `WAIT numreplicas timeout` backed by `DownstreamRegistry.registerWaiter(...)` | Slot worker |
 
-`OneSlot.collect()` also exposes replication state as metrics, which is a useful reflection of the actual runtime model.
+---
 
-## Existing-Data Sync
+## 3. Wire Protocol (`X-REPL` v2)
 
-Before pure incremental replay, the slave can fetch existing data in stages. The code includes explicit
-message families for:
+### Frame Layout
 
-- existing WAL data
-- existing chunk segments
-- existing big strings
-- existing short strings
-- existing dictionaries
-- completion markers for fetch-all
+[`Repl`](../../src/main/java/io/velo/repl/Repl.java) encodes and decodes a fixed **21-byte header** followed by a variable-length payload (max payload `MAX_CONTENT_LENGTH = 64 MiB`):
 
-These flows are orchestrated inside [`XGroup`](/home/kerry/ws/velo/src/main/java/io/velo/command/XGroup.java),
-not in an external replication daemon.
+```text
++---------------+---------------+---------+-----------+---------------+---------------+
+| 6B "X-REPL"   | 8B sessionId  | 2B slot | 1B opcode | 4B payloadLen | payload bytes |
++---------------+---------------+---------+-----------+---------------+---------------+
+```
 
-Each slot runs its exists phase independently — there is no cross-slot ordering barrier. In particular every
-slot fetches the trained dictionaries it needs during its own exists phase (`hi` → `exists_dict`) and applies
-them idempotently via
-[`DictMap.putDictIfNotExist`](/home/kerry/ws/velo/src/main/java/io/velo/DictMap.java): a no-op when the seq is
-already present, and it never regenerates the seq (values reference their dict by seq, so a slave must preserve
-the master's seq). Overlapping dict sets across slots therefore cost only a little redundant transfer and never
-corrupt the node-wide `DictMap`. This replaced an earlier design in which only the first slot fetched dicts and
-the others skipped the fetch and waited on a node-global barrier
-(`isAsSlaveFirstSlotFetchedExistsAllDone`) — that barrier stalled on unusual topologies and left cross-node
-migrated slots without the source's dicts, so it was removed.
+- `sessionId` is a freshly generated non-zero 64-bit random identifier per `UpstreamSession` instance. Sessions are never keyed by `(host, port)`, eliminating collisions across reconnects or co-located replicas.
+- Every frame carries an explicit 1-byte [`ReplMessageType`](../../src/main/java/io/velo/repl/v2/ReplMessageType.java) opcode — there is no length-based message overloading.
 
-## Incremental Replay
+### Explicit Message Opcodes (`ReplMessageType`)
 
-Incremental state is represented as `X*` binlog content objects under
-[`io/velo/repl/incremental`](/home/kerry/ws/velo/src/main/java/io/velo/repl/incremental).
-Examples include:
+| Code | Opcode | Direction | Payload (`ReplPayloads.*`) | Semantics |
+|---|---|---|---|---|
+| `1` | `HELLO` | Slave → Master | `HelloPayload(slotNumber, bucketsPerSlot, announceAddr, savedReplId, savedLsn)` | In-band topology/capability check and incremental-vs-snapshot negotiation (replaces v1 `JedisPoolHolder` polling). |
+| `2` | `HI` | Master → Slave | `HiPayload(mode, replId, baseLsn, headLsn, masterReadonly, serveSlot)` | `mode` is `INCREMENTAL (1)` or `FULL_SNAPSHOT (2)`. Validates compatibility and establishes `(replId, baseLsn)`. |
+| `3` | `SNAPSHOT_NEXT` | Slave → Master | `SnapshotNextPayload(maxBytes)` | Pulls the next paginated logical snapshot batch from `DownstreamSession.snapshotCursor`. |
+| `4` | `SNAPSHOT_DATA` | Master → Slave | `SnapshotDataPayload(done, batchBytes)` | Carries an encoded `SnapshotBatch` (`DICT`, `BIG_CHUNK`, `KV_ENTRY` items). |
+| `5` | `FETCH` | Slave → Master | `FetchPayload(fromLsn, maxBytes, waitMs)` | Long-poll incremental binlog fetch; also acknowledges `fromLsn` for `WAIT` and serves as the liveness heartbeat. |
+| `6` | `FETCH_BATCH` | Master → Slave | `FetchBatchPayload(replId, headLsn, nextLsn, masterReadonly, serveSlot, recordBytes)` | Encoded `WireItem` stream (`WireBigChunkItem` + `WireRecordItem`). Empty `recordBytes` on idle long-poll timeout. |
+| `7` | `BYE` | Bidirectional | `ByePayload` (0 bytes) | Requests immediate session teardown. |
+| `8` | `BYE_ACK` | Bidirectional | `ByeAckPayload` (0 bytes) | Confirms teardown. |
+| `9` | `ERROR` | Master → Slave | `ErrorPayload(ReplErrorCode, message)` | Structured error response. |
 
-- `XWalV`
-- `XBigStrings`
-- `XDict`
-- `XDynConfig`
-- `XAclUpdate`
-- `XFlush`
+### Structured Error Codes (`ReplErrorCode`)
 
-These objects let the master append meaningful events to the binlog and let the slave replay them with
-typed handling logic.
+| Code | Name | Meaning | Slave Recovery Action |
+|---|---|---|---|
+| `1` | `INCOMPATIBLE` | `slotNumber` or `bucketsPerSlot` mismatch or malformed request | Log error and transition to `CLOSED` (no retry storm). |
+| `2` | `LSN_EXPIRED` | Requested `fromLsn < binlog.earliestLsn()` | Clear saved checkpoint → `HANDSHAKING` → `FULL_SNAPSHOT`. |
+| `3` | `REPLID_MISMATCH` | Master `replId` changed (e.g., promotion or post-snapshot rebase) | Clear saved checkpoint → `HANDSHAKING` → `FULL_SNAPSHOT`. |
+| `4` | `NOT_SERVING` | Slot is uninitialized or `isServingSlotForDownstream() == false` | Transition to `CLOSED`. |
+| `5` | `INTERNAL` | Unexpected server-side error | Reconnect with capped exponential backoff. |
 
-## Binlog
+---
 
-Per-slot binlog support is implemented by
-[`Binlog`](/home/kerry/ws/velo/src/main/java/io/velo/repl/Binlog.java).
-`OneSlot` owns the binlog and exposes helper methods for appending content and for reset/reopen cases
-during replication transitions.
+## 4. Sequential Binlog (`SeqBinlog` & `SeqBinlogRecord`)
 
-Binlog usage depends on runtime configuration and role.
+Each `OneSlot` owns a [`SeqBinlog`](../../src/main/java/io/velo/repl/v2/SeqBinlog.java) stored under `<slotDir>/binlog/`:
 
-## Leadership And Failover
+- **Metadata file (`binlog.meta`):** 16 bytes `[8B "VBINLOG2"][8B big-endian replId]`, written atomically via temp-file rename.
+- **Log files:** Zero-padded `binlog-<20-digit startLsn>.log`. A logical sequence number (`lsn`) is the exact monotonic byte offset within `replId`.
+- **Self-framed on-disk record ([`SeqBinlogRecord`](../../src/main/java/io/velo/repl/v2/SeqBinlogRecord.java)):**
+  ```text
+  [4B payloadLen (big-endian)][1B recordType][payload (payloadLen bytes)][4B crc32]
+  ```
+  `crc32` covers `[4B payloadLen][1B recordType][payload]`. Max payload length is 64 MiB.
 
-Leadership is handled by
-[`LeaderSelector`](/home/kerry/ws/velo/src/main/java/io/velo/repl/LeaderSelector.java),
-which uses Curator and ZooKeeper leader latches.
+### Record Types (`SeqBinlogRecord.Type`)
 
-The current code supports:
+| Code | Type | Payload (`BinlogPayloadCodec.*`) | Notes |
+|---|---|---|---|
+| `1` | `WAL_PUT` | `WalPutPayload` | Key put or delete tombstone with seq, bucketIndex, keyHash, encoded CV. |
+| `2` | `BIG_STRING_REF` | `BigStringRefPayload` | Compact metadata reference `(uuid, bucketIndex, keyHash, key, cvEncoded)`; large value bytes are never duplicated in binlog files. |
+| `3` | `DICT` | `DictPayload` | Zstd dictionary `(keyPrefixOrSuffix, seq, dictBytes)`. |
+| `4` | `DYN_CONFIG` | `DynConfigPayload` | Per-slot dynamic config update `(key, value)`. |
+| `5` | `ACL_UPDATE` | `AclUpdatePayload` | ACL rule update lines. |
+| `6` | `FLUSH` | `FlushPayload` | Monotonic `FLUSHDB` marker. |
+| `7` | `UPDATE_SEQ` | `UpdateSeqPayload` | Master sequence and timestamp watermark. |
 
-- leader self-election when `canBeLeader` is true
-- reading the leader listen address when running as a follower
-- leader-latch start/stop during lifecycle changes
+### Key Design Properties
 
-This is related to replication topology selection, not a full Redis Sentinel clone.
+- **Isolated writer & sealed reader channels:** One dedicated `FileChannel` writes to the active file. Sealed files are read through a bounded LRU cache (`READ_CHANNEL_CACHE_MAX = 16`) of read-only `FileChannel`s. The active writer channel is never inserted into the cache, eliminating channel-aliasing and eviction hazards.
+- **Rotation & retention:** When appending would exceed `binlogOneFileMaxLength`, `SeqBinlog` seals the active file and opens `binlog-<headLsn>.log`. Oldest sealed files beyond `binlogFileKeepMaxCount` are deleted.
+- **Startup crash recovery:** On open, `SeqBinlog` scans the latest log file record by record via `SeqBinlogRecord.tryDecode(...)`, truncating any partial/corrupt tail bytes and setting `headLsn = activeStartLsn + validBytes`.
+- **Monotonic `FLUSHDB` (`onFlushDb()`):** Deletes sealed files strictly older than the active file, appends a `FLUSH` record, and keeps `headLsn` monotonic so live replicas stay synchronized without offset resets.
+- **Rebase (`rebase(long newReplId)`):** Cancels all parked `FetchWaiter`s, deletes all existing log files, assigns a new non-zero `replId` (random if `0L`), persists `binlog.meta`, and opens a fresh `binlog-00000000000000000000.log` at `headLsn = 0`. Used on master promotion and after a migration target finishes an upstream snapshot.
+- **Long-poll waiters (`FetchWaiter`):** Parked waiters are notified immediately inside `append(...)`, or cancelled on `rebase(...)` / `cleanUp()`.
 
-Historically the repo also carried separate overview diagrams for "slave sync and catch up" and "auto failover". Those diagrams
-reflected the same two major ideas that still apply:
+---
 
-- replication has a staged bootstrap followed by incremental catch-up
-- failover decisions are tied to leader/master discovery rather than simple local role toggles
+## 5. Unified Logical Snapshot & Inline Chunked Big Strings
 
-## Corrections To Older Versions
+### Single-Phase Snapshot (`SnapshotReader` / `SnapshotApplier`)
 
-- Replication is not primarily a Groovy feature.
-- The current codebase has a richer fetch-existing-data phase than a simple handshake-plus-binlog description.
-- Leader selection is ZooKeeper-based Java code, not a generic scripted failover manager.
+When `HI` returns `HiMode.FULL_SNAPSHOT`, master captures `baseLsn = seqBinlog.headLsn()` and attaches a [`SnapshotReader`](../../src/main/java/io/velo/repl/v2/SnapshotReader.java) cursor to the `DownstreamSession`. Concurrent writes after `baseLsn` append to `SeqBinlog` and replay during `STREAMING`; `putIfSeqBigger` / `removeIfSeqBigger` deduplicate overlaps.
 
-## Related Documents
+`SnapshotReader.nextBatch(maxBytes)` advances deterministically through four stages without leaking storage internals onto the wire or writing pagination state into user keyspace:
 
-- [Protocol Decoding](/home/kerry/ws/velo/doc/design/05_protocol_decoding_design.md)
-- [Cluster Management](/home/kerry/ws/velo/doc/design/16_cluster_management_design.md)
+1. **`DICTS`:** All `DictMap` dictionaries ordered superseded-first and active-last (ascending by `seq` within each group), preserving `Dict.keyPrefixOrSuffix`. Slave applies via `DictMap.putDictIfNotExist(...)`.
+2. **`BUCKETS`:** Iterates `KeyLoader` buckets `0 .. bucketsPerSlot - 1`, emitting live non-expired `(key, cv)` entries as `KvEntryItem`.
+3. **`WAL`:** Iterates WAL groups `0 .. walGroupNumber - 1`, emitting buffered entries and delete tombstones so newer WAL state overrides earlier bucket entries.
+4. **`DONE`:** Terminal stage returning `SnapshotBatch(done = true, items)`.
 
-## 2N Scale-Up Slave Replication
+`SnapshotApplier` applies `KvEntryItem` entries with `appendToBinlog = false` so bulk snapshot ingestion does not bloat the receiving slot's own `SeqBinlog`.
 
-A slave may have `slotNumber == master slotNumber * 2`. This is the "shadow scale-up" mode used for online capacity
-growth (see [Scale-Up Design](/home/kerry/ws/velo/doc/design/18_scale_up_design.md)).
+### Inline Chunked Big Strings (`BigStringStaging`)
 
-### Topology
+Both snapshot transfer (`SnapshotItem.BigChunkItem`) and live incremental streaming (`BinlogPayloadCodec.WireBigChunkItem`) carry big-string bytes **inline** immediately ahead of their metadata commit record:
 
-- Master has `N` slots; slave has `2N` slots.
-- Only stream slots `[0, N)` on the slave open a `ReplPair` and connect to the master (send `hello`).
-- Extra slots `[N, 2N)` are reset as slave target slots (readonly, not readable, binlog off) but do **not** connect.
-- Data from any master stream can fan out to any local slot because the non-cluster slot hash is doubling-hostile.
+```text
+BIG_CHUNK(uuid, bucketIndex, keyHash, totalLen, offset=0,    bytes[256 KiB])
+BIG_CHUNK(uuid, bucketIndex, keyHash, totalLen, offset=256K, bytes[256 KiB])
+...
+-> KV_ENTRY / BIG_STRING_REF(key, cv)
+```
 
-### Read visibility (global gate)
+- **Master side:** When `SnapshotReader` or `DownstreamRegistry` encounters a big-string entry (`cv.isBigString()` or `BIG_STRING_REF`), it reads the backing file from `BigStringFiles` in 256 KiB chunks (`BigStringStaging.DEFAULT_CHUNK_SIZE`) and emits them inline right before the commit item. If the backing file was already overwritten or deleted by a newer write, master skips emitting the stale value (the newer overwriting record is ahead in `SeqBinlog`).
+- **Slave side ([`BigStringStaging`](../../src/main/java/io/velo/repl/v2/BigStringStaging.java)):**
+  - Writes ordered chunks to `<bigStringDir>/<bucketIndex>/<uuid>_<keyHash>.tmp`.
+  - On the final chunk (`writtenBytes == totalLength`), closes the channel and atomically renames `.tmp` into place via `BigStringFiles.commitStagedFile(...)`.
+  - Any bounds mismatch, out-of-order chunk, incomplete transfer at batch boundary, or disk `IOException` aborts immediately, deletes `.tmp`, leaves `appliedLsn` unchanged, keeps `canRead = false`, and triggers reconnect with backoff.
+  - Only after atomic file commit does `SnapshotApplier` / `UpstreamSession` invoke `oneSlot.putIfSeqBigger(...)`. If a newer local entry causes `putIfSeqBigger` to return `false`, any unreferenced staged file is cleaned up.
 
-Because any local slot can hold keys from any master stream, read visibility is global: all local slots become
-readable only when **every** stream slot is read-ready, and flip closed when any stream stops being read-ready.
+---
 
-This is implemented by a central, lock-serialized gate in `LocalPersist`:
-- Each stream publishes its own readiness into `streamReadReady[streamSlot]`.
-- The gate recomputes the AND and fans `canRead` to all `2N` local slots only when the AND changes.
-- All under `scaleUpGateLock` so two streams cannot interleave fan-outs (no check-then-act race).
-- A stream teardown (`removeReplPairAsSlave`) publishes `false` so the gate closes.
+## 6. `UpstreamSession` State Machine & Long-Poll Streaming
 
-### Incremental replay ordering
+[`UpstreamSession`](../../src/main/java/io/velo/repl/v2/UpstreamSession.java) owns the outbound replication lifecycle on the slot worker thread:
 
-In 2N mode, `s_catch_up` always routes through the async `applyAsync` path (`useAsync = hasAsyncApply ||
-isAsSlaveScaleUp()`). `Promises.all` awaits all cross-slot writes before `finishSlaveCatchUpApply` advances the
-persisted fetched-offset (await-before-advance). Per-key order is preserved by the target slot's FIFO eventloop.
+```text
+INIT ──▶ HANDSHAKING ──▶ SNAPSHOT ──▶ STREAMING ──▶ CLOSED
+              ▲              │            │
+              └──── reconnect / error ────┘
+```
 
-### FLUSH handling
+All state invariants live inside `transitionTo(State next)`:
 
-`FLUSHALL`/`FLUSHDB` produces `N` independent un-coordinated `XFlush` binlog entries. A lagging stream's flush
-would wipe a leading stream's post-flush writes. For v1, `XFlush.apply`/`applyAsync` **throw** in scale-up mode
-(stuck-but-safe): the stream stalls at that offset, the read gate stays closed, no data loss. A cross-stream flush
-barrier is a future task.
+- **`INIT → HANDSHAKING`:** Marks `caughtUp = false`, calls `oneSlot.setCanRead(false)`, purges leftover `.tmp` files via `bigStringStaging.purgeAll()`, connects via `UpstreamTransport` ([`TcpClient`](../../src/main/java/io/velo/repl/TcpClient.java)), and sends `HELLO` with the persisted `(savedReplId, savedAppliedLsn)` from `CheckpointStore` (backed by `MetaChunkSegmentIndex`).
+- **`HANDSHAKING → SNAPSHOT`:** On `HI(FULL_SNAPSHOT)`, clears persisted checkpoint, flushes `oneSlot`, and loops `SNAPSHOT_NEXT(maxBytes = 1 MiB)` → `SNAPSHOT_DATA` until `done == true`. On completion:
+  - If `binlogOn` is enabled (dual-role migration target), calls `seqBinlog.rebase(0L)` so any existing downstream replicas cleanly re-sync from the newly populated snapshot.
+  - Persists `(activeReplId, pendingBaseLsn)` and transitions to `STREAMING`.
+- **`HANDSHAKING / SNAPSHOT → STREAMING`:** Loops `FETCH(fromLsn = appliedLsn, maxBytes = 1 MiB, waitMs = 1000)`. Request timeout is `fetchWaitMs + fetchTimeoutGraceMs` (default `1000 + 4000 = 5000 ms`). On every `FETCH_BATCH` (data or empty idle heartbeat):
+  1. Decodes and applies `WireItem`s (`WireBigChunkItem` → `BigStringStaging`, `WireRecordItem` → `OneSlot` + optional relay to `SeqBinlog`).
+  2. Persists `appliedLsn = nextLsn`.
+  3. If `!serveSlot`, transitions to `CLOSED`.
+  4. Evaluates the **single readiness invariant**:
+     ```java
+     boolean nowCaughtUp = (batch.headLsn() - this.appliedLsn) <= catchUpLagBytes; // default 64 KiB
+     this.caughtUp = nowCaughtUp;
+     setSlotCanRead(nowCaughtUp);
+     ```
+- **`→ CLOSED`:** Sends best-effort `BYE`, cancels timers, closes `TcpClient`, purges `.tmp` files, clears `caughtUp`, and invokes the close callback.
 
-### Promotion
+### Reconnect Backoff
 
-`doResetAsMaster` promotes both stream slots (via the existing `removeReplPairAsSlave` → `resetAsMaster` path) and
-extra slots (new: when `replPairAsSlave == null` and `isAsSlaveScaleUp()` and `slot >= masterSlotNumber`).
+Transient network errors, request timeouts, or I/O failures schedule reconnect with capped exponential backoff: `200 ms → 400 ms → 800 ms → 1600 ms → 3200 ms → 5000 ms` (`INITIAL_BACKOFF_MS = 200`, `MAX_BACKOFF_MS = 5000`), resuming incrementally via `HELLO(savedReplId, savedAppliedLsn)`.
 
-Known limitation: extra slots are promoted with data but no binlog history (their offset was zeroed at slave reset
-and never advanced). Downstream replication from a promoted 2N node for `[N, 2N)` is not supported in v1.
+---
+
+## 7. `DownstreamRegistry`, Long-Poll `FETCH`, and Event-Driven `WAIT`
+
+[`DownstreamRegistry`](../../src/main/java/io/velo/repl/v2/DownstreamRegistry.java) manages all replicas connected to a slot:
+
+- **Session identity:** Stored in `Map<Long, DownstreamSession>` keyed strictly by `sessionId`.
+- **`HELLO` validation:** Checks `isServingSlotForDownstream()` (`NOT_SERVING`), `slotNumber` & `bucketsPerSlot` (`INCOMPATIBLE`), and chooses `HiMode.INCREMENTAL` iff `savedReplId == binlog.replId()` and `savedLsn >= binlog.earliestLsn()` and `savedLsn <= binlog.headLsn()`; otherwise returns `HiMode.FULL_SNAPSHOT` with a fresh `SnapshotReader`.
+- **Two-path `FETCH` handling (`HandleResult`):**
+  1. Updates `session.ackedLsn = fromLsn` and immediately wakes any `WAIT` listeners satisfied by the new `ackedLsn`.
+  2. Rejects `fromLsn < binlog.earliestLsn()` with `ERROR(LSN_EXPIRED)` or `fromLsn > binlog.headLsn()` with `ERROR(INCOMPATIBLE)`.
+  3. **Fast path (`SyncResult`):** When `fromLsn < binlog.headLsn()`, reads complete records from `SeqBinlog`, expands any `BIG_STRING_REF` records inline into `WireBigChunkItem` + `WireRecordItem`, and returns synchronously with zero `CompletableFuture` / `AsyncReply` allocation.
+  4. **Long-poll path (`DeferredResult`):** When `fromLsn == binlog.headLsn()` and `waitMs > 0`, parks a `PendingFetch` waiter on `SeqBinlog` with a slot-eventloop timer. `SeqBinlog.append(...)` wakes it immediately; timer expiry returns an empty `FETCH_BATCH` heartbeat; `SeqBinlog.rebase(...)` completes it with `ERROR(REPLID_MISMATCH)`.
+- **Immediate teardown:** `BYE` or socket disconnect (`onDisconnect(sessionId)`) immediately cancels any parked `PendingFetch`, drops any `SnapshotReader`, and removes `sessionId` from the registry — no 60-second reaper delay.
+- **Event-driven `WAIT` ([`WGroup`](../../src/main/java/io/velo/command/WGroup.java)):** Client writes record `(lastSetSlot, lastSetLsn)` in `VeloUserDataInSocket`. `WAIT numreplicas timeout` checks `registry.countReplicasAtOrAbove(lastSetLsn)` on the slot worker; if not yet satisfied, it registers a one-shot callback via `registry.registerWaiter(targetLsn, requiredReplicas, callback)` paired with an ActiveJ eventloop timeout timer, completing the `AsyncReply` immediately when replicas acknowledge `targetLsn` or when `timeout` expires.
+
+---
+
+## 8. `RoleController` & 2-Phase Role Transitions
+
+[`RoleController`](../../src/main/java/io/velo/repl/v2/RoleController.java) (wired to `LocalPersist` via [`LocalPersistSlotRoleOperations`](../../src/main/java/io/velo/repl/v2/LocalPersistSlotRoleOperations.java)) replaces the v1 ZooKeeper `LeaderSelector` with a zero-ZooKeeper, durable 2-phase state machine persisted in `<persistDir>/role-transition.json` ([`RoleTransitionState`](../../src/main/java/io/velo/repl/RoleTransitionState.java)).
+
+### Transition Lifecycle
+
+```text
+PREPARING ──▶ PREPARED ──▶ COMMITTING ──▶ STABLE (file cleared)
+    │                            │
+    ▼ (prepare failure)          ▼ (commit failure)
+ ABORTED (rollback + unfence)  FAILED_FENCED (stays write-fenced; same-direction retry allowed)
+```
+
+1. **Validate & Fence:** Rejects self-address (`isSelfAddress`), concurrent transitions, or opposite-direction transitions when `FAILED_FENCED`. Sets node-wide write fencing (`localPersist.setRoleTransitionWriteFenced(true)`).
+2. **Prepare phase (`PREPARING → PREPARED`):** Executes per-slot on each slot worker thread (`prepareSlotForMaster` detaches upstream while staying readonly; `prepareSlotForSlave` closes downstream sessions and marks readonly/unreadable). Any prepare failure aborts, rolls back prepared slots (`rollbackSlotOnAbort`), lifts the write fence, and restores `masterFailoverState = "no-failover"`.
+3. **Commit phase (`COMMITTING → STABLE`):** Executes per-slot (`commitSlotAsMaster` rebases `SeqBinlog` with the epoch's immutable `newReplId` and enables reads/writes; `commitSlotAsSlave` attaches the new `UpstreamSession` with `binlogOn = false`). On full convergence, clears `role-transition.json`, lifts the write fence, and sets `masterFailoverState = "no-failover"`.
+4. **Crash recovery (`recoverOnStartup`):** On restart, if `role-transition.json` exists:
+   - `PREPARING` → aborts cleanly and rolls back.
+   - `PREPARED` / `COMMITTING` → resumes and finishes committing all remaining slots idempotently using the persisted epoch targets.
+   - `FAILED_FENCED` → keeps the node write-fenced until an operator or Sentinel retries the same target role.
+
+### Public Operations
+
+- `promoteToMaster(boolean force, Consumer<Exception> cb)` — invoked by `REPLICAOF NO ONE` / `SLAVEOF NO ONE` and Sentinel promotion. Promotes every slot matching `needsPromotion(slot)` (`upstreamSession != null || isReadonly() || !isCanRead()`).
+- `demoteToSlave(String host, int port, Consumer<Exception> cb)` — invoked by `REPLICAOF host port` / `SLAVEOF host port` and Sentinel demotion.
+- `attachUpstream(short slot, String host, int port)` / `detachUpstream(short slot)` — single-slot dual-role cluster migration hooks without affecting other slots or node-wide role.
+
+---
+
+## 9. Command & Observability Surface
+
+- **[`XGroup`](../../src/main/java/io/velo/command/XGroup.java):** Thin server-side router dispatching inbound `HELLO`, `SNAPSHOT_NEXT`, `FETCH` (sync `ReplReply` or bridged `AsyncReply`), and `BYE` frames to `oneSlot.getDownstreamRegistry()`. Also binds `(downstreamSlot, downstreamSessionId)` into `VeloUserDataInSocket` on `HI` so socket close triggers immediate `DownstreamRegistry.onDisconnect(sessionId)`. Retains `GET x_repl,x_conf_for_slot` and `GET x_repl,slot,<N>,x_get_first_slave_listen_address`.
+- **[`SGroup`](../../src/main/java/io/velo/command/SGroup.java) (`SLAVEOF`) & [`RGroup`](../../src/main/java/io/velo/command/RGroup.java) (`REPLICAOF`, `ROLE`):**
+  - `REPLICAOF` / `SLAVEOF` delegate directly to `RoleController.promoteToMaster` / `demoteToSlave`.
+  - `ROLE` reports `["master", headLsn, [[ip, port, ackedLsn], ...]]` from `DownstreamRegistry` or `["slave", masterHost, masterPort, linkState, appliedLsn]` from `UpstreamSession`.
+- **[`FGroup`](../../src/main/java/io/velo/command/FGroup.java) (`FAILOVER`):** Supports coordinated master failover (`TO host port [FORCE]`, `ABORT`, `TIMEOUT`) using `DownstreamRegistry` and `RoleController.setMasterFailoverState(...)`.
+- **[`InfoCommand`](../../dyn/src/io/velo/command/InfoCommand.groovy) (`INFO replication`):** Emits Redis- and Sentinel-compatible replication metrics sourced from `RoleController`, `SeqBinlog`, `UpstreamSession`, and `DownstreamRegistry` (`role`, `connected_slaves`, `slaveN:ip=...,port=...,state=...,offset=...,lag=...`, `master_host`, `master_port`, `master_link_status`, `slave_repl_offset`, `master_failover_state`, `master_replid`, `master_repl_offset`, `repl_backlog_first_byte_offset`, `repl_backlog_histlen`).
+
+---
+
+## 10. Removed v1 Mechanisms
+
+The v2 redesign intentionally removed the following v1 components (no compatibility layer is retained):
+
+- **2N scale-up replication:** `ConfForGlobal.masterSlotNumber`, `LocalPersist.isAsSlaveScaleUp()`, `scaleUpGateLock` / global `canRead` fan-out, and cross-slot async apply fan-out.
+- **ZooKeeper leader election:** `LeaderSelector` Curator/`LeaderLatch` integration, `ConfForGlobal.canBeLeader`, `MultiWorkerServer.doReplAfterLeaderSelect()`, and `JedisPoolHolder` config polling.
+- **v1 wire/storage layer:** `ReplPair`, `ReplType`, 5-phase `exists_*` messages, out-of-band `XBigStrings` fetch queues, fixed-segment padded `Binlog`, and the 60-second `delayNeedCloseReplPairs` reaper.
