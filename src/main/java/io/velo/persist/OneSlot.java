@@ -1036,11 +1036,10 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     private final int walGroupNumber;
 
     /**
-     * Gets the number of WAL groups in this slot. Test only.
+     * Gets the number of WAL groups in this slot.
      *
      * @return the WAL group count
      */
-    @TestOnly
     public int getWalGroupNumber() {
         return walGroupNumber;
     }
@@ -1105,6 +1104,15 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      */
     public KeyLoader getKeyLoader() {
         return keyLoader;
+    }
+
+    /**
+     * Returns the number of key buckets in this slot.
+     *
+     * @return the number of buckets per slot
+     */
+    public int getBucketsPerSlot() {
+        return keyLoader != null ? keyLoader.bucketsPerSlot : ConfForSlot.global.confBucket.bucketsPerSlot;
     }
 
     /**
@@ -1880,6 +1888,52 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         return new BufOrCompressedValue(null, cv);
     }
 
+    /**
+     * Decodes a {@link CompressedValue} from raw {@link KeyBucket} value bytes, resolving
+     * {@link PersistValueMeta} pointers against this slot's {@link Chunk} when needed.
+     *
+     * @param key        the key string
+     * @param keyHash    the 64-bit key hash
+     * @param valueBytes the raw value bytes stored in the key bucket
+     * @return the decoded {@link CompressedValue}, or {@code null} if the referenced segment is unavailable
+     */
+    public @Nullable CompressedValue readCompressedValueFromBucketValue(@NotNull String key, long keyHash, @NotNull byte[] valueBytes) {
+        checkCurrentThreadId();
+
+        var keyBytes = Wal.keyBytes(key);
+        if (!PersistValueMeta.isPvm(valueBytes)) {
+            return CompressedValue.decode(valueBytes, keyBytes, keyHash);
+        }
+
+        var pvm = PersistValueMeta.decode(valueBytes);
+        if (chunk == null || pvm.segmentIndex > chunk.getMaxSegmentIndex()) {
+            return null;
+        }
+        var segmentBytes = getSegmentBytesBySegmentIndex(pvm.segmentIndex);
+        if (segmentBytes == null) {
+            return null;
+        }
+
+        if (SegmentBatch2.isSegmentBytesTight(segmentBytes, 0)) {
+            segmentBytes = SegmentBatch.decompressSegmentBytesFromOneSubBlock(slot, segmentBytes, pvm, chunk);
+        }
+        var nettyBuf = Unpooled.wrappedBuffer(segmentBytes);
+        nettyBuf.readerIndex(pvm.segmentOffset);
+
+        var keyLength = nettyBuf.readShort();
+        if (keyLength > CompressedValue.KEY_MAX_LENGTH || keyLength <= 0) {
+            return null;
+        }
+
+        var keyBytesRead = new byte[keyLength];
+        nettyBuf.readBytes(keyBytesRead);
+        if (!Arrays.equals(keyBytesRead, keyBytes)) {
+            return null;
+        }
+
+        return CompressedValue.decode(nettyBuf, keyBytes, keyHash);
+    }
+
     byte[] getOnlyKeyBytesFromSegment(PersistValueMeta pvm) {
         var segmentBytes = getSegmentBytesBySegmentIndex(pvm.segmentIndex);
         if (segmentBytes == null) {
@@ -2028,7 +2082,80 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         }
     }
 
+    /**
+     * Appends a delayed delete tombstone at the exact given sequence number only when no existing
+     * value in WAL or key buckets has an equal or larger sequence number.
+     *
+     * @param key            the key to remove
+     * @param bucketIndex    the bucket index
+     * @param keyHash        the 64-bit key hash
+     * @param seq            the tombstone sequence number
+     * @param ignoreReadonly whether to bypass the readonly check
+     * @return {@code true} if the tombstone was written, {@code false} if an equal or newer entry already exists
+     */
+    public boolean removeIfSeqBigger(@NotNull String key, int bucketIndex, long keyHash, long seq, boolean ignoreReadonly) {
+        checkCurrentThreadId();
+
+        if (isReadonly() && !ignoreReadonly) {
+            throw new ReadonlyException();
+        }
+
+        var walGroupIndex = Wal.calcWalGroupIndex(bucketIndex);
+        var targetWal = walArray[walGroupIndex];
+        var walV = targetWal.getV(key);
+        if (walV != null && walV.seq() >= seq) {
+            return false;
+        }
+
+        var expireAtAndSeq = keyLoader.getExpireAtAndSeqByKey(bucketIndex, key, keyHash);
+        if (expireAtAndSeq != null && expireAtAndSeq.seq() >= seq) {
+            return false;
+        }
+
+        if (bigKeyTopK != null) {
+            bigKeyTopK.remove(key);
+        }
+
+        var overwrittenBigStringUuid = getCurrentBigStringUuid(targetWal, key, bucketIndex, keyHash);
+
+        byte[] encoded = {CompressedValue.SP_FLAG_DELETE_TMP};
+        var v = new Wal.V(seq, bucketIndex, keyHash, CompressedValue.EXPIRE_NOW,
+                CompressedValue.NULL_DICT_SEQ, key, encoded, false);
+        var putResult = targetWal.put(true, key, v, lastPersistTimeMs);
+
+        boolean isBinlogAppended = false;
+        if (putResult.needPersist()) {
+            if (putResult.needPutV() == null) {
+                appendBinlog(new XWalV(putResult.v(), putResult.isValueShort()));
+                isBinlogAppended = true;
+            }
+            doPersist(walGroupIndex, key, putResult);
+        }
+
+        if (overwrittenBigStringUuid != null) {
+            var currentBigStringUuid = bigStringFiles.getBigStringUuid(key);
+            if (!overwrittenBigStringUuid.equals(currentBigStringUuid)) {
+                delayToDeleteBigStringFileIds.add(new BigStringFiles.IdWithKey(overwrittenBigStringUuid, bucketIndex, keyHash, key));
+            }
+        }
+
+        if (!isBinlogAppended) {
+            appendBinlog(new XWalV(putResult.v(), putResult.isValueShort()));
+        }
+        return true;
+    }
+
     volatile long threadIdProtectedForSafe = -1;
+
+    /**
+     * Binds this slot's thread ownership guard to the given thread ID. Test only.
+     *
+     * @param threadId the owning thread ID
+     */
+    @TestOnly
+    public void setSlotWorkerThreadId(long threadId) {
+        this.threadIdProtectedForSafe = threadId;
+    }
 
     @VisibleForTesting
     long ttlTotalInSecond = 0;
@@ -2427,7 +2554,12 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         appendBinlog(xFlush);
     }
 
-    void initFds() throws IOException {
+    /**
+     * Initializes file descriptors for the key loader and chunk store, and registers maintenance tasks.
+     *
+     * @throws IOException if opening backing files fails
+     */
+    public void initFds() throws IOException {
         this.keyLoader.initFds();
 
         // do every 10ms

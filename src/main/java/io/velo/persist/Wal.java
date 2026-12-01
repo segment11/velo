@@ -16,6 +16,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -64,11 +65,21 @@ public class Wal implements InMemoryEstimate {
             return Wal.keyBytes(key);
         }
 
-        boolean isRemove() {
+        /**
+         * Returns whether this entry is a delete tombstone.
+         *
+         * @return {@code true} if this entry represents a deletion
+         */
+        public boolean isRemove() {
             return CompressedValue.isDeleted(cvEncoded);
         }
 
-        boolean isExpired() {
+        /**
+         * Returns whether this entry has expired relative to the current wall clock.
+         *
+         * @return {@code true} if expired
+         */
+        public boolean isExpired() {
             return expireAt != NO_EXPIRE && expireAt < System.currentTimeMillis();
         }
 
@@ -364,6 +375,28 @@ public class Wal implements InMemoryEstimate {
      */
     public int getKeyCount() {
         return delayToKeyBucketValues.size() + delayToKeyBucketShortValues.size();
+    }
+
+    /**
+     * Returns a point-in-time list of all buffered entries (live values and delete tombstones)
+     * across both short-value and regular-value WAL maps, deduplicated by key keeping the
+     * entry with the highest sequence number.
+     *
+     * @return deduplicated list of buffered WAL entries sorted ascending by sequence number
+     */
+    public @NotNull List<V> snapshotEntries() {
+        if (delayToKeyBucketShortValues.isEmpty() && delayToKeyBucketValues.isEmpty()) {
+            return List.of();
+        }
+
+        var merged = new HashMap<String, V>(delayToKeyBucketShortValues.size() + delayToKeyBucketValues.size());
+        merged.putAll(delayToKeyBucketShortValues);
+        for (var entry : delayToKeyBucketValues.entrySet()) {
+            merged.merge(entry.getKey(), entry.getValue(), (a, b) -> a.seq() >= b.seq() ? a : b);
+        }
+        var list = new ArrayList<V>(merged.values());
+        list.sort(Comparator.comparingLong(V::seq));
+        return list;
     }
 
     /**
