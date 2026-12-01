@@ -862,6 +862,13 @@ class SeqBinlogTest extends Specification {
         rotDecoded.size() == 1
         rotDecoded[0].type() == SeqBinlogRecord.Type.FLUSH
 
+        when: 'consecutive onFlushDb with no older sealed files still appends FLUSH monotonically'
+        long secondFlushLsn = rotBinlog.onFlushDb()
+
+        then:
+        secondFlushLsn == rotAfterFlush + SeqBinlogRecord.encodedLength(0)
+        rotBinlog.fileCount() == 1
+
         when: 'onFlushDb after cleanUp throws IllegalStateException'
         rotBinlog.cleanUp()
         rotBinlog.onFlushDb()
@@ -1036,5 +1043,135 @@ class SeqBinlogTest extends Specification {
 
         cleanup:
         binlog?.cleanUp()
+    }
+
+    def 'test re-entrant callbacks in onFlushDb, rebase, parkWaiter, and cleanUp'() {
+        given: 'onFlushDb with a woken waiter that synchronously appends records triggering rotation'
+        def flushDir = new File(tempDir, 'slot-flush-reentrant')
+        // 20-byte WAL records, 9-byte FLUSH, maxFileLength = 35 -> r0(20) in file 0, r1(20) in file 20, FLUSH(9) fits in file 20 (total 29),
+        // then waiter appends r2(20) which rotates to file 49!
+        def flushBinlog = new SeqBinlog((short) 0, flushDir, 35L, 10, 901L)
+        def r0 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000000'.getBytes(StandardCharsets.UTF_8))
+        def r1 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000001'.getBytes(StandardCharsets.UTF_8))
+        def r2 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000002'.getBytes(StandardCharsets.UTF_8))
+        flushBinlog.append(r0)
+        flushBinlog.append(r1)
+        long beforeFlushLsn = flushBinlog.headLsn()
+        int observedFilesDuringWake = -1
+        def rotatingWaiter = new RecordingWaiter({
+            observedFilesDuringWake = flushBinlog.fileCount()
+            flushBinlog.append(r2)
+        } as Runnable)
+        flushBinlog.parkWaiter(1L, rotatingWaiter)
+
+        when:
+        long flushHead = flushBinlog.onFlushDb()
+        def batch = flushBinlog.readBatch(beforeFlushLsn, 4096)
+        def decoded = decodeAll(batch.bytes())
+
+        then: 'FLUSH record file is preserved even though woken waiter rotated to a newer file'
+        observedFilesDuringWake == 1
+        flushHead == beforeFlushLsn + SeqBinlogRecord.encodedLength(0)
+        flushBinlog.earliestLsn() <= beforeFlushLsn
+        !batch.expired()
+        decoded.size() == 2
+        decoded[0].type() == SeqBinlogRecord.Type.FLUSH
+        decoded[1].payload() == r2.payload()
+
+        when: 'parkWaiter replacement whose prior onCancelled re-parks an intermediate waiter for the same session'
+        def parkDir = new File(tempDir, 'slot-park-reentrant')
+        def parkBinlog = new SeqBinlog((short) 1, parkDir, 4096L, 5, 902L)
+        def intermediate = new RecordingWaiter()
+        def prior = new RecordingWaiter(null, {
+            parkBinlog.parkWaiter(10L, intermediate)
+        } as Runnable)
+        def replacement = new RecordingWaiter()
+        parkBinlog.parkWaiter(10L, prior)
+        parkBinlog.parkWaiter(10L, replacement)
+
+        then: 'both prior and intermediate waiters were cancelled and only replacement remains parked'
+        prior.cancelledCount.get() == 1
+        intermediate.cancelledCount.get() == 1
+        replacement.cancelledCount.get() == 0
+        parkBinlog.parkedWaiterCount() == 1
+
+        when: 'cleanUp with a waiter whose onCancelled attempts to re-park'
+        def reentrantOnCleanUp = new RecordingWaiter(null, {
+            parkBinlog.parkWaiter(20L, new RecordingWaiter())
+        } as Runnable)
+        parkBinlog.parkWaiter(20L, reentrantOnCleanUp)
+        parkBinlog.cleanUp()
+
+        then: 're-entrant park fails and leaves zero orphaned waiters'
+        reentrantOnCleanUp.cancelledCount.get() == 1
+        replacement.cancelledCount.get() == 1
+        parkBinlog.parkedWaiterCount() == 0
+
+        when: 'parkWaiter replacement whose prior onCancelled calls cleanUp throws IllegalStateException with zero orphans'
+        def closeOnReplaceDir = new File(tempDir, 'slot-park-close-reentrant')
+        def closeOnReplaceBinlog = new SeqBinlog((short) 2, closeOnReplaceDir, 4096L, 5, 903L)
+        def closingPrior = new RecordingWaiter(null, {
+            closeOnReplaceBinlog.cleanUp()
+        } as Runnable)
+        closeOnReplaceBinlog.parkWaiter(30L, closingPrior)
+        closeOnReplaceBinlog.parkWaiter(30L, new RecordingWaiter())
+
+        then:
+        thrown(IllegalStateException)
+        closingPrior.cancelledCount.get() == 1
+        closeOnReplaceBinlog.parkedWaiterCount() == 0
+
+        when: 'rebase with a waiter whose onCancelled attempts to re-park succeeds with zero orphaned waiters'
+        def rebaseParkDir = new File(tempDir, 'slot-rebase-park-reentrant')
+        def rebaseParkBinlog = new SeqBinlog((short) 3, rebaseParkDir, 4096L, 5, 904L)
+        def reentrantOnRebase = new RecordingWaiter(null, {
+            rebaseParkBinlog.parkWaiter(40L, new RecordingWaiter())
+        } as Runnable)
+        rebaseParkBinlog.parkWaiter(40L, reentrantOnRebase)
+        rebaseParkBinlog.rebase(55555L)
+
+        then:
+        reentrantOnRebase.cancelledCount.get() == 1
+        rebaseParkBinlog.parkedWaiterCount() == 0
+        rebaseParkBinlog.replId() == 55555L
+        rebaseParkBinlog.headLsn() == 0L
+
+        when: 'rebase with a waiter whose onCancelled calls cleanUp aborts cleanly with IllegalStateException and no NPE'
+        def rebaseCloseDir = new File(tempDir, 'slot-rebase-close-reentrant')
+        def rebaseCloseBinlog = new SeqBinlog((short) 4, rebaseCloseDir, 4096L, 5, 905L)
+        def closingOnRebase = new RecordingWaiter(null, {
+            rebaseCloseBinlog.cleanUp()
+        } as Runnable)
+        rebaseCloseBinlog.parkWaiter(50L, closingOnRebase)
+        rebaseCloseBinlog.rebase(66666L)
+
+        then:
+        thrown(IllegalStateException)
+        closingOnRebase.cancelledCount.get() == 1
+        rebaseCloseBinlog.parkedWaiterCount() == 0
+
+        when: 'rebase fails opening fresh binlog file after writeMeta updates replId and resets LSNs without NoSuchElementException'
+        def rebaseFailDir = new File(tempDir, 'slot-rebase-fail-open')
+        def rebaseFailBinlog = new SeqBinlog((short) 5, rebaseFailDir, 25L, 2, 906L)
+        rebaseFailBinlog.append(r0)
+        rebaseFailBinlog.append(r1)
+        rebaseFailBinlog.append(r2) // expires binlog-00000000000000000000.log
+        assert new File(rebaseFailBinlog.binlogDir(), 'binlog-00000000000000000000.log').mkdir()
+        rebaseFailBinlog.rebase(77777L)
+
+        then:
+        thrown(IOException)
+        rebaseFailBinlog.replId() == 77777L
+        rebaseFailBinlog.headLsn() == 0L
+        rebaseFailBinlog.earliestLsn() == 0L
+        rebaseFailBinlog.fileCount() == 0
+
+        cleanup:
+        flushBinlog?.cleanUp()
+        parkBinlog?.cleanUp()
+        closeOnReplaceBinlog?.cleanUp()
+        rebaseParkBinlog?.cleanUp()
+        rebaseCloseBinlog?.cleanUp()
+        rebaseFailBinlog?.cleanUp()
     }
 }

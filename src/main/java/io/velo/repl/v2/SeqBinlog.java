@@ -115,6 +115,7 @@ public class SeqBinlog implements NeedCleanUp {
     private long activeStartLsn;
     private long activeSize;
     private long headLsn;
+    private boolean closed;
 
     /**
      * Opens or initializes a sequential binlog using default limits from {@link ConfForSlot#global}.
@@ -203,6 +204,10 @@ public class SeqBinlog implements NeedCleanUp {
      * @throws IllegalStateException    if this binlog has been cleaned up
      */
     public long append(SeqBinlogRecord record) throws IOException {
+        return appendInternal(record, true);
+    }
+
+    private long appendInternal(SeqBinlogRecord record, boolean wakeWaiters) throws IOException {
         if (record == null) {
             throw new IllegalArgumentException("Record must not be null");
         }
@@ -225,7 +230,9 @@ public class SeqBinlog implements NeedCleanUp {
         }
         activeSize += framed.length;
         headLsn += framed.length;
-        wakeAllWaiters();
+        if (wakeWaiters) {
+            wakeAllWaiters();
+        }
         return headLsn;
     }
 
@@ -239,9 +246,9 @@ public class SeqBinlog implements NeedCleanUp {
      */
     public long onFlushDb() throws IOException {
         ensureOpen();
+        long newHead = appendInternal(new SeqBinlogRecord(SeqBinlogRecord.Type.FLUSH, new byte[0]), false);
         deleteSealedFilesBefore(activeStartLsn);
-        long newHead = append(new SeqBinlogRecord(SeqBinlogRecord.Type.FLUSH, new byte[0]));
-        deleteSealedFilesBefore(activeStartLsn);
+        wakeAllWaiters();
         return newHead;
     }
 
@@ -259,15 +266,21 @@ public class SeqBinlog implements NeedCleanUp {
         ensureOpen();
         long effectiveReplId = newReplId != 0L ? newReplId : generateReplId();
 
-        cancelAllWaiters();
-
-        for (var ch : readChannelCache.values()) {
-            closeQuietly(ch);
-        }
-        readChannelCache.clear();
-
-        closeQuietly(activeChannel);
+        // Detach activeChannel before cancelling waiters so re-entrant parkWaiter/append calls fail fast.
+        var oldActiveChannel = activeChannel;
         activeChannel = null;
+        try {
+            cancelAllWaiters();
+        } finally {
+            for (var ch : readChannelCache.values()) {
+                closeQuietly(ch);
+            }
+            readChannelCache.clear();
+            closeQuietly(oldActiveChannel);
+        }
+        if (closed) {
+            throw new IllegalStateException("SeqBinlog is closed for slot " + slot);
+        }
 
         var it = filesByStartLsn.values().iterator();
         while (it.hasNext()) {
@@ -275,19 +288,19 @@ public class SeqBinlog implements NeedCleanUp {
             Files.deleteIfExists(file.toPath());
             it.remove();
         }
+        this.activeStartLsn = 0L;
+        this.activeSize = 0L;
+        this.headLsn = 0L;
 
         writeMeta(effectiveReplId);
+        this.replId = effectiveReplId;
 
         var freshFile = binlogFileForStartLsn(0L);
         var freshChannel = FileChannel.open(freshFile.toPath(),
                 StandardOpenOption.READ, StandardOpenOption.WRITE,
                 StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
 
-        this.replId = effectiveReplId;
         this.activeChannel = freshChannel;
-        this.activeStartLsn = 0L;
-        this.activeSize = 0L;
-        this.headLsn = 0L;
         this.filesByStartLsn.put(0L, freshFile);
     }
 
@@ -308,9 +321,13 @@ public class SeqBinlog implements NeedCleanUp {
             throw new IllegalArgumentException("FetchWaiter must not be null");
         }
         ensureOpen();
-        var prior = parkedWaiters.remove(sessionId);
-        if (prior != null) {
+        while (true) {
+            var prior = parkedWaiters.remove(sessionId);
+            if (prior == null) {
+                break;
+            }
             invokeOnCancelled(prior);
+            ensureOpen();
         }
         parkedWaiters.put(sessionId, waiter);
     }
@@ -459,7 +476,7 @@ public class SeqBinlog implements NeedCleanUp {
      * @return the earliest retained LSN
      */
     public long earliestLsn() {
-        return filesByStartLsn.firstKey();
+        return filesByStartLsn.isEmpty() ? activeStartLsn : filesByStartLsn.firstKey();
     }
 
     /**
@@ -495,21 +512,26 @@ public class SeqBinlog implements NeedCleanUp {
      */
     @Override
     public void cleanUp() {
-        cancelAllWaiters();
+        closed = true;
+        var chToClose = activeChannel;
+        activeChannel = null;
 
-        for (var ch : readChannelCache.values()) {
-            closeQuietly(ch);
-        }
-        readChannelCache.clear();
+        try {
+            cancelAllWaiters();
+        } finally {
+            for (var ch : readChannelCache.values()) {
+                closeQuietly(ch);
+            }
+            readChannelCache.clear();
 
-        if (activeChannel != null) {
-            closeQuietly(activeChannel);
-            activeChannel = null;
+            if (chToClose != null) {
+                closeQuietly(chToClose);
+            }
         }
     }
 
     private void ensureOpen() {
-        if (activeChannel == null || !activeChannel.isOpen()) {
+        if (closed || activeChannel == null || !activeChannel.isOpen()) {
             throw new IllegalStateException("SeqBinlog is closed for slot " + slot);
         }
     }
@@ -605,13 +627,12 @@ public class SeqBinlog implements NeedCleanUp {
     }
 
     private void cancelAllWaiters() {
-        if (parkedWaiters.isEmpty()) {
-            return;
-        }
-        var snapshot = new ArrayList<>(parkedWaiters.values());
-        parkedWaiters.clear();
-        for (var waiter : snapshot) {
-            invokeOnCancelled(waiter);
+        while (!parkedWaiters.isEmpty()) {
+            var snapshot = new ArrayList<>(parkedWaiters.values());
+            parkedWaiters.clear();
+            for (var waiter : snapshot) {
+                invokeOnCancelled(waiter);
+            }
         }
     }
 
