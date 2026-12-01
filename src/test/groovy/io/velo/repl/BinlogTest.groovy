@@ -581,4 +581,65 @@ class BinlogTest extends Specification {
         slotDir.deleteDir()
         ConfForSlot.global.confRepl.binlogForReadCacheSegmentMaxCount = savedCacheMaxCount
     }
+
+    def 'test restart binlog preserves read cache for mid-segment and exact-boundary files (bug 95-2)'() {
+        given:
+        def savedCacheMaxCount = ConfForSlot.global.confRepl.binlogForReadCacheSegmentMaxCount
+        ConfForSlot.global.confRepl.binlogForReadCacheSegmentMaxCount = 10
+
+        def oneSlot = new OneSlot(slot)
+        def dynConfig = new DynConfig(slot, DynConfigTest.tmpFile, oneSlot)
+        dynConfig.binlogOn = true
+        def slotDir = new File('/tmp/velo-data/test-persist/test-slot-restart-cache-95-2')
+        slotDir.deleteDir()
+        slotDir.mkdirs()
+
+        when: 'mid-segment restart: write entry 1, close, reopen, write entry 2, advance segment to populate read cache'
+        def binlog1 = new Binlog(slot, slotDir, dynConfig)
+        def entry1 = new XSkipApply(1L)
+        binlog1.append(entry1)
+        binlog1.cleanUp()
+
+        def binlog2 = new Binlog(slot, slotDir, dynConfig)
+        def entry2 = new XSkipApply(2L)
+        binlog2.append(entry2)
+        binlog2.moveToNextSegment()
+        binlog2.append(new XSkipApply(3L))
+
+        def seg0 = binlog2.readPrevRafOneSegment(0, 0)
+        def decodedAll = Binlog.decode(seg0, 0)
+        def decodedAfterEntry1 = Binlog.decode(seg0, entry1.encodedLength())
+
+        then: 'read cache for segment 0 contains both pre-restart entry 1 and post-restart entry 2 at their true offsets'
+        decodedAll.size() == 2
+        ((XSkipApply) decodedAll[0]).seq == 1L
+        ((XSkipApply) decodedAll[1]).seq == 2L
+        decodedAfterEntry1.size() == 1
+        ((XSkipApply) decodedAfterEntry1[0]).seq == 2L
+
+        when: 'exact-boundary restart: fill segment 0 to exact boundary, close, reopen, append into segment 1'
+        binlog2.cleanUp()
+        slotDir.deleteDir()
+        slotDir.mkdirs()
+
+        def binlog3 = new Binlog(slot, slotDir, dynConfig)
+        binlog3.append(new XSkipApply(10L))
+        binlog3.moveToNextSegment()
+        binlog3.cleanUp()
+
+        def binlog4 = new Binlog(slot, slotDir, dynConfig)
+        binlog4.append(new XSkipApply(20L))
+
+        def seg0Exact = binlog4.readPrevRafOneSegment(0, 0)
+        def decodedExact = Binlog.decode(seg0Exact, 0)
+
+        then: 'first post-restart append does not overwrite segment 0 read cache with all zeros'
+        decodedExact.size() == 1
+        ((XSkipApply) decodedExact[0]).seq == 10L
+
+        cleanup:
+        binlog4?.cleanUp()
+        slotDir.deleteDir()
+        ConfForSlot.global.confRepl.binlogForReadCacheSegmentMaxCount = savedCacheMaxCount
+    }
 }

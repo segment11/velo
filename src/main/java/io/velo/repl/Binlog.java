@@ -147,8 +147,17 @@ public class Binlog implements InMemoryEstimate, NeedCleanUp {
         this.raf = new RandomAccessFile(latestFile.file(), "rw");
 
         this.forReadCacheSegmentMaxCount = ConfForSlot.global.confRepl.binlogForReadCacheSegmentMaxCount;
-        this.tempAppendSegmentBytes = new byte[ConfForSlot.global.confRepl.binlogOneSegmentLength];
+        int oneSegmentLength = ConfForSlot.global.confRepl.binlogOneSegmentLength;
+        this.tempAppendSegmentBytes = new byte[oneSegmentLength];
         this.tempAppendSegmentBuffer = ByteBuffer.wrap(tempAppendSegmentBytes);
+        if (this.currentFileOffset > 0) {
+            int mod = (int) (this.currentFileOffset % oneSegmentLength);
+            if (mod > 0) {
+                this.raf.seek(this.currentFileOffset - mod);
+                this.raf.readFully(this.tempAppendSegmentBytes, 0, mod);
+                this.tempAppendSegmentBuffer.position(mod);
+            }
+        }
     }
 
     /**
@@ -496,8 +505,10 @@ public class Binlog implements InMemoryEstimate, NeedCleanUp {
 
         var mod = currentFileOffset % oneSegmentLength;
         if (mod == 0 && currentFileOffset != 0) {
-            addForReadCacheSegmentBytes(currentFileIndex, currentFileOffset - oneSegmentLength, null);
-            clearByteBuffer();
+            if (tempAppendSegmentBuffer.position() > 0) {
+                addForReadCacheSegmentBytes(currentFileIndex, currentFileOffset - oneSegmentLength, null);
+                clearByteBuffer();
+            }
         } else {
             var currentSegmentLeft = oneSegmentLength - mod;
             var isCrossSegment = encoded.length > currentSegmentLeft;
