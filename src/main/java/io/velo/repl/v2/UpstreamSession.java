@@ -693,6 +693,9 @@ public class UpstreamSession implements NeedCleanUp {
                 throw new IOException("Mismatched SNAPSHOT_DATA done flag: payload=" + data.done()
                         + ", batch=" + batchDone);
             }
+            if (data.done() && relayBinlog != null) {
+                relayBinlog.rebase(0L);
+            }
             done = data.done();
         } catch (IOException | RuntimeException e) {
             log.error("Failed to apply SNAPSHOT_DATA for slot {}, sessionId={}", slot, sessionId, e);
@@ -757,7 +760,13 @@ public class UpstreamSession implements NeedCleanUp {
                                 chunk.totalLen(),
                                 chunk.offset(),
                                 chunk.bytes());
-                        case WireRecordItem rec -> applyRecordItem(rec);
+                        case WireRecordItem rec -> {
+                            if (bigStringStaging.hasInFlight()) {
+                                throw new IOException("FETCH_BATCH encountered " + rec.type()
+                                        + " while big-string chunk transfer is still in flight");
+                            }
+                            applyRecordItem(rec);
+                        }
                     }
                 }
                 if (bigStringStaging.hasInFlight()) {

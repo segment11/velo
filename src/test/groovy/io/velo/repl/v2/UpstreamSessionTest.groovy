@@ -1021,15 +1021,25 @@ class UpstreamSessionTest extends Specification {
         // Start both links and settle into caught-up STREAMING with parked FetchWaiters
         targetUpstream.start()
         downstreamUpstream.start()
-        pumpChain([link1, link2])
-        sourceMasterTimers.lastActive().fire()
-        targetMasterTimers.lastActive().fire()
+        for (int round = 0; round < 3; round++) {
+            pumpChain([link1, link2])
+            if (targetUpstream.isCaughtUp() && downstreamUpstream.isCaughtUp()) {
+                break
+            }
+            if (!targetUpstream.isCaughtUp() && sourceMasterTimers.lastActive() != null) {
+                sourceMasterTimers.lastActive().fire()
+            }
+            if (!downstreamUpstream.isCaughtUp() && targetMasterTimers.lastActive() != null) {
+                targetMasterTimers.lastActive().fire()
+            }
+        }
         pumpChain([link1, link2])
 
         assert targetUpstream.state() == UpstreamSession.State.STREAMING
         assert downstreamUpstream.state() == UpstreamSession.State.STREAMING
         assert targetUpstream.isCaughtUp()
         assert downstreamUpstream.isCaughtUp()
+        assert downstreamUpstream.replId() == targetBinlog.replId()
         assert sourceRegistry.pendingFetchCount() == 1
         assert targetRegistry.pendingFetchCount() == 1
 
@@ -1421,6 +1431,279 @@ class UpstreamSessionTest extends Specification {
         session.state() == UpstreamSession.State.CLOSED
 
         cleanup:
+        slaveSlot.cleanUp()
+    }
+
+    def 'test dual-role snapshot completion rebases relayBinlog and forces connected downstream to resync'() {
+        given:
+        def sourceSlot = createIsolatedSlot('rebase_source')
+        def targetSlot = createIsolatedSlot('rebase_target')
+        def downstreamSlot = createIsolatedSlot('rebase_downstream')
+
+        def sourceBinlog = createBinlog('rebase_source_binlog', 1024 * 1024L, 4, 1500L)
+        def targetBinlog = createBinlog('rebase_target_binlog', 1024 * 1024L, 4, 2500L)
+
+        // Pre-populate Target with a stale pre-migration key and sync Downstream to Target first
+        def staleKey = 'k:pre_migration'
+        def staleCv = makeStringCv(staleKey, 5L, 'old-target-data'.getBytes(StandardCharsets.UTF_8))
+        targetSlot.put(staleKey, KeyHash.bucketIndex(staleCv.getKeyHash()), staleCv)
+        targetBinlog.append(makeWalPut(staleKey, 5L, 'old-target-data').toRecord())
+
+        def sourceRegistry = new DownstreamRegistry(
+                sourceSlot, sourceBinlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { 1000L } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        def targetRegistry = new DownstreamRegistry(
+                targetSlot, targetBinlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { 1000L } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+
+        def downstreamCheckpoint = new InMemoryCheckpointStore()
+        def downstreamTransport = new InMemoryTransport()
+        def downstreamTimers = new FakeTimerScheduler()
+        def targetMasterTimers = new FakeTimerScheduler()
+
+        def downstreamUpstream = new UpstreamSession(
+                downstreamSlot, SLOT_NUMBER, '127.0.0.1', 7380, '127.0.0.1:7381',
+                downstreamTransport, downstreamCheckpoint, downstreamTimers,
+                902L, DictMap.getInstance(), null, null,
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        def link2 = new InMemoryLink(downstreamUpstream, downstreamTransport, targetRegistry, targetMasterTimers)
+
+        // Connect Downstream to Target and reach caught-up STREAMING with parked FetchWaiter
+        downstreamUpstream.start()
+        link2.pumpAll()
+        targetMasterTimers.lastActive().fire()
+        link2.pumpAll()
+
+        assert downstreamUpstream.state() == UpstreamSession.State.STREAMING
+        assert downstreamUpstream.isCaughtUp()
+        assert downstreamUpstream.replId() == 2500L
+        assert targetRegistry.pendingFetchCount() == 1
+        assert readCvFromSlot(downstreamSlot, staleKey)?.getCompressedData() == 'old-target-data'.getBytes(StandardCharsets.UTF_8)
+
+        // Pre-populate Source with normal keys and a 600 KB big string
+        def srcKey1 = 'k:from_source_1'
+        def srcCv1 = makeStringCv(srcKey1, 10L, 'source-val-1'.getBytes(StandardCharsets.UTF_8))
+        sourceSlot.put(srcKey1, KeyHash.bucketIndex(srcCv1.getKeyHash()), srcCv1)
+
+        def srcKey2 = 'k:from_source_2'
+        def srcCv2 = makeStringCv(srcKey2, 11L, 'source-val-2'.getBytes(StandardCharsets.UTF_8))
+        sourceSlot.put(srcKey2, KeyHash.bucketIndex(srcCv2.getKeyHash()), srcCv2)
+
+        def srcBigKey = 'k:source_big_600k'
+        def srcBigPayload = patternBytes(600 * 1024, 67)
+        writeBigStringOnSlot(sourceSlot, srcBigKey, 88001L, 12L, srcBigPayload)
+
+        def targetCheckpoint = new InMemoryCheckpointStore()
+        def targetTransport = new InMemoryTransport()
+        def targetSlaveTimers = new FakeTimerScheduler()
+        def sourceMasterTimers = new FakeTimerScheduler()
+
+        def targetUpstream = new UpstreamSession(
+                targetSlot, SLOT_NUMBER, '127.0.0.1', 7379, '127.0.0.1:7380',
+                targetTransport, targetCheckpoint, targetSlaveTimers,
+                901L, DictMap.getInstance(), targetBinlog, null,
+                128 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        def link1 = new InMemoryLink(targetUpstream, targetTransport, sourceRegistry, sourceMasterTimers)
+
+        when: 'Target attaches to Source and completes FULL_SNAPSHOT'
+        targetUpstream.start()
+        link1.pumpAll()
+
+        then: 'targetBinlog was rebased to a new replId and Downstream parked waiter received ERROR(REPLID_MISMATCH)'
+        targetUpstream.state() == UpstreamSession.State.STREAMING
+        targetBinlog.replId() != 2500L
+        !link2.serverToClient.isEmpty()
+        link2.serverToClient.peek().type == ReplMessageType.ERROR
+        ErrorPayload.decode(link2.serverToClient.peek().payloadBytes).code() == ReplErrorCode.REPLID_MISMATCH
+
+        when: 'pumping link2 so Downstream automatically re-handshakes and re-snapshots from Target'
+        pumpChain([link1, link2])
+        if (sourceMasterTimers.lastActive() != null) {
+            sourceMasterTimers.lastActive().fire()
+        }
+        if (targetMasterTimers.lastActive() != null) {
+            targetMasterTimers.lastActive().fire()
+        }
+        pumpChain([link1, link2])
+
+        then: 'Downstream converged to Target new replId, lost stale pre-migration key, and has all Source keys + 600KB big string'
+        downstreamUpstream.state() == UpstreamSession.State.STREAMING
+        downstreamUpstream.isCaughtUp()
+        downstreamSlot.isCanRead()
+        downstreamUpstream.replId() == targetBinlog.replId()
+
+        readCvFromSlot(targetSlot, staleKey) == null
+        readCvFromSlot(downstreamSlot, staleKey) == null
+
+        readCvFromSlot(downstreamSlot, srcKey1)?.getCompressedData() == 'source-val-1'.getBytes(StandardCharsets.UTF_8)
+        readCvFromSlot(downstreamSlot, srcKey2)?.getCompressedData() == 'source-val-2'.getBytes(StandardCharsets.UTF_8)
+
+        def dsBigCv = readCvFromSlot(downstreamSlot, srcBigKey)
+        dsBigCv != null && dsBigCv.isBigString()
+        downstreamSlot.getBigStringFiles().getBigStringBytes(
+                dsBigCv.getBigStringMetaUuid(),
+                KeyHash.bucketIndex(dsBigCv.getKeyHash()),
+                dsBigCv.getKeyHash()) == srcBigPayload
+
+        cleanup:
+        downstreamUpstream.cleanUp()
+        targetUpstream.cleanUp()
+        targetRegistry.cleanUp()
+        sourceRegistry.cleanUp()
+        targetBinlog.cleanUp()
+        sourceBinlog.cleanUp()
+        downstreamSlot.cleanUp()
+        targetSlot.cleanUp()
+        sourceSlot.cleanUp()
+    }
+
+    def 'test mid-batch incomplete big-string chunk before BIG_STRING_REF aborts without writing slot or relayBinlog'() {
+        given:
+        def slaveSlot = createIsolatedSlot('mid_batch_big_slave')
+        def relayBinlog = createBinlog('mid_batch_relay_binlog', 1024 * 1024L, 4, 3500L)
+        def checkpoint = new InMemoryCheckpointStore()
+        def transport = new InMemoryTransport()
+        def timers = new FakeTimerScheduler()
+        def staging = new BigStringStaging(slaveSlot.getBigStringFiles())
+
+        def session = new UpstreamSession(
+                slaveSlot, SLOT_NUMBER, '127.0.0.1', 7379, '127.0.0.1:7380',
+                transport, checkpoint, timers,
+                911L, DictMap.getInstance(), relayBinlog, null,
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, staging)
+
+        session.start()
+        session.onMessage(911L, ReplMessageType.HI,
+                new HiPayload(HiMode.INCREMENTAL, 7777L, 50L, 50L, false, true).encode())
+        session.onMessage(911L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(7777L, 50L, 50L, false, true, new byte[0]).encode())
+        assert session.isCaughtUp()
+        assert slaveSlot.isCanRead()
+        assert relayBinlog.headLsn() == 0L
+
+        when: 'FETCH_BATCH contains a partial WireBigChunkItem followed mid-batch by BIG_STRING_REF'
+        def bigKey = 'k:dangling_big'
+        def keyHash = KeyHash.hash(Wal.keyBytes(bigKey))
+        def bucketIndex = KeyHash.bucketIndex(keyHash)
+        long bigUuid = 91001L
+        def cv = new CompressedValue()
+        cv.setSeq(100L)
+        cv.setKeyHash(keyHash)
+        cv.setExpireAt(CompressedValue.NO_EXPIRE)
+        cv.setDictSeqOrSpType(CompressedValue.SP_TYPE_BIG_STRING)
+        cv.setCompressedDataAsBigString(bigUuid, CompressedValue.NULL_DICT_SEQ)
+        def ref = new BigStringRefPayload(bigUuid, 100L, bucketIndex, keyHash,
+                CompressedValue.NO_EXPIRE, CompressedValue.SP_TYPE_BIG_STRING, bigKey, cv.encode())
+
+        // Only 512 bytes of 1024 totalLen arrived before BIG_STRING_REF!
+        def malformedBatch = BinlogPayloadCodec.encodeWireItems([
+                new WireBigChunkItem(bigUuid, bucketIndex, keyHash, 1024, 0, patternBytes(512)),
+                WireRecordItem.fromRecord(ref.toRecord())
+        ] as List<WireItem>)
+
+        session.onMessage(911L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(7777L, 200L, 200L, false, true, malformedBatch).encode())
+
+        then: 'slot has no dangling pointer, relayBinlog unchanged, appliedLsn unchanged, .tmp purged, backoff scheduled'
+        readCvFromSlot(slaveSlot, bigKey) == null
+        relayBinlog.headLsn() == 0L
+        session.appliedLsn() == 50L
+        checkpoint.appliedLsn == 50L
+        !staging.hasInFlight()
+        !new File(slaveSlot.getBigStringDir(), "${bucketIndex}/${bigUuid}_${keyHash}${BigStringStaging.TMP_SUFFIX}").exists()
+        !session.isCaughtUp()
+        !slaveSlot.isCanRead()
+        session.currentBackoffMs() == UpstreamSession.INITIAL_BACKOFF_MS
+        timers.lastActive().delayMs == UpstreamSession.INITIAL_BACKOFF_MS
+
+        cleanup:
+        session.cleanUp()
+        relayBinlog.cleanUp()
+        slaveSlot.cleanUp()
+    }
+
+    def 'test multi-record partial apply failure mid-batch and clean idempotent replay'() {
+        given:
+        def slaveSlot = createIsolatedSlot('partial_replay_slave')
+        def checkpoint = new InMemoryCheckpointStore()
+        def transport = new InMemoryTransport()
+        def timers = new FakeTimerScheduler()
+
+        def session = new UpstreamSession(
+                slaveSlot, SLOT_NUMBER, '127.0.0.1', 7379, '127.0.0.1:7380',
+                transport, checkpoint, timers,
+                921L, DictMap.getInstance(), null, null,
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+
+        session.start()
+        session.onMessage(921L, ReplMessageType.HI,
+                new HiPayload(HiMode.INCREMENTAL, 8888L, 10L, 10L, false, true).encode())
+        session.onMessage(921L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(8888L, 10L, 10L, false, true, new byte[0]).encode())
+        assert session.isCaughtUp()
+        assert slaveSlot.isCanRead()
+
+        def rec1 = makeWalPut('k:rec1', 10L, 'val-1').toRecord()
+        def bigKey = 'k:rec2_big'
+        def bigHash = KeyHash.hash(Wal.keyBytes(bigKey))
+        def bigBucket = KeyHash.bucketIndex(bigHash)
+        long bigUuid = 92001L
+        def fullBigBytes = patternBytes(1024, 19)
+        def bigCv = new CompressedValue()
+        bigCv.setSeq(20L)
+        bigCv.setKeyHash(bigHash)
+        bigCv.setExpireAt(CompressedValue.NO_EXPIRE)
+        bigCv.setDictSeqOrSpType(CompressedValue.SP_TYPE_BIG_STRING)
+        bigCv.setCompressedDataAsBigString(bigUuid, CompressedValue.NULL_DICT_SEQ)
+        def rec2Ref = new BigStringRefPayload(bigUuid, 20L, bigBucket, bigHash,
+                CompressedValue.NO_EXPIRE, CompressedValue.SP_TYPE_BIG_STRING, bigKey, bigCv.encode()).toRecord()
+
+        when: 'first attempt applies rec1 then fails mid-batch on incomplete rec2'
+        def brokenBatch = BinlogPayloadCodec.encodeWireItems([
+                WireRecordItem.fromRecord(rec1),
+                new WireBigChunkItem(bigUuid, bigBucket, bigHash, 1024, 0, fullBigBytes[0..<512] as byte[]),
+                WireRecordItem.fromRecord(rec2Ref)
+        ] as List<WireItem>)
+
+        session.onMessage(921L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(8888L, 150L, 150L, false, true, brokenBatch).encode())
+
+        then: 'rec1 is already on slot, rec2 is NOT on slot, appliedLsn did not advance, reconnect scheduled'
+        readCvFromSlot(slaveSlot, 'k:rec1')?.getCompressedData() == 'val-1'.getBytes(StandardCharsets.UTF_8)
+        readCvFromSlot(slaveSlot, bigKey) == null
+        session.appliedLsn() == 10L
+        checkpoint.appliedLsn == 10L
+        !slaveSlot.isCanRead()
+        timers.lastActive().delayMs == UpstreamSession.INITIAL_BACKOFF_MS
+
+        when: 'reconnecting and replaying the full valid batch containing rec1 and complete rec2'
+        timers.lastActive().fire()
+        session.onMessage(921L, ReplMessageType.HI,
+                new HiPayload(HiMode.INCREMENTAL, 8888L, 10L, 150L, false, true).encode())
+
+        def validBatch = BinlogPayloadCodec.encodeWireItems([
+                WireRecordItem.fromRecord(rec1),
+                new WireBigChunkItem(bigUuid, bigBucket, bigHash, 1024, 0, fullBigBytes[0..<512] as byte[]),
+                new WireBigChunkItem(bigUuid, bigBucket, bigHash, 1024, 512, fullBigBytes[512..<1024] as byte[]),
+                WireRecordItem.fromRecord(rec2Ref)
+        ] as List<WireItem>)
+
+        session.onMessage(921L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(8888L, 150L, 150L, false, true, validBatch).encode())
+
+        then: 'rec1 remains intact idempotently, rec2 applied with exact bytes, appliedLsn advances, canRead restored'
+        session.appliedLsn() == 150L
+        checkpoint.appliedLsn == 150L
+        session.isCaughtUp()
+        slaveSlot.isCanRead()
+        readCvFromSlot(slaveSlot, 'k:rec1')?.getCompressedData() == 'val-1'.getBytes(StandardCharsets.UTF_8)
+        def replayedBigCv = readCvFromSlot(slaveSlot, bigKey)
+        replayedBigCv != null && replayedBigCv.isBigString()
+        slaveSlot.getBigStringFiles().getBigStringBytes(
+                replayedBigCv.getBigStringMetaUuid(), bigBucket, bigHash) == fullBigBytes
+
+        cleanup:
+        session.cleanUp()
         slaveSlot.cleanUp()
     }
 }
