@@ -2132,12 +2132,12 @@ class XGroupTest extends Specification {
         def inMemoryGetSet = new InMemoryGetSet()
         x.byPassGetSet = inMemoryGetSet
         def s = x.findKeyMustInSlot(slot, "exists_big_string_uuids_bucket_index_" + 0)
-        x.remove(s)
+        oneSlot.onlyOneReplPairAsSlave.clearExistsBigStringSentIds(0)
         r = x.fetchExistsBigString(slot, 0)
         then:
         r.isReplType(ReplType.exists_big_string)
 
-        when: 'continuation chunk on same bucket reuses updated uuid set without reading it twice'
+        when: 'continuation chunk on same bucket tracks sent ids in-memory without touching user keyspace'
         def uuidSetReads = new AtomicInteger()
         def countingGetSet = new InMemoryGetSet() {
             @Override
@@ -2165,7 +2165,8 @@ class XGroupTest extends Specification {
         r = x.handleRepl(replRequest) as ReplReply
         then:
         r.isReplType(ReplType.exists_big_string)
-        uuidSetReads.get() == 1
+        uuidSetReads.get() == 0
+        r.buffer().getArray().length == Repl.HEADER_LENGTH + 4 + 16
 
         cleanup:
         localPersist.cleanUp()
@@ -4560,6 +4561,80 @@ class XGroupTest extends Specification {
         ConfForGlobal.slotNumber = savedSlotNumber
         ConfForGlobal.masterSlotNumber = savedMasterSlotNumber
         localPersist.resetScaleUpReadGate(0)
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test s exists big string tracks pagination per repl pair without polluting firstOneSlot or losing keys on resync (bug 95-7)'() {
+        given:
+        def savedSlotNumber = ConfForGlobal.slotNumber
+        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
+        def localPersist = LocalPersist.instance
+        ConfForGlobal.slotNumber = (short) 2
+        localPersist.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
+        localPersist.fixSlotThreadId((short) 1, Thread.currentThread().threadId())
+        def oneSlot0 = localPersist.oneSlot((short) 0)
+        def oneSlot1 = localPersist.oneSlot((short) 1)
+
+        def slavePair1 = oneSlot1.createReplPairAsSlave('localhost', 6379)
+        slavePair1.setRemoteReplProperties(ConfForSlot.global.generateReplProperties())
+        def x = new XGroup(null, null, null)
+        x.from(BaseCommand.mockAGroup((byte) 0, (byte) 1, (short) 2))
+        x.replPair = slavePair1
+
+        def keySlot1 = x.findKeyMustInSlot((short) 1, 'big-resync-')
+        def keyBytes = keySlot1.rawKey().bytes
+        def payloadBytes = new byte[16]
+        def uuid = 555L
+        def bucketIndex = 0
+        def sSetInSlot0 = x.findKeyMustInSlot((short) 0, 'exists_big_string_uuids_bucket_index_' + bucketIndex)
+
+        when: 'slot 1 receives a partial page (isCurrentBucketDone=0) of exists big strings'
+        def partialBytes = ByteBuffer.allocate(4 + 4 + 1 + 8 + 8 + 4 + keyBytes.length + 4 + payloadBytes.length)
+                .putInt(bucketIndex)
+                .putInt(1)
+                .put((byte) 0)
+                .putLong(uuid)
+                .putLong(keySlot1.keyHash())
+                .putInt(keyBytes.length)
+                .put(keyBytes)
+                .putInt(payloadBytes.length)
+                .put(payloadBytes)
+                .array()
+        def rPartial = x.handleRepl(new ReplRequest(slavePair1.slaveUuid, (short) 1,
+                ReplType.s_exists_big_string, partialBytes, partialBytes.length)) as ReplReply
+
+        then: 'continuation request includes (uuid, keyHash) and slot 0 user keyspace is NOT polluted'
+        rPartial.isReplType(ReplType.exists_big_string)
+        rPartial.buffer().getArray().length == Repl.HEADER_LENGTH + 4 + 16
+        SGroup.getRedisSet(sSetInSlot0, x) == null
+
+        when: 'slot 1 undergoes full resync via flush() and restarts fetchExistsBigString for bucket 0'
+        oneSlot1.flush()
+        def rAfterFlush = x.fetchExistsBigString((short) 1, bucketIndex)
+
+        then: 'sentIdList for slot 1 is empty (only 4-byte bucketIndex), so master will re-send the big string'
+        rAfterFlush.isReplType(ReplType.exists_big_string)
+        rAfterFlush.buffer().getArray().length == Repl.HEADER_LENGTH + 4
+
+        when: 'slot 1 receives a partial page then a final page (isCurrentBucketDone=1) for bucket 0'
+        x.handleRepl(new ReplRequest(slavePair1.slaveUuid, (short) 1,
+                ReplType.s_exists_big_string, partialBytes, partialBytes.length))
+        def doneBytes = ByteBuffer.allocate(4 + 4 + 1)
+                .putInt(bucketIndex)
+                .putInt(0)
+                .put((byte) 1)
+                .array()
+        def rDone = x.handleRepl(new ReplRequest(slavePair1.slaveUuid, (short) 1,
+                ReplType.s_exists_big_string, doneBytes, doneBytes.length)) as ReplReply
+        def rBucket0Again = x.fetchExistsBigString((short) 1, bucketIndex)
+
+        then: 'bucket 0 sent ids are cleared on completion and next bucket is requested'
+        rDone.isReplType(ReplType.exists_big_string)
+        rBucket0Again.buffer().getArray().length == Repl.HEADER_LENGTH + 4
+
+        cleanup:
+        ConfForGlobal.slotNumber = savedSlotNumber
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }

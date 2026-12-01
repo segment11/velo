@@ -21,7 +21,6 @@ import io.velo.reply.BulkReply;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.NilReply;
 import io.velo.reply.Reply;
-import io.velo.type.RedisHashKeys;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.annotations.VisibleForTesting;
@@ -33,7 +32,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 
 import static io.velo.repl.ReplType.*;
 
@@ -745,6 +743,7 @@ public class XGroup extends BaseCommand {
         replPair.setAllCaughtUp(false);
         replPair.getToFetchBigStringIdList().clear();
         replPair.getDoFetchingBigStringIdList().clear();
+        replPair.clearAllExistsBigStringSentIds();
         if (localPersist.isAsSlaveScaleUp()) {
             localPersist.publishStreamReadyAndRefreshGate(slot, false);
         } else if (oneSlot.isCanRead()) {
@@ -1359,16 +1358,7 @@ public class XGroup extends BaseCommand {
         }
 
         ArrayList<BigStringEntry> entries = null;
-        RedisHashKeys rhk = null;
-        SlotWithKeyHash sSet = null;
-        OneSlot firstOneSlot = null;
         if (bigStringCount > 0) {
-            firstOneSlot = localPersist.currentThreadFirstOneSlot();
-            sSet = findKeyMustInSlot(firstOneSlot.slot(), "exists_big_string_uuids_bucket_index_" + bucketIndex);
-            rhk = SGroup.getRedisSet(sSet, this);
-            if (rhk == null) {
-                rhk = new RedisHashKeys();
-            }
             entries = new ArrayList<>(bigStringCount);
 
             for (int i = 0; i < bigStringCount; i++) {
@@ -1395,8 +1385,6 @@ public class XGroup extends BaseCommand {
                 var bucketIndexInner = KeyHash.bucketIndex(keyHash);
                 entries.add(new BigStringEntry(uuid, slotInner, bucketIndexInner, keyHash, offset, bigStringBytesLength));
                 buffer.position(offset + bigStringBytesLength);
-
-                rhk.add(uuid + "_" + keyHash);
             }
         }
 
@@ -1406,7 +1394,7 @@ public class XGroup extends BaseCommand {
 
         Promise<Void> pendingWrites = null;
         if (entries != null) {
-            Promise<Void>[] promises = new Promise[entries.size() + 1];
+            Promise<Void>[] promises = new Promise[entries.size()];
             int pi = 0;
             for (var entry : entries) {
                 var targetOneSlot = localPersist.oneSlot(entry.slotInner());
@@ -1415,17 +1403,12 @@ public class XGroup extends BaseCommand {
                             entry.keyHash(), contentBytes, entry.offset(), entry.length());
                 });
             }
-
-            var finalRhk = rhk;
-            var finalSSet = sSet;
-            // ignoreReadonly=true: during slot migration the target (firstOneSlot) is readonly, but this
-            // fetched-uuid bookkeeping is repl-internal state and must be written like any other repl apply.
-            promises[pi] = firstOneSlot.asyncRun(() -> SGroup.saveRedisSet(finalRhk, finalSSet, this, dictMap, true));
             pendingWrites = promises.length == 1 ? promises[0] : Promises.all(promises);
         }
 
         Reply innerReply;
         if (isCurrentBucketDone) {
+            replPair.clearExistsBigStringSentIds(bucketIndex);
             if (bucketIndex == bucketsPerSlotRemote - 1) {
                 log.info("Repl slave exists: fetched, request next step={}, slot={}", exists_short_string.name(), slot);
                 innerReply = Repl.reply(slot, replPair, exists_short_string, new RawBytesContent(new byte[4]));
@@ -1433,7 +1416,12 @@ public class XGroup extends BaseCommand {
                 innerReply = fetchExistsBigString(slot, bucketIndex + 1);
             }
         } else {
-            innerReply = rhk != null ? fetchExistsBigString(slot, bucketIndex, rhk) : fetchExistsBigString(slot, bucketIndex);
+            if (entries != null) {
+                for (var entry : entries) {
+                    replPair.addExistsBigStringSentId(bucketIndex, entry.uuid(), entry.keyHash());
+                }
+            }
+            innerReply = fetchExistsBigString(slot, bucketIndex);
         }
 
         return wrapExistsReplyAfter(pendingWrites, slot, innerReply);
@@ -1453,16 +1441,8 @@ public class XGroup extends BaseCommand {
 
     @VisibleForTesting
     Repl.ReplReply fetchExistsBigString(short slot, int bucketIndex) {
-        // use a list to store exists big string uuid
-        var firstOneSlot = localPersist.currentThreadFirstOneSlot();
-        final var s = findKeyMustInSlot(firstOneSlot.slot(), "exists_big_string_uuids_bucket_index_" + bucketIndex);
-        var rhk = SGroup.getRedisSet(s, this);
-        return fetchExistsBigString(slot, bucketIndex, rhk);
-    }
-
-    private Repl.ReplReply fetchExistsBigString(short slot, int bucketIndex, RedisHashKeys rhk) {
-        var set = rhk != null ? rhk.getSet() : new HashSet<String>();
-        if (set.isEmpty()) {
+        var set = replPair.getExistsBigStringSentIds(bucketIndex);
+        if (set == null) {
             var content = fillBytes(4, buf -> buf.putInt(bucketIndex));
             return Repl.reply(slot, replPair, exists_big_string, content);
         }
@@ -1470,11 +1450,8 @@ public class XGroup extends BaseCommand {
         var content = fillBytes(4 + 16 * set.size(), buf -> {
             buf.putInt(bucketIndex);
             for (var one : set) {
-                var arr = one.split("_");
-                var uuid = Long.parseLong(arr[0]);
-                var keyHash = Long.parseLong(arr[1]);
-                buf.putLong(uuid);
-                buf.putLong(keyHash);
+                buf.putLong(one.uuid());
+                buf.putLong(one.keyHash());
             }
         });
 
@@ -1644,6 +1621,7 @@ public class XGroup extends BaseCommand {
         }
 
         // next step, fetch big string
+        replPair.clearAllExistsBigStringSentIds();
         log.info("Repl slave exists: fetched, request next step={}, slot={}", exists_big_string.name(), slot);
         return fetchExistsBigString(slot, 0);
     }

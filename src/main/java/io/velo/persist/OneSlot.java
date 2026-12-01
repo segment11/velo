@@ -2375,6 +2375,10 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         if (this.bigStringFiles != null) {
             this.bigStringFiles.deleteAllBigStringFiles();
         }
+        var slavePair = getOnlyOneReplPairAsSlave();
+        if (slavePair != null) {
+            slavePair.clearAllExistsBigStringSentIds();
+        }
 
         if (this.keyLoader != null) {
             try {

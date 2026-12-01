@@ -12,6 +12,8 @@ import org.jetbrains.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 
 /**
@@ -704,5 +706,58 @@ public class ReplPair {
      */
     public boolean hasPendingBigStringFetches() {
         return !toFetchBigStringIdList.isEmpty() || !doFetchingBigStringIdList.isEmpty();
+    }
+
+    /**
+     * Identifies an already-fetched exists-phase big string entry by UUID and key hash.
+     *
+     * @param uuid    the big string file UUID
+     * @param keyHash the key hash
+     */
+    public record ExistsBigStringId(long uuid, long keyHash) {
+    }
+
+    /**
+     * Per-bucket already-fetched big string IDs during the exists phase for this slave pair.
+     */
+    @ForSlaveField
+    private final HashMap<Integer, LinkedHashSet<ExistsBigStringId>> existsBigStringSentIdsByBucket = new HashMap<>();
+
+    /**
+     * Records a fetched exists-phase big string ID for the given bucket.
+     *
+     * @param bucketIndex the master bucket index
+     * @param uuid        the big string file UUID
+     * @param keyHash     the key hash
+     */
+    public void addExistsBigStringSentId(int bucketIndex, long uuid, long keyHash) {
+        existsBigStringSentIdsByBucket.computeIfAbsent(bucketIndex, k -> new LinkedHashSet<>())
+                .add(new ExistsBigStringId(uuid, keyHash));
+    }
+
+    /**
+     * Returns the already-fetched exists-phase big string IDs for the given bucket, or null if none.
+     *
+     * @param bucketIndex the master bucket index
+     * @return the fetched IDs for the bucket, or null
+     */
+    public LinkedHashSet<ExistsBigStringId> getExistsBigStringSentIds(int bucketIndex) {
+        return existsBigStringSentIdsByBucket.get(bucketIndex);
+    }
+
+    /**
+     * Clears the exists-phase big string pagination state for a completed bucket.
+     *
+     * @param bucketIndex the completed master bucket index
+     */
+    public void clearExistsBigStringSentIds(int bucketIndex) {
+        existsBigStringSentIdsByBucket.remove(bucketIndex);
+    }
+
+    /**
+     * Clears all exists-phase big string pagination state for this slave pair.
+     */
+    public void clearAllExistsBigStringSentIds() {
+        existsBigStringSentIdsByBucket.clear();
     }
 }

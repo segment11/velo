@@ -194,6 +194,25 @@ class ReplPairTest extends Specification {
         !replPairAsMaster.hasPendingBigStringFetches()
 
         when:
+        replPairAsSlave.addExistsBigStringSentId(0, 10L, 100L)
+        replPairAsSlave.addExistsBigStringSentId(0, 10L, 100L)
+        replPairAsSlave.addExistsBigStringSentId(1, 20L, 200L)
+        then:
+        replPairAsSlave.getExistsBigStringSentIds(0).size() == 1
+        replPairAsSlave.getExistsBigStringSentIds(1).size() == 1
+
+        when:
+        replPairAsSlave.clearExistsBigStringSentIds(0)
+        then:
+        replPairAsSlave.getExistsBigStringSentIds(0) == null
+        replPairAsSlave.getExistsBigStringSentIds(1).size() == 1
+
+        when:
+        replPairAsSlave.clearAllExistsBigStringSentIds()
+        then:
+        replPairAsSlave.getExistsBigStringSentIds(1) == null
+
+        when:
         replPairAsSlave.masterCanNotConnect = false
         def millis = System.currentTimeMillis() - 1000L
         replPairAsSlave.lastGetCatchUpResponseMillis = millis
