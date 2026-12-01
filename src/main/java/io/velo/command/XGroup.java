@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.function.Supplier;
 
 import static io.velo.repl.ReplType.*;
 
@@ -913,8 +914,12 @@ public class XGroup extends BaseCommand {
      * in flight — a crash in that window would leave durable progress ahead of actual data.
      */
     private Reply wrapExistsReplyAfter(Promise<Void> pendingWrites, short slot, Reply innerReply) {
+        return wrapExistsReplyAfter(pendingWrites, slot, () -> innerReply);
+    }
+
+    private Reply wrapExistsReplyAfter(Promise<Void> pendingWrites, short slot, Supplier<Reply> innerReplySupplier) {
         if (pendingWrites == null) {
-            return innerReply;
+            return innerReplySupplier.get();
         }
         // Fast path: when all target slots were on the current thread (e.g., single-slot setups
         // or tests with fixSlotThreadId), asyncRun runs synchronously and returns a completed
@@ -924,7 +929,7 @@ public class XGroup extends BaseCommand {
                 log.error("Repl slave exists apply error, slot={}", slot, pendingWrites.getException());
                 return Repl.error(slot, replPair, "Repl slave exists apply error=" + pendingWrites.getException().getMessage());
             }
-            return innerReply;
+            return innerReplySupplier.get();
         }
         SettablePromise<Reply> finalPromise = new SettablePromise<>();
         pendingWrites.whenComplete((unused, e) -> {
@@ -933,7 +938,7 @@ public class XGroup extends BaseCommand {
                 finalPromise.set(Repl.error(slot, replPair, "Repl slave exists apply error=" + e.getMessage()));
                 return;
             }
-            finalPromise.set(innerReply);
+            finalPromise.set(innerReplySupplier.get());
         });
         return new AsyncReply(finalPromise);
     }
@@ -1229,7 +1234,11 @@ public class XGroup extends BaseCommand {
             var oneSlot = localPersist.oneSlot(s.slot());
             var writePromise = oneSlot.asyncRun(() -> {
                 var bigStringFiles = oneSlot.getBigStringFiles();
-                bigStringFiles.writeBigStringBytes(uuid, s.bucketIndex(), s.keyHash(), bigStringBytes);
+                var isWriteOk = bigStringFiles.writeBigStringBytes(uuid, s.bucketIndex(), s.keyHash(), bigStringBytes);
+                if (!isWriteOk) {
+                    throw new IOException("Repl slave catch-up write big string file error, uuid=" + uuid
+                            + ", key=" + key + ", slot=" + s.slot());
+                }
                 log.info("Repl slave catch-up: big string applied, uuid={}, key={}, slot={}", uuid, key, s.slot());
             });
             // Defer clearing the in-flight list until the target-slot file write completes,
@@ -1243,6 +1252,8 @@ public class XGroup extends BaseCommand {
                 if (!replPair.hasPendingBigStringFetches() && replPair.isAllCaughtUp()) {
                     tryRePublishReadiness(streamSlot);
                 }
+            }).whenException(e -> {
+                log.error("Repl slave catch-up: big string write failed, uuid={}, key={}, slot={}", uuid, key, s.slot(), e);
             });
         } else {
             log.warn("Repl slave catch-up: big string skipped, master file missing, uuid={}, key={}, slot={}", uuid, key, streamSlot);
@@ -1400,32 +1411,36 @@ public class XGroup extends BaseCommand {
             for (var entry : entries) {
                 var targetOneSlot = localPersist.oneSlot(entry.slotInner());
                 promises[pi++] = targetOneSlot.asyncRun(() -> {
-                    targetOneSlot.getBigStringFiles().writeBigStringBytes(entry.uuid(), entry.bucketIndexInner(),
+                    var isWriteOk = targetOneSlot.getBigStringFiles().writeBigStringBytes(entry.uuid(), entry.bucketIndexInner(),
                             entry.keyHash(), contentBytes, entry.offset(), entry.length());
+                    if (!isWriteOk) {
+                        throw new IOException("Repl slave exists write big string file error, uuid=" + entry.uuid()
+                                + ", bucket index=" + entry.bucketIndexInner() + ", slot=" + entry.slotInner());
+                    }
                 });
             }
             pendingWrites = promises.length == 1 ? promises[0] : Promises.all(promises);
         }
 
-        Reply innerReply;
-        if (isCurrentBucketDone) {
-            replPair.clearExistsBigStringSentIds(bucketIndex);
-            if (bucketIndex == bucketsPerSlotRemote - 1) {
-                log.info("Repl slave exists: fetched, request next step={}, slot={}", exists_short_string.name(), slot);
-                innerReply = Repl.reply(slot, replPair, exists_short_string, new RawBytesContent(new byte[4]));
-            } else {
-                innerReply = fetchExistsBigString(slot, bucketIndex + 1);
-            }
-        } else {
-            if (entries != null) {
-                for (var entry : entries) {
-                    replPair.addExistsBigStringSentId(bucketIndex, entry.uuid(), entry.keyHash());
+        var finalEntries = entries;
+        return wrapExistsReplyAfter(pendingWrites, slot, () -> {
+            if (isCurrentBucketDone) {
+                replPair.clearExistsBigStringSentIds(bucketIndex);
+                if (bucketIndex == bucketsPerSlotRemote - 1) {
+                    log.info("Repl slave exists: fetched, request next step={}, slot={}", exists_short_string.name(), slot);
+                    return Repl.reply(slot, replPair, exists_short_string, new RawBytesContent(new byte[4]));
+                } else {
+                    return fetchExistsBigString(slot, bucketIndex + 1);
                 }
+            } else {
+                if (finalEntries != null) {
+                    for (var entry : finalEntries) {
+                        replPair.addExistsBigStringSentId(bucketIndex, entry.uuid(), entry.keyHash());
+                    }
+                }
+                return fetchExistsBigString(slot, bucketIndex);
             }
-            innerReply = fetchExistsBigString(slot, bucketIndex);
-        }
-
-        return wrapExistsReplyAfter(pendingWrites, slot, innerReply);
+        });
     }
 
     @VisibleForTesting

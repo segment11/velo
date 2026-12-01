@@ -4636,4 +4636,74 @@ class XGroupTest extends Specification {
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
+
+    def 'test big string write failure fails s_exists_big_string and keeps s_incremental_big_string pending (bug 95-13)'() {
+        given:
+        def ctx = setupSlaveContext()
+        def localPersist = ctx.localPersist
+        def oneSlot = ctx.oneSlot
+        def masterUuid = ctx.masterUuid
+        def x = ctx.x
+
+        def slavePair = oneSlot.createReplPairAsSlave('localhost', 6379)
+        slavePair.setRemoteReplProperties(ConfForSlot.global.generateReplProperties())
+        oneSlot.metaChunkSegmentIndex.setMasterBinlogFileIndexAndOffset(masterUuid, true, 0, 0L)
+        oneSlot.setReadonly(true)
+        oneSlot.setCanRead(false)
+        slavePair.setAllCaughtUp(true)
+
+        def bigKeySlot = x.findKeyMustInSlot(slot, 'big-write-fail-')
+        def bucketIndex = bigKeySlot.bucketIndex()
+        def bigKey = bigKeySlot.rawKey()
+        def bigKeyBytes = bigKey.bytes
+        def bigUuid = 9999L
+        def bigPayload = '0123456789abcdef'.bytes
+
+        and: 'place a regular file at the bucket directory path so writeBigStringBytes returns false'
+        def blockerFile = new File(oneSlot.bigStringFiles.getBigStringDir(), String.valueOf(bucketIndex))
+        blockerFile.deleteDir()
+        assert blockerFile.createNewFile()
+
+        when: 's_incremental_big_string fails to write the big-string file'
+        slavePair.addToFetchBigStringId(bigUuid, bucketIndex, bigKeySlot.keyHash(), bigKey)
+        slavePair.doingFetchBigStringId()
+        def incrBytes = ByteBuffer.allocate(8 + 4 + bigKeyBytes.length + bigPayload.length)
+                .putLong(bigUuid)
+                .putInt(bigKeyBytes.length)
+                .put(bigKeyBytes)
+                .put(bigPayload)
+                .array()
+        def rIncr = x.handleRepl(new ReplRequest(slavePair.slaveUuid, slot,
+                ReplType.s_incremental_big_string, incrBytes, incrBytes.length)) as ReplReply
+
+        then: 'UUID remains pending and canRead stays false'
+        rIncr.isEmpty()
+        slavePair.hasPendingBigStringFetches()
+        !oneSlot.isCanRead()
+
+        when: 's_exists_big_string fails to write the big-string file'
+        def existsBytes = ByteBuffer.allocate(4 + 4 + 1 + 8 + 8 + 4 + bigKeyBytes.length + 4 + bigPayload.length)
+                .putInt(bucketIndex)
+                .putInt(1)
+                .put((byte) 0)
+                .putLong(bigUuid)
+                .putLong(bigKeySlot.keyHash())
+                .putInt(bigKeyBytes.length)
+                .put(bigKeyBytes)
+                .putInt(bigPayload.length)
+                .put(bigPayload)
+                .array()
+        def rExists = x.handleRepl(new ReplRequest(slavePair.slaveUuid, slot,
+                ReplType.s_exists_big_string, existsBytes, existsBytes.length)) as ReplReply
+
+        then: 's_exists_big_string surfaces an error reply and does not record the unwritten UUID'
+        rExists.isReplType(ReplType.error)
+        errorMessage(rExists).contains('write big string file error')
+        slavePair.getExistsBigStringSentIds(bucketIndex) == null
+
+        cleanup:
+        blockerFile?.delete()
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
 }
