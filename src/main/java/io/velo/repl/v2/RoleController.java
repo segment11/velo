@@ -3,10 +3,12 @@ package io.velo.repl.v2;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -254,7 +256,7 @@ public class RoleController implements NeedCleanUp {
      *
      * @param ops slot operations implementation
      */
-    public synchronized void configure(@NotNull SlotRoleOperations ops) {
+    public void configure(@NotNull SlotRoleOperations ops) {
         Objects.requireNonNull(ops, "ops must not be null");
         var persistDir = Objects.requireNonNull(ops.persistDir(), "persistDir must not be null");
         synchronized (transitionLock) {
@@ -294,95 +296,107 @@ public class RoleController implements NeedCleanUp {
      * @param cb    callback invoked with {@code null} on success or the failure exception
      */
     public void promoteToMaster(boolean force, @Nullable Consumer<Exception> cb) {
-        final SlotRoleOperations slotOps;
-        final RoleTransitionState.Store transitionStore;
-        final short[] allSlots;
-        final String prevFailoverState;
-        final RoleTransitionState stateToResumeCommit;
-        final RoleTransitionState initialState;
+        SlotRoleOperations slotOps = null;
+        RoleTransitionState.Store transitionStore = null;
+        short[] allSlots = null;
+        String prevFailoverState = null;
+        RoleTransitionState stateToResumeCommit = null;
+        RoleTransitionState initialState = null;
+        boolean wasFenced = false;
+        boolean immediateDone = false;
+        Exception immediateError = null;
 
         synchronized (transitionLock) {
             if (ops == null || store == null) {
-                notifyCallback(cb, new IllegalStateException("RoleController SlotRoleOperations not configured"));
-                return;
-            }
-            if (inProgress) {
-                notifyCallback(cb, new IllegalStateException("Role transition already in progress"));
-                return;
-            }
-            slotOps = ops;
-            transitionStore = store;
-
-            RoleTransitionState pending;
-            try {
-                pending = loadPendingStateLocked(transitionStore);
-            } catch (IOException ex) {
-                applyWriteFence(slotOps, slotOps.initializedSlots(), true);
-                masterFailoverState = FAILOVER_FAILED_FENCED;
-                notifyCallback(cb, ex);
-                return;
-            }
-
-            if (isNonTerminal(pending)
-                    && !matchesDirection(pending, RoleTransitionState.TargetRole.MASTER, "", 0)
-                    && !force) {
-                notifyCallback(cb, new IllegalStateException(
-                        "Cannot promote to MASTER while transition epoch=" + pending.epoch()
-                                + " is " + pending.phase() + " for " + pending.targetRole()));
-                return;
-            }
-
-            allSlots = slotOps.initializedSlots();
-            boolean hasActiveFencedState = writeFenced || isNonTerminal(pending);
-
-            if (!hasActiveFencedState && role == Role.MASTER && !anySlotNeedsPromotion(slotOps, allSlots)) {
-                masterFailoverState = NO_FAILOVER;
-                notifyCallback(cb, null);
-                return;
-            }
-
-            prevFailoverState = masterFailoverState;
-            inProgress = true;
-            masterFailoverState = FAILOVER_PROMOTION_IN_PROGRESS;
-
-            if (pending != null
-                    && pending.phase() == RoleTransitionState.Phase.FAILED_FENCED
-                    && matchesDirection(pending, RoleTransitionState.TargetRole.MASTER, "", 0)
-                    && allSlotsPrepared(allSlots, pending)) {
-                stateToResumeCommit = clearErrorAndSetPhase(pending, RoleTransitionState.Phase.COMMITTING);
-                initialState = null;
+                immediateDone = true;
+                immediateError = new IllegalStateException("RoleController SlotRoleOperations not configured");
+            } else if (inProgress) {
+                immediateDone = true;
+                immediateError = new IllegalStateException("Role transition already in progress");
             } else {
-                var binlogTargets = new LinkedHashMap<Short, RoleTransitionState.BinlogTarget>(allSlots.length);
-                for (short slot : allSlots) {
-                    long newReplId;
-                    try {
-                        newReplId = slotOps.generateNewReplId(slot);
-                    } catch (RuntimeException ex) {
-                        inProgress = false;
-                        masterFailoverState = prevFailoverState;
-                        notifyCallback(cb, ex);
-                        return;
-                    }
-                    if (newReplId == 0L) {
-                        inProgress = false;
-                        masterFailoverState = prevFailoverState;
-                        notifyCallback(cb, new IllegalStateException(
-                                "Generated replId must be non-zero for slot=" + slot));
-                        return;
-                    }
-                    binlogTargets.put(slot, new RoleTransitionState.BinlogTarget(0, newReplId));
+                slotOps = ops;
+                transitionStore = store;
+                RoleTransitionState pending = null;
+                try {
+                    pending = loadPendingStateLocked(transitionStore);
+                } catch (IOException ex) {
+                    applyWriteFence(slotOps, slotOps.initializedSlots(), true);
+                    masterFailoverState = FAILOVER_FAILED_FENCED;
+                    immediateDone = true;
+                    immediateError = ex;
                 }
-                long epoch = nextEpochLocked(pending);
-                initialState = RoleTransitionState.begin(
-                        epoch, RoleTransitionState.TargetRole.MASTER, "", 0, binlogTargets);
-                stateToResumeCommit = null;
+
+                if (!immediateDone) {
+                    if (isNonTerminal(pending)
+                            && !matchesDirection(pending, RoleTransitionState.TargetRole.MASTER, "", 0)
+                            && !force) {
+                        immediateDone = true;
+                        immediateError = new IllegalStateException(
+                                "Cannot promote to MASTER while transition epoch=" + pending.epoch()
+                                        + " is " + pending.phase() + " for " + pending.targetRole());
+                    } else {
+                        allSlots = slotOps.initializedSlots();
+                        boolean hasActiveFencedState = writeFenced || isNonTerminal(pending);
+                        wasFenced = hasActiveFencedState;
+
+                        if (!hasActiveFencedState && role == Role.MASTER && !anySlotNeedsPromotion(slotOps, allSlots)) {
+                            masterFailoverState = NO_FAILOVER;
+                            immediateDone = true;
+                        } else {
+                            prevFailoverState = masterFailoverState;
+                            inProgress = true;
+                            masterFailoverState = FAILOVER_PROMOTION_IN_PROGRESS;
+
+                            if (pending != null
+                                    && isCommitResumablePhase(pending.phase())
+                                    && matchesDirection(pending, RoleTransitionState.TargetRole.MASTER, "", 0)
+                                    && allSlotsPrepared(allSlots, pending)) {
+                                stateToResumeCommit = clearErrorAndSetPhase(pending, RoleTransitionState.Phase.COMMITTING);
+                            } else {
+                                var binlogTargets = new LinkedHashMap<Short, RoleTransitionState.BinlogTarget>(allSlots.length);
+                                for (short slot : allSlots) {
+                                    long newReplId;
+                                    try {
+                                        newReplId = slotOps.generateNewReplId(slot);
+                                    } catch (RuntimeException ex) {
+                                        inProgress = false;
+                                        masterFailoverState = prevFailoverState;
+                                        immediateDone = true;
+                                        immediateError = ex;
+                                        break;
+                                    }
+                                    if (newReplId == 0L) {
+                                        inProgress = false;
+                                        masterFailoverState = prevFailoverState;
+                                        immediateDone = true;
+                                        immediateError = new IllegalStateException(
+                                                "Generated replId must be non-zero for slot=" + slot);
+                                        break;
+                                    }
+                                    binlogTargets.put(slot, new RoleTransitionState.BinlogTarget(0, newReplId));
+                                }
+                                if (!immediateDone) {
+                                    long epoch = nextEpochLocked(pending);
+                                    initialState = RoleTransitionState.begin(
+                                            epoch, RoleTransitionState.TargetRole.MASTER, "", 0, binlogTargets);
+                                }
+                            }
+                        }
+                    }
+                }
             }
+        }
+
+        if (immediateDone) {
+            notifyCallback(cb, immediateError);
+            return;
         }
 
         if (stateToResumeCommit != null) {
             resumeCommitFromFenced(slotOps, transitionStore, allSlots, stateToResumeCommit, cb);
         } else {
-            runTwoPhaseTransition(slotOps, transitionStore, allSlots, initialState, prevFailoverState, cb);
+            runTwoPhaseTransition(slotOps, transitionStore, allSlots, Objects.requireNonNull(initialState),
+                    Objects.requireNonNull(prevFailoverState), wasFenced, cb);
         }
     }
 
@@ -406,85 +420,95 @@ public class RoleController implements NeedCleanUp {
      * @param cb    callback invoked with {@code null} on success or the failure exception
      */
     public void demoteToSlave(@Nullable String host, int port, boolean force, @Nullable Consumer<Exception> cb) {
-        final SlotRoleOperations slotOps;
-        final RoleTransitionState.Store transitionStore;
-        final short[] allSlots;
-        final String prevFailoverState;
-        final RoleTransitionState stateToResumeCommit;
-        final RoleTransitionState initialState;
+        SlotRoleOperations slotOps = null;
+        RoleTransitionState.Store transitionStore = null;
+        short[] allSlots = null;
+        String prevFailoverState = null;
+        RoleTransitionState stateToResumeCommit = null;
+        RoleTransitionState initialState = null;
+        boolean wasFenced = false;
+        boolean immediateDone = false;
+        Exception immediateError = null;
 
         synchronized (transitionLock) {
             if (ops == null || store == null) {
-                notifyCallback(cb, new IllegalStateException("RoleController SlotRoleOperations not configured"));
-                return;
-            }
-            slotOps = ops;
-            transitionStore = store;
-
-            var validationErr = validateUpstreamTarget(slotOps, host, port);
-            if (validationErr != null) {
-                notifyCallback(cb, validationErr);
-                return;
-            }
-            if (inProgress) {
-                notifyCallback(cb, new IllegalStateException("Role transition already in progress"));
-                return;
-            }
-
-            RoleTransitionState pending;
-            try {
-                pending = loadPendingStateLocked(transitionStore);
-            } catch (IOException ex) {
-                applyWriteFence(slotOps, slotOps.initializedSlots(), true);
-                masterFailoverState = FAILOVER_FAILED_FENCED;
-                notifyCallback(cb, ex);
-                return;
-            }
-
-            if (isNonTerminal(pending)
-                    && !matchesDirection(pending, RoleTransitionState.TargetRole.SLAVE, host, port)
-                    && !force) {
-                notifyCallback(cb, new IllegalStateException(
-                        "Cannot demote to SLAVE " + host + ":" + port + " while transition epoch=" + pending.epoch()
-                                + " is " + pending.phase() + " for " + pending.targetRole()));
-                return;
-            }
-
-            allSlots = slotOps.initializedSlots();
-            boolean hasActiveFencedState = writeFenced || isNonTerminal(pending);
-
-            if (!hasActiveFencedState
-                    && role == Role.SLAVE
-                    && host.equals(masterHost)
-                    && port == masterPort
-                    && allSlotsSlaveOf(slotOps, allSlots, host, port)) {
-                masterFailoverState = NO_FAILOVER;
-                notifyCallback(cb, null);
-                return;
-            }
-
-            prevFailoverState = masterFailoverState;
-            inProgress = true;
-            masterFailoverState = FAILOVER_WAITING_FOR_PROMOTION;
-
-            if (pending != null
-                    && pending.phase() == RoleTransitionState.Phase.FAILED_FENCED
-                    && matchesDirection(pending, RoleTransitionState.TargetRole.SLAVE, host, port)
-                    && allSlotsPrepared(allSlots, pending)) {
-                stateToResumeCommit = clearErrorAndSetPhase(pending, RoleTransitionState.Phase.COMMITTING);
-                initialState = null;
+                immediateDone = true;
+                immediateError = new IllegalStateException("RoleController SlotRoleOperations not configured");
             } else {
-                long epoch = nextEpochLocked(pending);
-                initialState = RoleTransitionState.begin(
-                        epoch, RoleTransitionState.TargetRole.SLAVE, host, port, Map.of());
-                stateToResumeCommit = null;
+                slotOps = ops;
+                transitionStore = store;
+                var validationErr = validateUpstreamTarget(slotOps, host, port);
+                if (validationErr != null) {
+                    immediateDone = true;
+                    immediateError = validationErr;
+                } else if (inProgress) {
+                    immediateDone = true;
+                    immediateError = new IllegalStateException("Role transition already in progress");
+                } else {
+                    RoleTransitionState pending = null;
+                    try {
+                        pending = loadPendingStateLocked(transitionStore);
+                    } catch (IOException ex) {
+                        applyWriteFence(slotOps, slotOps.initializedSlots(), true);
+                        masterFailoverState = FAILOVER_FAILED_FENCED;
+                        immediateDone = true;
+                        immediateError = ex;
+                    }
+
+                    if (!immediateDone) {
+                        var validHost = Objects.requireNonNull(host);
+                        if (isNonTerminal(pending)
+                                && !matchesDirection(pending, RoleTransitionState.TargetRole.SLAVE, validHost, port)
+                                && !force) {
+                            immediateDone = true;
+                            immediateError = new IllegalStateException(
+                                    "Cannot demote to SLAVE " + validHost + ":" + port + " while transition epoch="
+                                            + pending.epoch() + " is " + pending.phase() + " for "
+                                            + pending.targetRole());
+                        } else {
+                            allSlots = slotOps.initializedSlots();
+                            boolean hasActiveFencedState = writeFenced || isNonTerminal(pending);
+                            wasFenced = hasActiveFencedState;
+
+                            if (!hasActiveFencedState
+                                    && role == Role.SLAVE
+                                    && validHost.equals(masterHost)
+                                    && port == masterPort
+                                    && allSlotsSlaveOf(slotOps, allSlots, validHost, port)) {
+                                masterFailoverState = NO_FAILOVER;
+                                immediateDone = true;
+                            } else {
+                                prevFailoverState = masterFailoverState;
+                                inProgress = true;
+                                masterFailoverState = FAILOVER_WAITING_FOR_PROMOTION;
+
+                                if (pending != null
+                                        && isCommitResumablePhase(pending.phase())
+                                        && matchesDirection(pending, RoleTransitionState.TargetRole.SLAVE, validHost, port)
+                                        && allSlotsPrepared(allSlots, pending)) {
+                                    stateToResumeCommit = clearErrorAndSetPhase(pending, RoleTransitionState.Phase.COMMITTING);
+                                } else {
+                                    long epoch = nextEpochLocked(pending);
+                                    initialState = RoleTransitionState.begin(
+                                            epoch, RoleTransitionState.TargetRole.SLAVE, validHost, port, Map.of());
+                                }
+                            }
+                        }
+                    }
+                }
             }
+        }
+
+        if (immediateDone) {
+            notifyCallback(cb, immediateError);
+            return;
         }
 
         if (stateToResumeCommit != null) {
             resumeCommitFromFenced(slotOps, transitionStore, allSlots, stateToResumeCommit, cb);
         } else {
-            runTwoPhaseTransition(slotOps, transitionStore, allSlots, initialState, prevFailoverState, cb);
+            runTwoPhaseTransition(slotOps, transitionStore, allSlots, Objects.requireNonNull(initialState),
+                    Objects.requireNonNull(prevFailoverState), wasFenced, cb);
         }
     }
 
@@ -494,78 +518,82 @@ public class RoleController implements NeedCleanUp {
      * @param cb callback invoked with {@code null} on clean convergence/abort or an exception if fenced
      */
     public void resumePendingRoleTransition(@Nullable Consumer<Exception> cb) {
-        final SlotRoleOperations slotOps;
-        final RoleTransitionState.Store transitionStore;
-        final short[] allSlots;
-        final RoleTransitionState loaded;
+        SlotRoleOperations slotOps = null;
+        RoleTransitionState.Store transitionStore = null;
+        short[] allSlots = null;
+        RoleTransitionState loaded = null;
+        boolean immediateDone = false;
+        Exception immediateError = null;
 
         synchronized (transitionLock) {
             if (ops == null || store == null) {
-                notifyCallback(cb, new IllegalStateException("RoleController SlotRoleOperations not configured"));
-                return;
-            }
-            if (inProgress) {
-                notifyCallback(cb, new IllegalStateException("Role transition already in progress"));
-                return;
-            }
-            slotOps = ops;
-            transitionStore = store;
-            allSlots = slotOps.initializedSlots();
+                immediateDone = true;
+                immediateError = new IllegalStateException("RoleController SlotRoleOperations not configured");
+            } else if (inProgress) {
+                immediateDone = true;
+                immediateError = new IllegalStateException("Role transition already in progress");
+            } else {
+                slotOps = ops;
+                transitionStore = store;
+                allSlots = slotOps.initializedSlots();
 
-            try {
-                loaded = transitionStore.load();
-            } catch (IOException ex) {
-                applyWriteFence(slotOps, allSlots, true);
-                masterFailoverState = FAILOVER_FAILED_FENCED;
-                notifyCallback(cb, ex);
-                return;
-            }
+                try {
+                    loaded = transitionStore.load();
+                } catch (IOException ex) {
+                    applyWriteFence(slotOps, allSlots, true);
+                    masterFailoverState = FAILOVER_FAILED_FENCED;
+                    immediateDone = true;
+                    immediateError = ex;
+                }
 
-            if (loaded != null) {
-                currentTransitionState = loaded;
-                lastEpoch = Math.max(lastEpoch, loaded.epoch());
-            }
+                if (!immediateDone) {
+                    if (loaded != null) {
+                        currentTransitionState = loaded;
+                        lastEpoch = Math.max(lastEpoch, loaded.epoch());
+                    }
 
-            if (loaded == null || loaded.phase() == RoleTransitionState.Phase.ABORTED) {
-                applyWriteFence(slotOps, allSlots, false);
-                masterFailoverState = NO_FAILOVER;
-                notifyCallback(cb, null);
-                return;
+                    if (loaded == null || loaded.phase() == RoleTransitionState.Phase.ABORTED) {
+                        applyWriteFence(slotOps, allSlots, false);
+                        masterFailoverState = NO_FAILOVER;
+                        immediateDone = true;
+                    } else if (loaded.phase() == RoleTransitionState.Phase.STABLE) {
+                        applyStableRoleState(loaded);
+                        applyWriteFence(slotOps, allSlots, false);
+                        masterFailoverState = NO_FAILOVER;
+                        immediateDone = true;
+                    } else if (loaded.phase() == RoleTransitionState.Phase.FAILED_FENCED) {
+                        applyWriteFence(slotOps, allSlots, true);
+                        masterFailoverState = FAILOVER_FAILED_FENCED;
+                        var msg = "Role transition is FAILED_FENCED for epoch=" + loaded.epoch()
+                                + (loaded.error() != null ? ": " + loaded.error() : "");
+                        immediateDone = true;
+                        immediateError = new IllegalStateException(msg);
+                    } else {
+                        inProgress = true;
+                        applyWriteFence(slotOps, allSlots, true);
+                    }
+                }
             }
-
-            if (loaded.phase() == RoleTransitionState.Phase.STABLE) {
-                applyStableRoleState(loaded);
-                applyWriteFence(slotOps, allSlots, false);
-                masterFailoverState = NO_FAILOVER;
-                notifyCallback(cb, null);
-                return;
-            }
-
-            if (loaded.phase() == RoleTransitionState.Phase.FAILED_FENCED) {
-                applyWriteFence(slotOps, allSlots, true);
-                masterFailoverState = FAILOVER_FAILED_FENCED;
-                var msg = "Role transition is FAILED_FENCED for epoch=" + loaded.epoch()
-                        + (loaded.error() != null ? ": " + loaded.error() : "");
-                notifyCallback(cb, new IllegalStateException(msg));
-                return;
-            }
-
-            inProgress = true;
-            applyWriteFence(slotOps, allSlots, true);
         }
 
-        if (loaded.phase() == RoleTransitionState.Phase.PREPARING) {
-            rollbackInterruptedPreparingOnStartup(slotOps, transitionStore, allSlots, loaded, cb);
+        if (immediateDone) {
+            notifyCallback(cb, immediateError);
+            return;
+        }
+
+        var loadedState = Objects.requireNonNull(loaded);
+        if (loadedState.phase() == RoleTransitionState.Phase.PREPARING) {
+            rollbackInterruptedPreparingOnStartup(slotOps, transitionStore, allSlots, loadedState, cb);
             return;
         }
 
         // PREPARED or COMMITTING: drive commit to completion for remaining uncommitted slots
-        masterFailoverState = loaded.targetRole() == RoleTransitionState.TargetRole.MASTER
+        masterFailoverState = loadedState.targetRole() == RoleTransitionState.TargetRole.MASTER
                 ? FAILOVER_PROMOTION_IN_PROGRESS
                 : FAILOVER_WAITING_FOR_PROMOTION;
-        var committingState = loaded.phase() == RoleTransitionState.Phase.COMMITTING
-                ? loaded
-                : clearErrorAndSetPhase(loaded, RoleTransitionState.Phase.COMMITTING);
+        var committingState = loadedState.phase() == RoleTransitionState.Phase.COMMITTING
+                ? loadedState
+                : clearErrorAndSetPhase(loadedState, RoleTransitionState.Phase.COMMITTING);
         resumeCommitFromFenced(slotOps, transitionStore, allSlots, committingState, cb);
     }
 
@@ -579,26 +607,36 @@ public class RoleController implements NeedCleanUp {
      * @param cb   callback invoked with {@code null} on success or the failure exception
      */
     public void attachUpstream(short slot, @Nullable String host, int port, @Nullable Consumer<Exception> cb) {
-        final SlotRoleOperations slotOps;
+        SlotRoleOperations slotOps = null;
+        Exception immediateError = null;
         synchronized (transitionLock) {
             if (ops == null) {
-                notifyCallback(cb, new IllegalStateException("RoleController SlotRoleOperations not configured"));
-                return;
-            }
-            slotOps = ops;
-            var validationErr = validateUpstreamTarget(slotOps, host, port);
-            if (validationErr != null) {
-                notifyCallback(cb, validationErr);
-                return;
-            }
-            if (writeFenced || inProgress) {
-                notifyCallback(cb, new IllegalStateException(
-                        "Cannot attach upstream while node is write-fenced or transitioning"));
-                return;
+                immediateError = new IllegalStateException("RoleController SlotRoleOperations not configured");
+            } else {
+                slotOps = ops;
+                var validationErr = validateUpstreamTarget(slotOps, host, port);
+                if (validationErr != null) {
+                    immediateError = validationErr;
+                } else if (writeFenced || inProgress) {
+                    immediateError = new IllegalStateException(
+                            "Cannot attach upstream while node is write-fenced or transitioning");
+                }
             }
         }
 
-        dispatchSingleSlot(slotOps, slot, () -> slotOps.attachSlotUpstream(slot, host, port), cb);
+        if (immediateError != null) {
+            notifyCallback(cb, immediateError);
+            return;
+        }
+
+        var finalSlotOps = Objects.requireNonNull(slotOps);
+        var validHost = Objects.requireNonNull(host);
+        dispatchSingleSlot(finalSlotOps, slot, () -> {
+            if (isWriteFenced() || isTransitionInProgress()) {
+                throw new IllegalStateException("Cannot attach upstream while node is write-fenced or transitioning");
+            }
+            finalSlotOps.attachSlotUpstream(slot, validHost, port);
+        }, cb);
     }
 
     /**
@@ -609,21 +647,32 @@ public class RoleController implements NeedCleanUp {
      * @param cb   callback invoked with {@code null} on success or the failure exception
      */
     public void detachUpstream(short slot, @Nullable Consumer<Exception> cb) {
-        final SlotRoleOperations slotOps;
+        SlotRoleOperations slotOps = null;
+        Exception immediateError = null;
         synchronized (transitionLock) {
             if (ops == null) {
-                notifyCallback(cb, new IllegalStateException("RoleController SlotRoleOperations not configured"));
-                return;
-            }
-            slotOps = ops;
-            if (writeFenced || inProgress) {
-                notifyCallback(cb, new IllegalStateException(
-                        "Cannot detach upstream while node is write-fenced or transitioning"));
-                return;
+                immediateError = new IllegalStateException("RoleController SlotRoleOperations not configured");
+            } else {
+                slotOps = ops;
+                if (writeFenced || inProgress) {
+                    immediateError = new IllegalStateException(
+                            "Cannot detach upstream while node is write-fenced or transitioning");
+                }
             }
         }
 
-        dispatchSingleSlot(slotOps, slot, () -> slotOps.detachSlotUpstream(slot), cb);
+        if (immediateError != null) {
+            notifyCallback(cb, immediateError);
+            return;
+        }
+
+        var finalSlotOps = Objects.requireNonNull(slotOps);
+        dispatchSingleSlot(finalSlotOps, slot, () -> {
+            if (isWriteFenced() || isTransitionInProgress()) {
+                throw new IllegalStateException("Cannot detach upstream while node is write-fenced or transitioning");
+            }
+            finalSlotOps.detachSlotUpstream(slot);
+        }, cb);
     }
 
     /**
@@ -741,6 +790,7 @@ public class RoleController implements NeedCleanUp {
                                        short[] allSlots,
                                        @NotNull RoleTransitionState initialState,
                                        @NotNull String prevFailoverState,
+                                       boolean wasFenced,
                                        @Nullable Consumer<Exception> cb) {
         try {
             synchronized (transitionLock) {
@@ -750,7 +800,12 @@ public class RoleController implements NeedCleanUp {
         } catch (IOException ex) {
             synchronized (transitionLock) {
                 inProgress = false;
-                masterFailoverState = prevFailoverState;
+                if (wasFenced) {
+                    writeFenced = true;
+                    masterFailoverState = FAILOVER_FAILED_FENCED;
+                } else {
+                    masterFailoverState = prevFailoverState;
+                }
             }
             notifyCallback(cb, ex);
             return;
@@ -758,6 +813,7 @@ public class RoleController implements NeedCleanUp {
 
         applyWriteFence(slotOps, allSlots, true);
 
+        var preparedInMemory = ConcurrentHashMap.<Short>newKeySet();
         var prepareError = new AtomicReference<Exception>();
         dispatchOnSlots(slotOps, allSlots, slot -> {
             if (initialState.targetRole() == RoleTransitionState.TargetRole.MASTER) {
@@ -765,39 +821,54 @@ public class RoleController implements NeedCleanUp {
             } else {
                 slotOps.prepareSlotForSlave(slot);
             }
+            preparedInMemory.add(slot);
             synchronized (transitionLock) {
                 var current = Objects.requireNonNull(currentTransitionState);
                 var updated = current.withPreparedSlot(slot);
                 transitionStore.save(updated);
                 currentTransitionState = updated;
             }
-        }, prepareError, () -> onPrepareComplete(slotOps, transitionStore, allSlots, prevFailoverState, prepareError.get(), cb));
+        }, prepareError, () -> onPrepareComplete(slotOps, transitionStore, allSlots, preparedInMemory,
+                prevFailoverState, wasFenced, prepareError.get(), cb));
     }
 
     private void onPrepareComplete(@NotNull SlotRoleOperations slotOps,
                                    @NotNull RoleTransitionState.Store transitionStore,
                                    short[] allSlots,
+                                   @NotNull Set<Short> preparedInMemory,
                                    @NotNull String prevFailoverState,
+                                   boolean wasFenced,
                                    @Nullable Exception prepareFailure,
                                    @Nullable Consumer<Exception> cb) {
         if (prepareFailure != null) {
-            abortBeforeCommit(slotOps, transitionStore, allSlots, prevFailoverState, prepareFailure, cb);
+            abortBeforeCommit(slotOps, transitionStore, allSlots, preparedInMemory,
+                    prevFailoverState, wasFenced, prepareFailure, cb);
+            return;
+        }
+
+        final RoleTransitionState prepared;
+        try {
+            synchronized (transitionLock) {
+                var current = Objects.requireNonNull(currentTransitionState);
+                prepared = current.withPhase(RoleTransitionState.Phase.PREPARED);
+                transitionStore.save(prepared);
+                currentTransitionState = prepared;
+            }
+        } catch (IOException ex) {
+            abortBeforeCommit(slotOps, transitionStore, allSlots, preparedInMemory,
+                    prevFailoverState, wasFenced, ex, cb);
             return;
         }
 
         try {
             synchronized (transitionLock) {
-                var current = Objects.requireNonNull(currentTransitionState);
-                var prepared = current.withPhase(RoleTransitionState.Phase.PREPARED);
-                transitionStore.save(prepared);
-                currentTransitionState = prepared;
-
                 var committing = prepared.withPhase(RoleTransitionState.Phase.COMMITTING);
                 transitionStore.save(committing);
                 currentTransitionState = committing;
             }
         } catch (IOException ex) {
-            abortBeforeCommit(slotOps, transitionStore, allSlots, prevFailoverState, ex, cb);
+            // PREPARED barrier was already durably crossed; fence without rolling back so retry resumes commit.
+            finishFailedFenced(transitionStore, ex, false, cb);
             return;
         }
 
@@ -816,7 +887,7 @@ public class RoleController implements NeedCleanUp {
                 currentTransitionState = committingState;
             }
         } catch (IOException ex) {
-            finishFailedFenced(transitionStore, ex, cb);
+            finishFailedFenced(transitionStore, ex, false, cb);
             return;
         }
 
@@ -838,6 +909,9 @@ public class RoleController implements NeedCleanUp {
             if (snapshot.targetRole() == RoleTransitionState.TargetRole.MASTER) {
                 var target = snapshot.binlogTargets().get(slot);
                 long replId = target != null ? target.offset() : slotOps.generateNewReplId(slot);
+                if (replId == 0L) {
+                    throw new IllegalStateException("Generated replId must be non-zero for slot=" + slot);
+                }
                 slotOps.commitSlotAsMaster(slot, replId);
             } else {
                 slotOps.commitSlotAsSlave(slot, snapshot.upstreamHost(), snapshot.upstreamPort());
@@ -857,7 +931,7 @@ public class RoleController implements NeedCleanUp {
                                   @Nullable Exception commitFailure,
                                   @Nullable Consumer<Exception> cb) {
         if (commitFailure != null) {
-            finishFailedFenced(transitionStore, commitFailure, cb);
+            finishFailedFenced(transitionStore, commitFailure, false, cb);
             return;
         }
 
@@ -874,7 +948,7 @@ public class RoleController implements NeedCleanUp {
                 inProgress = false;
             }
         } catch (IOException ex) {
-            finishFailedFenced(transitionStore, ex, cb);
+            finishFailedFenced(transitionStore, ex, false, cb);
             return;
         }
 
@@ -885,14 +959,18 @@ public class RoleController implements NeedCleanUp {
     private void abortBeforeCommit(@NotNull SlotRoleOperations slotOps,
                                    @NotNull RoleTransitionState.Store transitionStore,
                                    short[] allSlots,
+                                   @NotNull Set<Short> preparedInMemory,
                                    @NotNull String prevFailoverState,
+                                   boolean wasFenced,
                                    @NotNull Exception cause,
                                    @Nullable Consumer<Exception> cb) {
         final short[] preparedSlots;
         final RoleTransitionState.TargetRole failedTarget;
         synchronized (transitionLock) {
             var current = Objects.requireNonNull(currentTransitionState);
-            preparedSlots = toSortedSlotArray(allSlots, current.preparedSlots());
+            var combinedPrepared = new HashSet<Short>(current.preparedSlots());
+            combinedPrepared.addAll(preparedInMemory);
+            preparedSlots = toSortedSlotArray(allSlots, combinedPrepared);
             failedTarget = current.targetRole();
         }
 
@@ -904,7 +982,12 @@ public class RoleController implements NeedCleanUp {
                     var rbErr = rollbackError.get();
                     if (rbErr != null) {
                         cause.addSuppressed(rbErr);
-                        finishFailedFenced(transitionStore, cause, cb);
+                        finishFailedFenced(transitionStore, cause, true, cb);
+                        return;
+                    }
+                    if (wasFenced) {
+                        // A retry/override of an already fenced state must never lift the write fence on prepare abort.
+                        finishFailedFenced(transitionStore, cause, true, cb);
                         return;
                     }
                     try {
@@ -919,7 +1002,7 @@ public class RoleController implements NeedCleanUp {
                         }
                     } catch (IOException persistErr) {
                         cause.addSuppressed(persistErr);
-                        finishFailedFenced(transitionStore, cause, cb);
+                        finishFailedFenced(transitionStore, cause, true, cb);
                         return;
                     }
                     notifyCallback(cb, cause);
@@ -939,7 +1022,7 @@ public class RoleController implements NeedCleanUp {
                 () -> {
                     var rbErr = rollbackError.get();
                     if (rbErr != null) {
-                        finishFailedFenced(transitionStore, rbErr, cb);
+                        finishFailedFenced(transitionStore, rbErr, true, cb);
                         return;
                     }
                     try {
@@ -954,7 +1037,7 @@ public class RoleController implements NeedCleanUp {
                             inProgress = false;
                         }
                     } catch (IOException persistErr) {
-                        finishFailedFenced(transitionStore, persistErr, cb);
+                        finishFailedFenced(transitionStore, persistErr, true, cb);
                         return;
                     }
                     notifyCallback(cb, null);
@@ -963,11 +1046,13 @@ public class RoleController implements NeedCleanUp {
 
     private void finishFailedFenced(@NotNull RoleTransitionState.Store transitionStore,
                                     @NotNull Exception error,
+                                    boolean clearPreparedSlots,
                                     @Nullable Consumer<Exception> cb) {
         synchronized (transitionLock) {
             var current = currentTransitionState;
             if (current != null) {
-                var fencedState = current.withError(RoleTransitionState.Phase.FAILED_FENCED, formatError(error));
+                var base = clearPreparedSlots ? withoutPreparedSlots(current) : current;
+                var fencedState = base.withError(RoleTransitionState.Phase.FAILED_FENCED, formatError(error));
                 currentTransitionState = fencedState;
                 try {
                     transitionStore.save(fencedState);
@@ -1001,6 +1086,9 @@ public class RoleController implements NeedCleanUp {
                     action.run(slot);
                 } catch (Exception ex) {
                     firstError.compareAndSet(null, ex);
+                } catch (Throwable t) {
+                    firstError.compareAndSet(null, new IllegalStateException("Unexpected error on slot=" + slot, t));
+                    throw t;
                 } finally {
                     if (remaining.decrementAndGet() == 0) {
                         onAllDone.run();
@@ -1009,14 +1097,20 @@ public class RoleController implements NeedCleanUp {
             };
             try {
                 slotOps.runOnSlot(slot, task);
-            } catch (RuntimeException ex) {
+            } catch (Throwable t) {
                 if (!taskStarted.get()) {
-                    firstError.compareAndSet(null, ex);
+                    Exception wrapped = t instanceof Exception ex
+                            ? ex
+                            : new IllegalStateException("Unexpected dispatch error on slot=" + slot, t);
+                    firstError.compareAndSet(null, wrapped);
                     if (remaining.decrementAndGet() == 0) {
                         onAllDone.run();
                     }
+                    if (!(t instanceof Exception)) {
+                        throw t;
+                    }
                 } else {
-                    throw ex;
+                    throw t;
                 }
             }
         }
@@ -1130,6 +1224,12 @@ public class RoleController implements NeedCleanUp {
                 && state.phase() != RoleTransitionState.Phase.ABORTED;
     }
 
+    private static boolean isCommitResumablePhase(@NotNull RoleTransitionState.Phase phase) {
+        return phase == RoleTransitionState.Phase.FAILED_FENCED
+                || phase == RoleTransitionState.Phase.PREPARED
+                || phase == RoleTransitionState.Phase.COMMITTING;
+    }
+
     private static boolean matchesDirection(@NotNull RoleTransitionState state,
                                             @NotNull RoleTransitionState.TargetRole targetRole,
                                             @NotNull String host,
@@ -1178,6 +1278,19 @@ public class RoleController implements NeedCleanUp {
             result[i] = matched.get(i);
         }
         return result;
+    }
+
+    private static @NotNull RoleTransitionState withoutPreparedSlots(@NotNull RoleTransitionState state) {
+        return new RoleTransitionState(
+                state.epoch(),
+                state.targetRole(),
+                state.phase(),
+                state.upstreamHost(),
+                state.upstreamPort(),
+                state.binlogTargets(),
+                Set.of(),
+                state.committedSlots(),
+                state.error());
     }
 
     private static @NotNull RoleTransitionState clearErrorAndSetPhase(@NotNull RoleTransitionState state,

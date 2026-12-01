@@ -3,8 +3,13 @@ package io.velo.repl.v2
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import java.util.function.Consumer
 
 import spock.lang.Specification
 import spock.lang.TempDir
@@ -46,6 +51,8 @@ class RoleControllerTest extends Specification {
 
         boolean deferRunOnSlot = false
         final List<Runnable> deferredTasks = new ArrayList<>()
+        ExecutorService[] slotExecutors
+        Consumer<Short> afterPrepareHook
 
         Short failPrepareSlot
         Short failCommitSlot
@@ -120,7 +127,9 @@ class RoleControllerTest extends Specification {
             if (failDispatchSlot != null && failDispatchSlot == slot) {
                 throw new IllegalStateException("dispatch failed on slot ${slot}")
             }
-            if (deferRunOnSlot) {
+            if (slotExecutors != null) {
+                slotExecutors[slot].execute(task)
+            } else if (deferRunOnSlot) {
                 deferredTasks.add(task)
             } else {
                 task.run()
@@ -144,6 +153,9 @@ class RoleControllerTest extends Specification {
             st.readonly = true
             st.upstreamHost = null
             st.upstreamPort = 0
+            if (afterPrepareHook != null) {
+                afterPrepareHook.accept(slot)
+            }
         }
 
         @Override
@@ -1019,6 +1031,280 @@ class RoleControllerTest extends Specification {
 
         then:
         dispatchAttachErr.get() instanceof IllegalStateException
+    }
+
+    def 'test prepare abort after overriding FAILED_FENCED preserves write fence and FAILED_FENCED phase'() {
+        given:
+        def ops = newOps('fenced-override-prepare-abort')
+        ops.markAllAsSlave('10.0.0.10', 7379)
+        ops.failCommitSlot = (short) 2
+        def controller = new RoleController(ops)
+        controller.promoteToMaster(false, { ex -> })
+        assert controller.currentTransitionState().phase() == RoleTransitionState.Phase.FAILED_FENCED
+        assert controller.isWriteFenced()
+
+        when: 'forced demoteToSlave overrides FAILED_FENCED but fails in PREPARING on slot 2'
+        ops.failCommitSlot = null
+        ops.failPrepareSlot = (short) 2
+        def overrideErr = new AtomicReference<Exception>()
+        controller.demoteToSlave('10.0.0.50', 7390, true, { ex -> overrideErr.set(ex) })
+
+        then: 'write fence stays active, phase stays FAILED_FENCED (never ABORTED), and preparedSlots is cleared'
+        overrideErr.get() != null
+        overrideErr.get().message.contains('prepare slave failed on slot 2')
+        controller.isWriteFenced()
+        !controller.isTransitionInProgress()
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.FAILED_FENCED
+        controller.currentTransitionState().preparedSlots().isEmpty()
+        controller.masterFailoverState() == RoleController.FAILOVER_FAILED_FENCED
+        (0..3).every { ops.slotState(it).fenced }
+        new RoleTransitionState.Store(ops.persistDir()).load().phase() == RoleTransitionState.Phase.FAILED_FENCED
+    }
+
+    def 'test rollback failure after all slots prepared clears preparedSlots so retry re-runs prepare'() {
+        given:
+        def ops = newOps('rollback-clears-prepared')
+        ops.markAllAsSlave('10.0.0.10', 7379)
+        def controller = new RoleController(ops)
+        controller.getTransitionStoreForTest().setFailSavePhaseForTest(RoleTransitionState.Phase.PREPARED)
+        ops.failRollbackSlot = (short) 1
+        def failErr = new AtomicReference<Exception>()
+
+        when: 'all 4 slots prepare, save(PREPARED) fails, and rollback fails on slot 1'
+        controller.promoteToMaster(false, { ex -> failErr.set(ex) })
+
+        then: 'FAILED_FENCED persists with empty preparedSlots so rolled-back slots are not skipped on retry'
+        failErr.get() instanceof IOException
+        controller.isWriteFenced()
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.FAILED_FENCED
+        controller.currentTransitionState().preparedSlots().isEmpty()
+        new RoleTransitionState.Store(ops.persistDir()).load().preparedSlots().isEmpty()
+        (0..3).every { ops.slotState(it).prepareMasterCount == 1 && ops.slotState(it).commitMasterCount == 0 }
+
+        when: 'same-direction promoteToMaster retries after clearing fault'
+        ops.failRollbackSlot = null
+        def retryErr = new AtomicReference<Exception>(new RuntimeException('not-called'))
+        controller.promoteToMaster(false, { ex -> retryErr.set(ex) })
+
+        then: 're-runs full 2-phase prepare and commit on all 4 slots'
+        retryErr.get() == null
+        !controller.isWriteFenced()
+        controller.isMaster()
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.STABLE
+        (0..3).every { ops.slotState(it).prepareMasterCount == 2 && ops.slotState(it).commitMasterCount == 1 }
+    }
+
+    def 'test save COMMITTING failure after PREPARED keeps FAILED_FENCED with preparedSlots intact'() {
+        given:
+        def ops = newOps('save-committing-fail')
+        ops.markAllAsSlave('10.0.0.10', 7379)
+        def controller = new RoleController(ops)
+        controller.getTransitionStoreForTest().setFailSavePhaseForTest(RoleTransitionState.Phase.COMMITTING)
+        def failErr = new AtomicReference<Exception>()
+
+        when: 'save(PREPARED) succeeds and save(COMMITTING) fails'
+        controller.promoteToMaster(false, { ex -> failErr.set(ex) })
+
+        then: 'transitions to FAILED_FENCED without rolling back and preserves preparedSlots'
+        failErr.get() instanceof IOException
+        controller.isWriteFenced()
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.FAILED_FENCED
+        controller.currentTransitionState().preparedSlots() == [0, 1, 2, 3].collect { (short) it } as Set
+        (0..3).every { ops.slotState(it).rollbackCount == 0 && ops.slotState(it).commitMasterCount == 0 }
+
+        when: 'same-direction promoteToMaster retries'
+        def retryErr = new AtomicReference<Exception>(new RuntimeException('not-called'))
+        controller.promoteToMaster(false, { ex -> retryErr.set(ex) })
+
+        then: 'resumes directly into commit without re-preparing'
+        retryErr.get() == null
+        !controller.isWriteFenced()
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.STABLE
+        (0..3).every { ops.slotState(it).prepareMasterCount == 1 && ops.slotState(it).commitMasterCount == 1 }
+    }
+
+    def 'test save withPreparedSlot IO failure still rolls back in-memory prepared slot'() {
+        given:
+        def ops = newOps('save-prepared-slot-fail')
+        ops.markAllAsSlave('10.0.0.10', 7379)
+        def controller = new RoleController(ops)
+        ops.afterPrepareHook = { Short slot ->
+            if (slot == (short) 0) {
+                controller.getTransitionStoreForTest().setFailSavePhaseForTest(RoleTransitionState.Phase.PREPARING)
+            }
+        }
+        def errRef = new AtomicReference<Exception>()
+
+        when: 'slot 0 prepares in memory and save(withPreparedSlot(0)) fails'
+        controller.promoteToMaster(false, { ex -> errRef.set(ex) })
+
+        then: 'slot 0 is still rolled back even though it was never persisted in preparedSlots'
+        errRef.get() instanceof IOException
+        !controller.isWriteFenced()
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
+        ops.slotState(0).prepareMasterCount == 1
+        ops.slotState(0).rollbackCount == 1
+        (0..3).every { ops.slotState(it).commitMasterCount == 0 }
+    }
+
+    def 'test direct promoteToMaster on persisted PREPARED or COMMITTING preserves binlogTargets'() {
+        given:
+        def ops = newOps('direct-resume-committing')
+        def store = new RoleTransitionState.Store(ops.persistDir())
+        def targets = new LinkedHashMap<Short, RoleTransitionState.BinlogTarget>()
+        targets.put((short) 0, new RoleTransitionState.BinlogTarget(0, 7701L))
+        targets.put((short) 1, new RoleTransitionState.BinlogTarget(0, 7702L))
+        targets.put((short) 2, new RoleTransitionState.BinlogTarget(0, 7703L))
+        targets.put((short) 3, new RoleTransitionState.BinlogTarget(0, 7704L))
+        store.save(RoleTransitionState.begin(40L, RoleTransitionState.TargetRole.MASTER, '', 0, targets)
+                .withPreparedSlot((short) 0).withPreparedSlot((short) 1)
+                .withPreparedSlot((short) 2).withPreparedSlot((short) 3)
+                .withPhase(RoleTransitionState.Phase.COMMITTING)
+                .withCommittedSlot((short) 0))
+
+        def controller = new RoleController(ops)
+        def errRef = new AtomicReference<Exception>(new RuntimeException('not-called'))
+
+        when: 'promoteToMaster is invoked directly without calling resumePendingRoleTransition first'
+        controller.promoteToMaster(false, { ex -> errRef.set(ex) })
+
+        then: 'resumes remaining slots 1..3 with exact persisted replIds without re-preparing'
+        errRef.get() == null
+        !controller.isWriteFenced()
+        controller.isMaster()
+        controller.currentTransitionState().epoch() == 40L
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.STABLE
+        (0..3).every { ops.slotState(it).prepareMasterCount == 0 }
+        ops.slotState(0).commitMasterCount == 0
+        ops.slotState(1).commitMasterCount == 1 && ops.slotState(1).replId == 7702L
+        ops.slotState(2).commitMasterCount == 1 && ops.slotState(2).replId == 7703L
+        ops.slotState(3).commitMasterCount == 1 && ops.slotState(3).replId == 7704L
+
+        when: 'direct promoteToMaster on persisted PREPARED state'
+        def ops2 = newOps('direct-resume-prepared')
+        new RoleTransitionState.Store(ops2.persistDir()).save(
+                RoleTransitionState.begin(41L, RoleTransitionState.TargetRole.MASTER, '', 0, targets)
+                        .withPreparedSlot((short) 0).withPreparedSlot((short) 1)
+                        .withPreparedSlot((short) 2).withPreparedSlot((short) 3)
+                        .withPhase(RoleTransitionState.Phase.PREPARED))
+        def controller2 = new RoleController(ops2)
+        def errRef2 = new AtomicReference<Exception>(new RuntimeException('not-called'))
+        controller2.promoteToMaster(false, { ex -> errRef2.set(ex) })
+
+        then: 'commits all 4 slots with exact persisted replIds without re-preparing'
+        errRef2.get() == null
+        controller2.currentTransitionState().epoch() == 41L
+        controller2.currentTransitionState().phase() == RoleTransitionState.Phase.STABLE
+        (0..3).every { ops2.slotState(it).prepareMasterCount == 0 && ops2.slotState(it).commitMasterCount == 1 }
+        ops2.slotState(0).replId == 7701L
+        ops2.slotState(3).replId == 7704L
+    }
+
+    def 'test FAILED_FENCED same direction retry with incomplete preparedSlots reruns full two phase'() {
+        given:
+        def ops = newOps('incomplete-prepared-retry')
+        ops.markAllAsSlave('10.0.0.10', 7379)
+        def store = new RoleTransitionState.Store(ops.persistDir())
+        store.save(RoleTransitionState.begin(50L, RoleTransitionState.TargetRole.MASTER, '', 0, [:])
+                .withPreparedSlot((short) 0)
+                .withError(RoleTransitionState.Phase.FAILED_FENCED, 'partial prepare failure'))
+        def controller = new RoleController(ops)
+        def errRef = new AtomicReference<Exception>(new RuntimeException('not-called'))
+
+        when: 'same-direction promoteToMaster retries with only slot 0 in preparedSlots'
+        controller.promoteToMaster(false, { ex -> errRef.set(ex) })
+
+        then: 'starts a new epoch and runs full prepare and commit across all 4 slots'
+        errRef.get() == null
+        !controller.isWriteFenced()
+        controller.isMaster()
+        controller.currentTransitionState().epoch() == 51L
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.STABLE
+        (0..3).every { ops.slotState(it).prepareMasterCount == 1 && ops.slotState(it).commitMasterCount == 1 }
+    }
+
+    def 'test attachUpstream and detachUpstream recheck write fence inside slot worker task'() {
+        given:
+        def ops = newOps('dual-role-toctou')
+        ops.deferRunOnSlot = true
+        def controller = new RoleController(ops)
+        def attachErr = new AtomicReference<Exception>()
+        def detachErr = new AtomicReference<Exception>()
+
+        when: 'attach and detach are dispatched before a transition starts, then a transition fences the node'
+        controller.attachUpstream((short) 1, '10.0.0.77', 7379, { ex -> attachErr.set(ex) })
+        controller.detachUpstream((short) 2, { ex -> detachErr.set(ex) })
+        assert ops.deferredTasks.size() == 2
+
+        def queuedDualRoleTasks = new ArrayList<Runnable>(ops.deferredTasks)
+        ops.deferredTasks.clear()
+
+        ops.markAllAsSlave('10.0.0.10', 7379)
+        controller.promoteToMaster(false, { ex -> })
+        assert controller.isWriteFenced()
+
+        queuedDualRoleTasks.each { it.run() }
+
+        then: 'queued dual-role tasks see the fence and reject without mutating slots'
+        attachErr.get() instanceof IllegalStateException
+        detachErr.get() instanceof IllegalStateException
+        ops.slotState(1).attachUpstreamCount == 0
+        ops.slotState(2).detachUpstreamCount == 0
+
+        cleanup:
+        ops.runAllDeferred()
+    }
+
+    def 'test multithreaded slot workers complete concurrent promotion and demotion safely'() {
+        given:
+        def ops = newOps('mt-workers')
+        def executors = (0..3).collect { int i ->
+            Executors.newSingleThreadExecutor { Runnable r ->
+                def t = new Thread(r, "test-slot-worker-${i}")
+                t.daemon = true
+                return t
+            }
+        } as ExecutorService[]
+        ops.slotExecutors = executors
+        def controller = new RoleController(ops)
+
+        when: 'demoting to slave across 4 concurrent worker threads'
+        def demoteLatch = new CountDownLatch(1)
+        def demoteErr = new AtomicReference<Exception>()
+        controller.demoteToSlave('10.0.0.80', 7380, { ex ->
+            demoteErr.set(ex)
+            demoteLatch.countDown()
+        })
+
+        then:
+        demoteLatch.await(5, TimeUnit.SECONDS)
+        demoteErr.get() == null
+        controller.isSlave()
+        !controller.isWriteFenced()
+        !controller.isTransitionInProgress()
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.STABLE
+        controller.currentTransitionState().committedSlots() == [0, 1, 2, 3].collect { (short) it } as Set
+
+        when: 'promoting back to master across 4 concurrent worker threads'
+        def promoteLatch = new CountDownLatch(1)
+        def promoteErr = new AtomicReference<Exception>()
+        controller.promoteToMaster(false, { ex ->
+            promoteErr.set(ex)
+            promoteLatch.countDown()
+        })
+
+        then:
+        promoteLatch.await(5, TimeUnit.SECONDS)
+        promoteErr.get() == null
+        controller.isMaster()
+        !controller.isWriteFenced()
+        !controller.isTransitionInProgress()
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.STABLE
+        controller.currentTransitionState().committedSlots() == [0, 1, 2, 3].collect { (short) it } as Set
+        (0..3).every { ops.slotState(it).replId != 0L && ops.slotState(it).canRead && !ops.slotState(it).readonly }
+
+        cleanup:
+        executors.each { it.shutdownNow() }
     }
 
     def 'test RoleController has zero ZooKeeper Curator or Jedis imports'() {
