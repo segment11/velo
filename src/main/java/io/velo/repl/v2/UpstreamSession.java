@@ -144,17 +144,17 @@ public class UpstreamSession implements NeedCleanUp {
     private final long fetchTimeoutGraceMs;
     private final long catchUpLagBytes;
 
-    private State state = State.INIT;
-    private long savedReplId;
+    private volatile State state = State.INIT;
+    private volatile long savedReplId;
     private long savedAppliedLsn;
-    private long appliedLsn;
-    private long activeReplId;
+    private volatile long appliedLsn;
+    private volatile long activeReplId;
     private long pendingBaseLsn;
-    private long lastMasterHeadLsn;
-    private long lastMasterSeq;
-    private long lastMasterTimeMillis;
-    private boolean masterReadonly;
-    private boolean caughtUp;
+    private volatile long lastMasterHeadLsn;
+    private volatile long lastMasterSeq;
+    private volatile long lastMasterTimeMillis;
+    private volatile boolean masterReadonly;
+    private volatile boolean caughtUp;
     private long currentBackoffMs;
 
     private boolean inFlightRequest;

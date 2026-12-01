@@ -1443,7 +1443,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
             @Override
             public String name() {
-                return "repl pair slave ping";
+                return "repl downstream maintenance";
             }
 
             @Override
@@ -1461,7 +1461,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             private void handleReplSubTasks() {
                 if (downstreamRegistry != null && loopCount % 100 == 0) {
                     downstreamRegistry.evictStaleSessions(30_000L);
-                    if (downstreamRegistry.sessionCount() > 0 && snowFlake != null) {
+                    if (!isAsSlave() && !isReadonly() && downstreamRegistry.sessionCount() > 0 && snowFlake != null) {
                         var updateSeqRecord = new BinlogPayloadCodec.UpdateSeqPayload(
                                 snowFlake.getLastNextId(), System.currentTimeMillis()).toRecord();
                         appendBinlogRecord(updateSeqRecord);

@@ -579,6 +579,18 @@ class CGroupTest extends Specification {
         // issuing socket preserved (its age is well under 99999 seconds)
         inspector.socketMap.containsValue(socket)
 
+        when: 'CLIENT KILL TYPE normal skips sockets bound to a downstream replica session'
+        def replicaSocket = SocketInspectorTest.mockTcpSocket(fixtureEventloop, 46418)
+        replicaSocket.setInspector(inspector)
+        registerSocketOnInspector(inspector, fixtureEventloop, replicaSocket)
+        SocketInspector.createUserDataIfNotSet(replicaSocket).setDownstreamSessionId(999L)
+        extras << replicaSocket
+        reply = cGroup.execute('client kill type normal skipme yes')
+        then:
+        reply instanceof IntegerReply
+        (reply as IntegerReply).integer == 0L
+        inspector.socketMap.containsValue(replicaSocket)
+
         when: 'CLIENT KILL TYPE normal with reactor on a different net worker (reactor-safe close)'
         def netWorkerEventloop = Eventloop.builder()
                 .withThreadName('client-kill-test-net')

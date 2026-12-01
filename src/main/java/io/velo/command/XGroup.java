@@ -7,10 +7,7 @@ import java.util.ArrayList;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.activej.net.socket.tcp.ITcpSocket;
-import io.activej.net.socket.tcp.TcpSocket;
 import io.activej.promise.SettablePromise;
-import io.activej.reactor.Reactor;
-import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import io.velo.BaseCommand;
@@ -209,8 +206,8 @@ public class XGroup extends BaseCommand {
         var wireReply = registry.handleHello(sessionId, req);
         if (wireReply.type() == ReplMessageType.HI && socket != null) {
             var ud = SocketInspector.createUserDataIfNotSet(socket);
-            ud.setDownstreamSessionId(sessionId);
             ud.setDownstreamSlot(slot);
+            ud.setDownstreamSessionId(sessionId);
         }
         return toReplReply(sessionId, slot, wireReply);
     }
@@ -242,7 +239,7 @@ public class XGroup extends BaseCommand {
                     Reply finalReply = err != null
                             ? Repl.error(sessionId, slot, ReplErrorCode.INTERNAL, err.getMessage())
                             : toReplReply(sessionId, slot, wireReply);
-                    completePromiseOnSocketReactor(socket, promise, finalReply);
+                    completePromiseOnSocketReactor(promise, finalReply);
                 });
                 yield new AsyncReply(promise);
             }
@@ -263,18 +260,5 @@ public class XGroup extends BaseCommand {
 
     private static Repl.ReplReply toReplReply(long sessionId, short slot, DownstreamRegistry.WireReply wireReply) {
         return Repl.reply(sessionId, slot, wireReply.type(), wireReply.payload());
-    }
-
-    private static void completePromiseOnSocketReactor(@Nullable ITcpSocket socket,
-                                                       @NotNull SettablePromise<Reply> promise,
-                                                       @NotNull Reply reply) {
-        if (socket instanceof TcpSocket tcpSocket) {
-            var reactor = tcpSocket.getReactor();
-            if (reactor != null && reactor != Reactor.getCurrentReactorOrNull()) {
-                reactor.execute(() -> promise.set(reply));
-                return;
-            }
-        }
-        promise.set(reply);
     }
 }

@@ -2,6 +2,7 @@ package io.velo.repl.v2
 
 import java.io.File
 import java.io.IOException
+import java.lang.reflect.Modifier
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.util.ArrayDeque
@@ -53,6 +54,24 @@ import io.velo.repl.v2.ReplPayloads.SnapshotNextPayload
 class UpstreamSessionTest extends Specification {
     static final short SLOT = 0
     static final short SLOT_NUMBER = 1
+
+    def 'test observational fields are volatile'() {
+        expect:
+        Modifier.isVolatile(UpstreamSession.getDeclaredField(fieldName).modifiers)
+
+        where:
+        fieldName << [
+                'state',
+                'savedReplId',
+                'appliedLsn',
+                'activeReplId',
+                'lastMasterHeadLsn',
+                'lastMasterSeq',
+                'lastMasterTimeMillis',
+                'masterReadonly',
+                'caughtUp',
+        ]
+    }
 
     @TempDir
     Path tempDir

@@ -818,7 +818,25 @@ class OneSlotTest extends Specification {
         oneSlot.doTask(100)
         oneSlot.taskChain.doTask(200)
         then:
-        1 == 1
+        oneSlot.taskChain.toString().contains('repl downstream maintenance')
+
+        when: 'maintenance task appends UPDATE_SEQ only when writable master with downstream, not when readonly or slave'
+        def bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot
+        oneSlot.dynConfig.setBinlogOn(true)
+        oneSlot.downstreamRegistry.handleHello(1L,
+                new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6380', 0L, 0L))
+        oneSlot.setReadonly(true)
+        long headBeforeReadonly = oneSlot.seqBinlog.headLsn()
+        oneSlot.doTask(100)
+        then:
+        oneSlot.seqBinlog.headLsn() == headBeforeReadonly
+
+        when:
+        oneSlot.setReadonly(false)
+        long headBeforeMaster = oneSlot.seqBinlog.headLsn()
+        oneSlot.doTask(100)
+        then:
+        oneSlot.seqBinlog.headLsn() > headBeforeMaster
 
         cleanup:
         localPersist.cleanUp()

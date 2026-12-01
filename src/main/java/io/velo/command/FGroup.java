@@ -17,6 +17,7 @@ import org.jetbrains.annotations.VisibleForTesting;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -126,7 +127,7 @@ public class FGroup extends BaseCommand {
                     oneSlot.setReadonly(true);
 
                     var registry = oneSlot.getDownstreamRegistry();
-                    var sessions = registry != null ? registry.sessionsSnapshot() : java.util.List.<DownstreamSession>of();
+                    var sessions = registry != null ? registry.sessionsSnapshot() : List.<DownstreamSession>of();
                     if (sessions.isEmpty()) {
                         return new FailoverSlotResult(wasReadonly, "no slave");
                     }
@@ -152,7 +153,7 @@ public class FGroup extends BaseCommand {
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("async all error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("flushdb", e));
+                failPromiseOnSocketReactor(finalPromise, Utils.wrapException("failover", e));
                 return;
             }
 
@@ -187,12 +188,12 @@ public class FGroup extends BaseCommand {
                     });
                 }
 
-                finalPromise.set(new ErrorReply(firstError));
+                completePromiseOnSocketReactor(finalPromise, new ErrorReply(firstError));
                 return;
             }
 
             RoleController.getInstance().setMasterFailoverState(RoleController.FAILOVER_WAITING_FOR_PROMOTION);
-            finalPromise.set(OKReply.INSTANCE);
+            completePromiseOnSocketReactor(finalPromise, OKReply.INSTANCE);
         });
 
         return new AsyncReply(finalPromise);

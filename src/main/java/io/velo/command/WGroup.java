@@ -8,17 +8,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.activej.net.socket.tcp.ITcpSocket;
-import io.activej.net.socket.tcp.TcpSocket;
 import io.activej.promise.SettablePromise;
-import io.activej.reactor.Reactor;
 import io.activej.reactor.schedule.ScheduledRunnable;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 import io.velo.BaseCommand;
 import io.velo.SocketInspector;
 import io.velo.persist.OneSlot;
 import io.velo.repl.v2.DownstreamRegistry;
+import io.velo.repl.v2.RoleController;
 import io.velo.reply.AsyncReply;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.IntegerReply;
@@ -63,6 +61,9 @@ public class WGroup extends BaseCommand {
         return ErrorReply.UNKNOWN_COMMAND(cmd);
     }
 
+    private static final ErrorReply WAIT_REPLICA_ERROR = new ErrorReply(
+            "WAIT cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is configured to be writable (which is not the default) writes to replicas are just local and are not propagated.");
+
     private Reply cmdWait() {
         if (data.length != 3) {
             return ErrorReply.FORMAT;
@@ -85,6 +86,10 @@ public class WGroup extends BaseCommand {
             return new ErrorReply("timeout is negative");
         }
 
+        if (RoleController.getInstance().isSlave()) {
+            return WAIT_REPLICA_ERROR;
+        }
+
         var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
         var lastSetLsn = veloUserData.getLastSetLsn();
         if (lastSetLsn == 0L) {
@@ -97,7 +102,7 @@ public class WGroup extends BaseCommand {
             return IntegerReply.REPLY_0;
         }
         if (oneSlot.isAsSlave()) {
-            return new ErrorReply("WAIT cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is configured to be writable (which is not the default) writes to replicas are just local and are not propagated.");
+            return WAIT_REPLICA_ERROR;
         }
 
         var registry = oneSlot.getDownstreamRegistry();
@@ -122,7 +127,7 @@ public class WGroup extends BaseCommand {
         oneSlot.getSlotWorkerEventloop().execute(() -> {
             int currentCount = registry.countReplicasAtOrAbove(lastSetLsn);
             if (requiredReplicas == 0 || currentCount >= requiredReplicas) {
-                completePromiseOnSocketReactor(socket, finalPromise, new IntegerReply(currentCount));
+                completePromiseOnSocketReactor(finalPromise, new IntegerReply(currentCount));
                 return;
             }
             registerEventDrivenWait(oneSlot, registry, finalPromise, lastSetLsn, requiredReplicas, timeoutMillis);
@@ -147,7 +152,7 @@ public class WGroup extends BaseCommand {
                     timer.cancel();
                 }
                 int count = registry.countReplicasAtOrAbove(targetLsn);
-                completePromiseOnSocketReactor(socket, finalPromise, new IntegerReply(count));
+                completePromiseOnSocketReactor(finalPromise, new IntegerReply(count));
             }
         });
         waiterRef.set(waiter);
@@ -162,7 +167,7 @@ public class WGroup extends BaseCommand {
                             w.cancel();
                         }
                         int count = registry.countReplicasAtOrAbove(targetLsn);
-                        completePromiseOnSocketReactor(socket, finalPromise, new IntegerReply(count));
+                        completePromiseOnSocketReactor(finalPromise, new IntegerReply(count));
                     }
                 });
                 timerRef.set(scheduled);
@@ -173,23 +178,10 @@ public class WGroup extends BaseCommand {
         }
     }
 
-    private static void completePromiseOnSocketReactor(@Nullable ITcpSocket socket,
-                                                       @NotNull SettablePromise<Reply> promise,
-                                                       @NotNull Reply reply) {
-        if (socket instanceof TcpSocket tcpSocket) {
-            var reactor = tcpSocket.getReactor();
-            if (reactor != null && reactor != Reactor.getCurrentReactorOrNull()) {
-                reactor.execute(() -> promise.set(reply));
-                return;
-            }
-        }
-        promise.set(reply);
-    }
-
     /**
-     * Counts distinct connected downstream replicas across all initialized slots.
+     * Counts distinct connected online (non-snapshot) downstream replicas across all initialized slots.
      *
-     * @return number of distinct connected downstream replicas
+     * @return number of distinct connected non-snapshot downstream replicas
      */
     private int countDistinctReplicas() {
         var endpoints = new HashSet<String>();
@@ -199,6 +191,9 @@ public class WGroup extends BaseCommand {
                 continue;
             }
             for (var session : registry.sessionsSnapshot()) {
+                if (session.isInSnapshot()) {
+                    continue;
+                }
                 String addr = session.announceAddr();
                 endpoints.add((addr != null && !addr.isEmpty()) ? addr : ("session:" + session.sessionId()));
             }

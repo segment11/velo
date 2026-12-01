@@ -19,6 +19,7 @@ import io.velo.type.RedisZSet;
 import org.jetbrains.annotations.VisibleForTesting;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -650,7 +651,7 @@ public class RGroup extends BaseCommand {
 
         if (!isSelfSlave) {
             var registry = firstOneSlot != null ? firstOneSlot.getDownstreamRegistry() : null;
-            var sessions = registry != null ? registry.sessionsSnapshot() : java.util.List.<DownstreamSession>of();
+            var sessions = registry != null ? registry.sessionsSnapshot() : List.<DownstreamSession>of();
             long headLsn = (firstOneSlot != null && firstOneSlot.getSeqBinlog() != null)
                     ? firstOneSlot.getSeqBinlog().headLsn()
                     : 0L;

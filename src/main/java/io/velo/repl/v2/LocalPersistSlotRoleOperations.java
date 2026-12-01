@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.Objects;
+import java.util.concurrent.ThreadLocalRandom;
 
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
@@ -69,16 +70,11 @@ public class LocalPersistSlotRoleOperations implements RoleController.SlotRoleOp
 
     @Override
     public long generateNewReplId(short slot) {
-        var oneSlot = requireSlot(slot);
-        var snowFlake = oneSlot.getSnowFlake();
-        if (snowFlake != null) {
-            long id = snowFlake.nextId();
-            if (id != 0L) {
-                return id;
-            }
+        long id = ThreadLocalRandom.current().nextLong();
+        while (id == 0L) {
+            id = ThreadLocalRandom.current().nextLong();
         }
-        long fallback = System.nanoTime();
-        return fallback == 0L ? 1L : fallback;
+        return id;
     }
 
     @Override

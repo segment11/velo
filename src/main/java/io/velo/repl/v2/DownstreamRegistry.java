@@ -693,10 +693,20 @@ public class DownstreamRegistry implements NeedCleanUp {
         }
         sessions.clear();
         refreshSessionsSnapshot();
-        for (var listener : waitListeners.values()) {
-            listener.done = true;
-        }
+        var pendingWaiters = new ArrayList<>(waitListeners.values());
         waitListeners.clear();
+        for (var listener : pendingWaiters) {
+            if (listener.done) {
+                continue;
+            }
+            listener.done = true;
+            try {
+                listener.onSatisfied.run();
+            } catch (RuntimeException e) {
+                log.warn("WAIT listener callback failed on closeAll for slot {}, targetLsn={}",
+                        oneSlot.slot(), listener.targetLsn, e);
+            }
+        }
     }
 
     @Override

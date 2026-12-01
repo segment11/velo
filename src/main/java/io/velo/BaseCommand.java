@@ -2,6 +2,9 @@ package io.velo;
 
 import com.github.luben.zstd.Zstd;
 import io.activej.net.socket.tcp.ITcpSocket;
+import io.activej.net.socket.tcp.TcpSocket;
+import io.activej.promise.SettablePromise;
+import io.activej.reactor.Reactor;
 import io.velo.acl.AclUsers;
 import io.velo.acl.U;
 import io.velo.command.AGroup;
@@ -1431,5 +1434,42 @@ public abstract class BaseCommand {
             // remove sample already trained
             sampleToTrainList.removeIf(kv -> removedSampleKVSeqList.contains(kv.seq()));
         }
+    }
+
+    /**
+     * Runs {@code action} on the client socket's ActiveJ reactor when invoked from another thread,
+     * or runs it inline when already on that reactor (or when {@code socket} is not a {@link TcpSocket}).
+     *
+     * @param action runnable to execute on the socket reactor
+     */
+    protected void runOnSocketReactor(@NotNull Runnable action) {
+        if (socket instanceof TcpSocket tcpSocket) {
+            var reactor = tcpSocket.getReactor();
+            if (reactor != null && reactor != Reactor.getCurrentReactorOrNull()) {
+                reactor.execute(action);
+                return;
+            }
+        }
+        action.run();
+    }
+
+    /**
+     * Completes {@code promise} with {@code reply} on the client socket's ActiveJ reactor.
+     *
+     * @param promise promise to complete
+     * @param reply   reply to deliver
+     */
+    protected void completePromiseOnSocketReactor(@NotNull SettablePromise<Reply> promise, @NotNull Reply reply) {
+        runOnSocketReactor(() -> promise.set(reply));
+    }
+
+    /**
+     * Fails {@code promise} with {@code e} on the client socket's ActiveJ reactor.
+     *
+     * @param promise promise to fail
+     * @param e       exception to deliver
+     */
+    protected void failPromiseOnSocketReactor(@NotNull SettablePromise<Reply> promise, @NotNull Exception e) {
+        runOnSocketReactor(() -> promise.setException(e));
     }
 }

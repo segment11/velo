@@ -669,9 +669,9 @@ class ManageCommand extends BaseCommand {
         }).whenComplete((r, e) -> {
             if (e != null) {
                 log.error 'Manage migrate_from_abort error, slot={}, error={}', toClientSlot, e.message
-                finalPromise.set(new ErrorReply('error when migrate_from_abort: ' + e.message))
+                completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when migrate_from_abort: ' + e.message))
             } else {
-                finalPromise.set(ClusterxCommand.OK)
+                completePromiseOnSocketReactor(finalPromise, ClusterxCommand.OK)
             }
         })
         return asyncReply
@@ -1035,7 +1035,7 @@ class ManageCommand extends BaseCommand {
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error 'Manage dyn-config set error={}', e.message
-                finalPromise.set(new ErrorReply(e.message))
+                completePromiseOnSocketReactor(finalPromise, new ErrorReply(e.message))
                 return
             }
 
@@ -1043,12 +1043,12 @@ class ManageCommand extends BaseCommand {
             for (int i = 0; i < promises.size(); i++) {
                 def p = promises.get(i)
                 if (!p.result) {
-                    finalPromise.set(new ErrorReply('Slot ' + i + ' set dyn-config failed'))
+                    completePromiseOnSocketReactor(finalPromise, new ErrorReply('Slot ' + i + ' set dyn-config failed'))
                     return
                 }
             }
 
-            finalPromise.set(OKReply.INSTANCE)
+            completePromiseOnSocketReactor(finalPromise, OKReply.INSTANCE)
         })
 
         return asyncReply
@@ -1110,12 +1110,12 @@ class ManageCommand extends BaseCommand {
 
             f.whenComplete { r, e ->
                 if (e) {
-                    finalPromise.set new ErrorReply(e.message)
+                    completePromiseOnSocketReactor(finalPromise, new ErrorReply(e.message))
                     return
                 }
 
                 if (r.isEmpty()) {
-                    finalPromise.set MultiBulkReply.EMPTY
+                    completePromiseOnSocketReactor(finalPromise, MultiBulkReply.EMPTY)
                     return
                 }
 
@@ -1123,7 +1123,7 @@ class ManageCommand extends BaseCommand {
                 r.eachWithIndex { entry, i ->
                     replies[i] = new BulkReply((entry.key + ': ' + entry.value).bytes)
                 }
-                finalPromise.set(new MultiBulkReply(replies))
+                completePromiseOnSocketReactor(finalPromise, new MultiBulkReply(replies))
             }
             return asyncReply
         }

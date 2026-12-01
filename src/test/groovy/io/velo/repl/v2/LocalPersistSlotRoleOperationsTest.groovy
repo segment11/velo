@@ -47,9 +47,18 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
         ops.isSelfAddress('127.0.0.1', 7379)
         ops.isSelfAddress('10.0.0.5', 17379)
         !ops.isSelfAddress('10.0.0.9', 7379)
-        ops.generateNewReplId(slot0) != 0L
         !ops.needsPromotion(slot0)
         !ops.isSlaveOf(slot0, '127.0.0.1', 6379)
+
+        when: 'generateNewReplId generates non-zero random IDs without touching SnowFlake'
+        long snowFlakeBefore = oneSlot0.snowFlake.lastNextId
+        long replId1 = ops.generateNewReplId(slot0)
+        long replId2 = ops.generateNewReplId(slot0)
+        then:
+        replId1 != 0L
+        replId2 != 0L
+        replId1 != replId2
+        oneSlot0.snowFlake.lastNextId == snowFlakeBefore
 
         when: 'uninitialized slot throws IllegalStateException'
         ops.needsPromotion((short) 99)

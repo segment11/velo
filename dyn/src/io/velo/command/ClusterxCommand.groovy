@@ -5,9 +5,7 @@ import java.io.IOException
 import groovy.transform.CompileStatic
 import io.activej.common.function.RunnableEx
 import io.activej.common.function.SupplierEx
-import io.activej.net.socket.tcp.TcpSocket
 import io.activej.promise.SettablePromise
-import io.activej.reactor.Reactor
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
 import io.velo.HostAndPort
@@ -328,30 +326,6 @@ migrating_state:ok
         return asyncReply
     }
 
-    private void completePromiseOnSocketReactor(SettablePromise<Reply> promise, Reply reply) {
-        if (socket instanceof TcpSocket) {
-            def reactor = ((TcpSocket) socket).getReactor()
-            if (reactor != null && reactor != Reactor.getCurrentReactorOrNull()) {
-                reactor.execute { ->
-                    promise.set(reply)
-                }
-                return
-            }
-        }
-        promise.set(reply)
-    }
-
-    private void runOnSocketReactor(Runnable task) {
-        if (socket instanceof TcpSocket) {
-            def reactor = ((TcpSocket) socket).getReactor()
-            if (reactor != null && reactor != Reactor.getCurrentReactorOrNull()) {
-                reactor.execute(task)
-                return
-            }
-        }
-        task.run()
-    }
-
     private Reply flushslots() {
         if (!ConfForGlobal.clusterEnabled) {
             return CLUSTER_DISABLED
@@ -472,12 +446,12 @@ migrating_state:ok
         f.whenComplete((keys, e) -> {
             if (e != null) {
                 log.error('scan error={}', e.message)
-                finalPromise.setException((Exception) e)
+                failPromiseOnSocketReactor(finalPromise, (Exception) e)
                 return
             }
 
             if (keys.isEmpty()) {
-                finalPromise.set(MultiBulkReply.EMPTY)
+                completePromiseOnSocketReactor(finalPromise, MultiBulkReply.EMPTY)
                 return
             }
 
@@ -486,7 +460,7 @@ migrating_state:ok
                 replies[i] = new BulkReply(keys.get(i).bytes)
             }
 
-            finalPromise.set(new MultiBulkReply(replies))
+            completePromiseOnSocketReactor(finalPromise, new MultiBulkReply(replies))
         })
 
         return asyncReply
@@ -580,7 +554,7 @@ migrating_state:ok
             def lines = r.collect { entry ->
                 entry.key + ':' + entry.value
             }.join("\r\n") + "\r\n"
-            finalPromise.set(new BulkReply(lines.bytes))
+            completePromiseOnSocketReactor(finalPromise, new BulkReply(lines.bytes))
             return asyncReply
         }
 
@@ -621,7 +595,7 @@ migrating_state:ok
             }
         }).whenComplete { state, e ->
             if (e) {
-                finalPromise.set(new ErrorReply('error when check downstream session: ' + e.message))
+                completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when check downstream session: ' + e.message))
                 return
             }
 
@@ -633,7 +607,7 @@ migrating_state:ok
                 entry.key + ':' + entry.value
             }.join("\r\n") + "\r\n"
 
-            finalPromise.set(new BulkReply(lines.bytes))
+            completePromiseOnSocketReactor(finalPromise, new BulkReply(lines.bytes))
         }
 
         asyncReply
@@ -702,9 +676,9 @@ migrating_state:ok
                     }).whenComplete { done, e ->
                         if (e) {
                             log.error 'Clusterx migrate cancel reset readonly failed, slot={}, inner slot={}', toClientSlot, innerSlot, e
-                            finalPromise.set(new ErrorReply('error when cancel migrate: ' + e.message))
+                            completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when cancel migrate: ' + e.message))
                         } else {
-                            finalPromise.set(OK)
+                            completePromiseOnSocketReactor(finalPromise, OK)
                         }
                     }
                     return new AsyncReply(finalPromise)
@@ -1396,7 +1370,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         Closure applyCutover = {
             if (oneSlot == null) {
                 // not owned locally and not initialized — no local state to cut over, just apply the topology
-                finalPromise.set(mutateMetadata())
+                completePromiseOnSocketReactor(finalPromise, mutateMetadata())
                 return
             }
 
@@ -1459,10 +1433,10 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                 if (e) {
                     // local cutover failed — do NOT commit the ownership change, so metadata never runs ahead of
                     // local state (the controller retries setslot)
-                    finalPromise.set(new ErrorReply('error when set slot: ' + e.message))
+                    completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when set slot: ' + e.message))
                     return
                 }
-                finalPromise.set(mutateMetadata())
+                completePromiseOnSocketReactor(finalPromise, mutateMetadata())
             }
         }
 
@@ -1483,7 +1457,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                         : true
                 if (oneSlot.hasUpstream() && !downstreamReady) {
                     log.warn 'Clusterx setslot defer: downstream replica not caught up or not subscribed, slot={}, inner slot={}', toClientSlot, innerSlot
-                    finalPromise.set(new ErrorReply('downstream replica not caught up, retry setslot'))
+                    completePromiseOnSocketReactor(finalPromise, new ErrorReply('downstream replica not caught up, retry setslot'))
                 } else {
                     applyCutover()
                 }

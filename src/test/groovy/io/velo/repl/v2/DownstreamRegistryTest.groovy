@@ -796,10 +796,21 @@ class DownstreamRegistryTest extends Specification {
         (f4New.get().payload() as ErrorPayload).code() == ReplErrorCode.REPLID_MISMATCH
         binlog.parkedWaiterCount() == 0
 
-        when: 'park again on session 4 and call closeAll'
+        when: 'park again on session 4 and call closeAll with active, cancelled, and throwing WAIT listeners'
         def f4Final = (registry.handleFetch(4L, new FetchPayload(0L, 4096, 5000), scheduler) as DeferredResult).future()
         def t4Final = scheduler.last()
-        registry.registerWaiter(100L, 1, {})
+        def wokeCount = new AtomicInteger(0)
+        def cancelledCount = new AtomicInteger(0)
+        def observedReplicasOnWake = new AtomicInteger(-1)
+        def cancelledHandle = registry.registerWaiter(100L, 1, { cancelledCount.incrementAndGet() })
+        cancelledHandle.cancel()
+        registry.registerWaiter(100L, 1, {
+            throw new RuntimeException('boom in wait listener')
+        })
+        registry.registerWaiter(100L, 1, {
+            wokeCount.incrementAndGet()
+            observedReplicasOnWake.set(registry.countReplicasAtOrAbove(100L))
+        })
         registry.closeAll()
 
         then:
@@ -810,6 +821,9 @@ class DownstreamRegistryTest extends Specification {
         registry.pendingFetchCount() == 0
         registry.waitListenerCount() == 0
         binlog.parkedWaiterCount() == 0
+        cancelledCount.get() == 0
+        wokeCount.get() == 1
+        observedReplicasOnWake.get() == 0
 
         cleanup:
         binlog.cleanUp()

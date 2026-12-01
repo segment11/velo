@@ -12,6 +12,7 @@ import io.velo.persist.LocalPersistTest
 import io.velo.repl.v2.BinlogPayloadCodec
 import io.velo.repl.v2.DownstreamRegistry
 import io.velo.repl.v2.ReplPayloads
+import io.velo.repl.v2.RoleController
 import io.velo.repl.v2.UpstreamSession
 import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.AsyncReply
@@ -122,15 +123,41 @@ class WGroupTest extends Specification {
         wGroup.execute('wait a 0') == ErrorReply.INVALID_INTEGER
         wGroup.execute('wait 0 a') == new ErrorReply('timeout is not an integer or out of range')
 
-        when: 'client has no prior writes (lastSetLsn == 0): counts distinct connected replicas immediately'
+        when: 'client has no prior writes (lastSetLsn == 0): counts distinct connected non-snapshot replicas immediately'
         runOnLoop {
             oneSlot.downstreamRegistry.handleHello(1L,
                     new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6380', replId, 0L))
+            // Second replica in FULL_SNAPSHOT (savedReplId=0 -> inSnapshot=true) must NOT be counted
+            oneSlot.downstreamRegistry.handleHello(10L,
+                    new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6390', 0L, 0L))
         }
-        def reply = wGroup.execute('wait 1 100')
+        def reply = wGroup.execute('wait 1 1000')
         then:
         reply instanceof IntegerReply
         (reply as IntegerReply).integer == 1L
+
+        when: 'WAIT on a replica node with lastSetLsn == 0 returns Redis replica error'
+        def rcTempDir = File.createTempDir('velo-wgroup-rc-', '')
+        def stubOps = Stub(RoleController.SlotRoleOperations) {
+            initializedSlots() >> ([] as short[])
+            persistDir() >> rcTempDir
+            runOnSlot(_, _) >> { short s, Runnable r -> r.run() }
+        }
+        def slaveController = new RoleController(stubOps)
+        slaveController.demoteToSlave('127.0.0.1', 6379, null)
+        RoleController.setInstanceForTest(slaveController)
+        reply = wGroup.execute('wait 1 1000')
+        then:
+        reply == new ErrorReply('WAIT cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is configured to be writable (which is not the default) writes to replicas are just local and are not propagated.')
+
+        when: 'restore master role and drop snapshot replica'
+        RoleController.resetForTest()
+        rcTempDir.deleteDir()
+        runOnLoop {
+            oneSlot.downstreamRegistry.onDisconnect(10L)
+        }
+        then:
+        oneSlot.downstreamRegistry.sessionCount() == 1
 
         when: 'client has a write on a replica slot: WAIT is rejected with explicit error'
         SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
@@ -237,7 +264,22 @@ class WGroupTest extends Specification {
         (inlineDeferred as AsyncReply).settablePromise.isComplete()
         ((inlineDeferred as AsyncReply).settablePromise.getResult() as IntegerReply).integer == 5L
 
+        when: 'WAIT N 0 wakes immediately with 0 when DownstreamRegistry.closeAll() runs (demotion/failover)'
+        def newTargetLsn = oneSlot.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(2L, 0L).toRecord())
+        SocketInspector.updateLastSetLsn(socket, newTargetLsn, slot)
+        def blockedWait = wGroup.execute('wait 1 0')
+        then:
+        blockedWait instanceof AsyncReply
+        !(blockedWait as AsyncReply).settablePromise.isComplete()
+
+        when:
+        oneSlot.downstreamRegistry.closeAll()
+        then:
+        (blockedWait as AsyncReply).settablePromise.isComplete()
+        ((blockedWait as AsyncReply).settablePromise.getResult() as IntegerReply).integer == 0L
+
         cleanup:
+        RoleController.resetForTest()
         eventloop.breakEventloop()
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         localPersist.cleanUp()
