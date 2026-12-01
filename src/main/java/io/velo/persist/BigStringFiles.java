@@ -15,6 +15,9 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 
 /**
@@ -39,12 +42,21 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
 
     final File bigStringDir;
 
-    @TestOnly
+    /**
+     * Returns the root directory storing big string files for this slot.
+     *
+     * @return the big string root directory
+     */
     public File getBigStringDir() {
         return bigStringDir;
     }
 
     long diskUsage = 0L;
+
+    @TestOnly
+    public long getDiskUsage() {
+        return diskUsage;
+    }
 
     long readByteLengthTotal = 0L;
 
@@ -63,7 +75,19 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
     long readFileCostTotalUs = 0L;
 
     long writeByteLengthTotal = 0L;
+
+    @TestOnly
+    public long getWriteByteLengthTotal() {
+        return writeByteLengthTotal;
+    }
+
     long writeFileCountTotal = 0L;
+
+    @TestOnly
+    public long getWriteFileCountTotal() {
+        return writeFileCountTotal;
+    }
+
     long writeFileCostTotalUs = 0L;
 
     long deleteByteLengthTotal = 0L;
@@ -73,6 +97,7 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
     long bigStringMissingFileTotal = 0L;
 
     private static final String BIG_STRING_DIR_NAME = "big-string";
+    private static final String TMP_SUFFIX = ".tmp";
 
     private LRUMap<Long, byte[]> bigStringBytesByUuidLRU;
 
@@ -87,6 +112,11 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
     }
 
     int bigStringFilesCount = 0;
+
+    @TestOnly
+    public int getBigStringFilesCount() {
+        return bigStringFilesCount;
+    }
 
     HashSet<Integer> bucketIndexesWhenFirstServerStart = new HashSet<>();
 
@@ -301,6 +331,9 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
                     }
 
                     for (var subFile : subFiles) {
+                        if (!subFile.isFile() || subFile.getName().endsWith(TMP_SUFFIX)) {
+                            continue;
+                        }
                         diskUsage += subFile.length();
                         bigStringFilesCount++;
                     }
@@ -329,7 +362,7 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
         }
 
         for (var file : files) {
-            if (!file.isFile()) {
+            if (!file.isFile() || file.getName().endsWith(TMP_SUFFIX)) {
                 continue;
             }
             var arr = file.getName().split("_");
@@ -467,6 +500,59 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
         }
     }
 
+    /**
+     * Atomically commits a staged temporary file into its final big-string location.
+     * Evicts any stale LRU cache entry and updates file count, disk usage, and write statistics.
+     *
+     * @param uuid          the UUID of the big string file
+     * @param bucketIndex   the bucket index
+     * @param keyHash       the hash of the key
+     * @param stagedTmpFile the temporary file containing the complete big-string payload
+     * @param totalLength   the total byte length of the staged payload
+     * @throws IOException if arguments are invalid, the staged file is missing, or the move fails
+     */
+    public void commitStagedFile(long uuid, int bucketIndex, long keyHash,
+                                 @NotNull File stagedTmpFile, int totalLength) throws IOException {
+        if (totalLength < 0) {
+            throw new IOException("Invalid big string totalLength=" + totalLength
+                    + ", uuid=" + uuid + ", slot=" + slot);
+        }
+        if (!stagedTmpFile.exists() || !stagedTmpFile.isFile()) {
+            throw new IOException("Staged big string file does not exist: " + stagedTmpFile);
+        }
+
+        var bucketDir = new File(bigStringDir, String.valueOf(bucketIndex));
+        Files.createDirectories(bucketDir.toPath());
+
+        var target = new File(bucketDir, uuid + "_" + keyHash);
+        var existed = target.exists();
+        var prevLen = existed ? target.length() : 0L;
+
+        var beginT = System.nanoTime();
+        try {
+            Files.move(stagedTmpFile.toPath(), target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(stagedTmpFile.toPath(), target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING);
+        }
+        var costT = (System.nanoTime() - beginT) / 1000;
+
+        if (bigStringBytesByUuidLRU != null) {
+            bigStringBytesByUuidLRU.remove(uuid);
+        }
+
+        if (!existed) {
+            bigStringFilesCount++;
+        }
+        diskUsage += totalLength - prevLen;
+
+        // stats
+        writeByteLengthTotal += totalLength;
+        writeFileCountTotal++;
+        writeFileCostTotalUs += costT;
+    }
+
     @TestOnly
     boolean deleteForceReturnFalseForTest = false;
 
@@ -549,7 +635,7 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
                 continue;
             }
             for (var subFile : subFiles) {
-                if (subFile.isFile()) {
+                if (subFile.isFile() && !subFile.getName().endsWith(TMP_SUFFIX)) {
                     diskUsage += subFile.length();
                     bigStringFilesCount++;
                 }
