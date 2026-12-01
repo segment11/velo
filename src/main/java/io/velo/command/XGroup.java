@@ -1455,18 +1455,6 @@ public class XGroup extends BaseCommand {
     }
 
     @VisibleForTesting
-    SlotWithKeyHash findKeyMustInSlot(short targetSlot, String prefix) {
-        for (int i = 0; i < 10_000; i++) {
-            var key = prefix + i;
-            var s = BaseCommand.slot(key, slotNumber);
-            if (s.slot() == targetSlot) {
-                return s;
-            }
-        }
-        throw new RuntimeException("not found key must in slot");
-    }
-
-    @VisibleForTesting
     Repl.ReplReply fetchExistsBigString(short slot, int bucketIndex) {
         var set = replPair.getExistsBigStringSentIds(bucketIndex);
         if (set == null) {

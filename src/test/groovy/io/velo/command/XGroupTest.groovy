@@ -1863,7 +1863,7 @@ class XGroupTest extends Specification {
         r.isReplType(ReplType.error)
 
         when:
-        def invalidWalSlot = x.findKeyMustInSlot(slot, 'wal-invalid-')
+        def invalidWalSlot = findKeyMustInSlot(slot, 'wal-invalid-')
         def invalidWalKey = invalidWalSlot.rawKey()
         def invalidWalCv = new CompressedValue()
         invalidWalCv.seq = 12L
@@ -2129,7 +2129,7 @@ class XGroupTest extends Specification {
         when:
         def inMemoryGetSet = new InMemoryGetSet()
         x.byPassGetSet = inMemoryGetSet
-        def s = x.findKeyMustInSlot(slot, "exists_big_string_uuids_bucket_index_" + 0)
+        def s = findKeyMustInSlot(slot, "exists_big_string_uuids_bucket_index_" + 0)
         oneSlot.onlyOneReplPairAsSlave.clearExistsBigStringSentIds(0)
         r = x.fetchExistsBigString(slot, 0)
         then:
@@ -2243,7 +2243,7 @@ class XGroupTest extends Specification {
         r.isReplType(ReplType.error)
 
         when:
-        def invalidShortStringSlot = x.findKeyMustInSlot(slot, 'short-string-invalid-')
+        def invalidShortStringSlot = findKeyMustInSlot(slot, 'short-string-invalid-')
         def invalidShortStringKey = invalidShortStringSlot.rawKey()
         def invalidShortStringCv = new CompressedValue()
         invalidShortStringCv.seq = 11L
@@ -4102,7 +4102,7 @@ class XGroupTest extends Specification {
 
         and:
         // build a wal group payload with one short-value entry whose key hashes to target slot 1
-        def walKeySlot = x.findKeyMustInSlot(slot1, 'exists-wal-cross-slot')
+        def walKeySlot = findKeyMustInSlot(slot1, 'exists-wal-cross-slot')
         def walKey = walKeySlot.rawKey()
         def cv = new CompressedValue()
         cv.seq = 42L
@@ -4192,7 +4192,7 @@ class XGroupTest extends Specification {
 
         and:
         // find a key whose keyHash maps to target slot 1, so s_exists_big_string dispatches to the blocked eventloop
-        def bigStringKeySlot = x.findKeyMustInSlot(slot1, 'exists-big-string-cross-slot')
+        def bigStringKeySlot = findKeyMustInSlot(slot1, 'exists-big-string-cross-slot')
         def bigStringUuid = 900L
         def bigStringBytes = new byte[16]
         ByteBuffer.wrap(bigStringBytes).putLong(0xCAFEBABEL).putLong(0xDEADBEEFL)
@@ -4255,10 +4255,10 @@ class XGroupTest extends Specification {
         x.replPair = null
 
         and:
-        def bigStringSlot = x.findKeyMustInSlot(slot, 'exists-big-string')
+        def bigStringSlot = findKeyMustInSlot(slot, 'exists-big-string')
         def bigStringUuid = 123L
         def bigStringBytes = new byte[32]
-        def sSet = x.findKeyMustInSlot(slot, 'exists_big_string_uuids_bucket_index_' + bigStringSlot.bucketIndex())
+        def sSet = findKeyMustInSlot(slot, 'exists_big_string_uuids_bucket_index_' + bigStringSlot.bucketIndex())
 
         when:
         def bigStringKeyBytes = bigStringSlot.rawKey().bytes
@@ -4580,12 +4580,12 @@ class XGroupTest extends Specification {
         x.from(BaseCommand.mockAGroup((byte) 0, (byte) 1, (short) 2))
         x.replPair = slavePair1
 
-        def keySlot1 = x.findKeyMustInSlot((short) 1, 'big-resync-')
+        def keySlot1 = findKeyMustInSlot((short) 1, 'big-resync-')
         def keyBytes = keySlot1.rawKey().bytes
         def payloadBytes = new byte[16]
         def uuid = 555L
         def bucketIndex = 0
-        def sSetInSlot0 = x.findKeyMustInSlot((short) 0, 'exists_big_string_uuids_bucket_index_' + bucketIndex)
+        def sSetInSlot0 = findKeyMustInSlot((short) 0, 'exists_big_string_uuids_bucket_index_' + bucketIndex)
 
         when: 'slot 1 receives a partial page (isCurrentBucketDone=0) of exists big strings'
         def partialBytes = ByteBuffer.allocate(4 + 4 + 1 + 8 + 8 + 4 + keyBytes.length + 4 + payloadBytes.length)
@@ -4652,7 +4652,7 @@ class XGroupTest extends Specification {
         oneSlot.setCanRead(false)
         slavePair.setAllCaughtUp(true)
 
-        def bigKeySlot = x.findKeyMustInSlot(slot, 'big-write-fail-')
+        def bigKeySlot = findKeyMustInSlot(slot, 'big-write-fail-')
         def bucketIndex = bigKeySlot.bucketIndex()
         def bigKey = bigKeySlot.rawKey()
         def bigKeyBytes = bigKey.bytes
@@ -4720,7 +4720,7 @@ class XGroupTest extends Specification {
         slavePair.setRemoteReplProperties(ConfForSlot.global.generateReplProperties())
         x.replPair = slavePair
 
-        def keySlot = x.findKeyMustInSlot(slot, 'dual-role-big-')
+        def keySlot = findKeyMustInSlot(slot, 'dual-role-big-')
         def key = keySlot.rawKey()
         def keyBytes = key.bytes
         def uuid = 7777L
@@ -4792,5 +4792,16 @@ class XGroupTest extends Specification {
         cleanup:
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
+    }
+
+    private static BaseCommand.SlotWithKeyHash findKeyMustInSlot(short targetSlot, String prefix) {
+        for (int i = 0; i < 10_000; i++) {
+            def key = prefix + i
+            def s = BaseCommand.slot(key, ConfForGlobal.slotNumber)
+            if (s.slot() == targetSlot) {
+                return s
+            }
+        }
+        throw new RuntimeException("not found key must in slot: " + targetSlot)
     }
 }
