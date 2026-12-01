@@ -887,15 +887,22 @@ public class Binlog implements InMemoryEstimate, NeedCleanUp {
     public void truncateAll() {
         try {
             raf.setLength(0);
+            raf.seek(0);
         } catch (IOException e) {
             log.error("Repl clear binlog raf error, file index={}, slot={}", currentFileIndex, slot, e);
         }
+
+        currentFileOffset = 0;
+        clearByteBuffer();
+        latestAppendForReadCacheSegmentBytesSet.clear();
 
         var it = prevRafByFileIndex.entrySet().iterator();
         while (it.hasNext()) {
             var entry = it.next();
             var prevRaf = entry.getValue();
-            IOUtils.closeQuietly(prevRaf);
+            if (prevRaf != raf) {
+                IOUtils.closeQuietly(prevRaf);
+            }
             it.remove();
         }
 
@@ -905,14 +912,13 @@ public class Binlog implements InMemoryEstimate, NeedCleanUp {
                 continue;
             }
 
-            var fileLength = file.length();
             if (!file.delete()) {
                 log.error("Repl delete binlog file error, file={}, slot={}", file.getName(), slot);
             } else {
                 log.info("Repl delete binlog file success, file={}, slot={}", file.getName(), slot);
-                diskUsage -= fileLength;
             }
         }
+        recomputeDiskUsage();
     }
 
     @Override

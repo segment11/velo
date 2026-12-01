@@ -2,6 +2,8 @@ package io.velo.repl
 
 import io.velo.ConfForSlot
 import io.velo.persist.*
+import io.velo.repl.incremental.XFlush
+import io.velo.repl.incremental.XSkipApply
 import io.velo.repl.incremental.XWalV
 import spock.lang.Specification
 import spock.lang.Stepwise
@@ -524,5 +526,59 @@ class BinlogTest extends Specification {
         cleanup:
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
+    }
+
+    def 'test truncateAll resets offset buffer cache diskUsage and keeps rebased raf open (bug 95.1)'() {
+        given:
+        def savedCacheMaxCount = ConfForSlot.global.confRepl.binlogForReadCacheSegmentMaxCount
+        ConfForSlot.global.confRepl.binlogForReadCacheSegmentMaxCount = 10
+        def oneSegmentLength = ConfForSlot.global.confRepl.binlogOneSegmentLength
+
+        def oneSlot = new OneSlot(slot)
+        def dynConfig = new DynConfig(slot, DynConfigTest.tmpFile, oneSlot)
+        dynConfig.binlogOn = true
+        def slotDir = new File('/tmp/velo-data/test-persist/test-slot-truncate-all-95-1')
+        slotDir.deleteDir()
+        slotDir.mkdirs()
+        def binlog = new Binlog(slot, slotDir, dynConfig)
+
+        and: 'append a full segment (into read cache) plus a partial segment so offset, buffer, cache and diskUsage are all non-zero'
+        binlog.append(new XSkipApply(1L))
+        binlog.moveToNextSegment()
+        binlog.append(new XSkipApply(2L))
+
+        when: 'truncateAll and immediately append XFlush as OneSlot.flush() does'
+        binlog.truncateAll()
+        def xFlush = new XFlush()
+        binlog.append(xFlush)
+
+        then: 'offset, diskUsage, buffer, and read cache were reset cleanly'
+        binlog.currentFileOffset == xFlush.encodedLength()
+        binlog.diskUsage == xFlush.encodedLength()
+        def seg0 = binlog.readPrevRafOneSegment(binlog.currentFileIndex, 0)
+        seg0 != null
+        def decoded = Binlog.decode(seg0, 0)
+        decoded.size() == 1
+        decoded[0].type() == BinlogContent.Type.flush
+
+        when: 'rebase to a different file index (which assigns raf from prevRafByFileIndex), then truncateAll and append'
+        def fillBytes = new byte[oneSegmentLength]
+        binlog.writeFromMasterOneSegmentBytes(fillBytes, 0, 0)
+        binlog.writeFromMasterOneSegmentBytes(fillBytes, 1, 0)
+        binlog.reopenAtFileIndexAndMarginOffset(0, 0)
+        binlog.truncateAll()
+        binlog.append(new XFlush())
+
+        then: 'active raf was not closed by prevRafByFileIndex cleanup and append succeeds'
+        noExceptionThrown()
+        binlog.currentFileIndex == 0
+        binlog.currentFileOffset == xFlush.encodedLength()
+        binlog.diskUsage == xFlush.encodedLength()
+        Binlog.decode(binlog.readPrevRafOneSegment(0, 0), 0).size() == 1
+
+        cleanup:
+        binlog.cleanUp()
+        slotDir.deleteDir()
+        ConfForSlot.global.confRepl.binlogForReadCacheSegmentMaxCount = savedCacheMaxCount
     }
 }
