@@ -198,7 +198,7 @@ public class XBigStrings implements BinlogContent {
         var s = targetSlot();
         var oneSlot = localPersist.oneSlot(s.slot());
         oneSlot.asyncExecute(() -> {
-            if (oneSlot.putIfSeqBigger(key, s.bucketIndex(), cv, true)) {
+            if (oneSlot.putIfSeqBigger(key, s.bucketIndex(), cv, true, false)) {
                 // use remote bucket index
                 replPair.addToFetchBigStringId(uuid, bucketIndex, keyHash, key);
             }
@@ -213,7 +213,7 @@ public class XBigStrings implements BinlogContent {
 
         var s = targetSlot();
         var oneSlot = localPersist.oneSlot(s.slot());
-        var promise = oneSlot.asyncCall(() -> oneSlot.putIfSeqBigger(key, s.bucketIndex(), cv, true));
+        var promise = oneSlot.asyncCall(() -> oneSlot.putIfSeqBigger(key, s.bucketIndex(), cv, true, false));
         promise.whenResult(isPut -> {
             if (isPut) {
                 // use remote bucket index

@@ -4706,4 +4706,91 @@ class XGroupTest extends Specification {
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
+
+    def 'test dual-role migration target relays XBigStrings to downstream binlog after file write (bug 95-14)'() {
+        given:
+        def ctx = setupSlaveContext()
+        def localPersist = ctx.localPersist
+        def oneSlot = ctx.oneSlot
+        def x = ctx.x
+
+        and: 'dual-role migration target keeps binlogOn=true while streaming from upstream'
+        oneSlot.dynConfig.binlogOn = true
+        def slavePair = oneSlot.createReplPairAsSlave('localhost', 6379)
+        slavePair.setRemoteReplProperties(ConfForSlot.global.generateReplProperties())
+        x.replPair = slavePair
+
+        def keySlot = x.findKeyMustInSlot(slot, 'dual-role-big-')
+        def key = keySlot.rawKey()
+        def keyBytes = key.bytes
+        def uuid = 7777L
+        def cv = new CompressedValue()
+        cv.seq = 500L
+        cv.keyHash = keySlot.keyHash()
+        cv.expireAt = CompressedValue.NO_EXPIRE
+        cv.dictSeqOrSpType = CompressedValue.SP_TYPE_BIG_STRING
+        cv.setCompressedDataAsBigString(uuid, CompressedValue.NULL_DICT_SEQ)
+
+        when: 'upstream XBigStrings record is applied on dual-role target before file arrives'
+        def xBig = new XBigStrings(uuid, keySlot.bucketIndex(), keySlot.keyHash(), key, cv.encode())
+        xBig.apply(slot, slavePair)
+        def offsetBeforeFile = oneSlot.binlog.currentFileOffset
+
+        then: 'no premature XWalV is appended to downstream binlog before big-string file lands'
+        offsetBeforeFile == 0L
+        slavePair.toFetchBigStringIdList.size() == 1
+
+        when: 's_incremental_big_string delivers the big-string file to the dual-role target'
+        slavePair.doingFetchBigStringId()
+        def bigPayload = 'dual-role-big-string-body'.bytes
+        def incrBytes = ByteBuffer.allocate(8 + 4 + keyBytes.length + bigPayload.length)
+                .putLong(uuid)
+                .putInt(keyBytes.length)
+                .put(keyBytes)
+                .put(bigPayload)
+                .array()
+        def r = x.handleRepl(new ReplRequest(slavePair.slaveUuid, slot,
+                ReplType.s_incremental_big_string, incrBytes, incrBytes.length)) as ReplReply
+
+        def seg0 = oneSlot.binlog.readPrevRafOneSegment(0, 0)
+        def decoded = Binlog.decode(seg0, 0)
+
+        then: 'file is written and XBigStrings is relayed to downstream binlog'
+        r.isEmpty()
+        oneSlot.bigStringFiles.getBigStringBytes(uuid, keySlot.bucketIndex(), keySlot.keyHash()) == bigPayload
+        decoded.size() == 1
+        decoded[0] instanceof XBigStrings
+        ((XBigStrings) decoded[0]).uuid == uuid
+        ((XBigStrings) decoded[0]).key == key
+        ((XBigStrings) decoded[0]).bucketIndex == keySlot.bucketIndex()
+
+        when: 'key is overwritten before a stale s_incremental_big_string arrives'
+        def offsetAfterFirst = oneSlot.binlog.currentFileOffset
+        def newerCv = new CompressedValue()
+        newerCv.seq = 600L
+        newerCv.keyHash = keySlot.keyHash()
+        newerCv.expireAt = CompressedValue.NO_EXPIRE
+        newerCv.dictSeqOrSpType = CompressedValue.NULL_DICT_SEQ
+        newerCv.compressedData = 'short-val'.bytes
+        oneSlot.put(key, keySlot.bucketIndex(), newerCv, true)
+        def offsetAfterOverwrite = oneSlot.binlog.currentFileOffset
+
+        def staleUuid = 8888L
+        def staleBytes = ByteBuffer.allocate(8 + 4 + keyBytes.length + bigPayload.length)
+                .putLong(staleUuid)
+                .putInt(keyBytes.length)
+                .put(keyBytes)
+                .put(bigPayload)
+                .array()
+        x.handleRepl(new ReplRequest(slavePair.slaveUuid, slot,
+                ReplType.s_incremental_big_string, staleBytes, staleBytes.length))
+
+        then: 'stale big-string arrival does not append a stale XBigStrings to downstream binlog'
+        offsetAfterOverwrite > offsetAfterFirst
+        oneSlot.binlog.currentFileOffset == offsetAfterOverwrite
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
 }

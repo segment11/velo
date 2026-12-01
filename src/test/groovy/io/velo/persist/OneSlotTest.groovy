@@ -2643,6 +2643,51 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
+    def 'test putIfSeqBigger appendToBinlog flag controls binlog emission (bug 95-14)'() {
+        given:
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+        oneSlot.dynConfig.binlogOn = true
+
+        def key = 'seq-bigger-binlog-flag'
+        def keyHash = KeyHash.hash(key.bytes)
+        def bucketIndex = KeyHash.bucketIndex(keyHash)
+
+        def cv1 = new CompressedValue()
+        cv1.seq = 10L
+        cv1.keyHash = keyHash
+        cv1.expireAt = CompressedValue.NO_EXPIRE
+        cv1.dictSeqOrSpType = CompressedValue.NULL_DICT_SEQ
+        cv1.compressedData = 'v1'.bytes
+
+        when: 'putIfSeqBigger with appendToBinlog=false stores value without appending binlog'
+        def written1 = oneSlot.putIfSeqBigger(key, bucketIndex, cv1, true, false)
+
+        then:
+        written1
+        oneSlot.get(key, bucketIndex, keyHash) != null
+        oneSlot.binlog.currentFileOffset == 0L
+
+        when: 'putIfSeqBigger with appendToBinlog=true appends binlog'
+        def cv2 = new CompressedValue()
+        cv2.seq = 20L
+        cv2.keyHash = keyHash
+        cv2.expireAt = CompressedValue.NO_EXPIRE
+        cv2.dictSeqOrSpType = CompressedValue.NULL_DICT_SEQ
+        cv2.compressedData = 'v2'.bytes
+        def written2 = oneSlot.putIfSeqBigger(key, bucketIndex, cv2, true, true)
+
+        then:
+        written2
+        oneSlot.binlog.currentFileOffset > 0L
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
     private static int reactorScheduledTaskCount(Eventloop eventloop) {
         var field = Eventloop.getDeclaredField('scheduledTasks')
         field.setAccessible(true)

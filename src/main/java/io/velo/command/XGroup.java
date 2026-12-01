@@ -14,6 +14,7 @@ import io.velo.decode.Request;
 import io.velo.persist.*;
 import io.velo.repl.*;
 import io.velo.repl.content.*;
+import io.velo.repl.incremental.XBigStrings;
 import io.velo.repl.incremental.XSkipApply;
 import io.velo.repl.support.JedisPoolHolder;
 import io.velo.reply.AsyncReply;
@@ -1238,6 +1239,16 @@ public class XGroup extends BaseCommand {
                 if (!isWriteOk) {
                     throw new IOException("Repl slave catch-up write big string file error, uuid=" + uuid
                             + ", key=" + key + ", slot=" + s.slot());
+                }
+                if (oneSlot.getDynConfig().isBinlogOn()) {
+                    var bufOrCv = oneSlot.get(key, s.bucketIndex(), s.keyHash());
+                    if (bufOrCv != null) {
+                        var cv = bufOrCv.cv() != null ? bufOrCv.cv()
+                                : CompressedValue.decode(bufOrCv.buf(), keyBytes, s.keyHash());
+                        if (cv.isBigString() && cv.getBigStringMetaUuid() == uuid) {
+                            oneSlot.appendBinlog(new XBigStrings(uuid, s.bucketIndex(), s.keyHash(), key, cv.encode()));
+                        }
+                    }
                 }
                 log.info("Repl slave catch-up: big string applied, uuid={}, key={}, slot={}", uuid, key, s.slot());
             });

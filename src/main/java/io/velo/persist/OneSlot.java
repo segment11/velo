@@ -2081,6 +2081,23 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return true when the value was written, false when an equal or newer value already exists
      */
     public boolean putIfSeqBigger(@NotNull String key, int bucketIndex, @NotNull CompressedValue cv, boolean ignoreReadonly) {
+        return putIfSeqBigger(key, bucketIndex, cv, ignoreReadonly, true);
+    }
+
+    /**
+     * Puts the compressed value only when no current value has an equal or larger sequence,
+     * optionally suppressing binlog append (e.g. when a dual-role migration target defers
+     * relaying {@link XBigStrings} until the backing big-string file is written).
+     *
+     * @param key            the key
+     * @param bucketIndex    the bucket index
+     * @param cv             the compressed value
+     * @param ignoreReadonly whether to bypass the readonly check
+     * @param appendToBinlog whether to append the put to this slot's binlog
+     * @return true when the value was written, false when an equal or newer value already exists
+     */
+    public boolean putIfSeqBigger(@NotNull String key, int bucketIndex, @NotNull CompressedValue cv,
+                                  boolean ignoreReadonly, boolean appendToBinlog) {
         checkCurrentThreadId();
 
         if (isReadonly() && !ignoreReadonly) {
@@ -2099,7 +2116,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             return false;
         }
 
-        put(key, bucketIndex, cv, ignoreReadonly);
+        put(key, bucketIndex, cv, false, ignoreReadonly, appendToBinlog);
         return true;
     }
 
@@ -2113,6 +2130,11 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @param ignoreReadonly whether to bypass the readonly check
      */
     public void put(@NotNull String key, int bucketIndex, @NotNull CompressedValue cv, boolean isFromMerge, boolean ignoreReadonly) {
+        put(key, bucketIndex, cv, isFromMerge, ignoreReadonly, true);
+    }
+
+    private void put(@NotNull String key, int bucketIndex, @NotNull CompressedValue cv,
+                     boolean isFromMerge, boolean ignoreReadonly, boolean appendToBinlog) {
         checkCurrentThreadId();
 
         // before put check for better performance, todo
@@ -2201,9 +2223,9 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
         var putResult = targetWal.put(isValueShort, key, v, lastPersistTimeMs);
 
-        boolean isBinlogAppended = false;
+        boolean isBinlogAppended = !appendToBinlog;
         if (putResult.needPersist()) {
-            if (putResult.needPutV() == null) {
+            if (putResult.needPutV() == null && !isBinlogAppended) {
                 if (xBigStrings != null) {
                     appendBinlog(xBigStrings);
                 }
