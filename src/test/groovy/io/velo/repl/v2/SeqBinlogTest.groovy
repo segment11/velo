@@ -6,6 +6,8 @@ import spock.lang.TempDir
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.util.concurrent.atomic.AtomicInteger
 
 class SeqBinlogTest extends Specification {
 
@@ -20,6 +22,34 @@ class SeqBinlogTest extends Specification {
             result.add(rec)
         }
         return result
+    }
+
+    private static class RecordingWaiter implements SeqBinlog.FetchWaiter {
+        final AtomicInteger dataAvailableCount = new AtomicInteger()
+        final AtomicInteger cancelledCount = new AtomicInteger()
+        final Runnable onDataAction
+        final Runnable onCancelAction
+
+        RecordingWaiter(Runnable onDataAction = null, Runnable onCancelAction = null) {
+            this.onDataAction = onDataAction
+            this.onCancelAction = onCancelAction
+        }
+
+        @Override
+        void onDataAvailable() {
+            dataAvailableCount.incrementAndGet()
+            if (onDataAction != null) {
+                onDataAction.run()
+            }
+        }
+
+        @Override
+        void onCancelled() {
+            cancelledCount.incrementAndGet()
+            if (onCancelAction != null) {
+                onCancelAction.run()
+            }
+        }
     }
 
     private static SeqBinlogRecord walRecord(String text) {
@@ -513,12 +543,17 @@ class SeqBinlogTest extends Specification {
     }
 
     def 'test readBatch throws CorruptRecordException on truncated or malformed record on disk'() {
-        given: 'a log file with only 3 bytes (truncated header)'
+        given: 'a rotated binlog whose sealed file is replaced with only 3 bytes (truncated header)'
+        def r1 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000001'.getBytes(StandardCharsets.UTF_8)) // 20 bytes
+        def r2 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000002'.getBytes(StandardCharsets.UTF_8)) // 20 bytes
+
         def truncHeaderSlot = new File(tempDir, 'slot-trunc-header')
-        def b1 = new SeqBinlog((short) 0, truncHeaderSlot, 1024L, 5, 1L)
+        def b1 = new SeqBinlog((short) 0, truncHeaderSlot, 25L, 5, 1L)
+        b1.append(r1)
+        b1.append(r2)
         b1.cleanUp()
         Files.write(new File(b1.binlogDir(), 'binlog-00000000000000000000.log').toPath(), [1, 2, 3] as byte[])
-        def reopened1 = new SeqBinlog((short) 0, truncHeaderSlot, 1024L, 5, 0L)
+        def reopened1 = new SeqBinlog((short) 0, truncHeaderSlot, 25L, 5, 0L)
 
         when:
         reopened1.readBatch(0L, 1024)
@@ -526,25 +561,29 @@ class SeqBinlogTest extends Specification {
         then:
         thrown(SeqBinlogRecord.CorruptRecordException)
 
-        when: 'a log file with negative payload length in header'
+        when: 'a sealed file has negative payload length in header'
         def badLenSlot = new File(tempDir, 'slot-bad-len')
-        def b2 = new SeqBinlog((short) 0, badLenSlot, 1024L, 5, 2L)
+        def b2 = new SeqBinlog((short) 0, badLenSlot, 25L, 5, 2L)
+        b2.append(r1)
+        b2.append(r2)
         b2.cleanUp()
         def negHeader = ByteBuffer.allocate(9).putInt(-5).put(SeqBinlogRecord.Type.WAL_PUT.code).putInt(0).array()
         Files.write(new File(b2.binlogDir(), 'binlog-00000000000000000000.log').toPath(), negHeader)
-        def reopened2 = new SeqBinlog((short) 0, badLenSlot, 1024L, 5, 0L)
+        def reopened2 = new SeqBinlog((short) 0, badLenSlot, 25L, 5, 0L)
         reopened2.readBatch(0L, 1024)
 
         then:
         thrown(SeqBinlogRecord.CorruptRecordException)
 
-        when: 'a log file with truncated body (header claims 50 bytes but file has only 10 bytes)'
+        when: 'a sealed file has truncated body (header claims 50 bytes but file has only 10 bytes)'
         def truncBodySlot = new File(tempDir, 'slot-trunc-body')
-        def b3 = new SeqBinlog((short) 0, truncBodySlot, 1024L, 5, 3L)
+        def b3 = new SeqBinlog((short) 0, truncBodySlot, 25L, 5, 3L)
+        b3.append(r1)
+        b3.append(r2)
         b3.cleanUp()
         def shortBody = ByteBuffer.allocate(10).putInt(50).put(SeqBinlogRecord.Type.WAL_PUT.code).put(new byte[5]).array()
         Files.write(new File(b3.binlogDir(), 'binlog-00000000000000000000.log').toPath(), shortBody)
-        def reopened3 = new SeqBinlog((short) 0, truncBodySlot, 1024L, 5, 0L)
+        def reopened3 = new SeqBinlog((short) 0, truncBodySlot, 25L, 5, 0L)
         reopened3.readBatch(0L, 1024)
 
         then:
@@ -601,6 +640,399 @@ class SeqBinlogTest extends Specification {
         decoded[0].payload() == r1.payload()
         decoded[1].payload() == r2.payload()
         decoded[2].payload() == r3.payload()
+
+        cleanup:
+        binlog?.cleanUp()
+    }
+
+    def 'test startup CRC32 torn-tail crash recovery truncates partial and corrupt tails and preserves large records'() {
+        given: '3 valid records written to active file, followed by 7 trailing garbage bytes'
+        def slotDir = new File(tempDir, 'slot-recover-garbage')
+        def binlog = new SeqBinlog((short) 0, slotDir, 4096L, 10, 505L)
+        def r1 = walRecord('alpha-record')
+        def r2 = walRecord('beta-record')
+        def r3 = walRecord('gamma-record')
+        binlog.append(r1)
+        def lsnAfter2 = binlog.append(r2)
+        def lsnAfter3 = binlog.append(r3)
+        def activeFile = new File(binlog.binlogDir(), 'binlog-00000000000000000000.log')
+        binlog.cleanUp()
+
+        // Append 7 bytes: valid-looking header claiming 100 bytes + 2 partial payload bytes
+        def tornTail = ByteBuffer.allocate(7).putInt(100).put(SeqBinlogRecord.Type.WAL_PUT.code).putShort((short) 0x1234).array()
+        Files.write(activeFile.toPath(), tornTail, StandardOpenOption.APPEND)
+        assert activeFile.length() == lsnAfter3 + 7L
+
+        when: 'reopen triggers torn-tail crash recovery'
+        def reopened = new SeqBinlog((short) 0, slotDir, 4096L, 10, 0L)
+        def r4 = walRecord('delta-after-recovery')
+        def lsnAfter4 = reopened.append(r4)
+        def decoded = decodeAll(reopened.readBatch(0L, 65536).bytes())
+
+        then:
+        reopened.replId() == 505L
+        reopened.headLsn() == lsnAfter4
+        activeFile.length() == lsnAfter4
+        decoded.size() == 4
+        decoded[0].payload() == r1.payload()
+        decoded[1].payload() == r2.payload()
+        decoded[2].payload() == r3.payload()
+        decoded[3].payload() == r4.payload()
+
+        when: 'flip a CRC byte in the 3rd (last) record of a 3-record active file'
+        def crcSlotDir = new File(tempDir, 'slot-recover-crc')
+        def crcBinlog = new SeqBinlog((short) 1, crcSlotDir, 4096L, 10, 606L)
+        crcBinlog.append(r1)
+        crcBinlog.append(r2)
+        crcBinlog.append(r3)
+        def crcFile = new File(crcBinlog.binlogDir(), 'binlog-00000000000000000000.log')
+        crcBinlog.cleanUp()
+
+        byte[] raw = Files.readAllBytes(crcFile.toPath())
+        raw[raw.length - 1] = (byte) (raw[raw.length - 1] ^ 0xFF)
+        Files.write(crcFile.toPath(), raw)
+
+        def reopenedCrc = new SeqBinlog((short) 1, crcSlotDir, 4096L, 10, 0L)
+        def decodedCrc = decodeAll(reopenedCrc.readBatch(0L, 65536).bytes())
+
+        then: 'corrupt 3rd record is truncated back to exact end of 2nd record'
+        reopenedCrc.headLsn() == lsnAfter2
+        crcFile.length() == lsnAfter2
+        decodedCrc.size() == 2
+        decodedCrc[0].payload() == r1.payload()
+        decodedCrc[1].payload() == r2.payload()
+
+        when: 'active file ends with incomplete header (< 5 bytes), invalid payload length, or unknown type code'
+        reopenedCrc.cleanUp()
+        // 3 trailing bytes (incomplete header)
+        Files.write(crcFile.toPath(), [0, 1, 2] as byte[], StandardOpenOption.APPEND)
+        def reopenedShortHdr = new SeqBinlog((short) 1, crcSlotDir, 4096L, 10, 0L)
+        def headAfterShortHdr = reopenedShortHdr.headLsn()
+        reopenedShortHdr.cleanUp()
+
+        // Invalid negative payload length
+        def badLenTail = ByteBuffer.allocate(9).putInt(-1).put(SeqBinlogRecord.Type.WAL_PUT.code).putInt(0).array()
+        Files.write(crcFile.toPath(), badLenTail, StandardOpenOption.APPEND)
+        def reopenedBadLen = new SeqBinlog((short) 1, crcSlotDir, 4096L, 10, 0L)
+        def headAfterBadLen = reopenedBadLen.headLsn()
+        reopenedBadLen.cleanUp()
+
+        // Unknown record type code
+        def badTypeTail = ByteBuffer.allocate(9).putInt(0).put((byte) 99).putInt(0).array()
+        Files.write(crcFile.toPath(), badTypeTail, StandardOpenOption.APPEND)
+        def reopenedBadType = new SeqBinlog((short) 1, crcSlotDir, 4096L, 10, 0L)
+        def headAfterBadType = reopenedBadType.headLsn()
+        reopenedBadType.cleanUp()
+
+        // Payload length exceeding MAX_PAYLOAD_LENGTH
+        def tooBigLenTail = ByteBuffer.allocate(9)
+                .putInt(SeqBinlogRecord.MAX_PAYLOAD_LENGTH + 1)
+                .put(SeqBinlogRecord.Type.WAL_PUT.code)
+                .putInt(0).array()
+        Files.write(crcFile.toPath(), tooBigLenTail, StandardOpenOption.APPEND)
+        def reopenedTooBigLen = new SeqBinlog((short) 1, crcSlotDir, 4096L, 10, 0L)
+        def headAfterTooBigLen = reopenedTooBigLen.headLsn()
+
+        then:
+        headAfterShortHdr == lsnAfter2
+        headAfterBadLen == lsnAfter2
+        headAfterBadType == lsnAfter2
+        headAfterTooBigLen == lsnAfter2
+        crcFile.length() == lsnAfter2
+
+        when: 'rotated active file (activeStartLsn > 0) has torn tail'
+        def rotRecoverDir = new File(tempDir, 'slot-recover-rotated')
+        def rotRecover = new SeqBinlog((short) 3, rotRecoverDir, 25L, 5, 818L)
+        def recA = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000001'.getBytes(StandardCharsets.UTF_8)) // 20 bytes
+        def recB = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000002'.getBytes(StandardCharsets.UTF_8)) // 20 bytes
+        rotRecover.append(recA)
+        def rotExpectedHead = rotRecover.append(recB)
+        def rotatedActiveFile = new File(rotRecover.binlogDir(), 'binlog-00000000000000000020.log')
+        rotRecover.cleanUp()
+        Files.write(rotatedActiveFile.toPath(), [9, 8, 7, 6] as byte[], StandardOpenOption.APPEND)
+
+        def reopenedRot = new SeqBinlog((short) 3, rotRecoverDir, 25L, 5, 0L)
+        def decodedRot = decodeAll(reopenedRot.readBatch(0L, 4096).bytes())
+
+        then: 'headLsn equals activeStartLsn + validBytes and both files decode cleanly'
+        reopenedRot.headLsn() == rotExpectedHead
+        rotatedActiveFile.length() == 20L
+        decodedRot.size() == 2
+        decodedRot[0].payload() == recA.payload()
+        decodedRot[1].payload() == recB.payload()
+
+        when: 'active file contains a large record (> 64 KB) followed by a partial tail'
+        def bigSlotDir = new File(tempDir, 'slot-recover-big')
+        def bigBinlog = new SeqBinlog((short) 2, bigSlotDir, 1024 * 1024L, 5, 707L)
+        def bigPayload = new byte[128 * 1024]
+        for (int i = 0; i < bigPayload.length; i++) {
+            bigPayload[i] = (byte) (i * 31 + 7)
+        }
+        def bigRec = new SeqBinlogRecord(SeqBinlogRecord.Type.BIG_STRING_REF, bigPayload)
+        def lsnAfterBig = bigBinlog.append(bigRec)
+        def bigFile = new File(bigBinlog.binlogDir(), 'binlog-00000000000000000000.log')
+        bigBinlog.cleanUp()
+
+        def bigTornTail = ByteBuffer.allocate(15).putInt(500).put(SeqBinlogRecord.Type.WAL_PUT.code).put(new byte[10]).array()
+        Files.write(bigFile.toPath(), bigTornTail, StandardOpenOption.APPEND)
+
+        def reopenedBig = new SeqBinlog((short) 2, bigSlotDir, 1024 * 1024L, 5, 0L)
+        def decodedBig = decodeAll(reopenedBig.readBatch(0L, 256 * 1024).bytes())
+
+        then: 'valid 128 KB record is preserved intact and only torn tail is truncated'
+        reopenedBig.headLsn() == lsnAfterBig
+        bigFile.length() == lsnAfterBig
+        decodedBig.size() == 1
+        decodedBig[0].type() == SeqBinlogRecord.Type.BIG_STRING_REF
+        decodedBig[0].payload() == bigPayload
+
+        cleanup:
+        binlog?.cleanUp()
+        reopened?.cleanUp()
+        crcBinlog?.cleanUp()
+        reopenedCrc?.cleanUp()
+        reopenedShortHdr?.cleanUp()
+        reopenedBadLen?.cleanUp()
+        reopenedBadType?.cleanUp()
+        reopenedTooBigLen?.cleanUp()
+        rotRecover?.cleanUp()
+        reopenedRot?.cleanUp()
+        bigBinlog?.cleanUp()
+        reopenedBig?.cleanUp()
+    }
+
+    def 'test onFlushDb deletes older sealed files, keeps headLsn monotonic, appends FLUSH, and wakes waiters'() {
+        given: 'binlog rotated across 3 files with room in active file for FLUSH record'
+        def slotDir = new File(tempDir, 'slot-flushdb')
+        // 20-byte records; maxFileLength = 35 -> 1 record per file (20 + 20 > 35), but 20 + 9 (FLUSH) <= 35
+        def binlog = new SeqBinlog((short) 0, slotDir, 35L, 10, 808L)
+        def r0 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000000'.getBytes(StandardCharsets.UTF_8))
+        def r1 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000001'.getBytes(StandardCharsets.UTF_8))
+        def r2 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000002'.getBytes(StandardCharsets.UTF_8))
+        binlog.append(r0) // file 0..20
+        binlog.append(r1) // file 20..40
+        binlog.append(r2) // file 40..60
+        // Read oldest sealed file so its readChannelCache entry is populated and exercised during cleanup
+        assert !binlog.readBatch(0L, 20).expired()
+
+        long beforeFlushLsn = binlog.headLsn()
+        def waiter = new RecordingWaiter()
+        binlog.parkWaiter(101L, waiter)
+
+        when:
+        long afterFlushLsn = binlog.onFlushDb()
+        def batch = binlog.readBatch(beforeFlushLsn, 4096)
+        def decoded = decodeAll(batch.bytes())
+
+        then:
+        afterFlushLsn > beforeFlushLsn
+        binlog.headLsn() == afterFlushLsn
+        binlog.fileCount() == 1
+        binlog.earliestLsn() == 40L
+        binlog.earliestLsn() <= beforeFlushLsn
+        !new File(binlog.binlogDir(), 'binlog-00000000000000000000.log').exists()
+        !new File(binlog.binlogDir(), 'binlog-00000000000000000020.log').exists()
+        new File(binlog.binlogDir(), 'binlog-00000000000000000040.log').isFile()
+        waiter.dataAvailableCount.get() == 1
+        waiter.cancelledCount.get() == 0
+        binlog.parkedWaiterCount() == 0
+        !batch.expired()
+        batch.nextLsn() == afterFlushLsn
+        decoded.size() == 1
+        decoded[0].type() == SeqBinlogRecord.Type.FLUSH
+        decoded[0].payload().length == 0
+
+        when: 'onFlushDb when FLUSH record itself triggers rotation removes pre-flush file too and keeps earliestLsn <= beforeFlushLsn'
+        def rotSlotDir = new File(tempDir, 'slot-flushdb-rotate')
+        // 20-byte records; maxFileLength = 25 -> 20 + 9 (FLUSH) = 29 > 25 triggers rotation on FLUSH
+        def rotBinlog = new SeqBinlog((short) 1, rotSlotDir, 25L, 10, 809L)
+        rotBinlog.append(r0)
+        rotBinlog.append(r1)
+        rotBinlog.append(r2)
+        long rotBeforeFlush = rotBinlog.headLsn()
+        long rotAfterFlush = rotBinlog.onFlushDb()
+        def rotBatch = rotBinlog.readBatch(rotBeforeFlush, 4096)
+        def rotDecoded = decodeAll(rotBatch.bytes())
+
+        then:
+        rotAfterFlush == rotBeforeFlush + SeqBinlogRecord.encodedLength(0)
+        rotBinlog.fileCount() == 1
+        rotBinlog.earliestLsn() == rotBeforeFlush
+        !rotBatch.expired()
+        rotDecoded.size() == 1
+        rotDecoded[0].type() == SeqBinlogRecord.Type.FLUSH
+
+        when: 'onFlushDb after cleanUp throws IllegalStateException'
+        rotBinlog.cleanUp()
+        rotBinlog.onFlushDb()
+
+        then:
+        thrown(IllegalStateException)
+
+        cleanup:
+        binlog?.cleanUp()
+        rotBinlog?.cleanUp()
+    }
+
+    def 'test rebase cancels waiters, resets LSN and files, updates replId on disk, and supports auto-generated replId'() {
+        given:
+        def slotDir = new File(tempDir, 'slot-rebase')
+        def binlog = new SeqBinlog((short) 0, slotDir, 25L, 10, 11111L)
+        def r0 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000000'.getBytes(StandardCharsets.UTF_8))
+        def r1 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000001'.getBytes(StandardCharsets.UTF_8))
+        def r2 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000002'.getBytes(StandardCharsets.UTF_8))
+        binlog.append(r0)
+        binlog.append(r1)
+        binlog.append(r2)
+        // Populate readChannelCache for sealed file
+        assert !binlog.readBatch(0L, 20).expired()
+
+        def waiter = new RecordingWaiter()
+        binlog.parkWaiter(55L, waiter)
+
+        when: 'rebase to explicit newReplId = 99999L'
+        binlog.rebase(99999L)
+
+        then:
+        waiter.cancelledCount.get() == 1
+        waiter.dataAvailableCount.get() == 0
+        binlog.parkedWaiterCount() == 0
+        binlog.replId() == 99999L
+        binlog.headLsn() == 0L
+        binlog.earliestLsn() == 0L
+        binlog.fileCount() == 1
+        new File(binlog.binlogDir(), 'binlog-00000000000000000000.log').length() == 0L
+        !new File(binlog.binlogDir(), 'binlog-00000000000000000020.log').exists()
+        !new File(binlog.binlogDir(), 'binlog-00000000000000000040.log').exists()
+
+        when: 'append a record after rebase, close, and reopen'
+        def postRebase = walRecord('post-rebase-entry')
+        def newHead = binlog.append(postRebase)
+        binlog.cleanUp()
+        def reopened = new SeqBinlog((short) 0, slotDir, 25L, 10, 0L)
+        def decoded = decodeAll(reopened.readBatch(0L, 4096).bytes())
+
+        then:
+        reopened.replId() == 99999L
+        reopened.headLsn() == newHead
+        reopened.earliestLsn() == 0L
+        reopened.fileCount() == 1
+        decoded.size() == 1
+        decoded[0].payload() == postRebase.payload()
+
+        when: 'rebase(0L) auto-generates a non-zero replId'
+        reopened.rebase(0L)
+        def autoId = reopened.replId()
+
+        then:
+        autoId != 0L
+        reopened.headLsn() == 0L
+        reopened.earliestLsn() == 0L
+        reopened.fileCount() == 1
+
+        when: 'rebase after cleanUp throws IllegalStateException'
+        reopened.cleanUp()
+        reopened.rebase(12345L)
+
+        then:
+        thrown(IllegalStateException)
+
+        cleanup:
+        binlog?.cleanUp()
+        reopened?.cleanUp()
+    }
+
+    def 'test FetchWaiter park, cancel, replace, re-park during wakeup, exception isolation, and cleanUp cancellation'() {
+        given:
+        def slotDir = new File(tempDir, 'slot-waiters')
+        def binlog = new SeqBinlog((short) 0, slotDir, 4096L, 5, 222L)
+        def w10 = new RecordingWaiter()
+        def w20 = new RecordingWaiter()
+
+        when: 'park 2 waiters, cancel session 10 twice, then append'
+        binlog.parkWaiter(10L, w10)
+        binlog.parkWaiter(20L, w20)
+        int countAfterPark = binlog.parkedWaiterCount()
+        boolean firstCancel = binlog.cancelWaiter(10L)
+        boolean secondCancel = binlog.cancelWaiter(10L)
+        binlog.append(walRecord('wake-20'))
+
+        then:
+        countAfterPark == 2
+        firstCancel
+        !secondCancel
+        w10.cancelledCount.get() == 1
+        w10.dataAvailableCount.get() == 0
+        w20.dataAvailableCount.get() == 1
+        w20.cancelledCount.get() == 0
+        binlog.parkedWaiterCount() == 0
+
+        when: 're-parking same sessionId cancels prior waiter first'
+        def prior = new RecordingWaiter()
+        def replacement = new RecordingWaiter()
+        binlog.parkWaiter(30L, prior)
+        binlog.parkWaiter(30L, replacement)
+
+        then:
+        prior.cancelledCount.get() == 1
+        replacement.cancelledCount.get() == 0
+        binlog.parkedWaiterCount() == 1
+
+        when: 'waiter re-parks inside onDataAvailable without CME and stays parked after append'
+        binlog.cancelWaiter(30L)
+        def followUp = new RecordingWaiter()
+        def reparking = new RecordingWaiter({
+            binlog.parkWaiter(40L, followUp)
+        } as Runnable)
+        binlog.parkWaiter(40L, reparking)
+        binlog.append(walRecord('trigger-repark'))
+
+        then:
+        reparking.dataAvailableCount.get() == 1
+        followUp.dataAvailableCount.get() == 0
+        followUp.cancelledCount.get() == 0
+        binlog.parkedWaiterCount() == 1
+
+        when: 'exception thrown by one waiter onDataAvailable does not prevent other waiters from waking'
+        def throwingWaiter = new RecordingWaiter({
+            throw new RuntimeException('boom-data')
+        } as Runnable)
+        def healthyWaiter = new RecordingWaiter()
+        binlog.parkWaiter(50L, throwingWaiter)
+        binlog.parkWaiter(60L, healthyWaiter)
+        binlog.append(walRecord('trigger-isolation'))
+
+        then:
+        followUp.dataAvailableCount.get() == 1
+        throwingWaiter.dataAvailableCount.get() == 1
+        healthyWaiter.dataAvailableCount.get() == 1
+        binlog.parkedWaiterCount() == 0
+
+        when: 'null waiter throws IllegalArgumentException'
+        binlog.parkWaiter(70L, null)
+
+        then:
+        thrown(IllegalArgumentException)
+
+        when: 'cleanUp cancels all parked waiters even if one onCancelled throws'
+        def throwingCancel = new RecordingWaiter(null, {
+            throw new RuntimeException('boom-cancel')
+        } as Runnable)
+        def normalCancel = new RecordingWaiter()
+        binlog.parkWaiter(80L, throwingCancel)
+        binlog.parkWaiter(90L, normalCancel)
+        binlog.cleanUp()
+
+        then:
+        throwingCancel.cancelledCount.get() == 1
+        normalCancel.cancelledCount.get() == 1
+        binlog.parkedWaiterCount() == 0
+
+        when: 'parkWaiter after cleanUp throws IllegalStateException'
+        binlog.parkWaiter(99L, new RecordingWaiter())
+
+        then:
+        thrown(IllegalStateException)
 
         cleanup:
         binlog?.cleanUp()

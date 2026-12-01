@@ -1,9 +1,12 @@
 package io.velo.repl.v2;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -11,12 +14,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.zip.CRC32;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,8 +57,24 @@ public class SeqBinlog implements NeedCleanUp {
     private static final int FILE_LSN_DIGITS = 20;
     private static final int EXPECTED_FILE_NAME_LENGTH =
             FILE_PREFIX.length() + FILE_LSN_DIGITS + FILE_SUFFIX.length();
+    private static final int RECOVERY_BUFFER_SIZE = 64 * 1024;
 
     private static final Logger log = LoggerFactory.getLogger(SeqBinlog.class);
+
+    /**
+     * Callback notified when new binlog records become available or when a parked fetch waiter is cancelled.
+     */
+    public interface FetchWaiter {
+        /**
+         * Invoked after one or more new records have been appended to the binlog.
+         */
+        void onDataAvailable();
+
+        /**
+         * Invoked when this waiter is explicitly cancelled, replaced, or invalidated by rebase or cleanup.
+         */
+        void onCancelled();
+    }
 
     /**
      * Result of reading a contiguous batch of framed records from {@link SeqBinlog}.
@@ -69,9 +90,10 @@ public class SeqBinlog implements NeedCleanUp {
     private final File binlogDir;
     private final long maxFileLength;
     private final int maxKeepFiles;
-    private final long replId;
+    private long replId;
 
     private final TreeMap<Long, File> filesByStartLsn = new TreeMap<>();
+    private final LinkedHashMap<Long, FetchWaiter> parkedWaiters = new LinkedHashMap<>();
 
     /**
      * LRU cache of read-only channels for sealed files only.
@@ -162,7 +184,7 @@ public class SeqBinlog implements NeedCleanUp {
         var opened = FileChannel.open(activeFile.toPath(),
                 StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.CREATE);
         try {
-            activeSize = opened.size();
+            activeSize = recoverActiveFile(opened, activeFile);
             activeChannel = opened;
             headLsn = activeStartLsn + activeSize;
         } catch (Throwable t) {
@@ -172,7 +194,7 @@ public class SeqBinlog implements NeedCleanUp {
     }
 
     /**
-     * Appends one record to the binlog, rotating and enforcing file retention as needed.
+     * Appends one record to the binlog, rotating, enforcing file retention, and waking parked waiters as needed.
      *
      * @param record record to encode and append
      * @return the new {@link #headLsn()} immediately after this record
@@ -203,7 +225,118 @@ public class SeqBinlog implements NeedCleanUp {
         }
         activeSize += framed.length;
         headLsn += framed.length;
+        wakeAllWaiters();
         return headLsn;
+    }
+
+    /**
+     * Handles a {@code FLUSHDB} / slot-flush event by pruning older sealed files and appending a
+     * {@link SeqBinlogRecord.Type#FLUSH} marker while keeping {@link #headLsn()} strictly monotonic.
+     *
+     * @return the new {@link #headLsn()} immediately after the appended {@code FLUSH} record
+     * @throws IOException           if appending the {@code FLUSH} record or rotating fails
+     * @throws IllegalStateException if this binlog has been cleaned up
+     */
+    public long onFlushDb() throws IOException {
+        ensureOpen();
+        deleteSealedFilesBefore(activeStartLsn);
+        long newHead = append(new SeqBinlogRecord(SeqBinlogRecord.Type.FLUSH, new byte[0]));
+        deleteSealedFilesBefore(activeStartLsn);
+        return newHead;
+    }
+
+    /**
+     * Rebases this binlog onto a new replication stream ID (used when promoting a node to master).
+     *
+     * <p>Cancels all parked {@link FetchWaiter}s, deletes all existing binlog files, persists the new
+     * {@code replId} into {@code binlog.meta}, and resets the stream to LSN {@code 0}.
+     *
+     * @param newReplId new replication stream ID; if {@code 0}, a random non-zero ID is generated
+     * @throws IOException           if deleting old files, persisting metadata, or creating the fresh file fails
+     * @throws IllegalStateException if this binlog has been cleaned up
+     */
+    public void rebase(long newReplId) throws IOException {
+        ensureOpen();
+        long effectiveReplId = newReplId != 0L ? newReplId : generateReplId();
+
+        cancelAllWaiters();
+
+        for (var ch : readChannelCache.values()) {
+            closeQuietly(ch);
+        }
+        readChannelCache.clear();
+
+        closeQuietly(activeChannel);
+        activeChannel = null;
+
+        var it = filesByStartLsn.values().iterator();
+        while (it.hasNext()) {
+            File file = it.next();
+            Files.deleteIfExists(file.toPath());
+            it.remove();
+        }
+
+        writeMeta(effectiveReplId);
+
+        var freshFile = binlogFileForStartLsn(0L);
+        var freshChannel = FileChannel.open(freshFile.toPath(),
+                StandardOpenOption.READ, StandardOpenOption.WRITE,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+
+        this.replId = effectiveReplId;
+        this.activeChannel = freshChannel;
+        this.activeStartLsn = 0L;
+        this.activeSize = 0L;
+        this.headLsn = 0L;
+        this.filesByStartLsn.put(0L, freshFile);
+    }
+
+    /**
+     * Parks a long-poll {@link FetchWaiter} for the given replication session until the next append,
+     * cancellation, rebase, or cleanup.
+     *
+     * <p>If a waiter was already parked for {@code sessionId}, it is removed and cancelled before storing
+     * the replacement waiter.
+     *
+     * @param sessionId unique replication session identifier
+     * @param waiter    callback to notify when data arrives or the wait is cancelled
+     * @throws IllegalArgumentException if {@code waiter} is null
+     * @throws IllegalStateException    if this binlog has been cleaned up
+     */
+    public void parkWaiter(long sessionId, FetchWaiter waiter) {
+        if (waiter == null) {
+            throw new IllegalArgumentException("FetchWaiter must not be null");
+        }
+        ensureOpen();
+        var prior = parkedWaiters.remove(sessionId);
+        if (prior != null) {
+            invokeOnCancelled(prior);
+        }
+        parkedWaiters.put(sessionId, waiter);
+    }
+
+    /**
+     * Cancels and removes the parked {@link FetchWaiter} for {@code sessionId}, if present.
+     *
+     * @param sessionId unique replication session identifier
+     * @return {@code true} if a waiter was parked and cancelled, {@code false} otherwise
+     */
+    public boolean cancelWaiter(long sessionId) {
+        var waiter = parkedWaiters.remove(sessionId);
+        if (waiter == null) {
+            return false;
+        }
+        invokeOnCancelled(waiter);
+        return true;
+    }
+
+    /**
+     * Returns the number of {@link FetchWaiter}s currently parked awaiting new data.
+     *
+     * @return parked waiter count
+     */
+    public int parkedWaiterCount() {
+        return parkedWaiters.size();
     }
 
     /**
@@ -357,10 +490,13 @@ public class SeqBinlog implements NeedCleanUp {
     }
 
     /**
-     * Closes all cached read-only channels and the active writer channel idempotently.
+     * Cancels all parked {@link FetchWaiter}s and closes all cached read-only channels and the active
+     * writer channel idempotently.
      */
     @Override
     public void cleanUp() {
+        cancelAllWaiters();
+
         for (var ch : readChannelCache.values()) {
             closeQuietly(ch);
         }
@@ -375,6 +511,134 @@ public class SeqBinlog implements NeedCleanUp {
     private void ensureOpen() {
         if (activeChannel == null || !activeChannel.isOpen()) {
             throw new IllegalStateException("SeqBinlog is closed for slot " + slot);
+        }
+    }
+
+    private long recoverActiveFile(FileChannel ch, File activeFile) throws IOException {
+        long fileSize = ch.size();
+        if (fileSize == 0L) {
+            return 0L;
+        }
+
+        long validPos = 0L;
+        var headerBytes = new byte[SeqBinlogRecord.HEADER_LENGTH];
+        var crcBytes = new byte[SeqBinlogRecord.CRC_LENGTH];
+        var chunkBuf = new byte[RECOVERY_BUFFER_SIZE];
+        var crc = new CRC32();
+        String reason = null;
+
+        ch.position(0L);
+        var in = new BufferedInputStream(Channels.newInputStream(ch), RECOVERY_BUFFER_SIZE);
+
+        while (validPos < fileSize) {
+            long remaining = fileSize - validPos;
+            if (remaining < SeqBinlogRecord.HEADER_LENGTH) {
+                reason = "incomplete record header (" + remaining + " trailing bytes)";
+                break;
+            }
+
+            readExact(in, headerBytes, SeqBinlogRecord.HEADER_LENGTH);
+            int payloadLen = readIntBigEndian(headerBytes, 0);
+            if (payloadLen < 0 || payloadLen > SeqBinlogRecord.MAX_PAYLOAD_LENGTH) {
+                reason = "invalid payload length " + payloadLen;
+                break;
+            }
+            try {
+                SeqBinlogRecord.Type.fromCode(headerBytes[4]);
+            } catch (SeqBinlogRecord.CorruptRecordException e) {
+                reason = e.getMessage();
+                break;
+            }
+
+            long frameLen = SeqBinlogRecord.encodedLength(payloadLen);
+            if (remaining < frameLen) {
+                reason = "incomplete record body (need " + frameLen + " bytes, available " + remaining + ")";
+                break;
+            }
+
+            crc.reset();
+            crc.update(headerBytes, 0, SeqBinlogRecord.HEADER_LENGTH);
+
+            int payloadRemaining = payloadLen;
+            while (payloadRemaining > 0) {
+                int toRead = Math.min(payloadRemaining, chunkBuf.length);
+                readExact(in, chunkBuf, toRead);
+                crc.update(chunkBuf, 0, toRead);
+                payloadRemaining -= toRead;
+            }
+
+            readExact(in, crcBytes, SeqBinlogRecord.CRC_LENGTH);
+            int expectedCrc = readIntBigEndian(crcBytes, 0);
+            int actualCrc = (int) crc.getValue();
+            if (actualCrc != expectedCrc) {
+                reason = "CRC32 mismatch (expected=" + Integer.toHexString(expectedCrc)
+                        + ", actual=" + Integer.toHexString(actualCrc) + ")";
+                break;
+            }
+
+            validPos += frameLen;
+        }
+
+        if (validPos < fileSize) {
+            long discardedBytes = fileSize - validPos;
+            log.warn("Truncating torn/corrupt active binlog tail for slot {}: file={}, originalSize={}, truncatedSize={}, discardedBytes={}, reason={}",
+                    slot, activeFile.getName(), fileSize, validPos, discardedBytes, reason);
+            ch.truncate(validPos);
+        }
+
+        return validPos;
+    }
+
+    private void wakeAllWaiters() {
+        if (parkedWaiters.isEmpty()) {
+            return;
+        }
+        var snapshot = new ArrayList<>(parkedWaiters.values());
+        parkedWaiters.clear();
+        for (var waiter : snapshot) {
+            try {
+                waiter.onDataAvailable();
+            } catch (RuntimeException e) {
+                log.warn("FetchWaiter.onDataAvailable failed for slot {}", slot, e);
+            }
+        }
+    }
+
+    private void cancelAllWaiters() {
+        if (parkedWaiters.isEmpty()) {
+            return;
+        }
+        var snapshot = new ArrayList<>(parkedWaiters.values());
+        parkedWaiters.clear();
+        for (var waiter : snapshot) {
+            invokeOnCancelled(waiter);
+        }
+    }
+
+    private void invokeOnCancelled(FetchWaiter waiter) {
+        try {
+            waiter.onCancelled();
+        } catch (RuntimeException e) {
+            log.warn("FetchWaiter.onCancelled failed for slot {}", slot, e);
+        }
+    }
+
+    private void deleteSealedFilesBefore(long cutoffStartLsn) {
+        var older = filesByStartLsn.headMap(cutoffStartLsn, false);
+        if (older.isEmpty()) {
+            return;
+        }
+        var it = older.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            long startLsn = entry.getKey();
+            File file = entry.getValue();
+            it.remove();
+            var cached = readChannelCache.remove(startLsn);
+            if (cached != null) {
+                closeQuietly(cached);
+            }
+            deleteFileQuietly(file);
         }
     }
 
@@ -407,12 +671,16 @@ public class SeqBinlog implements NeedCleanUp {
                 closeQuietly(cached);
             }
             if (oldestFile != null) {
-                try {
-                    Files.deleteIfExists(oldestFile.toPath());
-                } catch (IOException e) {
-                    log.warn("Failed to delete expired binlog file {} for slot {}", oldestFile.getName(), slot, e);
-                }
+                deleteFileQuietly(oldestFile);
             }
+        }
+    }
+
+    private void deleteFileQuietly(File file) {
+        try {
+            Files.deleteIfExists(file.toPath());
+        } catch (IOException e) {
+            log.warn("Failed to delete binlog file {} for slot {}", file.getName(), slot, e);
         }
     }
 
@@ -527,6 +795,13 @@ public class SeqBinlog implements NeedCleanUp {
                 throw new IOException("Unexpected EOF reading binlog channel at pos=" + pos);
             }
             pos += read;
+        }
+    }
+
+    private static void readExact(InputStream in, byte[] dst, int len) throws IOException {
+        int read = in.readNBytes(dst, 0, len);
+        if (read < len) {
+            throw new IOException("Unexpected EOF reading binlog stream: expected " + len + ", read " + read);
         }
     }
 
