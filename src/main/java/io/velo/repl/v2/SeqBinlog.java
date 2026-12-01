@@ -230,10 +230,11 @@ public class SeqBinlog implements NeedCleanUp {
         }
         activeSize += framed.length;
         headLsn += framed.length;
+        long newHead = headLsn;
         if (wakeWaiters) {
             wakeAllWaiters();
         }
-        return headLsn;
+        return newHead;
     }
 
     /**
@@ -603,7 +604,8 @@ public class SeqBinlog implements NeedCleanUp {
 
         if (validPos < fileSize) {
             long discardedBytes = fileSize - validPos;
-            log.warn("Truncating torn/corrupt active binlog tail for slot {}: file={}, originalSize={}, truncatedSize={}, discardedBytes={}, reason={}",
+            log.warn("Truncating torn/corrupt active binlog tail for slot {}: "
+                            + "file={}, originalSize={}, truncatedSize={}, discardedBytes={}, reason={}",
                     slot, activeFile.getName(), fileSize, validPos, discardedBytes, reason);
             ch.truncate(validPos);
         }
@@ -615,9 +617,14 @@ public class SeqBinlog implements NeedCleanUp {
         if (parkedWaiters.isEmpty()) {
             return;
         }
+        long snapshotReplId = replId;
         var snapshot = new ArrayList<>(parkedWaiters.values());
         parkedWaiters.clear();
         for (var waiter : snapshot) {
+            if (closed || replId != snapshotReplId) {
+                invokeOnCancelled(waiter);
+                continue;
+            }
             try {
                 waiter.onDataAvailable();
             } catch (RuntimeException e) {

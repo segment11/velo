@@ -1166,6 +1166,56 @@ class SeqBinlogTest extends Specification {
         rebaseFailBinlog.earliestLsn() == 0L
         rebaseFailBinlog.fileCount() == 0
 
+        when: 'woken waiter re-entrantly calls append, original append returns LSN immediately after its own record'
+        def appendRetDir = new File(tempDir, 'slot-append-reentrant-return')
+        def appendRetBinlog = new SeqBinlog((short) 6, appendRetDir, 4096L, 5, 907L)
+        def recFirst = walRecord('first-rec')
+        def recSecond = walRecord('second-rec-from-waiter')
+        def reentrantAppendWaiter = new RecordingWaiter({
+            appendRetBinlog.append(recSecond)
+        } as Runnable)
+        appendRetBinlog.parkWaiter(1L, reentrantAppendWaiter)
+        long returnedLsn = appendRetBinlog.append(recFirst)
+
+        then:
+        returnedLsn == (long) recFirst.encodedLength()
+        appendRetBinlog.headLsn() == (long) (recFirst.encodedLength() + recSecond.encodedLength())
+
+        when: 'first woken waiter calls cleanUp, remaining snapshotted waiters receive onCancelled instead of onDataAvailable'
+        def closeDuringWakeDir = new File(tempDir, 'slot-wake-close')
+        def closeDuringWakeBinlog = new SeqBinlog((short) 7, closeDuringWakeDir, 4096L, 5, 908L)
+        def wCloseFirst = new RecordingWaiter({
+            closeDuringWakeBinlog.cleanUp()
+        } as Runnable)
+        def wCloseSecond = new RecordingWaiter()
+        closeDuringWakeBinlog.parkWaiter(1L, wCloseFirst)
+        closeDuringWakeBinlog.parkWaiter(2L, wCloseSecond)
+        closeDuringWakeBinlog.append(walRecord('trigger-close'))
+
+        then:
+        wCloseFirst.dataAvailableCount.get() == 1
+        wCloseFirst.cancelledCount.get() == 0
+        wCloseSecond.dataAvailableCount.get() == 0
+        wCloseSecond.cancelledCount.get() == 1
+
+        when: 'first woken waiter calls rebase, remaining snapshotted waiters receive onCancelled instead of onDataAvailable'
+        def rebaseDuringWakeDir = new File(tempDir, 'slot-wake-rebase')
+        def rebaseDuringWakeBinlog = new SeqBinlog((short) 8, rebaseDuringWakeDir, 4096L, 5, 909L)
+        def wRebaseFirst = new RecordingWaiter({
+            rebaseDuringWakeBinlog.rebase(88888L)
+        } as Runnable)
+        def wRebaseSecond = new RecordingWaiter()
+        rebaseDuringWakeBinlog.parkWaiter(1L, wRebaseFirst)
+        rebaseDuringWakeBinlog.parkWaiter(2L, wRebaseSecond)
+        rebaseDuringWakeBinlog.append(walRecord('trigger-rebase'))
+
+        then:
+        wRebaseFirst.dataAvailableCount.get() == 1
+        wRebaseFirst.cancelledCount.get() == 0
+        wRebaseSecond.dataAvailableCount.get() == 0
+        wRebaseSecond.cancelledCount.get() == 1
+        rebaseDuringWakeBinlog.replId() == 88888L
+
         cleanup:
         flushBinlog?.cleanUp()
         parkBinlog?.cleanUp()
@@ -1173,5 +1223,8 @@ class SeqBinlogTest extends Specification {
         rebaseParkBinlog?.cleanUp()
         rebaseCloseBinlog?.cleanUp()
         rebaseFailBinlog?.cleanUp()
+        appendRetBinlog?.cleanUp()
+        closeDuringWakeBinlog?.cleanUp()
+        rebaseDuringWakeBinlog?.cleanUp()
     }
 }
