@@ -355,9 +355,8 @@ public final class BinlogPayloadCodec {
     /**
      * On-disk payload for {@link SeqBinlogRecord.Type#ACL_UPDATE}.
      *
-     * <p>Stores one or more raw ACL command lines (matching {@link io.velo.repl.incremental.XAclUpdate},
-     * where single commands emit 1 line and {@code ACL LOAD} emits multiple {@code acl deluser}/{@code acl setuser}
-     * lines).
+     * <p>Stores one or more raw ACL command lines (where single commands emit 1 line and
+     * {@code ACL LOAD} emits multiple {@code acl deluser}/{@code acl setuser} lines).
      *
      * @param lines non-empty immutable list of ACL command lines
      */
@@ -495,8 +494,7 @@ public final class BinlogPayloadCodec {
     }
 
     /**
-     * On-disk payload for {@link SeqBinlogRecord.Type#UPDATE_SEQ}
-     * (matching {@link io.velo.repl.incremental.XUpdateSeq}).
+     * On-disk payload for {@link SeqBinlogRecord.Type#UPDATE_SEQ}.
      *
      * @param seq        last master sequence number (must be {@code >= 0})
      * @param timeMillis master wall-clock timestamp in milliseconds (must be {@code >= 0})

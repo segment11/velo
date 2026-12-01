@@ -1,6 +1,7 @@
 package io.velo.repl
 
 import io.netty.buffer.Unpooled
+import io.velo.repl.v2.ReplMessageType
 import spock.lang.Specification
 
 class ReplRequestTest extends Specification {
@@ -8,12 +9,12 @@ class ReplRequestTest extends Specification {
 
     def 'test all'() {
         given:
-        def req = new ReplRequest(1L, slot, ReplType.test, new byte[10], 20)
+        def req = new ReplRequest(1L, slot, ReplMessageType.HELLO, new byte[10], 20)
 
         expect:
-        req.slaveUuid == 1L
+        req.sessionId == 1L
         req.slot == slot
-        req.type == ReplType.test
+        req.type == ReplMessageType.HELLO
         req.data.length == 10
         !req.fullyRead
         req.leftToRead() == 10
@@ -24,30 +25,48 @@ class ReplRequestTest extends Specification {
         req.fullyRead
 
         when:
-        req.slaveUuid = 2L
+        req.sessionId = 2L
         req.slot = (short) 1
-        req.type = ReplType.ping
+        req.type = ReplMessageType.FETCH
         req.data = new byte[20]
         then:
+        req.sessionId == 2L
+        req.slot == (short) 1
+        req.type == ReplMessageType.FETCH
         req.fullyRead
 
         when:
         def req2 = req.copyShadow()
         then:
         req2.fullyRead
+        req2.sessionId == 2L
     }
 
-    def 'test constructor rejects data longer than expected length'() {
+    def 'test zero expected length is valid'() {
         when:
-        new ReplRequest(1L, slot, ReplType.test, new byte[11], 10)
+        def req = new ReplRequest(1L, slot, ReplMessageType.BYE, new byte[0], 0)
 
+        then:
+        req.fullyRead
+        req.leftToRead() == 0
+        req.data.length == 0
+    }
+
+    def 'test constructor rejects negative expected length or data longer than expected length'() {
+        when:
+        new ReplRequest(1L, slot, ReplMessageType.HELLO, new byte[0], -1)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        new ReplRequest(1L, slot, ReplMessageType.HELLO, new byte[11], 10)
         then:
         thrown(IllegalArgumentException)
     }
 
     def 'test next read rejects non positive length'() {
         given:
-        def req = new ReplRequest(1L, slot, ReplType.test, new byte[5], 10)
+        def req = new ReplRequest(1L, slot, ReplMessageType.HELLO, new byte[5], 10)
 
         when:
         req.nextRead(Unpooled.wrappedBuffer(new byte[1]), 0)
@@ -58,7 +77,7 @@ class ReplRequestTest extends Specification {
 
     def 'test next read rejects overflow beyond expected length'() {
         given:
-        def req = new ReplRequest(1L, slot, ReplType.test, new byte[5], 10)
+        def req = new ReplRequest(1L, slot, ReplMessageType.HELLO, new byte[5], 10)
 
         when:
         req.nextRead(Unpooled.wrappedBuffer(new byte[6]), 6)
@@ -69,7 +88,7 @@ class ReplRequestTest extends Specification {
 
     def 'test partial request preallocates and reuses backing array'() {
         given:
-        def req = new ReplRequest(1L, slot, ReplType.test, [1, 2, 3] as byte[], 5)
+        def req = new ReplRequest(1L, slot, ReplMessageType.HELLO, [1, 2, 3] as byte[], 5)
         def dataRef = req.rawData
 
         expect:

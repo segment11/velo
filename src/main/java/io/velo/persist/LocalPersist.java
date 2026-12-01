@@ -12,6 +12,8 @@ import io.velo.repl.RoleTransitionState;
 import io.velo.Utils;
 import io.velo.repl.cluster.MultiShard;
 import io.velo.repl.cluster.SlotRange;
+import io.velo.repl.v2.LocalPersistSlotRoleOperations;
+import io.velo.repl.v2.RoleController;
 import io.velo.reply.AsyncReply;
 import io.velo.reply.Reply;
 import io.velo.task.TaskRunnable;
@@ -193,8 +195,8 @@ public class LocalPersist implements NeedCleanUp {
             return;
         }
 
-        // close and drop all repl pairs now — the delay-close reaper will not run once the slot is unregistered
-        existing.closeAllReplPairsForRelease();
+        // close any upstream session and all downstream replica sessions immediately
+        existing.closeReplicationForRelease();
         // stop the task runnable from driving this slot's doTask
         if (slotTaskRunnables != null) {
             var taskRunnable = slotTaskRunnables[slot % slotTaskRunnables.length];
@@ -355,6 +357,13 @@ public class LocalPersist implements NeedCleanUp {
     private File persistDir;
     private Config persistConfig;
 
+    /**
+     * @return the persistence root directory, or {@code null} if not initialized
+     */
+    public File getPersistDir() {
+        return persistDir;
+    }
+
     private volatile boolean roleTransitionWriteFenced;
     private RoleTransitionState.Store roleTransitionStore;
 
@@ -369,7 +378,7 @@ public class LocalPersist implements NeedCleanUp {
      * @return true when a node-level role transition currently fences client writes
      */
     public boolean isRoleTransitionWriteFenced() {
-        return roleTransitionWriteFenced;
+        return roleTransitionWriteFenced || RoleController.getInstance().isWriteFenced();
     }
 
     /**
@@ -425,6 +434,7 @@ public class LocalPersist implements NeedCleanUp {
         }
 
         this.initSlotsAgainAfterMultiShardLoadedOrChanged();
+        RoleController.getInstance().configure(new LocalPersistSlotRoleOperations(this));
     }
 
     /**
@@ -753,80 +763,6 @@ public class LocalPersist implements NeedCleanUp {
         }
         this.indexHandlerPool = new IndexHandlerPool(ConfForGlobal.indexWorkers, persistDir, persistConfig);
         this.indexHandlerPool.start();
-    }
-
-    /**
-     * @return true if this node is currently acting as a scale-up slave whose local slot count
-     * is greater than the remote master's slot count (e.g. local 2N, master N)
-     */
-    public boolean isAsSlaveScaleUp() {
-        return ConfForGlobal.masterSlotNumber > 0 && ConfForGlobal.slotNumber > ConfForGlobal.masterSlotNumber;
-    }
-
-    // ---- Scale-up global read gate (central, lock-serialized, race-free) ----
-    // Each stream publishes only its own readiness into streamReadReady[streamSlot].
-    // The gate recomputes the AND and fans canRead to ALL local slots — only when the AND changes.
-    // All under scaleUpGateLock so two streams cannot interleave fan-outs (kills the check-then-act race).
-    private boolean[] streamReadReady = new boolean[0];
-    private boolean scaleUpGateOpen = false;
-    private final Object scaleUpGateLock = new Object();
-
-    /**
-     * Allocate/clear gate state for a fresh slave session. Called from {@code doResetAsSlave} before the reset loop.
-     * Pass {@code masterSlotNumber} for scale-up mode, or 0 for equal-slot mode (clears the array so all publish
-     * calls become no-ops).
-     *
-     * @param masterSlotNumber the remote master's slot count (= number of stream slots), or 0 to clear
-     */
-    public void resetScaleUpReadGate(int masterSlotNumber) {
-        synchronized (scaleUpGateLock) {
-            streamReadReady = new boolean[masterSlotNumber];
-            scaleUpGateOpen = false;
-        }
-    }
-
-    /**
-     * One stream publishes its own readiness; the gate recomputes the AND and fans {@code canRead}
-     * to ALL local slots only when the AND actually changes. Serialized so two streams cannot
-     * interleave fan-outs (a stale {@code true} can never land after a {@code false}).
-     * <p>
-     * Each stream writes only its own index, so no foreign-thread {@code ReplPair} state is touched.
-     *
-     * @param streamSlot the stream slot publishing readiness
-     * @param ready      whether this stream is read-ready
-     */
-    public void publishStreamReadyAndRefreshGate(short streamSlot, boolean ready) {
-        synchronized (scaleUpGateLock) {
-            if (streamSlot >= streamReadReady.length) {
-                return; // not in a scale-up session, or out-of-range
-            }
-            streamReadReady[streamSlot] = ready;
-            boolean open = true;
-            for (boolean r : streamReadReady) {
-                if (!r) {
-                    open = false;
-                    break;
-                }
-            }
-            if (open == scaleUpGateOpen) {
-                return; // no change, no fan-out
-            }
-            scaleUpGateOpen = open;
-            // Fan canRead to all local slots. asyncRun submits to each slot's eventloop
-            // (runs inline for the current slot) and returns immediately; the lock is held
-            // only briefly during submission. Lock-ordered submits guarantee per-slot ordering.
-            final boolean gateOpen = open;
-            for (var ts : initializedOneSlots()) {
-                ts.asyncRun(() -> {
-                    // Skip slots already promoted to master (readonly=false). The gate is a
-                    // slave-only mechanism; a promoted slot's canRead must not be overridden by
-                    // a stale fan-out from another stream's repl-pair teardown during promotion.
-                    if (ts.isReadonly() && ts.isCanRead() != gateOpen) {
-                        ts.setCanRead(gateOpen);
-                    }
-                });
-            }
-        }
     }
 
     private MultiShard multiShard;

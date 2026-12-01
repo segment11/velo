@@ -12,8 +12,8 @@ import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.DynConfig
-import io.velo.repl.Binlog
-import io.velo.repl.BinlogContent
+import io.velo.repl.v2.SeqBinlog
+import io.velo.repl.v2.SeqBinlogRecord
 import io.velo.reply.*
 import org.apache.commons.codec.digest.DigestUtils
 import spock.lang.Specification
@@ -125,10 +125,10 @@ class AGroupTest extends Specification {
         oneSlot.dynConfig.binlogOn = true
 
         def originalFilename = ValkeyRawConfSupport.aclFilename
-        def originalBinlog = oneSlot.binlog
+        def originalBinlog = oneSlot.seqBinlog
         def binlogAclFile = File.createTempFile('velo-acl-binlog-', '.conf')
         def binlogDir = Files.createTempDirectory('velo-acl-binlog-').toFile()
-        def recordingBinlog = new RecordingAclBinlog(binlogDir, oneSlot.dynConfig)
+        def recordingBinlog = new RecordingAclBinlog(binlogDir)
 
         // ***** *****
         // 'all' is a pseudo category used internally by +@all, redis does not expose it in ACL CAT
@@ -510,7 +510,7 @@ class AGroupTest extends Specification {
 
         when: 'all binlog-writing ACL subcommands await remote success and failure'
         ValkeyRawConfSupport.aclFilename = binlogAclFile.absolutePath
-        oneSlot.binlog = recordingBinlog
+        oneSlot.seqBinlog = recordingBinlog
         def caller = Eventloop.builder().withCurrentThread().build()
         def commands = ['acl save', 'acl load', 'acl setuser binlog-user on', 'acl deluser binlog-user']
         for (boolean fail : [false, true]) {
@@ -578,7 +578,7 @@ class AGroupTest extends Specification {
 
         cleanup:
         ValkeyRawConfSupport.aclFilename = originalFilename
-        oneSlot.binlog = originalBinlog
+        oneSlot.seqBinlog = originalBinlog
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         recordingBinlog.cleanUp()
         binlogDir.deleteDir()
@@ -804,20 +804,21 @@ class AGroupTest extends Specification {
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
-    private static class RecordingAclBinlog extends Binlog {
+    private static class RecordingAclBinlog extends SeqBinlog {
         final AtomicInteger attempts = new AtomicInteger()
         boolean fail
 
-        RecordingAclBinlog(File dir, DynConfig config) {
-            super((short) 0, dir, config)
+        RecordingAclBinlog(File dir) {
+            super((short) 0, dir)
         }
 
         @Override
-        void append(BinlogContent content) throws IOException {
+        long append(SeqBinlogRecord record) throws IOException {
             attempts.incrementAndGet()
             if (fail) {
                 throw new IOException('injected acl append failure')
             }
+            return super.append(record)
         }
     }
 }

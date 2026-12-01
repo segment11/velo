@@ -1,206 +1,189 @@
 package io.velo.repl;
 
-import io.activej.bytebuf.ByteBuf;
+import java.net.InetSocketAddress;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
 import io.activej.csp.binary.BinaryChannelSupplier;
 import io.activej.csp.consumer.ChannelConsumers;
 import io.activej.csp.supplier.ChannelSuppliers;
 import io.activej.eventloop.Eventloop;
 import io.activej.net.socket.tcp.TcpSocket;
-import io.activej.promise.Promise;
 import io.activej.reactor.net.SocketSettings;
-import io.velo.*;
-import io.velo.command.XGroup;
-import io.velo.decode.ReplDecoder;
-import io.velo.decode.Request;
-import io.velo.persist.LocalPersist;
-import io.velo.repl.content.Ping;
-import io.velo.reply.AsyncReply;
-import io.velo.reply.Reply;
-import org.jetbrains.annotations.VisibleForTesting;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.net.InetSocketAddress;
-import java.util.concurrent.Callable;
+import io.velo.MultiWorkerServer;
+import io.velo.NeedCleanUp;
+import io.velo.VeloUserDataInSocket;
+import io.velo.decode.ReplDecoder;
+import io.velo.repl.v2.ReplMessageType;
+import io.velo.repl.v2.UpstreamSession;
+import io.velo.repl.v2.UpstreamTransport;
 
 /**
- * A TCP client for handling communication as slave to a master server.
- * This client is designed to write and read data to/from a server using TCP sockets.
- * It also manages the lifecycle of the connection, including connecting, writing data, reading data, and closing the connection.
+ * Outbound ActiveJ TCP transport implementing {@link UpstreamTransport} for X-REPL v2 replication.
+ *
+ * <p>Owned by a single slot worker event loop. Connects to the upstream master, decodes inbound
+ * X-REPL v2 frames with {@link ReplDecoder}, and dispatches them directly to
+ * {@link UpstreamSession#onMessage(long, ReplMessageType, byte[])}.
  */
-public class TcpClient implements NeedCleanUp {
-    private final short slot;
-    private final Eventloop slotWorkerEventloop;
-    private final RequestHandler requestHandler;
-    private final ReplPair replPair;
-
-    /**
-     * @param slot                the slot index
-     * @param slotWorkerEventloop the event loop for slot operations
-     * @param requestHandler      the request handler
-     * @param replPair            the REPL pair
-     */
-    public TcpClient(short slot, Eventloop slotWorkerEventloop, RequestHandler requestHandler, ReplPair replPair) {
-        this.slot = slot;
-        this.slotWorkerEventloop = slotWorkerEventloop;
-        this.requestHandler = requestHandler;
-        this.replPair = replPair;
-    }
-
+public class TcpClient implements UpstreamTransport, NeedCleanUp {
     private static final Logger log = LoggerFactory.getLogger(TcpClient.class);
 
-    private TcpSocket sock;
+    private final short slot;
+    private final Eventloop slotWorkerEventloop;
+    private final long connectTimeoutMillis;
+
+    private @Nullable UpstreamSession upstreamSession;
+    private @Nullable TcpSocket sock;
+    private @Nullable Consumer<Throwable> activeOnDisconnected;
+    private @Nullable AtomicBoolean activeDisconnectedFired;
+    private long connectAttemptId = 0L;
 
     /**
-     * @return true if socket is connected
+     * Creates a new outbound TCP client for the given slot on its slot worker event loop.
+     *
+     * @param slot                 the owning slot index
+     * @param slotWorkerEventloop  the slot worker event loop
+     * @param connectTimeoutMillis TCP connect timeout in milliseconds
      */
-    boolean isSocketConnected() {
-        return sock != null && !sock.isClosed();
-    }
-
-    @VisibleForTesting
-    long writeErrorCount = 0;
-    @VisibleForTesting
-    long notConnectedErrorCount = 0;
-
-    /**
-     * @param type    the message type
-     * @param content the message content
-     * @return true if write was successful
-     */
-    boolean write(ReplType type, ReplContent content) {
-        if (isSocketConnected()) {
-            try {
-                sock.write(Repl.buffer(replPair.getSlaveUuid(), slot, type, content));
-                writeErrorCount = 0;
-                return true;
-            } catch (Exception e) {
-                // Reduce log spamming
-                if (writeErrorCount % 1000 == 0) {
-                    log.error("Could not write to server, to server={}, slot={}", replPair.getHostAndPort(), slot, e);
-                }
-                writeErrorCount++;
-                return false;
-            } finally {
-                notConnectedErrorCount = 0;
-            }
-        } else {
-            if (notConnectedErrorCount % 1000 == 0) {
-                log.error("Socket is not connected, to server={}, slot={}", replPair.getHostAndPort(), slot);
-            }
-            notConnectedErrorCount++;
-            return false;
-        }
+    public TcpClient(short slot, @NotNull Eventloop slotWorkerEventloop, long connectTimeoutMillis) {
+        this.slot = slot;
+        this.slotWorkerEventloop = Objects.requireNonNull(slotWorkerEventloop, "slotWorkerEventloop must not be null");
+        this.connectTimeoutMillis = Math.max(100L, connectTimeoutMillis);
     }
 
     /**
-     * @return true if ping was sent successfully
+     * Binds the owning {@link UpstreamSession} that receives decoded inbound frames.
+     * Must be called before {@link UpstreamSession#start()}.
+     *
+     * @param upstreamSession the owning upstream session
      */
-    public boolean ping() {
-        var localPersist = LocalPersist.getInstance();
-        var multiShard = localPersist.getMultiShard();
-        var clusterMyEpoch = multiShard == null ? 0 : multiShard.getClusterMyEpoch();
-        return write(ReplType.ping, new Ping(ConfForGlobal.announcedHostPortString(), clusterMyEpoch));
+    public void setUpstreamSession(@NotNull UpstreamSession upstreamSession) {
+        this.upstreamSession = Objects.requireNonNull(upstreamSession, "upstreamSession must not be null");
     }
 
-    /**
-     * @return true if bye message was sent successfully
-     */
-    public boolean bye() {
-        log.warn("Repl slave send bye to server={}, slot={}", replPair.getHostAndPort(), slot);
-        System.out.println("Repl slave send bye to server=" + replPair.getHostAndPort() + ", slot=" + slot);
-        return write(ReplType.bye, new Ping(ConfForGlobal.announcedHostPortString()));
-    }
+    @Override
+    public void connect(@NotNull String host, int port,
+                        @NotNull Runnable onConnected,
+                        @NotNull Consumer<Throwable> onDisconnected) {
+        Objects.requireNonNull(host, "host must not be null");
+        Objects.requireNonNull(onConnected, "onConnected must not be null");
+        Objects.requireNonNull(onDisconnected, "onDisconnected must not be null");
 
-    /**
-     * @param host              the server hostname or IP
-     * @param port              the server port
-     * @param timeout           connection timeout in milliseconds
-     * @param connectedCallback callback when connection is established
-     */
-    public void connect(String host, int port, long timeout, Callable<ByteBuf> connectedCallback) {
+        closeActiveSocketQuietly();
+        final long attemptId = ++connectAttemptId;
+        final var disconnectedFired = new AtomicBoolean(false);
+        this.activeOnDisconnected = onDisconnected;
+        this.activeDisconnectedFired = disconnectedFired;
+
         var socketSettings = SocketSettings.create();
-        TcpSocket.connect(slotWorkerEventloop, new InetSocketAddress(host, port), timeout, socketSettings)
+        TcpSocket.connect(slotWorkerEventloop, new InetSocketAddress(host, port), connectTimeoutMillis, socketSettings)
                 .whenResult(socket -> {
-                    log.info("Connected to server at {}:{}, slot={}", host, port, slot);
+                    if (attemptId != connectAttemptId) {
+                        socket.close();
+                        return;
+                    }
 
-                    socket.setUserData(new VeloUserDataInSocket(replPair));
-                    socket.setInspector(MultiWorkerServer.STATIC_GLOBAL_V.socketInspector);
-                    MultiWorkerServer.STATIC_GLOBAL_V.socketInspector.onConnect(socket);
+                    log.info("Connected to upstream master at {}:{}, slot={}", host, port, slot);
 
-                    sock = socket;
+                    socket.setUserData(new VeloUserDataInSocket(upstreamSession));
+                    var inspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector;
+                    if (inspector != null) {
+                        socket.setInspector(inspector);
+                        inspector.onConnect(socket);
+                    }
+
+                    this.sock = socket;
 
                     BinaryChannelSupplier.of(ChannelSuppliers.ofSocket(socket))
                             .decodeStream(new ReplDecoder())
-                            .mapAsync(pipeline -> {
-                                // pipeline is never empty: ReplDecoder.tryDecode returns null
-                                // (not an empty list) when no fully-read request is available yet.
-
-                                Promise<ByteBuf>[] promiseN = new Promise[pipeline.size()];
-                                for (int i = 0; i < pipeline.size(); i++) {
-                                    var replRequest = pipeline.get(i);
-
-                                    var xGroup = new XGroup(Request.REPL_AS_CMD, null, socket);
-                                    xGroup.setReplPair(replPair);
-                                    xGroup.init(requestHandler);
-
-                                    try {
-                                        var reply = xGroup.handleRepl(replRequest);
-                                        promiseN[i] = toReplyBufferOrClose(reply, socket);
-                                    } catch (Exception e) {
-                                        promiseN[i] = Promise.of(Repl.error(slot, replPair, "Repl slave handle error=" + e.getMessage()).buffer());
-                                    }
+                            .streamTo(ChannelConsumers.ofConsumer(pipeline -> {
+                                var session = this.upstreamSession;
+                                if (session == null) {
+                                    return;
                                 }
-
-                                if (pipeline.size() == 1) {
-                                    return promiseN[0];
-                                } else {
-                                    return MultiWorkerServer.allPipelineByteBuf(promiseN);
+                                for (var req : pipeline) {
+                                    session.onMessage(req.getSessionId(), req.getType(), req.getData());
                                 }
-                            })
-                            .streamTo(ChannelConsumers.ofSocket(socket));
+                            }))
+                            .whenComplete((v, e) -> {
+                                if (this.sock == socket) {
+                                    this.sock = null;
+                                }
+                                if (!socket.isClosed()) {
+                                    socket.close();
+                                }
+                                if (disconnectedFired.compareAndSet(false, true)) {
+                                    onDisconnected.accept(e);
+                                }
+                            });
 
-                    if (connectedCallback != null) {
-                        sock.write(connectedCallback.call());
-                    }
+                    onConnected.run();
                 })
-                .whenException(e -> log.error("Could not connect to server, to server={}:{}, slot={}", host, port, slot, e));
+                .whenException(e -> {
+                    log.warn("Could not connect to upstream master {}:{}, slot={}", host, port, slot, e);
+                    if (attemptId == connectAttemptId && disconnectedFired.compareAndSet(false, true)) {
+                        onDisconnected.accept(e);
+                    }
+                });
     }
 
-    @VisibleForTesting
-    Promise<ByteBuf> toReplyBufferOrClose(Reply reply, TcpSocket socket) {
-        if (reply == null) {
-            socket.close();
-            return Promise.of(null);
+    @Override
+    public void send(long sessionId, short slot, @NotNull ReplMessageType type, @NotNull ReplContent payload) {
+        var current = this.sock;
+        if (current == null || current.isClosed()) {
+            throw new IllegalStateException("Upstream TCP socket is not connected for slot=" + this.slot);
         }
-
-        if (reply instanceof AsyncReply asyncReply) {
-            return asyncReply.getSettablePromise()
-                    .whenException(e -> socket.close())
-                    .then(asyncReplyInner -> toReplyBufferOrClose(asyncReplyInner, socket));
-        }
-
-        if (reply instanceof Repl.ReplReply replReply && replReply.isReplType(ReplType.error)) {
-            socket.close();
-            return Promise.of(null);
-        }
-        return Promise.of(reply.buffer());
+        var buf = Repl.buffer(sessionId, slot, type, payload);
+        var onDisconnected = this.activeOnDisconnected;
+        var disconnectedFired = this.activeDisconnectedFired;
+        current.write(buf).whenException(e -> {
+            log.warn("Failed to write {} to upstream master, slot={}", type, this.slot, e);
+            if (this.sock == current) {
+                this.sock = null;
+            }
+            if (!current.isClosed()) {
+                current.close();
+            }
+            if (onDisconnected != null && disconnectedFired != null && disconnectedFired.compareAndSet(false, true)) {
+                onDisconnected.accept(e);
+            }
+        });
     }
 
-    /**
-     * Closes the TCP connection if it is open.
-     */
+    @Override
     public void close() {
-        if (sock != null && !sock.isClosed()) {
-            sock.close();
-            System.out.println("Repl closed socket, to server=" + replPair.getHostAndPort() + ", slot=" + slot);
-        } else {
-            System.out.println("Repl socket is already closed, to server=" + replPair.getHostAndPort() + ", slot=" + slot);
-        }
+        connectAttemptId++;
+        this.activeOnDisconnected = null;
+        this.activeDisconnectedFired = null;
+        closeActiveSocketQuietly();
+    }
+
+    @Override
+    public boolean isConnected() {
+        var current = this.sock;
+        return current != null && !current.isClosed();
     }
 
     @Override
     public void cleanUp() {
         close();
+    }
+
+    private void closeActiveSocketQuietly() {
+        var current = this.sock;
+        this.sock = null;
+        if (current != null && !current.isClosed()) {
+            try {
+                current.close();
+            } catch (RuntimeException e) {
+                log.debug("Ignoring exception while closing upstream socket for slot={}", slot, e);
+            }
+        }
     }
 }

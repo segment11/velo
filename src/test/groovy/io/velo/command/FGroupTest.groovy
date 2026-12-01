@@ -4,18 +4,16 @@ import io.activej.config.Config
 import io.activej.eventloop.Eventloop
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
+import io.velo.ConfForSlot
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.index.IndexHandlerPool
 import io.velo.persist.index.KeyAnalysisHandler
-import io.velo.repl.Binlog
-import io.velo.repl.LeaderSelector
+import io.velo.repl.v2.BinlogPayloadCodec
+import io.velo.repl.v2.ReplPayloads
+import io.velo.repl.v2.RoleController
 import io.velo.reply.*
-import org.apache.curator.framework.CuratorFramework
-import org.apache.curator.framework.CuratorFrameworkFactory
-import org.apache.curator.framework.recipes.leader.LeaderLatch
-import org.apache.curator.retry.ExponentialBackoffRetry
 import spock.lang.Specification
 
 import java.time.Duration
@@ -144,10 +142,18 @@ class FGroupTest extends Specification {
         reply == ErrorReply.SYNTAX
 
         when: '76.4: first slot caught up but second slot lagging must abort the failover'
-        def rp1 = oneSlot0.createIfNotExistReplPairAsMaster(11L, 'localhost', 6380)
-        rp1.slaveLastCatchUpBinlogFileIndexAndOffset = oneSlot0.getBinlog().currentFileIndexAndOffset()
-        def rp2 = oneSlot1.createIfNotExistReplPairAsMaster(12L, 'localhost', 6381)
-        // rp2 catch up left null, lagging
+        def bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot
+        oneSlot0.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(1L, 0L).toRecord())
+        oneSlot1.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(1L, 0L).toRecord())
+        def replId0 = oneSlot0.seqBinlog.replId()
+        def head0 = oneSlot0.seqBinlog.headLsn()
+        def replId1 = oneSlot1.seqBinlog.replId()
+        def head1 = oneSlot1.seqBinlog.headLsn()
+        oneSlot0.downstreamRegistry.handleHello(11L,
+                new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, 'localhost:6380', replId0, head0))
+        // slot 1 replica connects with savedReplId=0 (FULL_SNAPSHOT -> inSnapshot=true, lagging)
+        oneSlot1.downstreamRegistry.handleHello(12L,
+                new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, 'localhost:6381', 0L, 0L))
         reply = fGroup.failover()
         then:
         resolveReply(reply) instanceof ErrorReply
@@ -156,35 +162,22 @@ class FGroupTest extends Specification {
         !oneSlot0.isReadonly()
         !oneSlot1.isReadonly()
 
-        when: 'pair with null catch up'
-        rp1.slaveLastCatchUpBinlogFileIndexAndOffset = null
+        when: 'replica ackedLsn behind headLsn aborts failover'
+        oneSlot0.downstreamRegistry.handleHello(11L,
+                new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, 'localhost:6380', replId0, head0))
+        oneSlot1.downstreamRegistry.closeAll()
+        oneSlot1.downstreamRegistry.handleHello(13L,
+                new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, 'localhost:6381', replId1, 0L))
         reply = fGroup.failover()
         then:
         resolveReply(reply) instanceof ErrorReply
-        (resolveReply(reply) as ErrorReply).message == 'slave not catch up=localhost:6380'
-        !oneSlot0.isReadonly()
-        !oneSlot1.isReadonly()
-
-        when: 'pair with offset mismatch'
-        rp1.slaveLastCatchUpBinlogFileIndexAndOffset = new Binlog.FileIndexAndOffset(0, 1L)
-        reply = fGroup.failover()
-        then:
-        resolveReply(reply) instanceof ErrorReply
-        (resolveReply(reply) as ErrorReply).message.contains('slave not catch up=localhost:6380, current=')
-        !oneSlot0.isReadonly()
-        !oneSlot1.isReadonly()
-
-        when: 'pair with file index mismatch'
-        rp1.slaveLastCatchUpBinlogFileIndexAndOffset = new Binlog.FileIndexAndOffset(1, 0L)
-        reply = fGroup.failover()
-        then:
-        resolveReply(reply) instanceof ErrorReply
-        (resolveReply(reply) as ErrorReply).message.contains('slave not catch up=localhost:6380, current=FileIndexAndOffset{fileIndex=0, offset=0}, slave=FileIndexAndOffset{fileIndex=1, offset=0}')
+        (resolveReply(reply) as ErrorReply).message.contains('slave not catch up=localhost:6381')
         !oneSlot0.isReadonly()
         !oneSlot1.isReadonly()
 
         when: 'a slot already readonly before failover stays readonly when the failover aborts'
-        rp1.slaveLastCatchUpBinlogFileIndexAndOffset = null
+        oneSlot0.downstreamRegistry.handleHello(11L,
+                new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, 'localhost:6380', replId0, head0))
         oneSlot1.setReadonly(true)
         reply = fGroup.failover()
         then:
@@ -193,34 +186,24 @@ class FGroupTest extends Specification {
         oneSlot1.isReadonly()
         !oneSlot0.isReadonly()
 
-        when: 'all slots caught up: failover succeeds and demotes every slot'
+        when: 'all slots caught up: failover succeeds, demotes every slot, and updates RoleController failover state'
         oneSlot1.setReadonly(false)
-        rp1.slaveLastCatchUpBinlogFileIndexAndOffset = oneSlot0.getBinlog().currentFileIndexAndOffset()
-        rp2.slaveLastCatchUpBinlogFileIndexAndOffset = oneSlot1.getBinlog().currentFileIndexAndOffset()
+        oneSlot0.downstreamRegistry.handleHello(11L,
+                new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, 'localhost:6380', replId0, head0))
+        oneSlot1.downstreamRegistry.closeAll()
+        oneSlot1.downstreamRegistry.handleHello(14L,
+                new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, 'localhost:6381', replId1, head1))
         reply = fGroup.failover()
         then:
         resolveReply(reply) == OKReply.INSTANCE
         oneSlot0.isReadonly()
         oneSlot1.isReadonly()
-
-        when: '76.6: leader latch stop is offloaded off the calling thread'
-        def leaderSelector = LeaderSelector.getInstance()
-        def recordingLatch = new RecordingLeaderLatch(
-                CuratorFrameworkFactory.newClient('localhost:1', new ExponentialBackoffRetry(1000, 3)), '/test')
-        leaderSelector.setLeaderLatch(recordingLatch)
-        RecordingLeaderLatch.closedByThread = null
-        reply = fGroup.failover()
-        def closedDeadline = System.currentTimeMillis() + 3000
-        while (RecordingLeaderLatch.closedByThread == null && System.currentTimeMillis() < closedDeadline) {
-            Thread.sleep(20)
-        }
-        then:
-        resolveReply(reply) == OKReply.INSTANCE
-        RecordingLeaderLatch.closedByThread != null
-        RecordingLeaderLatch.closedByThread != Thread.currentThread()
+        !oneSlot0.isHasDownstreamReplicas()
+        !oneSlot1.isHasDownstreamReplicas()
+        RoleController.instance.masterFailoverState() == RoleController.FAILOVER_WAITING_FOR_PROMOTION
 
         cleanup:
-        LeaderSelector.getInstance().setLeaderLatch(null)
+        RoleController.resetForTest()
         oneSlot0.setReadonly(false)
         oneSlot1.setReadonly(false)
         localPersist.cleanUp()
@@ -335,19 +318,6 @@ class FGroupTest extends Specification {
             analysisEventloop.breakEventloop()
         }
         localPersist.cleanUp()
-    }
-
-    static class RecordingLeaderLatch extends LeaderLatch {
-        static Thread closedByThread = null
-
-        RecordingLeaderLatch(CuratorFramework client, String latchPath) {
-            super(client, latchPath)
-        }
-
-        @Override
-        void close() {
-            closedByThread = Thread.currentThread()
-        }
     }
 
     static class CountingKeyAnalysisHandler extends KeyAnalysisHandler {

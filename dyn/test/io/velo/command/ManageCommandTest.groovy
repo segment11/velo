@@ -9,6 +9,7 @@ import io.velo.persist.Mock
 import io.velo.persist.Wal
 import io.velo.repl.cluster.MultiShard
 import io.velo.repl.cluster.Shard
+import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.*
 import redis.clients.jedis.Jedis
 import spock.lang.Specification
@@ -950,6 +951,7 @@ class ManageCommandTest extends Specification {
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
 
         def shards = localPersist.multiShard.shards
 
@@ -979,8 +981,7 @@ class ManageCommandTest extends Specification {
         data7[4] = 'localhost'.bytes
         data7[5] = '7379'.bytes
         data7[6] = ''.bytes
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
-        oneSlot.createReplPairAsSlave('localhost', 7379)
+        oneSlot.attachUpstream('localhost', 7379)
         manage.data = data7
         manage.slotWithKeyHashListParsed = manage.parseSlots('manage', data7, manage.slotNumber)
         reply = manage.migrateFrom()
@@ -988,8 +989,8 @@ class ManageCommandTest extends Specification {
         reply == ClusterxCommand.OK
 
         when:
-        oneSlot.removeReplPairAsSlave()
-        oneSlot.createReplPairAsSlave('localhost', 7380)
+        oneSlot.detachUpstream()
+        oneSlot.attachUpstream('localhost', 7380)
         reply = manage.migrateFrom()
         then:
         // already slave of other host:port
@@ -1026,7 +1027,7 @@ class ManageCommandTest extends Specification {
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
         def shards = localPersist.multiShard.shards
 
         when: 'abort with no in-flight import is an idempotent no-op'
@@ -1099,7 +1100,7 @@ class ManageCommandTest extends Specification {
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
         def shards = localPersist.multiShard.shards
 
         and: 'a different slot is already being imported into this shard'

@@ -1,6 +1,5 @@
 package io.velo.persist
 
-import io.velo.repl.Binlog
 import spock.lang.Specification
 
 import static Consts.getSlotDir
@@ -23,32 +22,32 @@ class MetaChunkSegmentIndexTest extends Specification {
         one.get() == 20
 
         when:
-        one.setMasterBinlogFileIndexAndOffset(10L, true, 1, 0L)
+        one.setUpstreamCheckpoint(10L, 4096L)
         then:
-        one.masterBinlogFileIndexAndOffset == new Binlog.FileIndexAndOffset(1, 0L)
+        one.get() == 20
+        one.upstreamReplId == 10L
+        one.upstreamAppliedLsn == 4096L
 
         when:
-        one.clearMasterBinlogFileIndexAndOffset()
+        one.clearUpstreamCheckpoint()
         then:
-        one.masterBinlogFileIndexAndOffset == new Binlog.FileIndexAndOffset(0, 0L)
+        one.get() == 20
+        one.upstreamReplId == 0L
+        one.upstreamAppliedLsn == 0L
 
         when:
-        one.setAll(30, 1L, false, 2, 0)
+        one.setAll(30, 1L, 8192L)
         then:
         one.get() == 30
-        one.masterUuid == 1L
-        !one.isExistsDataAllFetched()
-        one.masterBinlogFileIndexAndOffset == new Binlog.FileIndexAndOffset(2, 0)
-
-        when:
-        one.setAll(30, 1L, true, 2, 0)
-        then:
-        one.isExistsDataAllFetched()
+        one.upstreamReplId == 1L
+        one.upstreamAppliedLsn == 8192L
 
         when:
         one.clear()
         then:
         one.get() == 0
+        one.upstreamReplId == 0L
+        one.upstreamAppliedLsn == 0L
 
         cleanup:
         one.cleanUp()

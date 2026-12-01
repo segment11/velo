@@ -49,15 +49,13 @@ import io.velo.dyn.RefreshLoader;
 import io.velo.monitor.RuntimeCpuCollector;
 import io.velo.persist.LocalPersist;
 import io.velo.persist.Wal;
-import io.velo.repl.LeaderSelector;
-import io.velo.repl.ReplPair;
 import io.velo.repl.cluster.Shard;
 import io.velo.repl.support.JedisPoolHolder;
+import io.velo.repl.v2.RoleController;
 import io.velo.reply.*;
 import io.velo.task.PrimaryTaskRunnable;
 import io.velo.task.TaskRunnable;
 import jnr.ffi.Platform;
-import org.apache.commons.net.telnet.TelnetClient;
 import org.apache.lucene.util.NamedThreadFactory;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.TestOnly;
@@ -1129,15 +1127,6 @@ public class MultiWorkerServer extends Launcher {
                 // will not throw exception
                 refreshLoader.refresh();
             }
-
-            if (loopCount % 5 == 0) {
-                // need catch exception, or will not delay run a task
-                try {
-                    doReplAfterLeaderSelect((short) 0);
-                } catch (Exception e) {
-                    log.error("Repl leader select error", e);
-                }
-            }
         });
         primaryScheduleRunnable.setPrimaryEventloop(primaryEventloop);
         // interval 1s
@@ -1149,7 +1138,7 @@ public class MultiWorkerServer extends Launcher {
         localPersist.initSlotRuntimeBindings(slotWorkerEventloopArray, requestHandlerArray, slotWorkerThreadIds);
         localPersist.initSlotTaskRunnables(scheduleRunnableArray);
 
-        LeaderSelector.getInstance().resumePendingRoleTransition(error -> {
+        RoleController.getInstance().resumePendingRoleTransition(error -> {
             if (error != null) {
                 logger.error("Resume pending role transition failed; node remains write-fenced", error);
             }
@@ -1200,83 +1189,6 @@ public class MultiWorkerServer extends Launcher {
     }
 
     /**
-     * Performs replication after leader selection.
-     *
-     * @param slot the slot index
-     */
-    static void doReplAfterLeaderSelect(short slot) {
-        // Sentinel owns topology decisions when sentinelModeEnabled=true. Skip the internal
-        // leader-election / peer-discovery path entirely so a freshly started Velo instance
-        // does not autonomously demote itself to follow another Velo instance it discovered
-        // on the same host. Sentinel will drive role transitions via SLAVEOF / REPLICAOF.
-        if (ConfForGlobal.sentinelModeEnabled) {
-            return;
-        }
-
-        var leaderSelector = LeaderSelector.getInstance();
-        // after failover stops the leader latch, wait REPL_FAILOVER_SLAVE_WAIT_SECONDS before re-selecting
-        if (System.currentTimeMillis() - leaderSelector.getLastStopLeaderLatchTimeMillis()
-                < ConfForGlobal.REPL_FAILOVER_SLAVE_WAIT_SECONDS * 1000L) {
-            return;
-        }
-
-        var masterListenAddress = leaderSelector.tryConnectAndGetMasterListenAddress(true);
-        if (masterListenAddress == null) {
-            return;
-        }
-
-        // Self-detection: the master address read from ZK is the announced address published
-        // by LeaderSelector (see tryConnectAndGetMasterListenAddress), so compare like-for-like
-        // against our own announced address — not the raw bind address, which is typically 0.0.0.0
-        // and would never match the value the leader published.
-        if (ConfForGlobal.announcedHostPortString().equals(masterListenAddress)) {
-            // self become master
-            leaderSelector.resetAsMaster((e) -> {
-                if (e != null) {
-                    log.error("Reset as master failed", e);
-                } else {
-                    log.debug("Reset as master success");
-                }
-            });
-            return;
-        }
-
-        // self become slave
-        var array = masterListenAddress.split(":");
-        var host = array[0];
-        var port = Integer.parseInt(array[1]);
-
-        if (!ConfForGlobal.isAsSlaveOfSlave) {
-            // connect to master
-            leaderSelector.resetAsSlave(host, port, (e) -> {
-                if (e != null) {
-                    log.error("Reset as slave failed", e);
-                } else {
-                    log.debug("Reset as slave success");
-                }
-            });
-        } else {
-            // connect to master's first slave
-            var firstSlaveListenAddress = leaderSelector.getFirstSlaveListenAddressByMasterHostAndPort(host, port, slot);
-            if (firstSlaveListenAddress == null) {
-                log.warn("First slave listen address is null, master host={}, master port={}", host, port);
-            } else {
-                var arraySlave = firstSlaveListenAddress.split(":");
-                var hostSlave = arraySlave[0];
-                var portSlave = Integer.parseInt(arraySlave[1]);
-
-                leaderSelector.resetAsSlave(hostSlave, portSlave, (e) -> {
-                    if (e != null) {
-                        log.error("Reset as slave failed", e);
-                    } else {
-                        log.info("Reset as slave success");
-                    }
-                });
-            }
-        }
-    }
-
-    /**
      * Runs the application.
      *
      * @throws Exception if an error occurs during execution
@@ -1318,8 +1230,7 @@ public class MultiWorkerServer extends Launcher {
                 });
             }
 
-            var leaderSelector = LeaderSelector.getInstance();
-            leaderSelector.cleanUp();
+            RoleController.getInstance().cleanUp();
             var jedisPoolHolder = JedisPoolHolder.getInstance();
             jedisPoolHolder.cleanUp();
 
@@ -1389,9 +1300,6 @@ public class MultiWorkerServer extends Launcher {
     static class InnerModule extends AbstractModule {
         private final Logger logger = getLogger(getClass());
 
-        @TestOnly
-        boolean skipZookeeperConnectCheck = false;
-
         /**
          * @param config the configuration object
          * @return the configuration for the slot
@@ -1424,57 +1332,16 @@ public class MultiWorkerServer extends Launcher {
                 throw new IllegalArgumentException("Eventloop idle millis must be between 10 and 100");
             }
 
-            ConfForGlobal.replDelayCloseTimeoutSeconds = config.get(ofInteger(), "repl.delayCloseTimeoutSeconds", 60);
-            log.warn("Global config, replDelayCloseTimeoutSeconds={}", ConfForGlobal.replDelayCloseTimeoutSeconds);
-            if (ConfForGlobal.replDelayCloseTimeoutSeconds < 10) {
-                throw new IllegalArgumentException("repl.delayCloseTimeoutSeconds must be at least 10");
-            }
-
             ConfForGlobal.PASSWORD = config.get(ofString(), "password", null);
 
-            // Read sentinelModeEnabled before the ZooKeeper block so the mutual-exclusion
-            // rule can be enforced BEFORE any ZK connect-check side effect. Otherwise an
-            // invalid Sentinel+ZK config reports a ZK connectivity error instead of the
-            // real configuration mistake.
             ConfForGlobal.sentinelModeEnabled = config.get(ofBoolean(), "sentinelModeEnabled", false);
             log.warn("Global config, sentinelModeEnabled={}", ConfForGlobal.sentinelModeEnabled);
 
-            boolean hasZk = config.getChild("zookeeperConnectString").hasValue();
-            if (hasZk && ConfForGlobal.sentinelModeEnabled) {
-                throw new IllegalArgumentException(
-                        "Sentinel mode and ZooKeeper mode are mutually exclusive: leave zookeeperConnectString unset when sentinelModeEnabled=true");
-            }
+            ConfForGlobal.isAsSlaveOfSlave = config.get(ofBoolean(), "isAsSlaveOfSlave", false);
+            ConfForGlobal.targetAvailableZone = config.get(ofString(), "targetAvailableZone", null);
+            log.warn("Global config, isAsSlaveOfSlave={}", ConfForGlobal.isAsSlaveOfSlave);
+            log.warn("Global config, targetAvailableZone={}", ConfForGlobal.targetAvailableZone);
 
-            if (hasZk) {
-                ConfForGlobal.zookeeperConnectString = config.get(ofString(), "zookeeperConnectString");
-                ConfForGlobal.zookeeperSessionTimeoutMs = config.get(ofInteger(), "zookeeperSessionTimeoutMs", 30000);
-                ConfForGlobal.zookeeperConnectionTimeoutMs = config.get(ofInteger(), "zookeeperConnectionTimeoutMs", 10000);
-                ConfForGlobal.zookeeperRootPath = config.get(ofString(), "zookeeperRootPath", "/io/velo");
-                ConfForGlobal.canBeLeader = config.get(ofBoolean(), "canBeLeader", true);
-                ConfForGlobal.isAsSlaveOfSlave = config.get(ofBoolean(), "isAsSlaveOfSlave", false);
-                ConfForGlobal.targetAvailableZone = config.get(ofString(), "targetAvailableZone", null);
-
-                log.warn("Global config, zookeeperConnectString={}", ConfForGlobal.zookeeperConnectString);
-                log.warn("Global config, zookeeperSessionTimeoutMs={}", ConfForGlobal.zookeeperSessionTimeoutMs);
-                log.warn("Global config, zookeeperConnectionTimeoutMs={}", ConfForGlobal.zookeeperConnectionTimeoutMs);
-                log.warn("Global config, zookeeperRootPath={}", ConfForGlobal.zookeeperRootPath);
-                log.warn("Global config, canBeLeader={}", ConfForGlobal.canBeLeader);
-                log.warn("Global config, isAsSlaveOfSlave={}", ConfForGlobal.isAsSlaveOfSlave);
-                log.warn("Global config, targetAvailableZone={}", ConfForGlobal.targetAvailableZone);
-
-                if (!skipZookeeperConnectCheck) {
-                    // check can connect
-                    var array = ConfForGlobal.zookeeperConnectString.split(",");
-                    var hostAndPort = HostAndPort.parse(array[array.length - 1]);
-                    var tc = new TelnetClient();
-                    try {
-                        tc.connect(hostAndPort.host, hostAndPort.port);
-                        tc.disconnect();
-                    } catch (IOException e) {
-                        throw new IllegalArgumentException("Zookeeper connect string invalid, can not connect to " + hostAndPort.host + ":" + hostAndPort.port);
-                    }
-                }
-            }
             ConfForGlobal.clusterEnabled = config.get(ofBoolean(), "clusterEnabled", false);
             log.warn("Global config, clusterEnabled={}", ConfForGlobal.clusterEnabled);
 
@@ -1594,17 +1461,11 @@ public class MultiWorkerServer extends Launcher {
 
             // override repl conf items
             var replBinlogOneFileMB = 512;
-            c.confRepl.binlogOneSegmentLength = config.get(ofInteger(), "repl.binlogOneSegmentLength", 1024 * 1024);
             c.confRepl.binlogOneFileMaxLength = config.get(ofInteger(), "repl.binlogOneFileMaxLength", replBinlogOneFileMB * 1024 * 1024);
             if (c.confRepl.binlogOneFileMaxLength <= 0) {
                 throw new IllegalArgumentException("repl.binlogOneFileMaxLength must be > 0, value=" + c.confRepl.binlogOneFileMaxLength +
                         " (max allowed is 2GB-1 due to int type, check for overflow)");
             }
-            int binlogForReadCacheSegmentMaxCountInt = config.get(ofInteger(), "repl.binlogForReadCacheSegmentMaxCount", 10);
-            if (binlogForReadCacheSegmentMaxCountInt <= 0 || binlogForReadCacheSegmentMaxCountInt > Short.MAX_VALUE) {
-                throw new IllegalArgumentException("repl.binlogForReadCacheSegmentMaxCount must be between 1 and " + Short.MAX_VALUE + ", given: " + binlogForReadCacheSegmentMaxCountInt);
-            }
-            c.confRepl.binlogForReadCacheSegmentMaxCount = (short) binlogForReadCacheSegmentMaxCountInt;
             int binlogFileKeepMaxCountInt = config.get(ofInteger(), "repl.binlogFileKeepMaxCount", 10);
             if (binlogFileKeepMaxCountInt <= 0 || binlogFileKeepMaxCountInt > Short.MAX_VALUE) {
                 throw new IllegalArgumentException("repl.binlogFileKeepMaxCount must be between 1 and " + Short.MAX_VALUE + ", given: " + binlogFileKeepMaxCountInt);
@@ -1823,7 +1684,7 @@ public class MultiWorkerServer extends Launcher {
         /**
          * Current failover state for {@code INFO replication} {@code master_failover_state}.
          * Defaults to {@code no-failover}. Set to {@code waiting-for-promotion} or
-         * {@code promotion-in-progress} from {@code LeaderSelector} during role transitions
+         * {@code promotion-in-progress} from {@code RoleController} during role transitions
          * when managed by Redis Sentinel.
          */
         public volatile String masterFailoverState = "no-failover";

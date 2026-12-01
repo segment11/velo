@@ -38,10 +38,8 @@ class ConfForSlotTest extends Specification {
         c.confWal.checkIfValid()
         println c.confWal
 
-        c.confRepl.binlogOneSegmentLength == 1024 * 1024
-        c.confRepl.binlogOneFileMaxLength == 512 * 1024 * 1024
-        c.confRepl.binlogForReadCacheSegmentMaxCount == (short) 100
-        c.confRepl.binlogFileKeepMaxCount == (short) 10
+        c.confRepl.binlogOneFileMaxLength == 32 * 1024 * 1024
+        c.confRepl.binlogFileKeepMaxCount == (short) 100
         c.confRepl.catchUpOffsetMinDiff == 1024 * 1024
         c.confRepl.catchUpIntervalMillis == 100
         c.confRepl.checkIfValid()
@@ -298,20 +296,18 @@ class ConfForSlotTest extends Specification {
         when:
         mapRemote = c.getSlaveCheckValues()
         ConfForGlobal.slotNumber++
-        // slot number slave can > master
-        slaveCanMatchResult = c.slaveCanMatch(mapRemote)
-        then:
-        slaveCanMatchResult
-
-        when:
-        mapRemote = c.getSlaveCheckValues()
-        ConfForGlobal.slotNumber--
-        // slot number slave can not < master
+        // v2 requires strict slotNumber equality
         slaveCanMatchResult = c.slaveCanMatch(mapRemote)
         then:
         !slaveCanMatchResult
 
-        // scale-up topology: slave slotNumber must be exactly N or 2N of master
+        when:
+        mapRemote = c.getSlaveCheckValues()
+        ConfForGlobal.slotNumber--
+        slaveCanMatchResult = c.slaveCanMatch(mapRemote)
+        then:
+        !slaveCanMatchResult
+
         when: 'local 4, remote 4 -> accepted (equal)'
         ConfForGlobal.slotNumber = 4
         mapRemote = c.getSlaveCheckValues()
@@ -320,16 +316,8 @@ class ConfForSlotTest extends Specification {
         then:
         slaveCanMatchResult
 
-        when: 'local 8, remote 4 -> accepted (2N scale-up)'
+        when: 'local 8, remote 4 -> rejected (must match exactly in v2)'
         ConfForGlobal.slotNumber = 8
-        mapRemote = c.getSlaveCheckValues()
-        mapRemote.slotNumber = 4
-        slaveCanMatchResult = c.slaveCanMatch(mapRemote)
-        then:
-        slaveCanMatchResult
-
-        when: 'local 5, remote 4 -> rejected (not exactly 2N)'
-        ConfForGlobal.slotNumber = 5
         mapRemote = c.getSlaveCheckValues()
         mapRemote.slotNumber = 4
         slaveCanMatchResult = c.slaveCanMatch(mapRemote)
@@ -338,14 +326,6 @@ class ConfForSlotTest extends Specification {
 
         when: 'local 3, remote 4 -> rejected (slave < master)'
         ConfForGlobal.slotNumber = 3
-        mapRemote = c.getSlaveCheckValues()
-        mapRemote.slotNumber = 4
-        slaveCanMatchResult = c.slaveCanMatch(mapRemote)
-        then:
-        !slaveCanMatchResult
-
-        when: 'local 16, remote 4 -> rejected (4N, not 2N)'
-        ConfForGlobal.slotNumber = 16
         mapRemote = c.getSlaveCheckValues()
         mapRemote.slotNumber = 4
         slaveCanMatchResult = c.slaveCanMatch(mapRemote)
@@ -396,39 +376,20 @@ class ConfForSlotTest extends Specification {
     def 'test conf repl checkIfValid rejects invalid values'() {
         given:
         def repl = ConfForSlot.c1m.confRepl
-        def savedSegmentLength = repl.binlogOneSegmentLength
         def savedFileMaxLength = repl.binlogOneFileMaxLength
-        def savedCacheMaxCount = repl.binlogForReadCacheSegmentMaxCount
         def savedKeepMaxCount = repl.binlogFileKeepMaxCount
         def savedOffsetMinDiff = repl.catchUpOffsetMinDiff
         def savedIntervalMs = repl.catchUpIntervalMillis
 
-        when: 'segment length <= 0'
-        repl.binlogOneSegmentLength = 0
+        when: 'file max length <= 0'
+        repl.binlogOneFileMaxLength = 0
         repl.checkIfValid()
         then:
         def e1 = thrown(IllegalArgumentException)
-        e1.message.contains('segment length')
-
-        when: 'segment length > file max length'
-        repl.binlogOneSegmentLength = 999
-        repl.binlogOneFileMaxLength = 100
-        repl.checkIfValid()
-        then:
-        def e2 = thrown(IllegalArgumentException)
-        e2.message.contains('segment length')
-
-        when: 'cache segment max count <= 0'
-        repl.binlogOneSegmentLength = 1024 * 1024
-        repl.binlogOneFileMaxLength = 512 * 1024 * 1024
-        repl.binlogForReadCacheSegmentMaxCount = (short) 0
-        repl.checkIfValid()
-        then:
-        def e3 = thrown(IllegalArgumentException)
-        e3.message.contains('cache segment')
+        e1.message.contains('file max length')
 
         when: 'file keep max count <= 0'
-        repl.binlogForReadCacheSegmentMaxCount = (short) 10
+        repl.binlogOneFileMaxLength = 32 * 1024 * 1024
         repl.binlogFileKeepMaxCount = (short) 0
         repl.checkIfValid()
         then:
@@ -458,9 +419,7 @@ class ConfForSlotTest extends Specification {
         noExceptionThrown()
 
         cleanup:
-        repl.binlogOneSegmentLength = savedSegmentLength
         repl.binlogOneFileMaxLength = savedFileMaxLength
-        repl.binlogForReadCacheSegmentMaxCount = savedCacheMaxCount
         repl.binlogFileKeepMaxCount = savedKeepMaxCount
         repl.catchUpOffsetMinDiff = savedOffsetMinDiff
         repl.catchUpIntervalMillis = savedIntervalMs

@@ -2,8 +2,6 @@ package io.velo.persist;
 
 import io.velo.*;
 import io.velo.metric.InSlotMetricCollector;
-import io.velo.repl.SlaveNeedReplay;
-import io.velo.repl.SlaveReplay;
 import io.velo.task.ITask;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -1091,7 +1089,6 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
      * @param bucketIndex the bucket index
      * @param slice       the Slice to which the encoded short strings will be written
      */
-    @SlaveNeedReplay
     public void encodeShortStringListToBuf(int bucketIndex, Slice slice) {
         final long currentTimeMillis = System.currentTimeMillis();
 
@@ -1126,7 +1123,6 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
      * @param slice    the Slice containing the encoded short strings
      * @param callBack the callback to handle each decoded short string
      */
-    @SlaveReplay
     public static void decodeShortStringListFromBuf(Slice slice, KeyBucket.IterateCallBack callBack) {
         while (slice.readableBytes() > 0) {
             if (!slice.isReadable(4)) {
@@ -1242,8 +1238,6 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
      * Clears all key-bucket metadata, key-count stats, and truncates the backing files,
      * effectively resetting the key loader to an empty state.
      */
-    @SlaveNeedReplay
-    @SlaveReplay
     public void flush() {
         metaKeyBucketSplitNumber.clear();
         statKeyCountInBuckets.clear();

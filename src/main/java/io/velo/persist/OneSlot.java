@@ -16,12 +16,14 @@ import io.velo.command.BlockingZSet;
 import io.velo.metric.InSlotMetricCollector;
 import io.velo.metric.SimpleGauge;
 import io.velo.monitor.BigKeyTopK;
-import io.velo.repl.*;
-import io.velo.repl.content.RawBytesContent;
-import io.velo.repl.incremental.XBigStrings;
-import io.velo.repl.incremental.XFlush;
-import io.velo.repl.incremental.XUpdateSeq;
-import io.velo.repl.incremental.XWalV;
+import io.velo.repl.TcpClient;
+import io.velo.repl.v2.BigStringStaging;
+import io.velo.repl.v2.BinlogPayloadCodec;
+import io.velo.repl.v2.DownstreamRegistry;
+import io.velo.repl.v2.SeqBinlog;
+import io.velo.repl.v2.SeqBinlogRecord;
+import io.velo.repl.v2.UpstreamSession;
+import io.velo.repl.v2.UpstreamTransport;
 import io.velo.task.ITask;
 import io.velo.task.TaskChain;
 import org.apache.commons.collections4.map.LRUMap;
@@ -42,6 +44,7 @@ import java.lang.management.OperatingSystemMXBean;
 import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiFunction;
 
 import static io.activej.config.converter.ConfigConverters.ofBoolean;
 import static io.velo.persist.Chunk.SegmentFlag;
@@ -50,8 +53,9 @@ import static io.velo.persist.SegmentBatch2.SEGMENT_HEADER_LENGTH;
 
 /**
  * Core per-slot persistence facade. A single {@code OneSlot} owns all state for one hash slot:
- * the key loader, WAL array, chunk segments, big-string files, dynamic config, binlog, and
- * replication pairs. All data access is serialized onto the slot worker event loop thread.
+ * the key loader, WAL array, chunk segments, big-string files, dynamic config, sequential binlog,
+ * downstream replica registry, and optional upstream replication session. All data access is
+ * serialized onto the slot worker event loop thread.
  */
 public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCleanUp, HandlerWhenCvExpiredOrDeleted {
     /**
@@ -87,7 +91,8 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         this.metaChunkSegmentFlagSeq = new MetaChunkSegmentFlagSeq(slot, slotDir);
         this.metaChunkSegmentIndex = new MetaChunkSegmentIndex(slot, slotDir);
 
-        this.binlog = null;
+        this.seqBinlog = null;
+        this.downstreamRegistry = null;
         this.bigKeyTopK = null;
     }
 
@@ -129,7 +134,8 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         this.metaChunkSegmentFlagSeq = null;
         this.metaChunkSegmentIndex = null;
 
-        this.binlog = null;
+        this.seqBinlog = null;
+        this.downstreamRegistry = null;
         this.bigKeyTopK = null;
 
         this.slotWorkerEventloop = eventloop;
@@ -248,7 +254,14 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         this.metaChunkSegmentFlagSeq = new MetaChunkSegmentFlagSeq(slot, slotDir);
         this.metaChunkSegmentIndex = new MetaChunkSegmentIndex(slot, slotDir);
 
-        this.binlog = new Binlog(slot, slotDir, dynConfig);
+        this.seqBinlog = new SeqBinlog(slot, slotDir);
+        this.downstreamRegistry = new DownstreamRegistry(
+                this,
+                this.seqBinlog,
+                slotNumber,
+                this::isServingSlotForDownstream,
+                System::currentTimeMillis,
+                BigStringStaging.DEFAULT_CHUNK_SIZE);
         initBigKeyTopK(10);
 
         this.initTasks();
@@ -264,7 +277,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         size += chunk.estimate(sb);
         size += bigStringFiles.estimate(sb);
         size += metaChunkSegmentFlagSeq.estimate(sb);
-        size += binlog.estimate(sb);
         for (var wal : walArray) {
             size += wal.estimate(sb);
         }
@@ -338,306 +350,231 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         return masterUuid;
     }
 
-    private final ArrayList<ReplPair> replPairs = new ArrayList<>();
+    private DownstreamRegistry downstreamRegistry;
 
     /**
-     * Returns the live replication pairs. Visible for testing.
+     * Returns the downstream replication session registry for this slot.
      *
-     * @return the list of replication pairs
+     * @return the downstream registry, or {@code null} in lightweight test-only slots
      */
-    @VisibleForTesting
-    public ArrayList<ReplPair> getReplPairs() {
-        return replPairs;
+    public @Nullable DownstreamRegistry getDownstreamRegistry() {
+        return downstreamRegistry;
     }
 
     /**
-     * Returns whether this slot is currently acting as a slave to some master.
+     * Replaces the downstream registry. Test only.
      *
-     * @return true if there is at least one non-bye slave-side repl pair
+     * @param downstreamRegistry the downstream registry to install
      */
-    public boolean isAsSlave() {
-        boolean isAsSlave = false;
-        for (var replPair : replPairs) {
-            if (replPair.isSendBye()) {
-                continue;
-            }
+    @TestOnly
+    public void setDownstreamRegistry(@Nullable DownstreamRegistry downstreamRegistry) {
+        this.downstreamRegistry = downstreamRegistry;
+    }
 
-            if (replPair.isAsMaster()) {
-                continue;
-            }
+    private volatile @Nullable UpstreamSession upstreamSession;
 
-            isAsSlave = true;
-            break;
-        }
-        return isAsSlave;
+    /**
+     * Returns the active upstream replication session when this slot is replicating from an upstream
+     * master or migration source, or {@code null} otherwise.
+     *
+     * @return the upstream session, or {@code null}
+     */
+    public @Nullable UpstreamSession getUpstreamSession() {
+        return upstreamSession;
     }
 
     /**
-     * Returns the list of replication pairs where this node acts as master.
+     * Sets the active upstream session directly. Test only.
      *
-     * @return the slave replication pairs (self as master)
+     * @param upstreamSession the upstream session to install
      */
-    public @NotNull ArrayList<ReplPair> getSlaveReplPairListSelfAsMaster() {
-        ArrayList<ReplPair> list = new ArrayList<>();
-        for (var replPair : replPairs) {
-            if (replPair.isSendBye()) {
-                continue;
-            }
-
-            if (replPair.isAsMaster()) {
-                list.add(replPair);
-            }
-        }
-        return list;
-    }
-
-    @VisibleForTesting
-    final LinkedList<ReplPair> delayNeedCloseReplPairs = new LinkedList<>();
-
-    /**
-     * Adds a replication pair to the delayed-close list so it can be reaped later.
-     *
-     * @param replPair the replication pair to close later
-     */
-    public void addDelayNeedCloseReplPair(@NotNull ReplPair replPair) {
-        for (var existing : delayNeedCloseReplPairs) {
-            if (existing == replPair) {
-                return;
-            }
-        }
-        replPair.setPutToDelayListToRemoveTimeMillis(System.currentTimeMillis());
-        delayNeedCloseReplPairs.add(replPair);
-    }
-
-    /**
-     * Closes and drops every replication pair immediately, for slot release/teardown. Unlike the delay-close
-     * reaper (which waits {@code replDelayCloseTimeoutSeconds} so a failover can still reclaim a pair), a slot
-     * being released is going away, so its pairs — both already byed (in the delay-close list) and any still
-     * active — are closed now; otherwise the reaper would never run once the slot is unregistered from its task
-     * runnable, stranding the byed sockets. Must run on this slot's worker thread.
-     */
-    public void closeAllReplPairsForRelease() {
-        checkCurrentThreadId();
-
-        for (var replPair : delayNeedCloseReplPairs) {
-            replPair.close();
-        }
-        delayNeedCloseReplPairs.clear();
-
-        for (var replPair : replPairs) {
-            if (!replPair.isSendBye()) {
-                replPair.bye();
-            }
-            replPair.close();
-        }
-        replPairs.clear();
+    @TestOnly
+    public void setUpstreamSession(@Nullable UpstreamSession upstreamSession) {
+        this.upstreamSession = upstreamSession;
     }
 
     @TestOnly
-    private boolean doMockWhenCreateReplPairAsSlave = false;
+    private @Nullable BiFunction<Short, Long, UpstreamTransport> upstreamTransportFactoryForTest;
 
     /**
-     * Toggles mocking when creating a slave-side replication pair (skips network init). Test only.
+     * Installs an optional test transport factory used by {@link #attachUpstream(String, int)}
+     * instead of opening a real {@link TcpClient}. Test only.
      *
-     * @param doMockWhenCreateReplPairAsSlave whether to mock slave repl pair creation
+     * @param factory factory receiving {@code (slot, masterUuid)} and returning an {@link UpstreamTransport}
      */
-    public void setDoMockWhenCreateReplPairAsSlave(boolean doMockWhenCreateReplPairAsSlave) {
-        this.doMockWhenCreateReplPairAsSlave = doMockWhenCreateReplPairAsSlave;
+    @TestOnly
+    public void setUpstreamTransportFactoryForTest(@Nullable BiFunction<Short, Long, UpstreamTransport> factory) {
+        this.upstreamTransportFactoryForTest = factory;
     }
 
+    /**
+     * Returns whether this slot is currently acting as a slave (has an attached upstream session).
+     *
+     * @return {@code true} if an upstream replication session is attached
+     */
+    public boolean isAsSlave() {
+        return upstreamSession != null;
+    }
 
     /**
-     * Creates and registers a slave-side replication pair connecting to the given master host and port.
+     * Returns whether this slot is currently acting as a master (no upstream session attached).
      *
-     * @param host the master host
-     * @param port the master port
-     * @return the created replication pair
+     * @return {@code true} if no upstream replication session is attached
      */
-    public ReplPair createReplPairAsSlave(@NotNull String host, int port) {
-        var replPair = new ReplPair(slot, false, host, port);
-        replPair.setSlaveUuid(masterUuid);
+    public boolean isAsMaster() {
+        return upstreamSession == null;
+    }
 
-        if (dynConfig != null) {
-            replPair.setConnectTimeoutMillis(dynConfig.getLongValue("repl_connect_timeout_millis", 5000));
+    /**
+     * Returns whether this slot currently serves at least one connected downstream replica session.
+     *
+     * @return {@code true} if one or more downstream sessions are registered
+     */
+    public boolean isHasDownstreamReplicas() {
+        return downstreamRegistry != null && downstreamRegistry.sessionCount() > 0;
+    }
+
+    /**
+     * Returns whether this slot is currently eligible to serve downstream replication sessions.
+     *
+     * @return {@code true} if this slot can serve downstream replicas
+     */
+    public boolean isServingSlotForDownstream() {
+        if (isAsSlave() && (dynConfig == null || !dynConfig.isBinlogOn())) {
+            return false;
+        }
+        var localPersist = LocalPersist.getInstance();
+        if (localPersist.isInnerSlotOwnedByMySelfShard(slot)) {
+            return true;
+        }
+        return hasCaughtUpUpstream();
+    }
+
+    /**
+     * Creates and starts an {@link UpstreamSession} connecting to {@code host:port}, replacing any
+     * previously attached upstream session on this slot.
+     *
+     * @param host upstream master host
+     * @param port upstream master port
+     * @return the newly started {@link UpstreamSession}
+     */
+    public UpstreamSession attachUpstream(@NotNull String host, int port) {
+        checkCurrentThreadId();
+        var prev = this.upstreamSession;
+        this.upstreamSession = null;
+        if (prev != null) {
+            prev.close();
         }
 
-        if (doMockWhenCreateReplPairAsSlave) {
-            log.info("Repl create repl pair as slave, mock, host={}, port={}, slot={}", host, port, slot);
+        long connectTimeoutMs = dynConfig != null
+                ? dynConfig.getLongValue("repl_connect_timeout_millis", 5000)
+                : 5000L;
+        UpstreamTransport transport;
+        TcpClient tcpClient = null;
+        if (upstreamTransportFactoryForTest != null) {
+            transport = upstreamTransportFactoryForTest.apply(slot, masterUuid);
         } else {
-            replPair.initAsSlave(slotWorkerEventloop, requestHandler);
-            log.warn("Repl create repl pair as slave, host={}, port={}, slot={}", host, port, slot);
-        }
-        replPairs.add(replPair);
-        return replPair;
-    }
-
-    /**
-     * Closes all slave-side replication pairs (this node as slave).
-     *
-     * @return true if at least one slave-side repl pair was closed
-     */
-    public boolean removeReplPairAsSlave() {
-        boolean isSelfSlave = false;
-        for (var replPair : replPairs) {
-            if (replPair.isSendBye()) {
-                continue;
-            }
-
-            if (replPair.isAsMaster()) {
-                continue;
-            }
-
-            log.warn("Repl remove repl pair as slave, host={}, port={}, slot={}", replPair.getHost(), replPair.getPort(), slot);
-            replPair.bye();
-            addDelayNeedCloseReplPair(replPair);
-            isSelfSlave = true;
+            tcpClient = new TcpClient(slot, slotWorkerEventloop, connectTimeoutMs);
+            transport = tcpClient;
         }
 
-        // 2N scale-up: when a slave stream's repl pair is torn down, drop its readiness so the
-        // global read gate closes. Guarded by isAsSlaveScaleUp() so equal-slot teardown never touches
-        // the gate (a stale array from a prior 2N session must not affect a later equal-slot session).
-        if (isSelfSlave) {
-            var localPersist = LocalPersist.getInstance();
-            if (localPersist.isAsSlaveScaleUp()) {
-                localPersist.publishStreamReadyAndRefreshGate(slot, false);
+        UpstreamSession.CheckpointStore checkpointStore = new UpstreamSession.CheckpointStore() {
+            @Override
+            public long loadReplId() {
+                return metaChunkSegmentIndex != null ? metaChunkSegmentIndex.getUpstreamReplId() : 0L;
             }
+
+            @Override
+            public long loadAppliedLsn() {
+                return metaChunkSegmentIndex != null ? metaChunkSegmentIndex.getUpstreamAppliedLsn() : 0L;
+            }
+
+            @Override
+            public void save(long replId, long appliedLsn) {
+                if (metaChunkSegmentIndex != null) {
+                    metaChunkSegmentIndex.setUpstreamCheckpoint(replId, appliedLsn);
+                }
+            }
+
+            @Override
+            public void clear() {
+                if (metaChunkSegmentIndex != null) {
+                    metaChunkSegmentIndex.clearUpstreamCheckpoint();
+                }
+            }
+        };
+
+        DownstreamRegistry.TimerScheduler timerScheduler = (delayMs, task) -> {
+            var loop = this.slotWorkerEventloop;
+            if (loop == null) {
+                return () -> {
+                };
+            }
+            var scheduled = loop.delay(delayMs, task);
+            return scheduled::cancel;
+        };
+
+        // relayBinlog is null because OneSlot.put / removeIfSeqBigger / flush / DictMap append directly
+        // to seqBinlog whenever dynConfig.isBinlogOn() is true (dual-role migration targets).
+        var session = new UpstreamSession(
+                this,
+                slotNumber,
+                host,
+                port,
+                ConfForGlobal.announcedHostPortString(),
+                transport,
+                checkpointStore,
+                timerScheduler);
+        if (tcpClient != null) {
+            tcpClient.setUpstreamSession(session);
         }
-
-        return isSelfSlave;
+        this.upstreamSession = session;
+        session.start();
+        log.warn("Repl attached upstream session, host={}, port={}, slot={}, sessionId={}",
+                host, port, slot, session.sessionId());
+        return session;
     }
 
     /**
-     * Close every active master-side repl pair, used when this node is demoted from master to slave.
-     * Without this the demoted node keeps servicing old downstream replicas as if it were still their master.
+     * Closes and clears any active upstream replication session, clears the upstream checkpoint,
+     * and restores read/write availability without disturbing downstream replicas.
      *
-     * @return true if at least one master-side repl pair was closed
+     * @throws IOException if dynamic config persistence fails
      */
-    public boolean removeReplPairAsMaster() {
-        boolean isSelfMaster = false;
-        for (var replPair : replPairs) {
-            if (replPair.isSendBye()) {
-                continue;
-            }
-
-            if (!replPair.isAsMaster()) {
-                continue;
-            }
-
-            log.warn("Repl remove repl pair as master, host={}, port={}, slot={}", replPair.getHost(), replPair.getPort(), slot);
-            replPair.bye();
-            addDelayNeedCloseReplPair(replPair);
-            isSelfMaster = true;
+    public void detachUpstream() throws IOException {
+        checkCurrentThreadId();
+        var prev = this.upstreamSession;
+        this.upstreamSession = null;
+        if (prev != null) {
+            prev.close();
         }
-
-        return isSelfMaster;
-    }
-
-    /**
-     * Returns the master-side replication pair for the given slave UUID.
-     *
-     * @param slaveUuid the slave's UUID
-     * @return the matching repl pair, or null if none
-     */
-    public @Nullable ReplPair getReplPairAsMaster(long slaveUuid) {
-        var list = getReplPairAsMasterList();
-        return list.stream().filter(one -> one.getSlaveUuid() == slaveUuid).findFirst().orElse(null);
-    }
-
-    /**
-     * Returns the first master-side replication pair, if any.
-     *
-     * @return the first repl pair, or null if none
-     */
-    public @Nullable ReplPair getFirstReplPairAsMaster() {
-        var list = getReplPairAsMasterList();
-        return list.isEmpty() ? null : list.getFirst();
-    }
-
-    /**
-     * Returns the list of active master-side replication pairs (this node as master).
-     *
-     * @return the master-side repl pairs
-     */
-    public @NotNull ArrayList<ReplPair> getReplPairAsMasterList() {
-        ArrayList<ReplPair> list = new ArrayList<>();
-        for (var replPair : replPairs) {
-            if (replPair.isSendBye()) {
-                continue;
-            }
-
-            if (!replPair.isAsMaster()) {
-                continue;
-            }
-
-            list.add(replPair);
+        if (metaChunkSegmentIndex != null) {
+            metaChunkSegmentIndex.clearUpstreamCheckpoint();
         }
-        return list;
-    }
-
-    /**
-     * Returns the slave-side replication pair whose master UUID matches the given value.
-     *
-     * @param slaveUuid the slave UUID to match against repl pair master UUID
-     * @return the matching repl pair, or null if none
-     */
-    public @Nullable ReplPair getReplPairAsSlave(long slaveUuid) {
-        for (var replPair : replPairs) {
-            if (replPair.isSendBye()) {
-                continue;
-            }
-
-            if (replPair.isAsMaster()) {
-                continue;
-            }
-
-            if (replPair.getSlaveUuid() != slaveUuid) {
-                continue;
-            }
-
-            return replPair;
-        }
-        return null;
-    }
-
-    /**
-     * Returns the single slave-side replication pair matching this node's master UUID.
-     *
-     * @return the only slave-side repl pair, or null if none
-     */
-    public @Nullable ReplPair getOnlyOneReplPairAsSlave() {
-        return getReplPairAsSlave(masterUuid);
-    }
-
-    /**
-     * Creates a master-side replication pair for the given slave if it does not already exist.
-     *
-     * @param slaveUuid the slave's UUID
-     * @param host      the slave host
-     * @param port      the slave port
-     * @return the existing or newly created repl pair
-     */
-    public @NotNull ReplPair createIfNotExistReplPairAsMaster(long slaveUuid, String host, int port) {
-        var replPair = new ReplPair(slot, true, host, port);
-        replPair.setSlaveUuid(slaveUuid);
-        replPair.setMasterUuid(masterUuid);
-
         if (dynConfig != null) {
-            replPair.setConnectTimeoutMillis(dynConfig.getLongValue("repl_connect_timeout_millis", 5000));
-        }
-
-        for (var replPair1 : replPairs) {
-            if (replPair1.isSendBye()) {
-                continue;
+            if (isReadonly()) {
+                setReadonly(false);
             }
-            if (replPair1.equals(replPair)) {
-                log.warn("Repl pair as master already exists, host={}, port={}, slot={}", host, port, slot);
-                return replPair1;
+            if (!isCanRead()) {
+                setCanRead(true);
             }
         }
+    }
 
-        log.warn("Repl create repl pair as master, host={}, port={}, slot={}", host, port, slot);
-        replPairs.add(replPair);
-        return replPair;
+    /**
+     * Immediately closes any upstream session and all downstream replica sessions for slot release/teardown.
+     * Must run on this slot's worker thread.
+     */
+    public void closeReplicationForRelease() {
+        checkCurrentThreadId();
+        var prev = this.upstreamSession;
+        this.upstreamSession = null;
+        if (prev != null) {
+            prev.close();
+        }
+        if (downstreamRegistry != null) {
+            downstreamRegistry.closeAll();
+        }
     }
 
     /**
@@ -649,10 +586,19 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         this.slotWorkerEventloop = slotWorkerEventloop;
     }
 
+    /**
+     * Returns the slot worker event loop that owns this slot.
+     *
+     * @return the slot worker event loop, or {@code null} if unbound
+     */
+    public Eventloop getSlotWorkerEventloop() {
+        return slotWorkerEventloop;
+    }
+
     private volatile Eventloop slotWorkerEventloop;
 
     /**
-     * Sets the request handler used for replication pair initialization.
+     * Sets the request handler bound to this slot worker.
      *
      * @param requestHandler the request handler
      */
@@ -692,7 +638,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         // Production path: caller is on a reactor (slot worker / network worker eventloop).
         // Promise.ofFuture captures the caller's reactor and bounces completion callbacks
         // back to it, so callbacks run on the caller's thread (preserving single-thread
-        // invariants of per-reactor state such as ReplPair fields and metaChunkSegmentIndex).
+        // invariants of per-reactor state such as upstreamSession, downstreamRegistry, and metaChunkSegmentIndex).
         if (Reactor.getCurrentReactorOrNull() != null) {
             return Promise.ofFuture(slotWorkerEventloop.submit(runnableEx));
         }
@@ -1218,40 +1164,53 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         chunk.setSegmentIndex(metaChunkSegmentIndex.get());
     }
 
-    private Binlog binlog;
+    private SeqBinlog seqBinlog;
 
     /**
-     * Returns the replication binlog for this slot.
+     * Returns the sequential replication binlog for this slot.
      *
-     * @return the binlog
+     * @return the sequential binlog, or {@code null} in lightweight test-only slots
      */
-    public Binlog getBinlog() {
-        return binlog;
+    public @Nullable SeqBinlog getSeqBinlog() {
+        return seqBinlog;
     }
 
     /**
-     * Sets the replication binlog. Test only.
+     * Sets the sequential replication binlog. Test only.
      *
-     * @param binlog the binlog to use
+     * @param seqBinlog the sequential binlog to use
      */
     @TestOnly
-    public void setBinlog(@NotNull Binlog binlog) {
-        this.binlog = binlog;
+    public void setSeqBinlog(@Nullable SeqBinlog seqBinlog) {
+        this.seqBinlog = seqBinlog;
     }
 
     /**
-     * Appends a binlog content entry, if a binlog is present.
+     * Appends a v2 {@link SeqBinlogRecord} to this slot's binlog when present and enabled.
      *
-     * @param content the content to append
+     * @param record the record to append
      */
-    public void appendBinlog(@NotNull BinlogContent content) {
-        if (binlog != null) {
+    public void appendBinlogRecord(@NotNull SeqBinlogRecord record) {
+        if (seqBinlog != null && (dynConfig == null || dynConfig.isBinlogOn())) {
             try {
-                binlog.append(content);
+                seqBinlog.append(record);
             } catch (IOException e) {
-                throw new RuntimeException("Append binlog error, slot=" + slot, e);
+                throw new RuntimeException("Append binlog error, slot=" + slot + ": " + e.getMessage(), e);
             }
         }
+    }
+
+    private static SeqBinlogRecord toWalPutRecord(@NotNull Wal.V v) {
+        return new BinlogPayloadCodec.WalPutPayload(
+                v.seq(),
+                v.bucketIndex(),
+                v.keyHash(),
+                v.expireAt(),
+                v.spType(),
+                v.key(),
+                v.cvEncoded(),
+                v.isRemove()
+        ).toRecord();
     }
 
     private BigKeyTopK bigKeyTopK;
@@ -1477,66 +1436,18 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                     log.info("Task {} run, slot={}, loop count={}", name(), slot, loopCount);
                 }
 
-                handleReplPairSubTasks();
+                handleReplSubTasks();
 
                 checkHealthyAndWarn();
             }
 
-            private void handleReplPairSubTasks() {
-                boolean isAsMaster = false;
-                for (var replPair : replPairs) {
-                    if (replPair.isSendBye()) {
-                        continue;
-                    }
-
-                    // update link-up sliding window
-                    replPair.isLinkUp();
-
-                    if (!replPair.isAsMaster()) {
-                        // only slave needs to send ping
-                        replPair.ping();
-
-                        var toFetchBigStringId = replPair.doingFetchBigStringId();
-                        if (toFetchBigStringId != null) {
-                            var keyBytes = Wal.keyBytes(toFetchBigStringId.key());
-                            var bytes = new byte[8 + 4 + keyBytes.length];
-                            var buffer = ByteBuffer.wrap(bytes);
-                            buffer.putLong(toFetchBigStringId.uuid());
-                            buffer.putInt(keyBytes.length);
-                            buffer.put(keyBytes);
-                            replPair.write(ReplType.incremental_big_string, new RawBytesContent(bytes));
-                            log.info("Repl do fetch incremental big string, to server={}, uuid={}, key={}, slot={}",
-                                    replPair.getHostAndPort(), toFetchBigStringId.uuid(), toFetchBigStringId.key(), slot);
-                        }
-                    } else {
-                        isAsMaster = true;
-                    }
-                }
-
-                // add update seq binlog every 100ms
-                if (isAsMaster && loopCount % 10 == 0) {
-                    var xUpdateSeq = new XUpdateSeq(snowFlake.getLastNextId(), System.currentTimeMillis());
-                    appendBinlog(xUpdateSeq);
-                }
-
-                if (!delayNeedCloseReplPairs.isEmpty()) {
-                    var first = delayNeedCloseReplPairs.getFirst();
-                    // delay replDelayCloseTimeoutSeconds so a failover-triggered resetAsMaster
-                    // can still find and tear the pair down before the reaper removes it.
-                    if (System.currentTimeMillis() - first.getPutToDelayListToRemoveTimeMillis()
-                            > 1000L * ConfForGlobal.replDelayCloseTimeoutSeconds) {
-                        var needCloseReplPair = delayNeedCloseReplPairs.pop();
-                        needCloseReplPair.close();
-
-                        var it = replPairs.iterator();
-                        while (it.hasNext()) {
-                            var replPair = it.next();
-                            if (replPair == needCloseReplPair) {
-                                it.remove();
-                                log.warn("Remove repl pair after bye, to server={}, slot={}", replPair.getHostAndPort(), slot);
-                                break;
-                            }
-                        }
+            private void handleReplSubTasks() {
+                if (downstreamRegistry != null && loopCount % 100 == 0) {
+                    downstreamRegistry.evictStaleSessions(30_000L);
+                    if (downstreamRegistry.sessionCount() > 0 && snowFlake != null) {
+                        var updateSeqRecord = new BinlogPayloadCodec.UpdateSeqPayload(
+                                snowFlake.getLastNextId(), System.currentTimeMillis()).toRecord();
+                        appendBinlogRecord(updateSeqRecord);
                     }
                 }
             }
@@ -2085,8 +1996,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         boolean isBinlogAppended = false;
         if (putResult.needPersist()) {
             if (putResult.needPutV() == null) {
-                var xWalV = new XWalV(putResult.v(), putResult.isValueShort());
-                appendBinlog(xWalV);
+                appendBinlogRecord(toWalPutRecord(putResult.v()));
                 isBinlogAppended = true;
             }
 
@@ -2101,8 +2011,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         }
 
         if (!isBinlogAppended) {
-            var xWalV = new XWalV(putResult.v(), putResult.isValueShort());
-            appendBinlog(xWalV);
+            appendBinlogRecord(toWalPutRecord(putResult.v()));
         }
     }
 
@@ -2152,7 +2061,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         boolean isBinlogAppended = false;
         if (putResult.needPersist()) {
             if (putResult.needPutV() == null) {
-                appendBinlog(new XWalV(putResult.v(), putResult.isValueShort()));
+                appendBinlogRecord(toWalPutRecord(putResult.v()));
                 isBinlogAppended = true;
             }
             doPersist(walGroupIndex, key, putResult);
@@ -2166,7 +2075,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         }
 
         if (!isBinlogAppended) {
-            appendBinlog(new XWalV(putResult.v(), putResult.isValueShort()));
+            appendBinlogRecord(toWalPutRecord(putResult.v()));
         }
         return true;
     }
@@ -2239,8 +2148,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
     /**
      * Puts the compressed value only when no current value has an equal or larger sequence,
-     * optionally suppressing binlog append (e.g. when a dual-role migration target defers
-     * relaying {@link XBigStrings} until the backing big-string file is written).
+     * optionally suppressing binlog append.
      *
      * @param key            the key
      * @param bucketIndex    the bucket index
@@ -2306,7 +2214,8 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
         var isValueShort = cv.isShortString();
         Wal.V v;
-        XBigStrings xBigStrings = null;
+        BinlogPayloadCodec.BigStringRefPayload bigStringRef = null;
+        boolean newlyWrittenBigStringFile = false;
         // is use faster kv style, save short string in key buckets, not short string save key and value in record log
         if (isValueShort) {
             byte[] cvEncoded;
@@ -2315,6 +2224,9 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             } else if (cv.isBigString()) {
                 overwrittenBigStringUuid = getCurrentBigStringUuid(targetWal, key, bucketIndex, cv.getKeyHash());
                 cvEncoded = cv.encode();
+                bigStringRef = new BinlogPayloadCodec.BigStringRefPayload(
+                        cv.getBigStringMetaUuid(), cv.getSeq(), bucketIndex, cv.getKeyHash(),
+                        cv.getExpireAt(), cv.getDictSeqOrSpType(), key, cvEncoded);
             } else {
                 cvEncoded = cv.encodeAsShortString();
             }
@@ -2350,7 +2262,10 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                 cvAsBigString.setCompressedDataAsBigString(bigStringUuid, cv.getDictSeqOrSpType());
 
                 var cvBigStringEncoded = cvAsBigString.encode();
-                xBigStrings = new XBigStrings(bigStringUuid, bucketIndex, cv.getKeyHash(), key, cvBigStringEncoded);
+                bigStringRef = new BinlogPayloadCodec.BigStringRefPayload(
+                        bigStringUuid, cv.getSeq(), bucketIndex, cv.getKeyHash(),
+                        cv.getExpireAt(), CompressedValue.SP_TYPE_BIG_STRING, key, cvBigStringEncoded);
+                newlyWrittenBigStringFile = true;
 
                 v = new Wal.V(cv.getSeq(), bucketIndex, cv.getKeyHash(), cv.getExpireAt(), CompressedValue.SP_TYPE_BIG_STRING,
                         key, cvBigStringEncoded, isFromMerge);
@@ -2379,20 +2294,20 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         boolean isBinlogAppended = !appendToBinlog;
         if (putResult.needPersist()) {
             if (putResult.needPutV() == null && !isBinlogAppended) {
-                if (xBigStrings != null) {
-                    appendBinlog(xBigStrings);
+                if (bigStringRef != null) {
+                    appendBinlogRecord(bigStringRef.toRecord());
+                } else {
+                    appendBinlogRecord(toWalPutRecord(putResult.v()));
                 }
-                var xWalV = new XWalV(putResult.v(), isValueShort);
-                appendBinlog(xWalV);
                 isBinlogAppended = true;
             }
 
             try {
                 doPersist(walGroupIndex, key, putResult);
             } catch (RuntimeException e) {
-                if (xBigStrings != null && putResult.needPutV() != null) {
+                if (newlyWrittenBigStringFile && bigStringRef != null && putResult.needPutV() != null) {
                     delayToDeleteBigStringFileIds.add(new BigStringFiles.IdWithKey(
-                            xBigStrings.getUuid(), bucketIndex, cv.getKeyHash(), key));
+                            bigStringRef.uuid(), bucketIndex, cv.getKeyHash(), key));
                     isBinlogAppended = true;
                 }
                 throw e;
@@ -2407,16 +2322,16 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         }
 
         // Warning: this trailing binlog append is outside the doPersist try/catch above.
-        // On the needPutV != null path (WAL buffer full), if appendBinlog throws here,
+        // On the needPutV != null path (WAL buffer full), if appendBinlogRecord throws here,
         // the put already succeeded (data is durable in WAL + chunk) but the exception
         // propagates to the caller — the client sees a false error and the binlog is
         // missing this entry, causing a replication gap until full resync.
         if (!isBinlogAppended) {
-            if (xBigStrings != null) {
-                appendBinlog(xBigStrings);
+            if (bigStringRef != null) {
+                appendBinlogRecord(bigStringRef.toRecord());
+            } else {
+                appendBinlogRecord(toWalPutRecord(putResult.v()));
             }
-            var xWalV = new XWalV(putResult.v(), isValueShort);
-            appendBinlog(xWalV);
         }
     }
 
@@ -2499,10 +2414,8 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
     /**
      * Flushes the slot: clears all WALs, LRU caches, chunk segments, big-string files,
-     * key loader, and binlog, returning the slot to an empty state and appending an XFlush.
+     * and key loader, and appends a v2 {@code FLUSH} record to the sequential binlog when enabled.
      */
-    @SlaveNeedReplay
-    @SlaveReplay
     public void flush() {
         checkCurrentThreadId();
 
@@ -2555,10 +2468,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         if (this.bigStringFiles != null) {
             this.bigStringFiles.deleteAllBigStringFiles();
         }
-        var slavePair = getOnlyOneReplPairAsSlave();
-        if (slavePair != null) {
-            slavePair.clearAllExistsBigStringSentIds();
-        }
 
         if (this.keyLoader != null) {
             try {
@@ -2568,16 +2477,17 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             }
         }
 
-        if (this.binlog != null) {
-            this.binlog.truncateAll();
-        }
-
         if (bigKeyTopK != null) {
             bigKeyTopK = new BigKeyTopK(bigKeyTopK.getK());
         }
 
-        var xFlush = new XFlush();
-        appendBinlog(xFlush);
+        if (this.seqBinlog != null && (this.dynConfig == null || this.dynConfig.isBinlogOn())) {
+            try {
+                this.seqBinlog.onFlushDb();
+            } catch (IOException e) {
+                throw new RuntimeException("Flush seqBinlog error, slot=" + slot, e);
+            }
+        }
     }
 
     /**
@@ -2696,14 +2606,18 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             keyLoader.cleanUp();
         }
 
-        if (binlog != null) {
-            binlog.cleanUp();
+        var session = this.upstreamSession;
+        this.upstreamSession = null;
+        if (session != null) {
+            session.cleanUp();
         }
 
-        for (var replPair : replPairs) {
-            replPair.bye();
-            // no reactor anymore
-//            replPair.close();
+        if (downstreamRegistry != null) {
+            downstreamRegistry.cleanUp();
+        }
+
+        if (seqBinlog != null) {
+            seqBinlog.cleanUp();
         }
     }
 
@@ -2914,183 +2828,155 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
-     * Resets this slot to act as a master: re-opens the binlog at the last master position,
-     * clears slave catch-up state, and disables readonly.
+     * Prepares this slot for master promotion: detaches any upstream replication session
+     * while keeping the slot readonly until {@link #commitAsMasterRole(long)}.
      *
-     * @throws IOException if the binlog or config cannot be updated
+     * @throws IOException if dynamic config persistence fails
      */
-    @MasterReset
-    public void resetAsMaster() throws IOException {
-        var target = metaChunkSegmentIndex.getMasterBinlogFileIndexAndOffset();
-        prepareAsMaster(target.fileIndex(), target.offset());
-        commitPreparedAsMaster();
+    public void prepareForMasterRole() throws IOException {
+        checkCurrentThreadId();
+        log.warn("Repl prepare for master role, slot={}", slot);
+        var prev = this.upstreamSession;
+        this.upstreamSession = null;
+        if (prev != null) {
+            prev.close();
+        }
+        if (dynConfig != null && !isReadonly()) {
+            setReadonly(true);
+        }
     }
 
     /**
-     * Performs all fallible promotion work while the slot remains externally fenced.
+     * Commits this slot as master: rebases its sequential binlog to {@code newReplId},
+     * clears any upstream checkpoint, enables binlog logging, and opens reads/writes.
      *
-     * @param fileIndex immutable binlog file index captured for the transition epoch
-     * @param offset    immutable binlog offset captured for the transition epoch
-     * @throws IOException if binlog rebasing or durable metadata clearing fails
+     * @param newReplId non-zero replication stream ID for the new master epoch
+     * @throws IOException if binlog rebasing or config persistence fails
      */
-    public void prepareAsMaster(int fileIndex, long offset) throws IOException {
-        log.warn("Repl prepare as master, slot={}", slot);
-        var marginOffset = Binlog.marginFileOffset(offset);
-        binlog.reopenAtFileIndexAndMarginOffset(fileIndex, marginOffset);
-        binlog.moveToNextSegment(true);
-        metaChunkSegmentIndex.clearMasterBinlogFileIndexAndOffset();
-        log.warn("Repl prepared binlog as master, file index={}, offset={}, slot={}", fileIndex, marginOffset, slot);
-    }
-
-    /**
-     * Publishes a prepared promotion. Fallible preparation must have completed first.
-     *
-     * @throws IOException if the role flags cannot be persisted
-     */
-    public void commitPreparedAsMaster() throws IOException {
+    public void commitAsMasterRole(long newReplId) throws IOException {
+        checkCurrentThreadId();
         if (commitPreparedAsMasterForceThrowForTest) {
             throw new IOException("Commit prepared master forced failure");
         }
-        if (isReadonly()) {
-            setReadonly(false);
+        if (seqBinlog != null) {
+            seqBinlog.rebase(newReplId);
         }
-        if (!isCanRead()) {
-            setCanRead(true);
+        if (metaChunkSegmentIndex != null) {
+            metaChunkSegmentIndex.clearUpstreamCheckpoint();
         }
-        log.warn("Repl commit prepared master role, slot={}", slot);
+        if (dynConfig != null) {
+            if (!dynConfig.isBinlogOn()) {
+                dynConfig.setBinlogOn(true);
+            }
+            if (isReadonly()) {
+                setReadonly(false);
+            }
+            if (!isCanRead()) {
+                setCanRead(true);
+            }
+        }
+        log.warn("Repl commit as master role, newReplId={}, slot={}", newReplId, slot);
     }
 
     /**
-     * Resets this slot to act as a slave of the given master: clears catch-up state,
-     * drops master-side repl pairs, connects to the master, and enables readonly.
+     * Prepares this slot for demotion to slave: closes all downstream replica sessions,
+     * disables binlog logging, and marks the slot readonly and unreadable.
      *
-     * @param host the master host
-     * @param port the master port
-     * @throws IOException if the binlog or config cannot be updated
+     * @throws IOException if config persistence fails
      */
-    @SlaveReset
-    public void resetAsSlave(@NotNull String host, int port) throws IOException {
-        resetAsSlave(host, port, true);
-    }
-
-    /**
-     * Resets this slot to act as a slave of the given master. When {@code openReplStream} is false,
-     * the slot is put into the slave state (readonly, not readable, binlog off) but does NOT open a
-     * replication stream to the master — used for extra target slots in 2N scale-up mode whose data
-     * arrives via fan-out from stream slots rather than their own master connection.
-     *
-     * @param host           the master host
-     * @param port           the master port
-     * @param openReplStream true to create a slave-side ReplPair and connect; false for no-stream target slots
-     * @throws IOException if the binlog or config cannot be updated
-     */
-    @SlaveReset
-    public void resetAsSlave(@NotNull String host, int port, boolean openReplStream) throws IOException {
-        prepareAsSlave(host, port, openReplStream);
-    }
-
-    /**
-     * Fences writes first, then performs the fallible durable work needed for demotion.
-     *
-     * @param host           upstream master host
-     * @param port           upstream master port
-     * @param openReplStream true to create an upstream replication stream
-     * @throws IOException if fencing, binlog movement, pair changes, or configuration persistence fails
-     */
-    public void prepareAsSlave(@NotNull String host, int port, boolean openReplStream) throws IOException {
-        if (!isReadonly()) {
-            setReadonly(true);
-        }
-        if (isCanRead()) {
-            setCanRead(false);
+    public void prepareForSlaveRole() throws IOException {
+        checkCurrentThreadId();
+        if (dynConfig != null) {
+            if (!isReadonly()) {
+                setReadonly(true);
+            }
+            if (isCanRead()) {
+                setCanRead(false);
+            }
         }
         if (resetAsSlaveForceThrowAfterFenceForTest) {
             throw new IOException("Reset as slave forced failure after fence");
         }
-
-        var existing = getOnlyOneReplPairAsSlave();
-        if (existing != null && existing.getHost().equals(host) && existing.getPort() == port) {
+        if (downstreamRegistry != null) {
+            downstreamRegistry.closeAll();
+        }
+        if (dynConfig != null && dynConfig.isBinlogOn()) {
             dynConfig.setBinlogOn(false);
-            return;
         }
-
-        metaChunkSegmentIndex.clearMasterBinlogFileIndexAndOffset();
-        binlog.moveToNextSegment();
-        removeReplPairAsMaster();
-
-        if (existing != null && (!existing.getHost().equals(host) || existing.getPort() != port)) {
-            removeReplPairAsSlave();
-            existing = null;
-        }
-        if (openReplStream && existing == null) {
-            createReplPairAsSlave(host, port);
-        }
-
-        dynConfig.setBinlogOn(false);
-        log.warn("Repl prepared slave role, slot={}", slot);
+        log.warn("Repl prepare for slave role, slot={}", slot);
     }
 
     /**
-     * Adds an <b>upstream</b> replication link — this slot fetches data from {@code host:port} — while
-     * <b>keeping its downstream links</b> (its own shard's replicas) and <b>keeping its binlog enabled</b>, so
-     * the imported data can be relayed downstream. Used by slot migration ({@code migrate_from}), where this
-     * slot stays its shard's master while temporarily importing a slot from another shard.
-     * <p>
-     * Contrast with {@link #resetAsSlave}, which fully swaps roles for failover: it drops the downstream links
-     * and disables the binlog. The dual-role split is: {@code addUpstream} = "add an upstream, keep the
-     * downstream"; {@code resetAsSlave} = "drop the downstream, swap to an upstream".
-     * <p>
-     * The slot is set readonly and not-readable while importing; {@link #dropUpstream} promotes it at cutover.
+     * Commits this slot as a slave of {@code (host, port)}: keeps readonly/unreadable flags set,
+     * keeps binlog disabled, and attaches an {@link UpstreamSession} to {@code host:port}.
+     *
+     * @param host upstream master host
+     * @param port upstream master port
+     * @throws IOException if config persistence fails
+     */
+    public void commitAsSlaveRole(@NotNull String host, int port) throws IOException {
+        checkCurrentThreadId();
+        if (dynConfig != null) {
+            if (!isReadonly()) {
+                setReadonly(true);
+            }
+            if (isCanRead()) {
+                setCanRead(false);
+            }
+            if (dynConfig.isBinlogOn()) {
+                dynConfig.setBinlogOn(false);
+            }
+        }
+        var existing = this.upstreamSession;
+        if (existing != null
+                && existing.state() != UpstreamSession.State.CLOSED
+                && existing.masterHost().equals(host)
+                && existing.masterPort() == port) {
+            return;
+        }
+        if (metaChunkSegmentIndex != null) {
+            metaChunkSegmentIndex.clearUpstreamCheckpoint();
+        }
+        attachUpstream(host, port);
+        log.warn("Repl commit as slave role, host={}, port={}, slot={}", host, port, slot);
+    }
+
+    /**
+     * Adds an upstream replication link for dual-role cluster slot migration while keeping
+     * downstream replica sessions and binlog enabled so imported data relays downstream.
      *
      * @param host the upstream (migration source) host
      * @param port the upstream (migration source) port
-     * @throws IOException if the binlog or config cannot be updated
+     * @throws IOException if config persistence fails
      */
     public void addUpstream(@NotNull String host, int port) throws IOException {
-        // clear old catch-up state so the import fetches from the beginning, for data consistency
-        metaChunkSegmentIndex.clearMasterBinlogFileIndexAndOffset();
-        binlog.moveToNextSegment();
-        log.warn("Repl add upstream: clear fetched binlog file index and offset, slot={}", slot);
-
-        // KEEP downstream links (do NOT removeReplPairAsMaster) so replicas keep following this slot
-        createReplPairAsSlave(host, port);
-
-        if (!isReadonly()) {
-            setReadonly(true);
+        checkCurrentThreadId();
+        if (metaChunkSegmentIndex != null) {
+            metaChunkSegmentIndex.clearUpstreamCheckpoint();
         }
-        if (isCanRead()) {
-            setCanRead(false);
+        if (dynConfig != null) {
+            if (!isReadonly()) {
+                setReadonly(true);
+            }
+            if (isCanRead()) {
+                setCanRead(false);
+            }
+            if (!dynConfig.isBinlogOn()) {
+                dynConfig.setBinlogOn(true);
+            }
         }
-
-        // KEEP binlog ON (unlike resetAsSlave) so the import relays to downstream replicas
-        if (!dynConfig.isBinlogOn()) {
-            dynConfig.setBinlogOn(true);
-        }
+        attachUpstream(host, port);
         log.warn("Repl add upstream: readonly true, not readable, downstream and binlog kept, slot={}", slot);
     }
 
     /**
-     * Drops the <b>upstream</b> link added by {@link #addUpstream} and promotes this slot back to a plain
-     * master, keeping the downstream links that were never removed. Used at migration cutover; because the
-     * downstream links stayed up, the replicas are already near-synced.
+     * Drops the dual-role migration upstream link added by {@link #addUpstream} and restores
+     * read/write master mode while preserving downstream replicas and binlog continuity.
      *
-     * @throws IOException if the binlog or config cannot be updated
+     * @throws IOException if config persistence fails
      */
     public void dropUpstream() throws IOException {
-        removeReplPairAsSlave();
-
-        // done importing from the source — clear our catch-up-from-source bookkeeping
-        metaChunkSegmentIndex.clearMasterBinlogFileIndexAndOffset();
-
-        // Soft promote: unlike resetAsMaster, do NOT rebase/reopen the binlog. Downstream replicas have been
-        // following this slot's binlog throughout the import, and this slot's masterUuid is stable (final), so
-        // keeping the same binlog position lets them continue seamlessly at cutover with no full re-fetch.
-        if (isReadonly()) {
-            setReadonly(false);
-        }
-        if (!isCanRead()) {
-            setCanRead(true);
-        }
+        detachUpstream();
         log.warn("Repl drop upstream: soft-promoted to master, binlog continuity kept, downstream kept, slot={}", slot);
     }
 
@@ -3098,33 +2984,34 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return true if this slot currently has an upstream link (it is fetching from a master / migration source)
      */
     public boolean hasUpstream() {
-        return getOnlyOneReplPairAsSlave() != null;
+        return upstreamSession != null;
     }
 
     /**
-     * @return true if this slot has an upstream that has finished importing (caught up). Used to decide whether a
-     * migration import target may serve the slot to a downstream replica yet: only once it actually holds the
-     * data, so the replica's fetch completes instead of stalling against a still-importing (empty) slot.
+     * @return true if this slot has an upstream that has caught up to its source
      */
     public boolean hasCaughtUpUpstream() {
-        var upstream = getOnlyOneReplPairAsSlave();
-        return upstream != null && upstream.isAllCaughtUp();
+        var upstream = this.upstreamSession;
+        return upstream != null && upstream.isCaughtUp();
     }
 
     /**
      * @return true if this slot currently serves at least one downstream replica
      */
     public boolean hasDownstream() {
-        return !getReplPairAsMasterList().isEmpty();
+        return isHasDownstreamReplicas();
     }
 
     /**
-     * @return true if every downstream replica has caught up (vacuously true when there is no downstream). Used
-     * at migration cutover to gate promotion until the migrated slot has a synced replica (no durability window).
+     * @return true if every downstream replica has caught up (vacuously true when there is no downstream)
      */
     public boolean downstreamAllCaughtUp() {
-        for (var replPair : getReplPairAsMasterList()) {
-            if (!replPair.isAllCaughtUp()) {
+        if (downstreamRegistry == null || seqBinlog == null) {
+            return true;
+        }
+        long headLsn = seqBinlog.headLsn();
+        for (var session : downstreamRegistry.sessionsSnapshot()) {
+            if (session.isInSnapshot() || headLsn - session.ackedLsn() > UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES) {
                 return false;
             }
         }
@@ -3288,10 +3175,10 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             map.put("big_string_files_delay_to_delete_count", (double) delayToDeleteBigStringFileIds.size());
         }
 
-        if (binlog != null) {
-            map.put("binlog_current_offset_from_the_beginning", (double) binlog.currentReplOffset());
-            map.put("binlog_disk_usage", (double) binlog.getDiskUsage());
-            map.put("binlog_segment_read_time_avg_us", binlog.getReadTimeAvgUs());
+        if (seqBinlog != null) {
+            map.put("binlog_head_lsn", (double) seqBinlog.headLsn());
+            map.put("binlog_earliest_lsn", (double) seqBinlog.earliestLsn());
+            map.put("binlog_file_count", (double) seqBinlog.fileCount());
         }
 
         if (bigKeyTopK != null) {
@@ -3317,44 +3204,28 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             map.put("slot_kv_wal_cv_encoded_length_avg", kvWalCvEncodedLengthAvg);
         }
 
-        var replPairAsSlave = getOnlyOneReplPairAsSlave();
-        if (replPairAsSlave != null) {
-            map.put("repl_as_slave_is_all_caught_up", (double) (replPairAsSlave.isAllCaughtUp() ? 1 : 0));
-            map.put("repl_as_slave_catch_up_last_seq", (double) replPairAsSlave.getSlaveCatchUpLastSeq());
-            map.put("repl_as_slave_catch_up_last_time_millis_in_master", (double) replPairAsSlave.getSlaveCatchUpLastTimeMillisInMaster());
-            map.put("repl_as_slave_catch_up_last_time_millis_diff", (double) replPairAsSlave.getSlaveCatchUpLastTimeMillisDiff());
-            map.put("repl_as_slave_is_link_up", (double) (replPairAsSlave.isLinkUpAnyOk() ? 1 : 0));
-            map.put("repl_as_slave_fetched_bytes_total", (double) replPairAsSlave.getFetchedBytesLengthTotal());
-            map.put("repl_as_slave_is_master_readonly", (double) (replPairAsSlave.isMasterReadonly() ? 1 : 0));
-            map.put("repl_as_slave_is_master_can_not_connect", (double) (replPairAsSlave.isMasterCanNotConnect() ? 1 : 0));
-
-            var slaveFo = replPairAsSlave.getSlaveLastCatchUpBinlogFileIndexAndOffset();
-            if (slaveFo != null) {
-                map.put("repl_as_slave_last_catch_up_binlog_file_index", (double) slaveFo.fileIndex());
-                map.put("repl_as_slave_last_catch_up_binlog_offset", (double) slaveFo.offset());
-            }
-
-            var masterFo = replPairAsSlave.getMasterBinlogCurrentFileIndexAndOffset();
-            if (masterFo != null) {
-                map.put("repl_as_slave_master_binlog_current_file_index", (double) masterFo.fileIndex());
-                map.put("repl_as_slave_master_binlog_current_offset", (double) masterFo.offset());
-            }
+        var upstream = this.upstreamSession;
+        if (upstream != null) {
+            map.put("repl_as_slave_is_all_caught_up", (double) (upstream.isCaughtUp() ? 1 : 0));
+            map.put("repl_as_slave_applied_lsn", (double) upstream.appliedLsn());
+            map.put("repl_as_slave_master_head_lsn", (double) upstream.lastMasterHeadLsn());
+            map.put("repl_as_slave_catch_up_last_seq", (double) upstream.lastMasterSeq());
+            map.put("repl_as_slave_catch_up_last_time_millis_in_master", (double) upstream.lastMasterTimeMillis());
+            map.put("repl_as_slave_is_master_readonly", (double) (upstream.isMasterReadonly() ? 1 : 0));
+            map.put("repl_as_slave_is_link_up", (double) (upstream.state() == UpstreamSession.State.STREAMING ? 1 : 0));
         }
 
-        var replPairAsMasterList = getReplPairAsMasterList();
-        if (!replPairAsMasterList.isEmpty()) {
-            map.put("repl_as_master_repl_pair_size", (double) replPairAsMasterList.size());
-
-            for (int i = 0; i < replPairAsMasterList.size(); i++) {
-                var replPairAsMaster = replPairAsMasterList.get(i);
-                map.put("repl_as_master_repl_pair_" + i + "_is_all_caught_up", (double) (replPairAsMaster.isAllCaughtUp() ? 1 : 0));
-                map.put("repl_as_master_repl_pair_" + i + "_is_link_up", (double) (replPairAsMaster.isLinkUpAnyOk() ? 1 : 0));
-                map.put("repl_as_master_repl_pair_" + i + "_fetched_bytes_total", (double) replPairAsMaster.getFetchedBytesLengthTotal());
-
-                var slaveFo = replPairAsMaster.getSlaveLastCatchUpBinlogFileIndexAndOffset();
-                if (slaveFo != null) {
-                    map.put("repl_as_master_repl_pair_" + i + "_slave_last_catch_up_binlog_file_index", (double) slaveFo.fileIndex());
-                    map.put("repl_as_master_repl_pair_" + i + "_slave_last_catch_up_binlog_offset", (double) slaveFo.offset());
+        if (downstreamRegistry != null) {
+            var sessions = downstreamRegistry.sessionsSnapshot();
+            if (!sessions.isEmpty()) {
+                map.put("repl_as_master_downstream_count", (double) sessions.size());
+                long headLsn = seqBinlog != null ? seqBinlog.headLsn() : 0L;
+                for (int i = 0; i < sessions.size(); i++) {
+                    var ds = sessions.get(i);
+                    boolean caughtUp = !ds.isInSnapshot()
+                            && (headLsn - ds.ackedLsn()) <= UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES;
+                    map.put("repl_as_master_downstream_" + i + "_is_all_caught_up", (double) (caughtUp ? 1 : 0));
+                    map.put("repl_as_master_downstream_" + i + "_acked_lsn", (double) ds.ackedLsn());
                 }
             }
         }

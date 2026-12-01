@@ -1,5 +1,5 @@
 import io.velo.ConfForGlobal
-import io.velo.repl.LeaderSelector
+import io.velo.repl.cluster.watch.ClusterWatchZkClient
 import io.velo.repl.cluster.watch.FailoverManager
 import io.velo.HostAndPort
 import io.velo.repl.cluster.watch.TmpEndpointsStatus
@@ -26,8 +26,8 @@ h.exceptionHandler { req, resp, t ->
 }
 
 h.get('/failover_manager/leader') { req, resp ->
-    def leaderSelector = LeaderSelector.instance
-    [isMaster: leaderSelector.hasLeadership(), listenAddress: ConfForGlobal.announcedHostPortString()]
+    def zkClient = ClusterWatchZkClient.instance
+    [isMaster: zkClient.hasLeadership(), listenAddress: ConfForGlobal.announcedHostPortString()]
 }
 
 // one cluster meta manage

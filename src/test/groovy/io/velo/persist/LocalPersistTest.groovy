@@ -3,8 +3,11 @@ package io.velo.persist
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
 import io.velo.ConfForGlobal
+import io.velo.ConfForSlot
 import io.velo.SnowFlake
 import io.velo.repl.RoleTransitionState
+import io.velo.repl.v2.ReplPayloads
+import io.velo.repl.v2.UpstreamTransport
 import io.velo.repl.cluster.MultiShard
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
@@ -304,26 +307,27 @@ class LocalPersistTest extends Specification {
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         localPersist.fixSlotThreadId(slot1, Thread.currentThread().threadId())
 
-        and: 'slot 1 has repl pairs (one active, one already byed and awaiting the delay-close reaper)'
+        and: 'slot 1 has an active upstream session and a downstream replica session'
         def oneSlot1 = localPersist.oneSlot(slot1)
-        oneSlot1.doMockWhenCreateReplPairAsSlave = true
-        oneSlot1.createReplPairAsSlave('localhost', 6379)
-        def byedPair = oneSlot1.createIfNotExistReplPairAsMaster(11L, 'localhost', 6380)
-        byedPair.bye()
-        oneSlot1.addDelayNeedCloseReplPair(byedPair)
+        oneSlot1.dynConfig.setBinlogOn(true)
+        oneSlot1.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
+        oneSlot1.attachUpstream('localhost', 6379)
+        oneSlot1.downstreamRegistry.handleHello(11L,
+                new ReplPayloads.HelloPayload((short) 2, ConfForSlot.global.confBucket.bucketsPerSlot, 'localhost:6380', 0L, 0L))
 
         expect:
         localPersist.isOneSlotInitialized(slot1)
-        !oneSlot1.getReplPairs().isEmpty()
+        oneSlot1.isAsSlave()
+        oneSlot1.isHasDownstreamReplicas()
 
         when: 'release the shed slot 1'
         localPersist.releaseOneSlot(slot1)
 
-        then: 'it is deinitialized, its repl pairs are closed/dropped, and oneSlot(1) returns null'
+        then: 'it is deinitialized, its upstream and downstream sessions are closed/dropped, and oneSlot(1) returns null'
         !localPersist.isOneSlotInitialized(slot1)
         localPersist.oneSlot(slot1) == null
-        oneSlot1.getReplPairs().isEmpty()
-        oneSlot1.delayNeedCloseReplPairs.isEmpty()
+        !oneSlot1.isAsSlave()
+        !oneSlot1.isHasDownstreamReplicas()
 
         when: 're-releasing an already-released slot is a no-op'
         localPersist.releaseOneSlot(slot1)
@@ -486,215 +490,6 @@ class LocalPersistTest extends Specification {
         cleanup:
         localPersist.resetForTest()
         eventloop.breakEventloop()
-    }
-
-    def 'test is as slave scale up'() {
-        given:
-        def savedSlotNumber = ConfForGlobal.slotNumber
-        def savedMasterSlotNumber = ConfForGlobal.masterSlotNumber
-        def localPersist = LocalPersist.instance
-
-        when: 'not in slave mode'
-        ConfForGlobal.masterSlotNumber = 0
-        ConfForGlobal.slotNumber = (short) 4
-        then:
-        !localPersist.isAsSlaveScaleUp()
-
-        when: 'equal slot topology'
-        ConfForGlobal.masterSlotNumber = (short) 4
-        ConfForGlobal.slotNumber = (short) 4
-        then:
-        !localPersist.isAsSlaveScaleUp()
-
-        when: 'local slot number is smaller than master slot number'
-        ConfForGlobal.masterSlotNumber = (short) 4
-        ConfForGlobal.slotNumber = (short) 2
-        then:
-        !localPersist.isAsSlaveScaleUp()
-
-        when: 'local slot number is greater than master slot number'
-        ConfForGlobal.masterSlotNumber = (short) 2
-        ConfForGlobal.slotNumber = (short) 4
-        then:
-        localPersist.isAsSlaveScaleUp()
-
-        cleanup:
-        ConfForGlobal.slotNumber = savedSlotNumber
-        ConfForGlobal.masterSlotNumber = savedMasterSlotNumber
-    }
-
-    def 'test scale-up read gate'() {
-        given:
-        def savedSlotNumber = ConfForGlobal.slotNumber
-        def savedMasterSlotNumber = ConfForGlobal.masterSlotNumber
-
-        prepareLocalPersist((byte) 1, (short) 4)
-        def localPersist = LocalPersist.instance
-        // fix all 4 slot threads to current thread so asyncRun runs inline (deterministic)
-        for (short s = 0; s < 4; s++) {
-            localPersist.fixSlotThreadId(s, Thread.currentThread().threadId())
-        }
-
-        and:
-        ConfForGlobal.masterSlotNumber = (short) 2
-        ConfForGlobal.slotNumber = (short) 4
-        // masterSlotNumber=2 (streams 0,1), slotNumber=4 (slots 0,1,2,3)
-        localPersist.resetScaleUpReadGate(2)
-
-        // init all slots to readonly slaves with canRead=false
-        for (short s = 0; s < 4; s++) {
-            localPersist.oneSlot(s).readonly = true
-            localPersist.oneSlot(s).canRead = false
-        }
-
-        expect: 'gate starts closed — no stream is ready yet'
-        !localPersist.oneSlot((short) 0).canRead
-        !localPersist.oneSlot((short) 3).canRead
-
-        when: 'only stream 0 ready — gate still closed'
-        localPersist.publishStreamReadyAndRefreshGate((short) 0, true)
-        then:
-        !localPersist.oneSlot((short) 0).canRead
-        !localPersist.oneSlot((short) 3).canRead
-
-        when: 'stream 1 also ready — gate opens, all 4 slots readable'
-        // pre-set slot 2 to already canRead=true so the per-slot skip branch is exercised
-        localPersist.oneSlot((short) 2).canRead = true
-        localPersist.publishStreamReadyAndRefreshGate((short) 1, true)
-        then:
-        localPersist.oneSlot((short) 0).canRead
-        localPersist.oneSlot((short) 1).canRead
-        localPersist.oneSlot((short) 2).canRead
-        localPersist.oneSlot((short) 3).canRead
-
-        when: 'stream 0 drops — gate closes, all 4 slots unreadable'
-        localPersist.publishStreamReadyAndRefreshGate((short) 0, false)
-        then:
-        !localPersist.oneSlot((short) 0).canRead
-        !localPersist.oneSlot((short) 3).canRead
-
-        when: 'stream 0 comes back — gate reopens'
-        localPersist.publishStreamReadyAndRefreshGate((short) 0, true)
-        then:
-        localPersist.oneSlot((short) 0).canRead
-        localPersist.oneSlot((short) 3).canRead
-
-        when: 'publish out-of-range stream slot is ignored (no-op guard)'
-        localPersist.publishStreamReadyAndRefreshGate((short) 5, true)
-        then:
-        localPersist.oneSlot((short) 0).canRead
-        noExceptionThrown()
-
-        cleanup:
-        ConfForGlobal.slotNumber = savedSlotNumber
-        ConfForGlobal.masterSlotNumber = savedMasterSlotNumber
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
-    def 'test scale-up read gate skips promoted slots'() {
-        given:
-        def savedSlotNumber = ConfForGlobal.slotNumber
-        def savedMasterSlotNumber = ConfForGlobal.masterSlotNumber
-
-        prepareLocalPersist((byte) 1, (short) 4)
-        def localPersist = LocalPersist.instance
-        for (short s = 0; s < 4; s++) {
-            localPersist.fixSlotThreadId(s, Thread.currentThread().threadId())
-        }
-
-        and:
-        ConfForGlobal.masterSlotNumber = (short) 2
-        ConfForGlobal.slotNumber = (short) 4
-        localPersist.resetScaleUpReadGate(2)
-
-        // all slots start as slaves: readonly, not readable
-        for (short s = 0; s < 4; s++) {
-            localPersist.oneSlot(s).readonly = true
-            localPersist.oneSlot(s).canRead = false
-        }
-
-        when: 'both streams ready — gate opens, all slots readable'
-        localPersist.publishStreamReadyAndRefreshGate((short) 0, true)
-        localPersist.publishStreamReadyAndRefreshGate((short) 1, true)
-        then:
-        localPersist.oneSlot((short) 0).canRead
-        localPersist.oneSlot((short) 3).canRead
-
-        when: 'slot 3 is promoted to master (readonly=false) — simulates resetAsMaster'
-        localPersist.oneSlot((short) 3).readonly = false
-        then:
-        !localPersist.oneSlot((short) 3).readonly
-        localPersist.oneSlot((short) 3).canRead
-
-        when: 'a stream drops — gate closes, fan-out setCanRead(false) to all slots'
-        localPersist.publishStreamReadyAndRefreshGate((short) 0, false)
-        then: 'slave slots (readonly=true) get canRead=false'
-        !localPersist.oneSlot((short) 0).canRead
-        !localPersist.oneSlot((short) 1).canRead
-        !localPersist.oneSlot((short) 2).canRead
-        and: 'promoted slot (readonly=false) is NOT overridden — stale close is skipped'
-        localPersist.oneSlot((short) 3).canRead
-
-        cleanup:
-        ConfForGlobal.slotNumber = savedSlotNumber
-        ConfForGlobal.masterSlotNumber = savedMasterSlotNumber
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
-    def 'test scale-up read gate fan-out skips uninitialized slots'() {
-        given:
-        def savedSlotNumber = ConfForGlobal.slotNumber
-        def savedMasterSlotNumber = ConfForGlobal.masterSlotNumber
-        ConfForGlobal.clusterEnabled = true
-        ConfForGlobal.slotNumber = (short) 4
-        ConfForGlobal.netListenAddress = 'localhost:7379'
-        def localPersist = LocalPersist.instance
-        localPersist.resetForTest()
-        Consts.persistDir.mkdirs()
-
-        and:
-        def multiShard = new MultiShard(Consts.persistDir)
-        multiShard.mySelfShard().multiSlotRange.addSingle(8192, 12287) // inner slot 2 for slotNumber=4
-        multiShard.updateClusterVersion(1)
-
-        and:
-        def snowFlakes = [new SnowFlake(1, 1)] as SnowFlake[]
-        localPersist.initSlots((byte) 1, (short) 4, snowFlakes, Consts.persistDir, Config.create())
-        // sparse: only slot 2 initialized; fix only its thread id so asyncRun runs inline
-        localPersist.fixSlotThreadId((short) 2, Thread.currentThread().threadId())
-
-        and:
-        ConfForGlobal.masterSlotNumber = (short) 2
-        ConfForGlobal.slotNumber = (short) 4
-        localPersist.resetScaleUpReadGate(2)
-
-        def slot2 = localPersist.oneSlot((short) 2)
-        slot2.readonly = true
-        slot2.canRead = false
-
-        expect: 'gate starts closed — no slot is readable yet'
-        !slot2.canRead
-
-        when: 'both streams ready — gate opens; fan-out must touch only initialized slot 2 (no NPE on 0/1/3)'
-        localPersist.publishStreamReadyAndRefreshGate((short) 0, true)
-        localPersist.publishStreamReadyAndRefreshGate((short) 1, true)
-        then:
-        slot2.canRead
-
-        when: 'a stream drops — gate closes; fan-out again touches only initialized slots'
-        localPersist.publishStreamReadyAndRefreshGate((short) 0, false)
-        then:
-        !slot2.canRead
-
-        cleanup:
-        ConfForGlobal.clusterEnabled = false
-        ConfForGlobal.slotNumber = savedSlotNumber
-        ConfForGlobal.masterSlotNumber = savedMasterSlotNumber
-        localPersist.cleanUp()
-        localPersist.resetForTest()
-        Consts.persistDir.deleteDir()
     }
 
     def 'test sparse slot aggregate operations'() {

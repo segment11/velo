@@ -6,7 +6,8 @@ import io.activej.promise.Promises;
 import io.activej.promise.SettablePromise;
 import io.velo.BaseCommand;
 import io.velo.Utils;
-import io.velo.repl.LeaderSelector;
+import io.velo.repl.v2.DownstreamSession;
+import io.velo.repl.v2.RoleController;
 import io.velo.reply.AsyncReply;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.NilReply;
@@ -124,27 +125,22 @@ public class FGroup extends BaseCommand {
                     var wasReadonly = oneSlot.isReadonly();
                     oneSlot.setReadonly(true);
 
-                    var asMasterList = oneSlot.getReplPairAsMasterList();
-                    if (asMasterList.isEmpty()) {
+                    var registry = oneSlot.getDownstreamRegistry();
+                    var sessions = registry != null ? registry.sessionsSnapshot() : java.util.List.<DownstreamSession>of();
+                    if (sessions.isEmpty()) {
                         return new FailoverSlotResult(wasReadonly, "no slave");
                     }
 
-                    // must be equal or slave can less than a little, change here if you need
-                    var currentFo = oneSlot.getBinlog().currentFileIndexAndOffset();
-                    for (var replPairAsMaster : asMasterList) {
-                        var slaveFo = replPairAsMaster.getSlaveLastCatchUpBinlogFileIndexAndOffset();
-                        if (slaveFo == null) {
-                            return new FailoverSlotResult(wasReadonly, "slave not catch up=" + replPairAsMaster.getHostAndPort());
-                        }
-                        if (currentFo.fileIndex() != slaveFo.fileIndex() || currentFo.offset() != slaveFo.offset()) {
-                            return new FailoverSlotResult(wasReadonly, "slave not catch up=" + replPairAsMaster.getHostAndPort() + ", current=" + currentFo + ", slave=" + slaveFo);
+                    long headLsn = oneSlot.getSeqBinlog() != null ? oneSlot.getSeqBinlog().headLsn() : 0L;
+                    for (var ds : sessions) {
+                        if (ds.isInSnapshot() || ds.ackedLsn() < headLsn) {
+                            return new FailoverSlotResult(wasReadonly,
+                                    "slave not catch up=" + ds.announceAddr() + ", headLsn=" + headLsn + ", ackedLsn=" + ds.ackedLsn());
                         }
                     }
 
                     oneSlot.getDynConfig().setBinlogOn(false);
-                    for (var replPairAsMaster : asMasterList) {
-                        replPairAsMaster.closeSlaveConnectSocket();
-                    }
+                    registry.closeAll();
                     return new FailoverSlotResult(wasReadonly, null);
                 } catch (IOException e) {
                     throw new RuntimeException(e);
@@ -195,14 +191,7 @@ public class FGroup extends BaseCommand {
                 return;
             }
 
-            // closing the latch is blocking ZooKeeper I/O and synchronized, keep it off the slot worker eventloop
-            var leaderSelector = LeaderSelector.getInstance();
-            Thread.ofVirtual().name("velo-failover-stop-latch").start(() -> {
-                leaderSelector.stopLeaderLatch();
-                log.warn("Repl leader latch stopped");
-            });
-            // later self will start leader latch again and make self as slave
-
+            RoleController.getInstance().setMasterFailoverState(RoleController.FAILOVER_WAITING_FOR_PROMOTION);
             finalPromise.set(OKReply.INSTANCE);
         });
 

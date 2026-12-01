@@ -6,8 +6,13 @@ import io.activej.common.function.SupplierEx
 import io.activej.eventloop.Eventloop
 import io.activej.net.socket.tcp.TcpSocket
 import io.velo.command.BlockingList
-import io.velo.command.XGroup
-import io.velo.repl.ReplPairTest
+import io.velo.command.BlockingZSet
+import io.velo.persist.BigStringFiles
+import io.velo.persist.OneSlot
+import io.velo.repl.v2.BigStringStaging
+import io.velo.repl.v2.DownstreamRegistry
+import io.velo.repl.v2.UpstreamSession
+import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.BulkReply
 import spock.lang.Specification
 
@@ -140,6 +145,7 @@ class SocketInspectorTest extends Specification {
         inspector.initByNetWorkerEventloopArray(eventloopArray, eventloopArray)
 
         BlockingList.initBySlotWorkerEventloopArray(eventloopArray)
+        BlockingZSet.initBySlotWorkerEventloopArray(eventloopArray)
 
         when:
         MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
@@ -162,10 +168,22 @@ class SocketInspectorTest extends Specification {
         inspector.netOutBytesLength() == 10
 
         when:
-        XGroup.skipTryCatchUpAgainAfterSlaveTcpClientClosed = true
-        socket.userData = new VeloUserDataInSocket(ReplPairTest.mockAsSlave())
+        def tempDir = File.createTempDir('velo-si-', '')
+        def upstream = new UpstreamSession(
+                new OneSlot((short) 0), (short) 1, '127.0.0.1', 6379, '127.0.0.1:6380',
+                Stub(UpstreamTransport), Stub(UpstreamSession.CheckpointStore),
+                { long d, Runnable r -> ({ -> } as DownstreamRegistry.Cancellable) } as DownstreamRegistry.TimerScheduler,
+                1L, DictMap.instance, null, null,
+                UpstreamSession.DEFAULT_SNAPSHOT_MAX_BYTES,
+                UpstreamSession.DEFAULT_FETCH_MAX_BYTES,
+                UpstreamSession.DEFAULT_FETCH_WAIT_MS,
+                UpstreamSession.DEFAULT_FETCH_TIMEOUT_GRACE_MS,
+                UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES,
+                new BigStringStaging(new BigStringFiles((short) 0, tempDir)))
+        socket.userData = new VeloUserDataInSocket(upstream)
         inspector.onConnect(socket)
         inspector.onDisconnect(socket)
+        tempDir.deleteDir()
         then:
         1 == 1
 
@@ -221,6 +239,7 @@ class SocketInspectorTest extends Specification {
         def socket = mockTcpSocket(eventloopCurrent, 46400)
         Eventloop[] oneEventloop = [eventloopCurrent]
         BlockingList.initBySlotWorkerEventloopArray(oneEventloop)
+        BlockingZSet.initBySlotWorkerEventloopArray(oneEventloop)
 
         and: 'stand in for a non-net-worker thread (impossible in production, see the javadoc)'
         def savedNetWorkerThreadIds = MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds
@@ -259,6 +278,7 @@ class SocketInspectorTest extends Specification {
         def socket = mockTcpSocket(eventloopCurrent, 46399)
         Eventloop[] oneEventloop = [eventloopCurrent]
         BlockingList.initBySlotWorkerEventloopArray(oneEventloop)
+        BlockingZSet.initBySlotWorkerEventloopArray(oneEventloop)
 
         when: 'onConnect / onRead / onWrite / onDisconnect run before any init'
         fresh.onConnect(socket)
@@ -684,6 +704,7 @@ class SocketInspectorTest extends Specification {
         Eventloop[] eventloopArray = [eventloopCurrent]
         inspector.initByNetWorkerEventloopArray(eventloopArray, eventloopArray)
         BlockingList.initBySlotWorkerEventloopArray(eventloopArray)
+        BlockingZSet.initBySlotWorkerEventloopArray(eventloopArray)
 
         MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [Thread.currentThread().threadId()]
         inspector.connectedClientCountArray = [0]
@@ -764,6 +785,7 @@ class SocketInspectorTest extends Specification {
         Eventloop[] eventloopArray = [eventloopCurrent]
         inspector.initByNetWorkerEventloopArray(eventloopArray, eventloopArray)
         BlockingList.initBySlotWorkerEventloopArray(eventloopArray)
+        BlockingZSet.initBySlotWorkerEventloopArray(eventloopArray)
 
         MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [Thread.currentThread().threadId()]
         inspector.connectedClientCountArray = [0]

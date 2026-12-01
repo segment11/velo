@@ -2,20 +2,27 @@ package io.velo.command
 
 import io.activej.eventloop.Eventloop
 import io.velo.BaseCommand
+import io.velo.ConfForSlot
 import io.velo.SocketInspector
 import io.velo.SocketInspectorTest
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
-import io.velo.repl.ReplPairTest
+import io.velo.repl.v2.BinlogPayloadCodec
+import io.velo.repl.v2.DownstreamRegistry
+import io.velo.repl.v2.ReplPayloads
+import io.velo.repl.v2.UpstreamSession
+import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.AsyncReply
 import io.velo.reply.ErrorReply
 import io.velo.reply.IntegerReply
-import io.velo.reply.NilReply
+import io.velo.reply.Reply
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class WGroupTest extends Specification {
     final short slot = 0
@@ -25,8 +32,6 @@ class WGroupTest extends Specification {
         given:
         def data2 = new byte[2][]
         int slotNumber = 128
-
-        and:
         data2[1] = 'a'.bytes
 
         when:
@@ -49,6 +54,18 @@ class WGroupTest extends Specification {
         'wx'   | ErrorReply.UNKNOWN_COMMAND('wx')
     }
 
+    private static Reply awaitReply(Reply reply, long timeoutMs = 2000L) {
+        if (reply instanceof AsyncReply) {
+            def promise = ((AsyncReply) reply).settablePromise
+            long deadline = System.currentTimeMillis() + timeoutMs
+            while (!promise.isComplete() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10)
+            }
+            return promise.getResult()
+        }
+        return reply
+    }
+
     def 'test wait'() {
         given:
         def inMemoryGetSet = new InMemoryGetSet()
@@ -63,184 +80,166 @@ class WGroupTest extends Specification {
         LocalPersistTest.prepareLocalPersist()
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
+        def bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot
+
+        and: 'append a record so seqBinlog has a positive headLsn'
+        oneSlot.dynConfig.setBinlogOn(true)
+        long targetLsn = oneSlot.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(1L, 0L).toRecord())
+        long replId = oneSlot.seqBinlog.replId()
 
         and:
         def eventloop = Eventloop.builder()
-                .withIdleInterval(Duration.ofMillis(100))
+                .withIdleInterval(Duration.ofMillis(20))
                 .build()
         eventloop.keepAlive(true)
+        def started = new CountDownLatch(1)
         Thread.start {
+            started.countDown()
             eventloop.run()
         }
-        Thread.sleep(100)
+        assert started.await(2, TimeUnit.SECONDS)
+        Thread.sleep(50)
         localPersist.fixSlotThreadId(slot, eventloop.eventloopThread.threadId())
         oneSlot.slotWorkerEventloop = eventloop
 
-        when:
-        def veloUserData = SocketInspector.createUserDataIfNotSet(socket)
-        // not set yet: redis counts every online replica for a client without writes (offset 0)
-        def replPairAsMaster0 = ReplPairTest.mockAsMaster()
-        oneSlot.replPairs.add(replPairAsMaster0)
+        DownstreamRegistry.TimerScheduler noOpTimer = { long d, Runnable r -> ({ -> } as DownstreamRegistry.Cancellable) }
+
+        def runOnLoop = { Runnable task ->
+            def latch = new CountDownLatch(1)
+            eventloop.execute {
+                try {
+                    task.run()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            assert latch.await(2, TimeUnit.SECONDS)
+        }
+
+        when: 'argument validation errors'
+        then:
+        wGroup.execute('wait 1 -1') == new ErrorReply('timeout is negative')
+        wGroup.execute('wait a 0') == ErrorReply.INVALID_INTEGER
+        wGroup.execute('wait 0 a') == new ErrorReply('timeout is not an integer or out of range')
+
+        when: 'client has no prior writes (lastSetLsn == 0): counts distinct connected replicas immediately'
+        runOnLoop {
+            oneSlot.downstreamRegistry.handleHello(1L,
+                    new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6380', replId, 0L))
+        }
         def reply = wGroup.execute('wait 1 100')
         then:
         reply instanceof IntegerReply
         (reply as IntegerReply).integer == 1L
 
-        when:
-        // as master, no slaves: redis blocks until the timeout, then answers 0
-        SocketInspector.updateLastSetSeq(socket, 1L, slot)
-        reply = wGroup.execute('wait 2 100')
-        then:
-        reply instanceof AsyncReply
-
-        when:
-        // mock as slave, redis answers an explicit error instead of 0
-        def replPairAsSlave = ReplPairTest.mockAsSlave()
-        oneSlot.replPairs.add(replPairAsSlave)
-        reply = wGroup.execute('wait 2 100')
+        when: 'client has a write on a replica slot: WAIT is rejected with explicit error'
+        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
+        oneSlot.setUpstreamSession(new UpstreamSession(
+                oneSlot, (short) 1, '127.0.0.1', 6379, '127.0.0.1:6380',
+                Stub(UpstreamTransport), Stub(UpstreamSession.CheckpointStore), noOpTimer))
+        reply = wGroup.execute('wait 1 100')
         then:
         reply == new ErrorReply('WAIT cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is configured to be writable (which is not the default) writes to replicas are just local and are not propagated.')
 
-        when:
-        // mock as master
-        oneSlot.replPairs.clear()
-        def replPairAsMaster = ReplPairTest.mockAsMaster()
-        oneSlot.replPairs.add(replPairAsMaster)
+        when: 'as master with 1 lagging replica: WAIT blocks and times out returning 0'
+        oneSlot.setUpstreamSession(null)
         reply = wGroup.execute('wait 2 100')
-        Thread.sleep(200)
+        def resolved = awaitReply(reply)
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 0
-        }.result
+        resolved instanceof IntegerReply
+        (resolved as IntegerReply).integer == 0L
 
-        when:
-        replPairAsMaster.slaveCatchUpLastSeq = 1L
-        reply = wGroup.execute('wait 2 100')
-        Thread.sleep(200)
-        then:
-        reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 1
-        }.result
-
-        when:
-        def replPairAsMaster2 = ReplPairTest.mockAsMaster()
-        oneSlot.replPairs.add(replPairAsMaster2)
-        replPairAsMaster2.slaveCatchUpLastSeq = 1L
-        // both slaves already caught up: redis answers immediately, without waiting the timeout
-        long beginMillis = System.currentTimeMillis()
-        reply = wGroup.execute('wait 2 100')
-        then:
-        reply instanceof IntegerReply
-        (reply as IntegerReply).integer == 2L
-        System.currentTimeMillis() - beginMillis < 90
-
-        when:
-        // the third slave catches up at ~50ms: the poller wakes long before the 300ms timeout
-        def replPairAsMaster4 = ReplPairTest.mockAsMaster()
-        oneSlot.replPairs.add(replPairAsMaster4)
-        long beginMillis4 = System.currentTimeMillis()
-        reply = wGroup.execute('wait 3 300')
-        then:
-        reply instanceof AsyncReply
-
-        when:
-        Thread.sleep(50)
-        replPairAsMaster4.slaveCatchUpLastSeq = 1L
-        def promise4 = (reply as AsyncReply).settablePromise
-        def deadlineMillis4 = System.currentTimeMillis() + 2000
-        while (!promise4.isComplete() && System.currentTimeMillis() < deadlineMillis4) {
-            Thread.sleep(10)
+        when: 'replica 1 acknowledges targetLsn; WAIT 2 times out returning 1'
+        runOnLoop {
+            oneSlot.downstreamRegistry.handleFetch(1L, new ReplPayloads.FetchPayload(targetLsn, 1024, 0), noOpTimer)
         }
+        reply = wGroup.execute('wait 2 100')
+        resolved = awaitReply(reply)
         then:
-        promise4.isComplete()
-        promise4.getResult() instanceof IntegerReply
-        (promise4.getResult() as IntegerReply).integer == 3L
-        System.currentTimeMillis() - beginMillis4 < 290
+        reply instanceof AsyncReply
+        resolved instanceof IntegerReply
+        (resolved as IntegerReply).integer == 1L
+
+        when: 'both replicas already caught up: WAIT 2 completes immediately without waiting for timeout'
+        runOnLoop {
+            oneSlot.downstreamRegistry.handleHello(2L,
+                    new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6381', replId, targetLsn))
+        }
+        long beginMillis = System.currentTimeMillis()
+        reply = wGroup.execute('wait 2 500')
+        resolved = awaitReply(reply)
+        then:
+        resolved instanceof IntegerReply
+        (resolved as IntegerReply).integer == 2L
+        System.currentTimeMillis() - beginMillis < 400
+
+        when: 'event-driven wakeup: 3rd replica acks at ~40ms, waking WAIT 3 long before 500ms timeout'
+        runOnLoop {
+            oneSlot.downstreamRegistry.handleHello(3L,
+                    new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6382', replId, 0L))
+        }
+        long beginWake = System.currentTimeMillis()
+        reply = wGroup.execute('wait 3 500')
+        then:
+        reply instanceof AsyncReply
 
         when:
-        // timeout 0 has no deadline: the wait blocks until the replicas catch up
-        def replPairAsMaster5 = ReplPairTest.mockAsMaster()
-        oneSlot.replPairs.add(replPairAsMaster5)
+        Thread.sleep(40)
+        runOnLoop {
+            oneSlot.downstreamRegistry.handleFetch(3L, new ReplPayloads.FetchPayload(targetLsn, 1024, 0), noOpTimer)
+        }
+        resolved = awaitReply(reply)
+        then:
+        resolved instanceof IntegerReply
+        (resolved as IntegerReply).integer == 3L
+        System.currentTimeMillis() - beginWake < 450
+
+        when: 'timeout 0 has no deadline and wakes when 4th replica acks'
+        runOnLoop {
+            oneSlot.downstreamRegistry.handleHello(4L,
+                    new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6383', replId, 0L))
+        }
         reply = wGroup.execute('wait 4 0')
         then:
         reply instanceof AsyncReply
         !(reply as AsyncReply).settablePromise.isComplete()
 
         when:
-        Thread.sleep(50)
-        replPairAsMaster5.slaveCatchUpLastSeq = 1L
-        def promise5 = (reply as AsyncReply).settablePromise
-        def deadlineMillis5 = System.currentTimeMillis() + 2000
-        while (!promise5.isComplete() && System.currentTimeMillis() < deadlineMillis5) {
-            Thread.sleep(10)
+        Thread.sleep(40)
+        runOnLoop {
+            oneSlot.downstreamRegistry.handleFetch(4L, new ReplPayloads.FetchPayload(targetLsn, 1024, 0), noOpTimer)
         }
+        resolved = awaitReply(reply)
         then:
-        promise5.isComplete()
-        promise5.getResult() instanceof IntegerReply
-        (promise5.getResult() as IntegerReply).integer == 4L
+        resolved instanceof IntegerReply
+        (resolved as IntegerReply).integer == 4L
 
-        when:
-        // redis accepts numreplicas <= 0 and answers immediately with the current ack count
-        reply = wGroup.execute('wait 0 0')
+        when: 'numreplicas <= 0 answers immediately with current ack count'
+        resolved = awaitReply(wGroup.execute('wait 0 0'))
+        def resolvedNeg = awaitReply(wGroup.execute('wait -1 100'))
         then:
-        reply instanceof IntegerReply
-        (reply as IntegerReply).integer == 4L
+        (resolved as IntegerReply).integer == 4L
+        (resolvedNeg as IntegerReply).integer == 4L
 
-        when:
-        // a third slave that has not caught up is not counted
-        def replPairAsMaster3 = ReplPairTest.mockAsMaster()
-        oneSlot.replPairs.add(replPairAsMaster3)
-        reply = wGroup.execute('wait -1 100')
+        when: 'inline slot-owned thread execution path (immediate + deferred)'
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        oneSlot.slotWorkerEventloop = null
+        def inlineImmediate = wGroup.execute('wait 4 100')
+        def inlineDeferred = wGroup.execute('wait 5 0')
+        oneSlot.downstreamRegistry.handleHello(5L,
+                new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6384', replId, 0L))
+        oneSlot.downstreamRegistry.handleFetch(5L, new ReplPayloads.FetchPayload(targetLsn, 1024, 0), noOpTimer)
         then:
-        reply instanceof IntegerReply
-        (reply as IntegerReply).integer == 4L
-
-        when:
-        // only a negative timeout errors, with the redis error text
-        reply = wGroup.execute('wait 1 -1')
-        then:
-        reply == new ErrorReply('timeout is negative')
-
-        when:
-        // timeout 0 means no deadline in redis, it must not error
-        reply = wGroup.execute('wait 1 0')
-        then:
-        reply instanceof IntegerReply || reply instanceof AsyncReply
-        if (reply instanceof AsyncReply) {
-            def promise = (reply as AsyncReply).settablePromise
-            def deadline = System.currentTimeMillis() + 2000
-            while (!promise.isComplete() && System.currentTimeMillis() < deadline) {
-                Thread.sleep(10)
-            }
-            promise.getResult() instanceof IntegerReply && (promise.getResult() as IntegerReply).integer == 4L
-        }
-
-        when:
-        // redis has no timeout cap
-        reply = wGroup.execute('wait 0 60001')
-        then:
-        reply instanceof IntegerReply
-        (reply as IntegerReply).integer == 4L
-
-        when:
-        reply = wGroup.execute('wait 1 60001')
-        then:
-        !(reply instanceof ErrorReply)
-
-        when:
-        reply = wGroup.execute('wait a 0')
-        then:
-        reply == ErrorReply.INVALID_INTEGER
-
-        when:
-        reply = wGroup.execute('wait 0 a')
-        then:
-        reply == new ErrorReply('timeout is not an integer or out of range')
+        inlineImmediate instanceof IntegerReply
+        (inlineImmediate as IntegerReply).integer == 4L
+        inlineDeferred instanceof AsyncReply
+        (inlineDeferred as AsyncReply).settablePromise.isComplete()
+        ((inlineDeferred as AsyncReply).settablePromise.getResult() as IntegerReply).integer == 5L
 
         cleanup:
         eventloop.breakEventloop()
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }

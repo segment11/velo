@@ -3,13 +3,19 @@ package io.velo.command
 import io.activej.promise.SettablePromise
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
+import io.velo.ConfForSlot
 import io.velo.MultiWorkerServer
 import io.velo.SocketInspector
 import io.velo.monitor.RuntimeCpuCollector
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
-import io.velo.repl.Binlog
+import io.velo.repl.v2.BinlogPayloadCodec
+import io.velo.repl.v2.DownstreamRegistry
+import io.velo.repl.v2.ReplPayloads
+import io.velo.repl.v2.RoleController
+import io.velo.repl.v2.UpstreamSession
+import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.AsyncReply
 import io.velo.reply.BulkReply
 import io.velo.reply.Reply
@@ -195,56 +201,65 @@ class InfoCommandTest extends Specification {
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
+        def bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot
 
         when:
         def reply = infoCommand.handle()
         def lines = ClusterxCommandTest.infoToLines(reply)
         then:
+        lines.find { it.contains('role:master') } != null
         lines.find { it.contains('master_host:') } != null
         lines.find { it.contains('master_port:') } != null
-        lines.find { it.contains('master_link_status:down') } != null
-
-        when:
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
-        def replPairAsSlave = oneSlot.createReplPairAsSlave('localhost', 7379)
-        reply = infoCommand.handle()
-        lines = ClusterxCommandTest.infoToLines(reply)
-        then:
         lines.find { it.contains('connected_slaves:0') } != null
 
-        when:
-        replPairAsSlave.masterBinlogCurrentFileIndexAndOffset = new Binlog.FileIndexAndOffset(0, 1024L)
-        replPairAsSlave.slaveLastCatchUpBinlogFileIndexAndOffset = new Binlog.FileIndexAndOffset(0, 1024L)
+        when: 'as slave with active upstream session'
+        DownstreamRegistry.TimerScheduler noOpTimer = { long d, Runnable r -> ({ -> } as DownstreamRegistry.Cancellable) }
+        oneSlot.setUpstreamSession(new UpstreamSession(
+                oneSlot, (short) 1, 'localhost', 7379, 'localhost:7380',
+                Stub(UpstreamTransport), Stub(UpstreamSession.CheckpointStore), noOpTimer) {
+            @Override
+            UpstreamSession.State state() { UpstreamSession.State.STREAMING }
+
+            @Override
+            long appliedLsn() { 1024L }
+
+            @Override
+            long lastMasterHeadLsn() { 1024L }
+
+            @Override
+            long replId() { 42L }
+        })
         reply = infoCommand.handle()
         lines = ClusterxCommandTest.infoToLines(reply)
         then:
+        lines.find { it.contains('role:slave') } != null
+        lines.find { it.contains('master_link_status:up') } != null
+        lines.find { it.contains('connected_slaves:0') } != null
         lines.find { it.contains('master_repl_offset:1024') } != null
         lines.find { it.contains('slave_repl_offset:1024') } != null
 
-        when:
-        oneSlot.removeReplPairAsSlave()
-        def replPairAsMaster = oneSlot.createIfNotExistReplPairAsMaster(11L, 'localhost', 7380)
+        when: 'as master with 1 connected downstream replica and binlog records'
+        oneSlot.setUpstreamSession(null)
+        oneSlot.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(1L, 0L).toRecord())
+        def replId = oneSlot.seqBinlog.replId()
+        def headLsn = oneSlot.seqBinlog.headLsn()
+        oneSlot.downstreamRegistry.handleHello(11L,
+                new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, 'localhost:7380', replId, headLsn))
         reply = infoCommand.handle()
         lines = ClusterxCommandTest.infoToLines(reply)
         then:
+        lines.find { it.contains('role:master') } != null
         lines.find { it.contains('connected_slaves:1') } != null
-
-        when:
-        oneSlot.binlog.moveToNextSegment(true)
-        replPairAsMaster.slaveLastCatchUpBinlogFileIndexAndOffset = new Binlog.FileIndexAndOffset(0, 1024L)
-        reply = infoCommand.handle()
-        lines = ClusterxCommandTest.infoToLines(reply)
-        then:
-        lines.find { it.contains('master_repl_offset') } != null
-        lines.find { it.contains('slave_repl_offset:') } != null
+        lines.find { it.contains("master_repl_offset:${headLsn}") } != null
+        lines.find { it.contains("slave0:ip=localhost,port=7380,state=online,offset=${headLsn}") } != null
 
         when: 'sentinel-grade: a healthy master with NO replicas must NOT report master_repl_offset:-1'
-        oneSlot.replPairs.clear()
+        oneSlot.downstreamRegistry.closeAll()
         reply = infoCommand.handle()
         lines = ClusterxCommandTest.infoToLines(reply)
         then:
         lines.find { it.contains('master_repl_offset:-1') } == null
-        lines.find { it.contains('master_link_status:down') } != null
+        lines.find { it.contains('connected_slaves:0') } != null
 
         when: 'sentinel-grade: master_host/port follow replicaAnnounceIp/Port when configured'
         ConfForGlobal.replicaAnnounceIp = '127.0.0.1'
@@ -255,8 +270,8 @@ class InfoCommandTest extends Specification {
         lines.find { it.contains('master_host:127.0.0.1') } != null
         lines.find { it.contains('master_port:9999') } != null
 
-        when: 'sentinel-grade: failover state surfaces from STATIC_GLOBAL_V.masterFailoverState'
-        MultiWorkerServer.STATIC_GLOBAL_V.masterFailoverState = 'promotion-in-progress'
+        when: 'sentinel-grade: failover state surfaces from RoleController'
+        RoleController.instance.setMasterFailoverState(RoleController.FAILOVER_PROMOTION_IN_PROGRESS)
         reply = infoCommand.handle()
         lines = ClusterxCommandTest.infoToLines(reply)
         then:
@@ -265,7 +280,8 @@ class InfoCommandTest extends Specification {
         cleanup:
         ConfForGlobal.replicaAnnounceIp = null
         ConfForGlobal.replicaAnnouncePort = 0
-        MultiWorkerServer.STATIC_GLOBAL_V.masterFailoverState = 'no-failover'
+        RoleController.resetForTest()
+        oneSlot.setUpstreamSession(null)
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
@@ -285,11 +301,15 @@ class InfoCommandTest extends Specification {
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
+        def bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot
 
         when: 'three replicas are attached while acting as master'
-        oneSlot.createIfNotExistReplPairAsMaster(11L, 'localhost', 7380)
-        oneSlot.createIfNotExistReplPairAsMaster(12L, 'localhost', 7381)
-        oneSlot.createIfNotExistReplPairAsMaster(13L, 'localhost', 7382)
+        oneSlot.downstreamRegistry.handleHello(11L,
+                new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, 'localhost:7380', 0L, 0L))
+        oneSlot.downstreamRegistry.handleHello(12L,
+                new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, 'localhost:7381', 0L, 0L))
+        oneSlot.downstreamRegistry.handleHello(13L,
+                new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, 'localhost:7382', 0L, 0L))
         def reply = infoCommand.handle()
         def lines = ClusterxCommandTest.infoToLines(reply)
 

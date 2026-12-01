@@ -6,7 +6,9 @@ import io.velo.acl.AclUsers
 import io.velo.acl.RPubSub
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.*
-import io.velo.repl.LeaderSelector
+import io.velo.repl.v2.LocalPersistSlotRoleOperations
+import io.velo.repl.v2.RoleController
+import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.*
 import io.velo.type.RedisHH
 import io.velo.type.RedisHashKeys
@@ -567,6 +569,7 @@ sunionstore
         allKeys2.size() == 20
 
         cleanup:
+        RoleController.resetForTest()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
@@ -2425,6 +2428,7 @@ sunionstore
         reply == ErrorReply.KEY_TOO_LONG
 
         cleanup:
+        RoleController.resetForTest()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
@@ -3085,8 +3089,9 @@ sunionstore
         def oneSlot = localPersist.oneSlot(slot)
 
         and:
-        def leaderSelector = LeaderSelector.instance
-        leaderSelector.masterAddressLocalMocked = 'localhost:7379'
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
+        RoleController.resetForTest()
+        RoleController.instance.configure(new LocalPersistSlotRoleOperations(localPersist))
 
         and:
         def data3 = new byte[3][]
@@ -3202,6 +3207,7 @@ sunionstore
         }.result
 
         cleanup:
+        RoleController.resetForTest()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }

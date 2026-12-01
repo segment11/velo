@@ -1,35 +1,31 @@
 package io.velo.persist;
 
-import io.velo.NeedCleanUp;
-import io.velo.repl.Binlog;
-import io.velo.repl.SlaveNeedReplay;
-import io.velo.repl.SlaveReplay;
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+
 import org.apache.commons.io.FileUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
-import java.io.IOException;
-import java.io.RandomAccessFile;
-import java.nio.ByteBuffer;
+import io.velo.NeedCleanUp;
 
 /**
- * Manages chunk segment index and related metadata for a specific slot.
+ * Manages chunk segment index and upstream replication checkpoint {@code (upstreamReplId, upstreamAppliedLsn)}
+ * metadata for a specific slot.
  */
 public class MetaChunkSegmentIndex implements NeedCleanUp {
     private static final String META_CHUNK_SEGMENT_INDEX_FILE = "meta_chunk_segment_index.dat";
 
     private final short slot;
 
-    // 4 bytes for chunk segment index int
-    // when slave connect master, master start binlog
-    // 8 bytes for master uuid long
-    // 4 bytes for target master exists data all fetched done flag int
-    // 4 bytes for master binlog file index int
-    // 8 bytes for master binlog offset long
-    final int allCapacity = 4 + 8 + 4 + 4 + 8;
+    // 4 bytes for chunk segment index int (offset 0)
+    // 8 bytes for upstreamReplId long (offset 4)
+    // 8 bytes for upstreamAppliedLsn long (offset 12)
+    final int allCapacity = 4 + 8 + 8;
     private final byte[] inMemoryCachedBytes;
     private final ByteBuffer inMemoryCachedByteBuffer;
     private final RandomAccessFile raf;
@@ -37,9 +33,11 @@ public class MetaChunkSegmentIndex implements NeedCleanUp {
     private static final Logger log = LoggerFactory.getLogger(MetaChunkSegmentIndex.class);
 
     /**
-     * @param slot slot index
+     * Opens or creates the chunk segment index metadata file for {@code slot}.
+     *
+     * @param slot    slot index
      * @param slotDir directory of the slot
-     * @throws IOException If an I/O error occurs during file operations
+     * @throws IOException if an I/O error occurs during file operations
      */
     public MetaChunkSegmentIndex(short slot, @NotNull File slotDir) throws IOException {
         this.slot = slot;
@@ -57,17 +55,23 @@ public class MetaChunkSegmentIndex implements NeedCleanUp {
 
         if (needRead) {
             raf.seek(0);
-            raf.read(inMemoryCachedBytes);
+            int read = raf.read(inMemoryCachedBytes);
+            if (read < allCapacity) {
+                raf.seek(0);
+                raf.write(inMemoryCachedBytes);
+            }
             ByteBuffer tmpBuffer = ByteBuffer.wrap(inMemoryCachedBytes);
             log.warn("Read meta chunk segment index file success, file={}, slot={}, segment index={}, " +
-                            "master binlog file index={}, master binlog offset={}",
-                    file, slot, tmpBuffer.getInt(0), tmpBuffer.getInt(16), tmpBuffer.getLong(20));
+                            "upstreamReplId={}, upstreamAppliedLsn={}",
+                    file, slot, tmpBuffer.getInt(0), tmpBuffer.getLong(4), tmpBuffer.getLong(12));
         }
 
         this.inMemoryCachedByteBuffer = ByteBuffer.wrap(inMemoryCachedBytes);
     }
 
     /**
+     * Persists the current chunk segment index.
+     *
      * @param segmentIndex the chunk segment index to set
      */
     void set(int segmentIndex) {
@@ -81,41 +85,37 @@ public class MetaChunkSegmentIndex implements NeedCleanUp {
     }
 
     /**
-     * @param masterUuid the master UUID
-     * @param isExistsDataAllFetched the flag indicating if all data has been fetched from the master
-     * @param masterBinlogFileIndexNextTimeToFetch the binlog file index to fetch next time
-     * @param masterBinlogOffsetNextTimeToFetch the binlog offset to fetch next time
+     * Persists the upstream replication checkpoint {@code (replId, appliedLsn)}.
+     *
+     * @param replId     upstream replication stream ID
+     * @param appliedLsn last fully applied binlog LSN
      */
-    public void setMasterBinlogFileIndexAndOffset(long masterUuid, boolean isExistsDataAllFetched,
-                                                  int masterBinlogFileIndexNextTimeToFetch, long masterBinlogOffsetNextTimeToFetch) {
-        setAll(get(), masterUuid, isExistsDataAllFetched, masterBinlogFileIndexNextTimeToFetch, masterBinlogOffsetNextTimeToFetch);
+    public void setUpstreamCheckpoint(long replId, long appliedLsn) {
+        setAll(get(), replId, appliedLsn);
     }
 
     /**
-     * Resets the master binlog file index and offset back to zero, used when replication state is cleared.
+     * Clears the persisted upstream replication checkpoint back to {@code (0, 0)}.
      */
-    public void clearMasterBinlogFileIndexAndOffset() {
-        setMasterBinlogFileIndexAndOffset(0L, false, 0, 0L);
-        log.warn("Repl meta chunk segment index clear master binlog file index and offset done, set 0 from the beginning, slot={}", slot);
+    public void clearUpstreamCheckpoint() {
+        setUpstreamCheckpoint(0L, 0L);
+        log.warn("Repl meta chunk segment index clear upstream checkpoint done, slot={}", slot);
     }
 
     /**
-     * @param segmentIndex the chunk segment index
-     * @param masterUuid the master UUID
-     * @param isExistsDataAllFetched the flag indicating if all data has been fetched from the master
-     * @param masterBinlogFileIndex the binlog file index
-     * @param masterBinlogOffset the binlog offset
+     * Persists all metadata fields atomically in a single write.
+     *
+     * @param segmentIndex       chunk segment index
+     * @param upstreamReplId     upstream replication stream ID
+     * @param upstreamAppliedLsn last fully applied binlog LSN
      */
     @VisibleForTesting
-    void setAll(int segmentIndex, long masterUuid, boolean isExistsDataAllFetched,
-                int masterBinlogFileIndex, long masterBinlogOffset) {
+    void setAll(int segmentIndex, long upstreamReplId, long upstreamAppliedLsn) {
         var updatedBytes = new byte[allCapacity];
         ByteBuffer updatedBuffer = ByteBuffer.wrap(updatedBytes);
         updatedBuffer.putInt(segmentIndex);
-        updatedBuffer.putLong(masterUuid);
-        updatedBuffer.putInt(isExistsDataAllFetched ? 1 : 0);
-        updatedBuffer.putInt(masterBinlogFileIndex);
-        updatedBuffer.putLong(masterBinlogOffset);
+        updatedBuffer.putLong(upstreamReplId);
+        updatedBuffer.putLong(upstreamAppliedLsn);
 
         try {
             raf.seek(0);
@@ -127,6 +127,8 @@ public class MetaChunkSegmentIndex implements NeedCleanUp {
     }
 
     /**
+     * Returns the persisted chunk segment index.
+     *
      * @return the chunk segment index
      */
     int get() {
@@ -134,31 +136,26 @@ public class MetaChunkSegmentIndex implements NeedCleanUp {
     }
 
     /**
-     * @return the master UUID
+     * Returns the persisted upstream replication stream ID, or {@code 0} if unset.
+     *
+     * @return upstream replication ID
      */
-    public long getMasterUuid() {
+    public long getUpstreamReplId() {
         return inMemoryCachedByteBuffer.getLong(4);
     }
 
     /**
-     * @return the flag indicating if all data has been fetched from the master
+     * Returns the persisted upstream applied LSN, or {@code 0} if unset.
+     *
+     * @return upstream applied LSN
      */
-    public boolean isExistsDataAllFetched() {
-        return inMemoryCachedByteBuffer.getInt(12) == 1;
+    public long getUpstreamAppliedLsn() {
+        return inMemoryCachedByteBuffer.getLong(12);
     }
 
-    /**
-     * @return the {@link Binlog.FileIndexAndOffset} object containing the file index and offset
-     */
-    public Binlog.FileIndexAndOffset getMasterBinlogFileIndexAndOffset() {
-        return new Binlog.FileIndexAndOffset(inMemoryCachedByteBuffer.getInt(16), inMemoryCachedByteBuffer.getLong(20));
-    }
-
-    @SlaveNeedReplay
-    @SlaveReplay
     void clear() {
-        setAll(0, 0L, false, 0, 0L);
-        System.out.println("Meta chunk segment index clear done, set 0 from the beginning. Clear master binlog file index and offset.");
+        setAll(0, 0L, 0L);
+        System.out.println("Meta chunk segment index clear done, set 0 from the beginning. Clear upstream checkpoint.");
     }
 
     @Override

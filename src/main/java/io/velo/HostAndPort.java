@@ -6,9 +6,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.Objects;
 
 /**
- * Immutable host:port pair. The single value type for network endpoints throughout Velo,
- * replacing the former {@code ReplPair.HostAndPort} record and the
- * {@code io.velo.repl.cluster.watch.HostAndPort} Groovy class.
+ * Immutable host:port pair. The single value type for network endpoints throughout Velo.
  *
  * <p>Fields are public and final; access them directly ({@code hp.host}, {@code hp.port}).
  * {@link #toString()} renders the {@code host:port} form (not the auto-generated record form).

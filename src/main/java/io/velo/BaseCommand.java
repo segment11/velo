@@ -11,7 +11,6 @@ import io.velo.decode.Request;
 import io.velo.mock.ByPassGetSet;
 import io.velo.persist.*;
 import io.velo.repl.cluster.MultiShard;
-import io.velo.repl.incremental.XBigStrings;
 import io.velo.reply.Reply;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -1181,11 +1180,10 @@ public abstract class BaseCommand {
                 cvAsBigString.setCompressedDataAsBigString(bigStringUuid, CompressedValue.NULL_DICT_SEQ);
             }
 
-            var cvBigStringEncoded = cvAsBigString.encode();
-            var xBigStrings = new XBigStrings(bigStringUuid, slotWithKeyHash.bucketIndex, slotWithKeyHash.keyHash, key, cvBigStringEncoded);
-            oneSlot.appendBinlog(xBigStrings);
-
+            // Big-string file is already written above; OneSlot.put detects cv.isBigString() and appends BIG_STRING_REF.
             oneSlot.put(key, slotWithKeyHash.bucketIndex, cvAsBigString);
+            SocketInspector.updateLastSetSeq(socket, cvAsBigString.getSeq(), slotWithKeyHash.slot);
+            updateLastSetLsnIfPresent(oneSlot, slotWithKeyHash.slot);
 
             if (byPassGetSet == null) {
                 oneSlot.monitorBigKeyByValueLength(slotWithKeyHash.rawKey, bigStringNoMemoryCopy.length);
@@ -1334,6 +1332,14 @@ public abstract class BaseCommand {
                 throw new ReadonlyException();
             }
             oneSlot.put(slotWithKeyHash.rawKey, slotWithKeyHash.bucketIndex, cv, false, ignoreReadonly);
+            updateLastSetLsnIfPresent(oneSlot, slot);
+        }
+    }
+
+    private void updateLastSetLsnIfPresent(@NotNull OneSlot oneSlot, short slot) {
+        var seqBinlog = oneSlot.getSeqBinlog();
+        if (seqBinlog != null && oneSlot.getDynConfig() != null && oneSlot.getDynConfig().isBinlogOn()) {
+            SocketInspector.updateLastSetLsn(socket, seqBinlog.headLsn(), slot);
         }
     }
 
@@ -1352,7 +1358,11 @@ public abstract class BaseCommand {
         if (oneSlot.isReadonly() || localPersist.isRoleTransitionWriteFenced()) {
             throw new ReadonlyException();
         }
-        return oneSlot.remove(slotWithKeyHash.rawKey, slotWithKeyHash.bucketIndex, slotWithKeyHash.keyHash);
+        var removed = oneSlot.remove(slotWithKeyHash.rawKey, slotWithKeyHash.bucketIndex, slotWithKeyHash.keyHash);
+        if (removed) {
+            updateLastSetLsnIfPresent(oneSlot, slotWithKeyHash.slot);
+        }
+        return removed;
     }
 
     /**
@@ -1371,6 +1381,7 @@ public abstract class BaseCommand {
             throw new ReadonlyException();
         }
         oneSlot.removeDelay(slotWithKeyHash.rawKey, slotWithKeyHash.bucketIndex, slotWithKeyHash.keyHash);
+        updateLastSetLsnIfPresent(oneSlot, slotWithKeyHash.slot);
     }
 
     /**

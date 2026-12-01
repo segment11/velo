@@ -5,7 +5,11 @@ import io.velo.*
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.*
 import io.velo.rdb.RDBParser
-import io.velo.repl.ReplPairTest
+import io.velo.ConfForSlot
+import io.velo.repl.v2.DownstreamRegistry
+import io.velo.repl.v2.ReplPayloads
+import io.velo.repl.v2.UpstreamSession
+import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.*
 import io.velo.type.RedisHH
 import io.velo.type.RedisHashKeys
@@ -836,8 +840,8 @@ class RGroupTest extends Specification {
         (reply as MultiBulkReply).replies[2] == MultiBulkReply.EMPTY
 
         when:
-        def replPairAsMaster = ReplPairTest.mockAsMaster()
-        oneSlot.replPairs.add(replPairAsMaster)
+        oneSlot.downstreamRegistry.handleHello(11L,
+                new ReplPayloads.HelloPayload((short) 1, ConfForSlot.global.confBucket.bucketsPerSlot, '127.0.0.1:6380', 0L, 0L))
         reply = rGroup.role()
         then:
         reply instanceof MultiBulkReply
@@ -845,24 +849,40 @@ class RGroupTest extends Specification {
         (reply as MultiBulkReply).replies[2] instanceof MultiBulkReply
         ((MultiBulkReply) (reply as MultiBulkReply).replies[2]).replies[0] instanceof MultiBulkReply
 
-        when: 'slave with no live TCP client (default mock has empty linkUpFlagArray, so isLinkUpAnyOk returns false)'
-        oneSlot.replPairs.clear()
-        def replPairAsSlave = ReplPairTest.mockAsSlave(0L, oneSlot.masterUuid)
-        oneSlot.replPairs.add(replPairAsSlave)
+        when: 'slave while handshaking reports connect state'
+        oneSlot.downstreamRegistry.closeAll()
+        def upstreamState = UpstreamSession.State.HANDSHAKING
+        def upstreamLsn = 0L
+        DownstreamRegistry.TimerScheduler noOpTimer = { long d, Runnable r -> ({ -> } as DownstreamRegistry.Cancellable) }
+        oneSlot.setUpstreamSession(new UpstreamSession(
+                oneSlot, (short) 1, '127.0.0.1', 6379, '127.0.0.1:6380',
+                Stub(UpstreamTransport), Stub(UpstreamSession.CheckpointStore), noOpTimer) {
+            @Override
+            UpstreamSession.State state() { upstreamState }
+
+            @Override
+            long appliedLsn() { upstreamLsn }
+        })
         reply = rGroup.role()
-        then: 'link state must reflect actual TCP state, not hard-coded "connected"'
+        then:
         reply instanceof MultiBulkReply
         (reply as MultiBulkReply).replies.length == 5
         (reply as MultiBulkReply).replies[0] == new BulkReply('slave')
-        (reply as MultiBulkReply).replies[3] == new BulkReply('connecting')
+        (reply as MultiBulkReply).replies[1] == new BulkReply('127.0.0.1')
+        ((reply as MultiBulkReply).replies[2] as IntegerReply).integer == 6379L
+        (reply as MultiBulkReply).replies[3] == new BulkReply('connect')
+        ((reply as MultiBulkReply).replies[4] as IntegerReply).integer == 0L
 
-        when: 'link-up flag set via the test hook'
-        replPairAsSlave.addLinkUpFlag(true)
+        when: 'slave streaming reports connected state and appliedLsn'
+        upstreamState = UpstreamSession.State.STREAMING
+        upstreamLsn = 128L
         reply = rGroup.role()
-        then: 'with a real link-up flag, state is "connected"'
+        then:
         (reply as MultiBulkReply).replies[3] == new BulkReply('connected')
+        ((reply as MultiBulkReply).replies[4] as IntegerReply).integer == 128L
 
         cleanup:
+        oneSlot.setUpstreamSession(null)
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }

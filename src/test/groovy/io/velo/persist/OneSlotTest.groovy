@@ -6,9 +6,10 @@ import io.activej.eventloop.Eventloop
 import io.activej.reactor.schedule.ScheduledPriorityQueue
 import io.velo.*
 import io.velo.monitor.BigKeyTopK
-import io.velo.repl.Binlog
-import io.velo.repl.ReplPairTest
-import io.velo.repl.incremental.XWalV
+import io.velo.repl.v2.BinlogPayloadCodec
+import io.velo.repl.v2.ReplPayloads
+import io.velo.repl.v2.SeqBinlog
+import io.velo.repl.v2.UpstreamTransport
 import org.jetbrains.annotations.NotNull
 import org.jetbrains.annotations.Nullable
 import spock.lang.Specification
@@ -177,9 +178,9 @@ class OneSlotTest extends Specification {
         oneSlot.snowFlake == snowFlake
         oneSlot.masterUuid > 0
         !oneSlot.isAsSlave()
-        oneSlot.getReplPairAsSlave(11L) == null
-        oneSlot.getOnlyOneReplPairAsSlave() == null
-        oneSlot.firstReplPairAsMaster == null
+        oneSlot.isAsMaster()
+        oneSlot.upstreamSession == null
+        !oneSlot.isHasDownstreamReplicas()
         oneSlot.avgTtlInSecond == 0
 
         when:
@@ -250,446 +251,89 @@ class OneSlotTest extends Specification {
         volumeDirs?.each { it.deleteDir() }
     }
 
-    def 'test repl pair'() {
+    def 'test v2 role transitions and upstream downstream lifecycle'() {
         given:
         LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         localPersist.fixSlotThreadId((short) 1, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
-        // shorten delay-close for fast test (default 60s is too long for unit test sleep)
-        ConfForGlobal.replDelayCloseTimeoutSeconds = 1
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
 
-        when:
-        // test repl pair
-        def replPairAsMaster0 = ReplPairTest.mockAsMaster(oneSlot.masterUuid)
-        replPairAsMaster0.slaveUuid = 11L
-        def replPairAsMaster1 = ReplPairTest.mockAsMaster(oneSlot.masterUuid)
-        replPairAsMaster1.slaveUuid = 12L
-        // add 12L first
-        oneSlot.replPairs.add(replPairAsMaster1)
-        oneSlot.doTask(100)
-        oneSlot.replPairs.add(replPairAsMaster0)
-        oneSlot.doTask(100)
-        def replPairAsSlave0 = oneSlot.createReplPairAsSlave('localhost', 6379)
-        def replPairAsSlave1 = oneSlot.createReplPairAsSlave('localhost', 6379)
-        replPairAsSlave0.sendBye = true
-        replPairAsSlave1.masterBinlogCurrentFileIndexAndOffset = new Binlog.FileIndexAndOffset(1, 1)
-        oneSlot.doTask(100)
-        then:
-        oneSlot.replPairs.size() == 4
-        oneSlot.delayNeedCloseReplPairs.size() == 0
-        oneSlot.firstReplPairAsMaster != null
-        oneSlot.getReplPairAsMaster(11L) != null
-        oneSlot.getReplPairAsSlave(11L) == null
-        oneSlot.isAsSlave()
-        oneSlot.slaveReplPairListSelfAsMaster.size() == 2
-        replPairAsSlave1.masterBinlogCurrentFileIndexAndOffset != null
-
-        when:
-        replPairAsMaster0.sendBye = true
-        then:
-        oneSlot.slaveReplPairListSelfAsMaster.size() == 1
-
-        when:
-        replPairAsSlave0.sendBye = true
-        replPairAsSlave1.sendBye = false
-        oneSlot.removeReplPairAsSlave()
-        then:
-        oneSlot.delayNeedCloseReplPairs.size() == 1
-
-        when:
-        oneSlot.doTask(100)
-        then:
-        // will remain until delay-close timeout
-        oneSlot.delayNeedCloseReplPairs.size() == 1
-
-        when:
-        Thread.sleep(2 * 1000)
-        oneSlot.doTask(100)
-        then:
-        oneSlot.delayNeedCloseReplPairs.size() == 0
-
-        when:
-        // clear all
-        oneSlot.replPairs.clear()
-        oneSlot.delayNeedCloseReplPairs.clear()
-        oneSlot.doTask(100)
-        // add 2 as slaves
-        oneSlot.replPairs.add(replPairAsSlave0)
-        oneSlot.replPairs.add(replPairAsSlave1)
-        replPairAsSlave0.addToFetchBigStringId(1L, 0, 1L, 'a')
-        oneSlot.doTask(100)
-        oneSlot.doTask(200)
-        replPairAsSlave0.sendBye = false
-        replPairAsSlave1.sendBye = false
-        oneSlot.removeReplPairAsSlave()
-        then:
-        oneSlot.replPairs.size() == 2
-        oneSlot.delayNeedCloseReplPairs.size() == 2
-
-        when:
-        Thread.sleep(2 * 1000)
-        oneSlot.doTask(100)
-        oneSlot.doTask(200)
-        then:
-        oneSlot.delayNeedCloseReplPairs.size() == 0
-
-        when:
-        // clear all
-        oneSlot.replPairs.clear()
-        oneSlot.delayNeedCloseReplPairs.clear()
-        then:
-        oneSlot.getReplPairAsMaster(11L) == null
-
-        when:
-        oneSlot.replPairs.add(replPairAsMaster0)
-        replPairAsMaster0.sendBye = true
-        then:
-        oneSlot.getReplPairAsMaster(11L) == null
-
-        when:
-        replPairAsMaster0.sendBye = false
-        then:
-        oneSlot.getReplPairAsMaster(11L) != null
-
-        when:
-        oneSlot.metaChunkSegmentIndex = new MetaChunkSegmentIndex(slot, oneSlot.slotDir)
-        oneSlot.replPairs.clear()
-        oneSlot.replPairs.add(replPairAsMaster1)
-        replPairAsMaster1.slaveLastCatchUpBinlogFileIndexAndOffset = new Binlog.FileIndexAndOffset(1, 1)
-        oneSlot.collect()
-        then:
-        oneSlot.getReplPairAsMaster(11L) == null
-        replPairAsMaster1.slaveLastCatchUpBinlogFileIndexAndOffset != null
-
-        when:
-        replPairAsSlave0.sendBye = false
-        oneSlot.replPairs.clear()
-        oneSlot.replPairs.add(replPairAsSlave0)
-        oneSlot.collect()
-        then:
-        oneSlot.getReplPairAsMaster(11L) == null
-        oneSlot.getReplPairAsSlave(oneSlot.masterUuid) != null
-        oneSlot.onlyOneReplPairAsSlave != null
-
-        when:
-        oneSlot.replPairs.clear()
-        oneSlot.replPairs.add(replPairAsSlave0)
-        oneSlot.createIfNotExistReplPairAsMaster(11L, 'localhost', 6380)
-        then:
-        oneSlot.replPairs.size() == 2
-
-        when:
-        // already exist one as master
-        oneSlot.createIfNotExistReplPairAsMaster(11L, 'localhost', 6380)
-        then:
-        oneSlot.replPairs.size() == 2
-
-        when:
-        oneSlot.replPairs.clear()
-        def byedMasterPair = ReplPairTest.mockOne(slot, true, 'localhost', 6380)
-        byedMasterPair.masterUuid = oneSlot.masterUuid
-        byedMasterPair.slaveUuid = 11L
-        byedMasterPair.sendBye = true
-        oneSlot.replPairs.add(byedMasterPair)
-        def newMasterPair = oneSlot.createIfNotExistReplPairAsMaster(11L, 'localhost', 6380)
-        then:
-        oneSlot.replPairs.size() == 2
-        !newMasterPair.is(byedMasterPair)
-        !newMasterPair.sendBye
-        oneSlot.getReplPairAsMaster(11L).is(newMasterPair)
-
-        cleanup:
-        ConfForGlobal.replDelayCloseTimeoutSeconds = 60
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
-    def 'test repeated migrate role cycles keep exactly one active repl pair'() {
-        given:
-        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        localPersist.fixSlotThreadId((short) 1, Thread.currentThread().threadId())
-        def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
-        // shorten delay-close for fast test (default 60s is too long for unit test sleep)
-        ConfForGlobal.replDelayCloseTimeoutSeconds = 1
-
-        expect: 'no repl pair initially'
-        oneSlot.getOnlyOneReplPairAsSlave() == null
-
-        when: 'cycle the slot in and out three times, migrating back to the same source each time'
-        (1..3).each {
-            // migrate in: become slave of the same source localhost:6379
-            oneSlot.resetAsSlave('localhost', 6379)
-            // getter must return the fresh active pair, never a byed one from a prior cycle
-            assert oneSlot.getOnlyOneReplPairAsSlave() != null
-            assert !oneSlot.getOnlyOneReplPairAsSlave().isSendBye()
-            assert oneSlot.getOnlyOneReplPairAsSlave().host == 'localhost'
-            assert oneSlot.getOnlyOneReplPairAsSlave().port == 6379
-            assert !oneSlot.canRead
-
-            // promote (setslot new owner): drop the slave pair, become master
-            oneSlot.removeReplPairAsSlave()
-            oneSlot.resetAsMaster()
-            // no active slave pair while master; migrate-back must not resurrect a byed pair
-            assert oneSlot.getOnlyOneReplPairAsSlave() == null
-            assert oneSlot.canRead
-        }
-        then: 'no active pair leaked; only byed slave pairs remain queued for the reaper'
-        oneSlot.getOnlyOneReplPairAsSlave() == null
-        oneSlot.getReplPairAsMasterList().isEmpty()
-        !oneSlot.replPairs.isEmpty()
-        oneSlot.replPairs.every { it.isSendBye() }
-
-        when: 'the delay-close reaper drains the byed pairs (at most one per tick)'
-        Thread.sleep(2 * 1000)
-        30.times { oneSlot.doTask(100) }
-        then: 'every byed pair is reaped, nothing accumulates'
-        oneSlot.delayNeedCloseReplPairs.isEmpty()
-        oneSlot.replPairs.isEmpty()
-
-        cleanup:
-        ConfForGlobal.replDelayCloseTimeoutSeconds = 60
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
-    def 'test reset as slave removes master side repl pairs'() {
-        given:
-        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        localPersist.fixSlotThreadId((short) 1, Thread.currentThread().threadId())
-        def oneSlot = localPersist.oneSlot(slot)
-        // shorten delay-close for fast test (default 60s is too long for unit test sleep)
-        ConfForGlobal.replDelayCloseTimeoutSeconds = 1
-
-        when:
-        // simulate this node is a master with one downstream replica
-        def replPairAsMaster = ReplPairTest.mockAsMaster(oneSlot.masterUuid)
-        replPairAsMaster.slaveUuid = 11L
-        oneSlot.replPairs.add(replPairAsMaster)
-        // an already byed master pair must be skipped, not double closed
-        def replPairAsMasterByed = ReplPairTest.mockOne((short) 0, true, 'localhost', 6390)
-        replPairAsMasterByed.masterUuid = oneSlot.masterUuid
-        replPairAsMasterByed.slaveUuid = 12L
-        replPairAsMasterByed.sendBye = true
-        oneSlot.replPairs.add(replPairAsMasterByed)
-        // a slave pair must be left untouched by removeReplPairAsMaster
-        def replPairAsSlave = ReplPairTest.mockAsSlave(oneSlot.masterUuid, 13L)
-        oneSlot.replPairs.add(replPairAsSlave)
-        then:
-        oneSlot.getReplPairAsMasterList().size() == 1
-        !replPairAsMaster.isSendBye()
-
-        when:
-        // demote this node to slave of another master
-        oneSlot.resetAsSlave('localhost', 6379)
-        then:
-        // the old master side pair must be byed and no longer active
-        oneSlot.getReplPairAsMasterList().isEmpty()
-        replPairAsMaster.isSendBye()
-        oneSlot.delayNeedCloseReplPairs.contains(replPairAsMaster)
-        // the already byed master pair is not added again to the delay close list
-        oneSlot.delayNeedCloseReplPairs.count { it == replPairAsMasterByed } == 0
-        // the new slave pair is created
-        oneSlot.getOnlyOneReplPairAsSlave() != null
-
-        cleanup:
-        ConfForGlobal.replDelayCloseTimeoutSeconds = 60
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
-    def 'test resetAsMaster destructively rebases the binlog end to end (bug 68)'() {
-        given:
-        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 1)
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        def oneSlot = localPersist.oneSlot(slot)
-
-        def oneSegmentLength = ConfForSlot.global.confRepl.binlogOneSegmentLength
-        def binlog = oneSlot.binlog
-
-        and: 'binlog history up to file 3 (stale prior-epoch files), and a slave state'
-        oneSlot.dynConfig.setBinlogOn(true)
-        def fillBytes = new byte[oneSegmentLength]
-        (0..3).each { fi -> binlog.writeFromMasterOneSegmentBytes(fillBytes, fi, 0) }
-        assert binlog.currentFileIndex == 3
-        oneSlot.setReadonly(true)
-        oneSlot.setCanRead(false)
-
-        and: 'the upstream master last applied position is an OLDER file (1, 0)'
-        oneSlot.metaChunkSegmentIndex.setMasterBinlogFileIndexAndOffset(oneSlot.masterUuid, true, 1, 0L)
-
-        when: 'promote to master'
-        oneSlot.resetAsMaster()
-
-        then: 'the binlog is rebased to the older position and the role flips'
-        binlog.currentFileIndex == 1
-        binlog.currentFileOffset == oneSegmentLength
-        !oneSlot.readonly
-        oneSlot.canRead
-
-        and: 'the stale higher file is gone: reading it now fails instead of returning prior-epoch bytes'
-        when:
-        binlog.readPrevRafOneSegment(2, 0)
-        then:
-        thrown(IOException)
-
-        cleanup:
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
-    def 'test promotion preparation is idempotent and publishes writable role only on commit (bug 68)'() {
-        given:
-        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 1)
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        def oneSlot = localPersist.oneSlot(slot)
-        def oneSegmentLength = ConfForSlot.global.confRepl.binlogOneSegmentLength
-        oneSlot.dynConfig.setBinlogOn(true)
-        (0..2).each { fi -> oneSlot.binlog.writeFromMasterOneSegmentBytes(new byte[oneSegmentLength], fi, 0) }
-        oneSlot.setReadonly(true)
-        oneSlot.setCanRead(false)
-
-        when:
-        oneSlot.prepareAsMaster(1, 0L)
-        oneSlot.prepareAsMaster(1, 0L)
-
-        then: 'fallible rebase is repeatable and the slot is still fenced'
-        oneSlot.binlog.currentFileIndex == 1
-        oneSlot.binlog.currentFileOffset == oneSegmentLength
-        oneSlot.readonly
-        !oneSlot.canRead
-
-        when:
-        oneSlot.commitPreparedAsMaster()
-
-        then:
-        !oneSlot.readonly
-        oneSlot.canRead
-
-        cleanup:
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
-    def 'test demotion preparation fences before fallible work (bug 68)'() {
-        given:
-        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 1)
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.setReadonly(false)
-        oneSlot.resetAsSlaveForceThrowAfterFenceForTest = true
-
-        when:
-        oneSlot.prepareAsSlave('localhost', 7379, true)
-
-        then:
-        thrown(IOException)
-        oneSlot.readonly
-
-        cleanup:
-        oneSlot.resetAsSlaveForceThrowAfterFenceForTest = false
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
-    def 'test add upstream keeps downstream and binlog, drop upstream promotes to master'() {
-        given:
-        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        localPersist.fixSlotThreadId((short) 1, Thread.currentThread().threadId())
-        def oneSlot = localPersist.oneSlot(slot)
-        ConfForGlobal.replDelayCloseTimeoutSeconds = 1
-
-        when: 'this slot is a shard master with a downstream replica'
-        oneSlot.dynConfig.setBinlogOn(false)
-        oneSlot.setReadonly(false)
-        oneSlot.setCanRead(true)
-        def downstream = ReplPairTest.mockAsMaster(oneSlot.masterUuid)
-        downstream.slaveUuid = 11L
-        oneSlot.replPairs.add(downstream)
-
-        then:
-        oneSlot.hasDownstream()
+        expect:
+        oneSlot.isAsMaster()
+        !oneSlot.isAsSlave()
         !oneSlot.hasUpstream()
+        !oneSlot.hasDownstream()
+        oneSlot.downstreamAllCaughtUp()
 
-        when: 'it adds an upstream to import a migrating slot from another shard'
-        oneSlot.addUpstream('localhost', 6379)
-
-        then: 'the downstream link is kept, binlog is forced on, an upstream is added, slot is readonly/not-readable'
-        oneSlot.hasUpstream()
+        when: 'register a downstream replica via HELLO'
+        def hello = new ReplPayloads.HelloPayload((short) 2, ConfForSlot.global.confBucket.bucketsPerSlot, 'localhost:6380', 0L, 0L)
+        oneSlot.downstreamRegistry.handleHello(11L, hello)
+        oneSlot.doTask(100)
+        oneSlot.collect()
+        then:
         oneSlot.hasDownstream()
-        !downstream.isSendBye()
-        oneSlot.dynConfig.isBinlogOn()
+        oneSlot.isHasDownstreamReplicas()
+
+        when: 'demote prepare closes downstream sessions and marks readonly/unreadable'
+        oneSlot.prepareForSlaveRole()
+        then:
+        !oneSlot.hasDownstream()
         oneSlot.isReadonly()
         !oneSlot.isCanRead()
 
-        and: 'the upstream has not caught up yet, so the slot is not yet serveable to downstream replicas'
+        when: 'demote commit attaches upstream session'
+        oneSlot.commitAsSlaveRole('localhost', 6379)
+        oneSlot.collect()
+        then:
+        oneSlot.isAsSlave()
+        oneSlot.hasUpstream()
+        oneSlot.upstreamSession != null
+        oneSlot.upstreamSession.masterHost() == 'localhost'
+        oneSlot.upstreamSession.masterPort() == 6379
+
+        when: 'promote prepare detaches upstream while keeping slot fenced readonly'
+        oneSlot.prepareForMasterRole()
+        then:
+        !oneSlot.isAsSlave()
+        oneSlot.upstreamSession == null
+        oneSlot.isReadonly()
+
+        when: 'promote commit rebases seqBinlog and restores readable writable master role'
+        oneSlot.commitAsMasterRole(999L)
+        then:
+        oneSlot.isAsMaster()
+        !oneSlot.isReadonly()
+        oneSlot.isCanRead()
+        oneSlot.seqBinlog.replId() == 999L
+
+        when: 'dual-role addUpstream keeps downstream and turns binlog on, dropUpstream restores master'
+        oneSlot.dynConfig.setBinlogOn(false)
+        oneSlot.downstreamRegistry.handleHello(12L, hello)
+        oneSlot.addUpstream('localhost', 6379)
+        then:
+        oneSlot.hasUpstream()
+        oneSlot.hasDownstream()
+        oneSlot.dynConfig.isBinlogOn()
+        oneSlot.isReadonly()
+        !oneSlot.isCanRead()
         !oneSlot.hasCaughtUpUpstream()
 
-        when: 'the upstream finishes importing (catches up)'
-        oneSlot.onlyOneReplPairAsSlave.allCaughtUp = true
-
-        then: 'the slot now has a caught-up upstream (may serve its imported data to downstream replicas)'
-        oneSlot.hasCaughtUpUpstream()
-
-        and: 'the downstream replica has not caught up yet, so cutover would be gated'
-        !oneSlot.downstreamAllCaughtUp()
-
-        when: 'the downstream replica catches up'
-        downstream.allCaughtUp = true
-
-        then: 'downstreamAllCaughtUp reports ready (cutover may proceed)'
-        oneSlot.downstreamAllCaughtUp()
-
-        when: 'cutover drops the upstream and promotes to plain master'
+        when: 'dropUpstream detaches upstream and keeps downstream'
         oneSlot.dropUpstream()
-
-        then: 'the upstream is gone, the slot is readable master again, downstream still served'
+        then:
         !oneSlot.hasUpstream()
         oneSlot.hasDownstream()
         !oneSlot.isReadonly()
         oneSlot.isCanRead()
 
-        cleanup:
-        ConfForGlobal.replDelayCloseTimeoutSeconds = 60
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
-    def 'test close all repl pairs for release'() {
-        given:
-        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
-
-        when: 'the slot has an active repl pair and an already-byed one awaiting the delay-close reaper'
-        oneSlot.createReplPairAsSlave('localhost', 6379)
-        def byed = oneSlot.createIfNotExistReplPairAsMaster(11L, 'localhost', 6380)
-        byed.bye()
-        oneSlot.addDelayNeedCloseReplPair(byed)
-
+        when: 'closeReplicationForRelease tears down both upstream and downstream immediately'
+        oneSlot.attachUpstream('localhost', 6379)
+        oneSlot.closeReplicationForRelease()
         then:
-        !oneSlot.getReplPairs().isEmpty()
-        !oneSlot.delayNeedCloseReplPairs.isEmpty()
-
-        when: 'release closes and drops them all immediately (no waiting for the reaper)'
-        oneSlot.closeAllReplPairsForRelease()
-
-        then:
-        oneSlot.getReplPairs().isEmpty()
-        oneSlot.delayNeedCloseReplPairs.isEmpty()
+        !oneSlot.hasUpstream()
+        !oneSlot.hasDownstream()
 
         cleanup:
         localPersist.cleanUp()
@@ -832,8 +476,6 @@ class OneSlotTest extends Specification {
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         localPersist.fixSlotThreadId((short) 1, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
-        // shorten delay-close for fast test (default 60s is too long for unit test sleep)
-        ConfForGlobal.replDelayCloseTimeoutSeconds = 1
         // not include global metrics if not the first slot
         def oneSlot2 = localPersist.oneSlot((byte) 1)
 
@@ -856,13 +498,16 @@ class OneSlotTest extends Specification {
         !oneSlot.canRead
 
         when:
-        oneSlot.resetAsMaster()
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
+        oneSlot.prepareForMasterRole()
+        oneSlot.commitAsMasterRole(100L)
         then:
         oneSlot.canRead
         !oneSlot.readonly
 
         when:
-        oneSlot.resetAsSlave('localhost', 6379)
+        oneSlot.prepareForSlaveRole()
+        oneSlot.commitAsSlaveRole('localhost', 6379)
         then:
         !oneSlot.canRead
         oneSlot.readonly
@@ -943,14 +588,9 @@ class OneSlotTest extends Specification {
         oneSlot.globalGauge.collect()
         oneSlot.collect()
         oneSlot.kvLRUHitTotal = 1
-        oneSlot.createReplPairAsSlave('localhost', 6379)
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
+        oneSlot.attachUpstream('localhost', 6379)
         oneSlot.collect()
-        then:
-        1 == 1
-
-        when:
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
-        oneSlot.createReplPairAsSlave('localhost', 6379)
         then:
         1 == 1
 
@@ -960,36 +600,6 @@ class OneSlotTest extends Specification {
         then:
         t
         n >= 0
-
-        cleanup:
-        ConfForGlobal.replDelayCloseTimeoutSeconds = 60
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
-    def 'test reset as slave no stream for extra scale-up slot'() {
-        given:
-        LocalPersistTest.prepareLocalPersist()
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        def oneSlot = localPersist.oneSlot(slot)
-
-        when: 'reset as slave without opening a repl stream (extra 2N slot)'
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
-        oneSlot.resetAsSlave('localhost', 6379, false)
-        then:
-        oneSlot.readonly
-        !oneSlot.canRead
-        // NO slave ReplPair was created
-        oneSlot.getOnlyOneReplPairAsSlave() == null
-
-        when: 'reset as slave WITH opening a repl stream (stream slot)'
-        oneSlot.resetAsSlave('localhost', 6379, true)
-        then:
-        oneSlot.readonly
-        !oneSlot.canRead
-        // a slave ReplPair WAS created
-        oneSlot.getOnlyOneReplPairAsSlave() != null
 
         cleanup:
         localPersist.cleanUp()
@@ -1228,12 +838,14 @@ class OneSlotTest extends Specification {
         def sKey = BaseCommand.slot(key, slotNumber)
 
         def v = Mock.prepareValueList(1)[0]
-        def xWalV = new XWalV(v, true)
-        oneSlot.appendBinlog(xWalV)
-        oneSlot.binlog = oneSlot.binlog
+        def walRecord = new BinlogPayloadCodec.WalPutPayload(
+                v.seq(), v.bucketIndex(), v.keyHash(), v.expireAt(), v.spType(),
+                v.key(), v.cvEncoded(), v.isRemove()).toRecord()
+        oneSlot.appendBinlogRecord(walRecord)
+        oneSlot.seqBinlog = oneSlot.seqBinlog
 
         expect:
-        oneSlot.binlog != null
+        oneSlot.seqBinlog != null
 
         when:
         boolean exception = false
@@ -1844,7 +1456,7 @@ class OneSlotTest extends Specification {
         }
 
         // record binlog offset before failure — should be > 0 since successful writes were binlogged
-        def binlogOffsetBefore = oneSlot.binlog.currentReplOffset()
+        def binlogOffsetBefore = oneSlot.seqBinlog.headLsn()
         println "Binlog on=${oneSlot.dynConfig.isBinlogOn()}, offset before failure writes=${binlogOffsetBefore}"
 
         // mark ALL segments as HAS_DATA (non-reusable) so next persist will fail
@@ -1874,7 +1486,7 @@ class OneSlotTest extends Specification {
             cv.seq = oneSlot.snowFlake.nextId()
 
             // capture offset before each attempt
-            binlogOffsetRightBeforeFail = oneSlot.binlog.currentReplOffset()
+            binlogOffsetRightBeforeFail = oneSlot.seqBinlog.headLsn()
 
             try {
                 oneSlot.put(key, bucketIndex, cv)
@@ -1896,7 +1508,7 @@ class OneSlotTest extends Specification {
 
         // binlog was NOT appended for the failed write — offset should be the same as
         // right before the failing put (since the failing put throws before appending)
-        def binlogOffsetAfter = oneSlot.binlog.currentReplOffset()
+        def binlogOffsetAfter = oneSlot.seqBinlog.headLsn()
         binlogOffsetAfter == binlogOffsetRightBeforeFail
 
         cleanup:
@@ -2593,56 +2205,6 @@ class OneSlotTest extends Specification {
         loopThread.join(3000)
     }
 
-    def 'test delayed close deduplicates pair and reaps by identity without removing new live pair (bug 95-8)'() {
-        given:
-        def savedDelaySec = ConfForGlobal.replDelayCloseTimeoutSeconds
-        ConfForGlobal.replDelayCloseTimeoutSeconds = 0
-        LocalPersistTest.prepareLocalPersist()
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
-
-        when: 'slave pair p1 is queued via removeReplPairAsSlave and again via byeBye, then live p2 reconnects to same host:port'
-        def p1 = oneSlot.createReplPairAsSlave('127.0.0.1', 7379)
-        oneSlot.removeReplPairAsSlave()
-        // simulate byeBye calling addDelayNeedCloseReplPair(p1) a second time
-        oneSlot.addDelayNeedCloseReplPair(p1)
-        def p2 = oneSlot.createReplPairAsSlave('127.0.0.1', 7379)
-
-        then: 'duplicate enqueue of p1 is ignored so delay list holds p1 once'
-        oneSlot.delayNeedCloseReplPairs.size() == 1
-        oneSlot.replPairs.size() == 2
-
-        when: 'reaper runs twice after timeout'
-        p1.putToDelayListToRemoveTimeMillis = System.currentTimeMillis() - 10_000L
-        oneSlot.doTask(100)
-        oneSlot.doTask(200)
-
-        then: 'p1 is reaped and live p2 remains intact'
-        oneSlot.delayNeedCloseReplPairs.isEmpty()
-        oneSlot.replPairs.size() == 1
-        oneSlot.replPairs[0].is(p2)
-        oneSlot.isAsSlave()
-
-        when: 'even if a live pair appears before a dying equal pair in replPairs, reaping matches by identity'
-        def pOld = oneSlot.createReplPairAsSlave('127.0.0.1', 7379)
-        pOld.bye()
-        oneSlot.addDelayNeedCloseReplPair(pOld)
-        pOld.putToDelayListToRemoveTimeMillis = System.currentTimeMillis() - 10_000L
-        oneSlot.doTask(300)
-
-        then: 'pOld is removed and earlier live p2 is untouched'
-        oneSlot.delayNeedCloseReplPairs.isEmpty()
-        oneSlot.replPairs.size() == 1
-        oneSlot.replPairs[0].is(p2)
-
-        cleanup:
-        ConfForGlobal.replDelayCloseTimeoutSeconds = savedDelaySec
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
     def 'test putIfSeqBigger appendToBinlog flag controls binlog emission (bug 95-14)'() {
         given:
         LocalPersistTest.prepareLocalPersist()
@@ -2668,7 +2230,7 @@ class OneSlotTest extends Specification {
         then:
         written1
         oneSlot.get(key, bucketIndex, keyHash) != null
-        oneSlot.binlog.currentFileOffset == 0L
+        oneSlot.seqBinlog.headLsn() == 0L
 
         when: 'putIfSeqBigger with appendToBinlog=true appends binlog'
         def cv2 = new CompressedValue()
@@ -2681,7 +2243,7 @@ class OneSlotTest extends Specification {
 
         then:
         written2
-        oneSlot.binlog.currentFileOffset > 0L
+        oneSlot.seqBinlog.headLsn() > 0L
 
         cleanup:
         localPersist.cleanUp()

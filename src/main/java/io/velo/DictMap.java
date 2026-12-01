@@ -2,9 +2,7 @@ package io.velo;
 
 import io.velo.metric.SimpleGauge;
 import io.velo.persist.LocalPersist;
-import io.velo.repl.SlaveNeedReplay;
-import io.velo.repl.SlaveReplay;
-import io.velo.repl.incremental.XDict;
+import io.velo.repl.v2.BinlogPayloadCodec;
 import org.apache.commons.io.FileUtils;
 import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.annotations.VisibleForTesting;
@@ -100,8 +98,6 @@ public class DictMap implements NeedCleanUp {
      * uses "store, don't replace" semantics, so the caller's {@code dict}
      * reference is what ends up in both the cache and the file.
      */
-    @SlaveNeedReplay
-    @SlaveReplay
     public synchronized Dict putDict(String keyPrefixOrSuffix, Dict dict) {
         // The reserved SELF_ZSTD_DICT_SEQ is owned by the self-dict singleton.
         // generateRandomSeq() never returns 1 after the round-2 fix, but a caller
@@ -139,7 +135,6 @@ public class DictMap implements NeedCleanUp {
      * @return the dict now stored for that seq (the caller's {@code dict} if freshly stored, else the
      * existing one)
      */
-    @SlaveReplay
     public synchronized Dict putDictIfNotExist(String keyPrefixOrSuffix, Dict dict) {
         assert dict.getSeq() != Dict.SELF_ZSTD_DICT_SEQ;
 
@@ -190,7 +185,8 @@ public class DictMap implements NeedCleanUp {
                 continue;
             }
 
-            oneSlot.asyncRun(() -> oneSlot.getBinlog().append(new XDict(keyPrefixOrSuffix, dict)))
+            var dictRecord = new BinlogPayloadCodec.DictPayload(keyPrefixOrSuffix, dict.getSeq(), dict.getDictBytes()).toRecord();
+            oneSlot.asyncRun(() -> oneSlot.appendBinlogRecord(dictRecord))
                     .whenException(e ->
                             // Master-slave divergence: dict is in the master's cache and dict-map.dat, but no
                             // binlog entry was created for this slot, so a replica of it will not receive the

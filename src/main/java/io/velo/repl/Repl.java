@@ -1,52 +1,61 @@
 package io.velo.repl;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
 import io.netty.buffer.ByteBuf;
-import io.velo.persist.Wal;
-import io.velo.repl.content.RawBytesContent;
-import io.velo.reply.Reply;
-import org.jetbrains.annotations.TestOnly;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.Arrays;
+import io.velo.repl.v2.ReplErrorCode;
+import io.velo.repl.v2.ReplMessageType;
+import io.velo.repl.v2.ReplPayloads;
+import io.velo.reply.Reply;
 
 /**
- * REPL protocol for master-slave replication communication.
+ * X-REPL v2 wire framing encoder and decoder.
+ *
+ * <p>Frame layout (21-byte fixed header + payload):
+ * {@code [6B "X-REPL"][8B sessionId][2B slot][1B msgType][4B payloadLen][payloadBytes]}.
  */
 public class Repl {
     private static final Logger log = LoggerFactory.getLogger(Repl.class);
 
     private Repl() {
-        // Private constructor to prevent instantiation
+        // Utility class
     }
 
     /**
-     * Protocol keyword used to identify REPL messages.
+     * Protocol magic keyword identifying X-REPL frames.
      */
-    public static final byte[] PROTOCOL_KEYWORD_BYTES = "X-REPL".getBytes();
+    public static final byte[] PROTOCOL_KEYWORD_BYTES = "X-REPL".getBytes(StandardCharsets.US_ASCII);
 
     /**
-     * Length of the header in the REPL protocol.
-     * Includes protocol keyword, slave uuid long + slot short + type byte + content length int.
+     * Fixed header length: 6B magic + 8B sessionId + 2B slot + 1B msgType + 4B payloadLen = 21 bytes.
      */
     public static final int HEADER_LENGTH = PROTOCOL_KEYWORD_BYTES.length + 8 + 2 + 1 + 4;
 
     /**
-     * Maximum REPL payload length accepted by transport.
-     * Large enough for current replication traffic while bounding memory use per in-flight frame.
+     * Maximum X-REPL payload length accepted by the transport layer (64 MiB).
      */
     public static final int MAX_CONTENT_LENGTH = 64 * 1024 * 1024;
 
     /**
-     * Creates a buffer containing the encoded REPL message.
+     * Encodes an X-REPL v2 frame into an ActiveJ {@link io.activej.bytebuf.ByteBuf}.
      *
-     * @param slaveUuid the unique identifier of the slave node
-     * @param slot      the slot index associated with the message
-     * @param type      the type of the REPL message
-     * @param content   the content of the REPL message
-     * @return the byte buffer containing the encoded message
+     * @param sessionId unique replication session identifier
+     * @param slot      slot index
+     * @param type      explicit v2 message opcode
+     * @param content   payload content
+     * @return encoded frame buffer
      */
-    public static io.activej.bytebuf.ByteBuf buffer(long slaveUuid, short slot, ReplType type, ReplContent content) {
+    public static io.activej.bytebuf.ByteBuf buffer(long sessionId, short slot, ReplMessageType type, ReplContent content) {
+        if (type == null) {
+            throw new IllegalArgumentException("Repl message type must not be null");
+        }
+        if (content == null) {
+            throw new IllegalArgumentException("Repl content must not be null");
+        }
         var encodeLength = content.encodeLength();
         validateContentLength(encodeLength);
 
@@ -54,7 +63,7 @@ public class Repl {
         var buf = io.activej.bytebuf.ByteBuf.wrapForWriting(bytes);
 
         buf.write(PROTOCOL_KEYWORD_BYTES);
-        buf.writeLong(slaveUuid);
+        buf.writeLong(sessionId);
         buf.writeShort(slot);
         buf.writeByte(type.code);
         buf.writeInt(encodeLength);
@@ -63,16 +72,16 @@ public class Repl {
     }
 
     /**
-     * Reply message decoded from bytes in the REPL protocol.
+     * X-REPL v2 reply backed by a raw byte array slice.
      *
-     * @param slaveUuid the slave UUID
-     * @param slot      the slot index
-     * @param type      the REPL message type
-     * @param data      the raw data bytes
-     * @param offset    the offset in the data array
-     * @param length    the length of the data
+     * @param sessionId session identifier
+     * @param slot      slot index
+     * @param type      explicit v2 message opcode
+     * @param data      raw payload byte array
+     * @param offset    offset into {@code data}
+     * @param length    payload length in bytes
      */
-    public record ReplReplyFromBytes(long slaveUuid, short slot, ReplType type, byte[] data,
+    public record ReplReplyFromBytes(long sessionId, short slot, ReplMessageType type, byte[] data,
                                      int offset, int length) implements Reply {
         @Override
         public io.activej.bytebuf.ByteBuf buffer() {
@@ -82,121 +91,83 @@ public class Repl {
             var buf = io.activej.bytebuf.ByteBuf.wrapForWriting(bytes);
 
             buf.write(PROTOCOL_KEYWORD_BYTES);
-            buf.writeLong(slaveUuid);
+            buf.writeLong(sessionId);
             buf.writeShort(slot);
             buf.writeByte(type.code);
             buf.writeInt(length);
-            buf.write(data, offset, length);
+            if (length > 0) {
+                buf.write(data, offset, length);
+            }
             return buf;
         }
     }
 
     /**
-     * Reply message in the REPL protocol.
+     * X-REPL v2 reply backed by a structured {@link ReplContent}.
      *
-     * @param slaveUuid the slave UUID
-     * @param slot      the slot index
-     * @param type      the REPL message type
-     * @param content   the REPL content
+     * @param sessionId session identifier
+     * @param slot      slot index
+     * @param type      explicit v2 message opcode (or {@code null} only for {@link #emptyReply()})
+     * @param content   payload content
      */
-    public record ReplReply(long slaveUuid, short slot, ReplType type, ReplContent content) implements Reply {
+    public record ReplReply(long sessionId, short slot, ReplMessageType type, ReplContent content) implements Reply {
         @Override
         public io.activej.bytebuf.ByteBuf buffer() {
-            if (content == BYTE_0_CONTENT) {
+            if (content == EMPTY_SENTINEL_CONTENT) {
                 return io.activej.bytebuf.ByteBuf.empty();
             }
 
-            return Repl.buffer(slaveUuid, slot, type, content);
+            return Repl.buffer(sessionId, slot, type, content);
         }
 
         /**
-         * Checks if the reply message type matches the specified type.
+         * Checks whether this reply carries the given {@link ReplMessageType}.
          *
-         * @param type the type to compare with
-         * @return true if the types match, false otherwise
+         * @param messageType message type to compare with
+         * @return {@code true} if the message types match
          */
-        public boolean isReplType(ReplType type) {
-            return this.type == type;
+        public boolean isMessageType(ReplMessageType messageType) {
+            return this.type == messageType;
         }
 
         /**
-         * Checks if the reply message content is empty.
+         * Checks whether this reply is the empty sentinel reply.
          *
-         * @return true if the content is empty, false otherwise
+         * @return {@code true} if empty
          */
         public boolean isEmpty() {
-            return content == BYTE_0_CONTENT;
+            return content == EMPTY_SENTINEL_CONTENT;
         }
     }
 
     /**
-     * Creates a REPL reply message.
+     * Creates an X-REPL v2 reply frame.
      *
-     * @param slot     the slot index associated with the message
-     * @param replPair the pair containing the slave UUID
-     * @param type     the type of the REPL message
-     * @param content  the content of the REPL message
-     * @return the REPL reply message
+     * @param sessionId session identifier
+     * @param slot      slot index
+     * @param type      explicit v2 message opcode
+     * @param content   payload content
+     * @return reply wrapping the frame
      */
-    public static ReplReply reply(short slot, ReplPair replPair, ReplType type, ReplContent content) {
-        return new ReplReply(replPair.getSlaveUuid(), slot, type, content);
+    public static ReplReply reply(long sessionId, short slot, ReplMessageType type, ReplContent content) {
+        return new ReplReply(sessionId, slot, type, content);
     }
 
     /**
-     * Creates a REPL reply message addressed to a slave uuid directly, for the case where no repl pair exists
-     * (e.g. a master answering a ping for a slot it does not serve, so it declines to create a master pair).
+     * Creates a structured X-REPL v2 {@link ReplMessageType#ERROR} reply frame.
      *
-     * @param slot      the slot index associated with the message
-     * @param slaveUuid the unique identifier of the slave node
-     * @param type      the type of the REPL message
-     * @param content   the content of the REPL message
-     * @return the REPL reply message
+     * @param sessionId    session identifier
+     * @param slot         slot index
+     * @param code         structured error code
+     * @param errorMessage human-readable error description
+     * @return structured error reply
      */
-    public static ReplReply reply(short slot, long slaveUuid, ReplType type, ReplContent content) {
-        return new ReplReply(slaveUuid, slot, type, content);
+    public static ReplReply error(long sessionId, short slot, ReplErrorCode code, String errorMessage) {
+        return new ReplReply(sessionId, slot, ReplMessageType.ERROR,
+                new ReplPayloads.ErrorPayload(code, errorMessage == null ? "" : errorMessage));
     }
 
-    /**
-     * Creates a REPL error message.
-     *
-     * @param slot         the slot index associated with the message
-     * @param replPair     the pair containing the slave UUID
-     * @param errorMessage the error message to include in the reply
-     * @return the REPL error message
-     */
-    public static ReplReply error(short slot, ReplPair replPair, String errorMessage) {
-        return reply(slot, replPair, ReplType.error, new RawBytesContent(Wal.keyBytes(errorMessage)));
-    }
-
-    private static final byte[] NULL_BYTES = Wal.keyBytes("null");
-
-    /**
-     * Creates a REPL error message.
-     *
-     * @param slot         the slot index associated with the message
-     * @param slaveUuid    the unique identifier of the slave node
-     * @param errorMessage the error message to include in the reply
-     * @return the REPL error message
-     */
-    public static ReplReply error(short slot, long slaveUuid, String errorMessage) {
-        return new ReplReply(slaveUuid, slot, ReplType.error,
-                new RawBytesContent(errorMessage == null ? NULL_BYTES : Wal.keyBytes(errorMessage)));
-    }
-
-    /**
-     * Creates a test REPL message for testing purposes.
-     *
-     * @param slot     the slot index associated with the message
-     * @param replPair the pair containing the slave UUID
-     * @param message  the test message to include in the reply
-     * @return the test REPL message
-     */
-    @TestOnly
-    public static ReplReply test(short slot, ReplPair replPair, String message) {
-        return reply(slot, replPair, ReplType.test, new RawBytesContent(Wal.keyBytes(message)));
-    }
-
-    private static final ReplContent BYTE_0_CONTENT = new ReplContent() {
+    private static final ReplContent EMPTY_SENTINEL_CONTENT = new ReplContent() {
         @Override
         public void encodeTo(io.activej.bytebuf.ByteBuf toBuf) {
         }
@@ -207,20 +178,20 @@ public class Repl {
         }
     };
 
-    private static final ReplReply EMPTY_REPLY = new ReplReply(0L, (short) 0, null, BYTE_0_CONTENT);
+    private static final ReplReply EMPTY_REPLY = new ReplReply(0L, (short) 0, null, EMPTY_SENTINEL_CONTENT);
 
     /**
-     * Returns an empty REPL reply message.
+     * Returns an empty sentinel reply that writes 0 bytes to the socket.
      *
-     * @return the empty REPL reply message
+     * @return the empty reply sentinel
      */
     public static ReplReply emptyReply() {
         return EMPTY_REPLY;
     }
 
     private static void validateContentLength(int contentLength) {
-        if (contentLength <= 0) {
-            throw new IllegalArgumentException("Repl content length should be positive");
+        if (contentLength < 0) {
+            throw new IllegalArgumentException("Repl content length should be non-negative");
         }
         if (contentLength > MAX_CONTENT_LENGTH) {
             throw new IllegalArgumentException("Repl content length exceeds max length=" + MAX_CONTENT_LENGTH);
@@ -228,10 +199,11 @@ public class Repl {
     }
 
     /**
-     * Decodes a byte buffer into a REPL message data array.
+     * Decodes an X-REPL v2 frame header and any currently readable payload bytes from {@code buf}.
      *
-     * @param buf the buffer containing the encoded REPL message
-     * @return a decoded ReplRequest or null if there aren't enough bytes to form a complete request
+     * @param buf source Netty byte buffer
+     * @return a decoded (or partially read) {@link ReplRequest}, or {@code null} if fewer than
+     * {@link #HEADER_LENGTH} bytes are available
      */
     public static ReplRequest decode(ByteBuf buf) {
         if (buf.readableBytes() < HEADER_LENGTH) {
@@ -245,18 +217,14 @@ public class Repl {
             throw new IllegalArgumentException("Invalid protocol keyword");
         }
 
-        var slaveUuid = buf.readLong();
+        var sessionId = buf.readLong();
         var slot = buf.readShort();
 
         if (slot < 0) {
-            throw new IllegalArgumentException("Repl slot should be positive");
+            throw new IllegalArgumentException("Repl slot should be non-negative");
         }
 
-        var replType = ReplType.fromCode(buf.readByte());
-        if (replType == null) {
-            throw new IllegalArgumentException("Unknown repl type");
-        }
-
+        var messageType = ReplMessageType.fromCode(buf.readByte());
         var dataLength = buf.readInt();
         validateContentLength(dataLength);
 
@@ -264,9 +232,9 @@ public class Repl {
         if (readLength != 0) {
             var bytes = new byte[readLength];
             buf.readBytes(bytes);
-            return new ReplRequest(slaveUuid, slot, replType, bytes, dataLength);
+            return new ReplRequest(sessionId, slot, messageType, bytes, dataLength);
         } else {
-            return new ReplRequest(slaveUuid, slot, replType, new byte[0], dataLength);
+            return new ReplRequest(sessionId, slot, messageType, new byte[0], dataLength);
         }
     }
 }

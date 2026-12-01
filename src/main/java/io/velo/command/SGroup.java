@@ -9,7 +9,7 @@ import io.velo.dyn.CachedGroovyClassLoader;
 import io.velo.persist.KeyLoader;
 import io.velo.persist.ScanCursor;
 import io.velo.persist.Wal;
-import io.velo.repl.LeaderSelector;
+import io.velo.repl.v2.RoleController;
 import io.velo.reply.*;
 import io.velo.type.RedisBitSet;
 import io.velo.type.RedisHashKeys;
@@ -785,13 +785,13 @@ public class SGroup extends BaseCommand {
         // Sentinel always sends both, and a partial no-one would risk silently promoting.
         var isNoOne = "no".equalsIgnoreCase(arg1) && "one".equalsIgnoreCase(arg2);
 
-        var leaderSelector = LeaderSelector.getInstance();
+        var roleController = RoleController.getInstance();
 
         if (isNoOne) {
             SettablePromise<Reply> finalPromise = new SettablePromise<>();
             var asyncReply = new AsyncReply(finalPromise);
 
-            leaderSelector.resetAsMaster(true, (e) -> {
+            roleController.promoteToMaster(true, (e) -> {
                 if (e != null) {
                     log.error("slaveof error={}", e.getMessage());
                     finalPromise.set(new ErrorReply(e.getMessage()));
@@ -824,7 +824,7 @@ public class SGroup extends BaseCommand {
         SettablePromise<Reply> finalPromise = new SettablePromise<>();
         var asyncReply = new AsyncReply(finalPromise);
 
-        leaderSelector.resetAsSlave(arg1, port, (e) -> {
+        roleController.demoteToSlave(arg1, port, (e) -> {
             if (e != null) {
                 log.error("slaveof error={}", e.getMessage());
                 finalPromise.set(new ErrorReply(e.getMessage()));

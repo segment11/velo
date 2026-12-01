@@ -163,8 +163,8 @@ public enum ConfForSlot {
         }
 
         var localSlotNumber = ConfForGlobal.slotNumber;
-        var masterSlotNumber = checkValuesFromMaster.slotNumber;
-        if (localSlotNumber != masterSlotNumber && localSlotNumber != masterSlotNumber * 2) {
+        var remoteSlotNumber = checkValuesFromMaster.slotNumber;
+        if (localSlotNumber != remoteSlotNumber) {
             return false;
         }
 
@@ -520,19 +520,9 @@ public enum ConfForSlot {
      */
     public static class ConfRepl {
         /**
-         * Length of one segment in the binlog.
-         */
-        public int binlogOneSegmentLength = 4096 * 64;
-
-        /**
          * Maximum length of one binlog file.
          */
         public int binlogOneFileMaxLength = 32 * 1024 * 1024;
-
-        /**
-         * Maximum count of segments in the read cache.
-         */
-        public short binlogForReadCacheSegmentMaxCount = 32;
 
         /**
          * Maximum count of binlog files to keep.
@@ -553,15 +543,8 @@ public enum ConfForSlot {
          * Checks if the replication configuration is valid.
          */
         public void checkIfValid() {
-            if (binlogOneSegmentLength <= 0) {
-                throw new IllegalArgumentException("Repl binlog one segment length must be > 0, given: " + binlogOneSegmentLength);
-            }
-            if (binlogOneSegmentLength > binlogOneFileMaxLength) {
-                throw new IllegalArgumentException("Repl binlog one segment length (" + binlogOneSegmentLength
-                        + ") must be <= binlog one file max length (" + binlogOneFileMaxLength + ")");
-            }
-            if (binlogForReadCacheSegmentMaxCount <= 0) {
-                throw new IllegalArgumentException("Repl binlog for read cache segment max count must be > 0, given: " + binlogForReadCacheSegmentMaxCount);
+            if (binlogOneFileMaxLength <= 0) {
+                throw new IllegalArgumentException("Repl binlog one file max length must be > 0, given: " + binlogOneFileMaxLength);
             }
             if (binlogFileKeepMaxCount <= 0) {
                 throw new IllegalArgumentException("Repl binlog file keep max count must be > 0, given: " + binlogFileKeepMaxCount);
@@ -577,9 +560,7 @@ public enum ConfForSlot {
         @Override
         public String toString() {
             return "ConfRepl{" +
-                    "binlogOneSegmentLength=" + binlogOneSegmentLength +
-                    ", binlogOneFileMaxLength=" + binlogOneFileMaxLength +
-                    ", binlogForReadCacheSegmentMaxCount=" + binlogForReadCacheSegmentMaxCount +
+                    "binlogOneFileMaxLength=" + binlogOneFileMaxLength +
                     ", binlogFileKeepMaxCount=" + binlogFileKeepMaxCount +
                     ", catchUpOffsetMinDiff=" + catchUpOffsetMinDiff +
                     ", catchUpIntervalMillis=" + catchUpIntervalMillis +

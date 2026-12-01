@@ -11,12 +11,12 @@ import io.velo.ConfForGlobal
 import io.velo.HostAndPort
 import io.velo.persist.LocalPersist
 import io.velo.persist.Wal
-import io.velo.repl.LeaderSelector
-import io.velo.repl.ReplPair
 import io.velo.repl.cluster.MultiShard
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
 import io.velo.repl.cluster.SlotRange
+import io.velo.repl.v2.RoleController
+import io.velo.repl.v2.UpstreamSession
 import io.velo.reply.*
 import org.apache.commons.codec.digest.DigestUtils
 import org.jetbrains.annotations.VisibleForTesting
@@ -313,8 +313,8 @@ migrating_state:ok
         SettablePromise<Reply> finalPromise = new SettablePromise<>()
         def asyncReply = new AsyncReply(finalPromise)
 
-        def leaderSelector = LeaderSelector.instance
-        leaderSelector.resetAsMaster(force, (e) -> {
+        def roleController = RoleController.instance
+        roleController.promoteToMaster(force, (e) -> {
             if (e != null) {
                 log.error('Reset as master failed', e)
                 finalPromise.set(new ErrorReply('error when reset as master: ' + e.message))
@@ -559,27 +559,43 @@ migrating_state:ok
         }
 
         oneSlot.asyncCall(SupplierEx.of {
-            def replPairAsMasterList = oneSlot.replPairAsMasterList
-            def replPairAsMaster = replPairAsMasterList.find {
-                it.host == exportMigratingSlotShard.migratingToHost && it.port == exportMigratingSlotShard.migratingToPort
+            def registry = oneSlot.getDownstreamRegistry()
+            if (registry == null) {
+                return 'migrating'
             }
-            if (!replPairAsMaster) {
-                log.debug 'Clusterx repl pair as master not found, wait slave connect to master, slave host={}, slave port={}',
+            def targetAddr = exportMigratingSlotShard.migratingToHost + ':' + exportMigratingSlotShard.migratingToPort
+            def downstream = registry.sessionsSnapshot().find {
+                it.announceAddr() == targetAddr
+            }
+            if (!downstream) {
+                log.debug 'Clusterx downstream session not found, wait slave connect to master, slave host={}, slave port={}',
                         exportMigratingSlotShard.migratingToHost, exportMigratingSlotShard.migratingToPort
                 return 'migrating'
             }
 
-            if (replPairAsMaster.allCaughtUp) {
+            if (downstream.isInSnapshot()) {
+                return 'migrating'
+            }
+
+            def seqBinlog = oneSlot.getSeqBinlog()
+            long headLsn = seqBinlog != null ? seqBinlog.headLsn() : 0L
+            long lag = headLsn - downstream.ackedLsn()
+            if (lag <= 0L) {
                 if (!oneSlot.readonly) {
                     oneSlot.readonly = true
                 }
                 return 'success'
+            } else if (lag <= UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES) {
+                if (!oneSlot.readonly) {
+                    oneSlot.readonly = true
+                }
+                return 'migrating'
             } else {
                 return 'migrating'
             }
         }).whenComplete { state, e ->
             if (e) {
-                finalPromise.set(new ErrorReply('error when check repl pair as slave: ' + e.message))
+                finalPromise.set(new ErrorReply('error when check downstream session: ' + e.message))
                 return
             }
 
@@ -931,8 +947,8 @@ migrating_state:ok
         SettablePromise<Reply> finalPromise = new SettablePromise<>()
         def asyncReply = new AsyncReply(finalPromise)
 
-        def leaderSelector = LeaderSelector.instance
-        leaderSelector.resetAsSlave(toMasterNode.host, toMasterNode.port, (e) -> {
+        def roleController = RoleController.instance
+        roleController.demoteToSlave(toMasterNode.host, toMasterNode.port, (e) -> {
             if (e != null) {
                 log.error('Reset as slave failed', e)
                 finalPromise.set(new ErrorReply('error when reset as slave: ' + e.message))
@@ -963,13 +979,31 @@ migrating_state:ok
         if (!mySelfNode?.master) {
             multiShard.reset(isHard)
 
-            return localPersist.doSthInSlots(oneSlot -> {
-                oneSlot.resetAsMaster()
-                oneSlot.flush()
-                return true
-            }, resultList -> {
-                OK
+            SettablePromise<Reply> finalPromise = new SettablePromise<>()
+            def asyncReply = new AsyncReply(finalPromise)
+
+            RoleController.instance.promoteToMaster(true, (e) -> {
+                if (e != null) {
+                    log.error('Clusterx reset promote to master failed', e)
+                    finalPromise.set(new ErrorReply('error when reset as master: ' + e.message))
+                    return
+                }
+
+                def flushReply = localPersist.doSthInSlots(oneSlot -> {
+                    oneSlot.flush()
+                    return true
+                }, resultList -> {
+                    OK
+                })
+                flushReply.settablePromise.whenComplete((r, flushEx) -> {
+                    if (flushEx != null) {
+                        finalPromise.set(new ErrorReply('error when flush slots on reset: ' + flushEx.message))
+                    } else {
+                        finalPromise.set(r)
+                    }
+                })
             })
+            return asyncReply
         } else {
             multiShard.reset(isHard)
         }
@@ -1153,8 +1187,8 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
             SettablePromise<Reply> finalPromise = new SettablePromise<>()
             def asyncReply = new AsyncReply(finalPromise)
 
-            def leaderSelector = LeaderSelector.instance
-            leaderSelector.resetAsMaster(true, (e) -> {
+            def roleController = RoleController.instance
+            roleController.promoteToMaster(true, (e) -> {
                 if (e != null) {
                     log.error('Reset as master failed', e)
                     finalPromise.set(new ErrorReply('error when reset as master: ' + e.message))
@@ -1178,8 +1212,8 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
             SettablePromise<Reply> finalPromise = new SettablePromise<>()
             def asyncReply = new AsyncReply(finalPromise)
 
-            def leaderSelector = LeaderSelector.instance
-            leaderSelector.resetAsSlave(toMasterNode.host, toMasterNode.port, (e) -> {
+            def roleController = RoleController.instance
+            roleController.demoteToSlave(toMasterNode.host, toMasterNode.port, (e) -> {
                 if (e != null) {
                     log.error('Reset as slave failed', e)
                     finalPromise.set(new ErrorReply('error when reset as slave: ' + e.message))
@@ -1362,30 +1396,31 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                     if (oneSlot.hasUpstream()) {
                         // dual-role import cutover: drop the upstream and soft-promote, keeping downstream replicas
                         // and binlog continuity so they need no full re-fetch
-                        oneSlot.dropUpstream()
+                        oneSlot.detachUpstream()
                     } else {
                         log.info 'Clusterx set slot {} to node id {} is my self node charge, is already master, do nothing, slot={}',
                                 toClientSlot, nodeId, innerSlot
                     }
                 } else if (isMySelfShardChargeThisInnerSlot) {
-                    def replPairAsSlave = oneSlot.getOnlyOneReplPairAsSlave()
-                    if (replPairAsSlave != null
-                            && replPairAsSlave.host == toMasterNode.host && replPairAsSlave.port == toMasterNode.port
-                            && replPairAsSlave.isAllCaughtUp()) {
-                        // already synced to the new master via the pre-cutover downstream resync — keep the pair,
+                    def upstream = oneSlot.getUpstreamSession()
+                    if (upstream != null
+                            && upstream.state() != UpstreamSession.State.CLOSED
+                            && upstream.masterHost() == toMasterNode.host && upstream.masterPort() == toMasterNode.port
+                            && upstream.isCaughtUp()) {
+                        // already synced to the new master via the pre-cutover downstream resync — keep the session,
                         // just allow reads (become a normal readable replica) instead of a full re-fetch
                         if (!oneSlot.isCanRead()) {
                             oneSlot.canRead = true
                         }
                     } else {
-                        if (replPairAsSlave != null) {
-                            oneSlot.removeReplPairAsSlave()
+                        if (upstream != null) {
+                            oneSlot.detachUpstream()
                         }
-                        oneSlot.resetAsSlave(toMasterNode.host, toMasterNode.port)
+                        oneSlot.prepareForSlaveRole()
+                        oneSlot.commitAsSlaveRole(toMasterNode.host, toMasterNode.port)
                     }
                 } else {
-                    oneSlot.removeReplPairAsSlave()
-                    oneSlot.removeReplPairAsMaster()
+                    oneSlot.closeReplicationForRelease()
                     oneSlot.flush()
                     // shed: this node no longer owns the slot — reclaim its resources and restore the
                     // lazy-init invariant (only owned slots stay initialized). Slot 0 is exempt (kept as the

@@ -3,8 +3,8 @@ package io.velo
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
-import io.velo.repl.Binlog
-import io.velo.repl.BinlogContent
+import io.velo.repl.v2.SeqBinlog
+import io.velo.repl.v2.SeqBinlogRecord
 import org.apache.commons.io.FileUtils
 import org.jetbrains.annotations.NotNull
 import spock.lang.Specification
@@ -131,20 +131,20 @@ class DictMapTest extends Specification {
         dict.createdTime = System.currentTimeMillis()
 
         expect: 'both binlogs start empty'
-        slot0.binlog.currentFileOffset == 0
-        slot1.binlog.currentFileOffset == 0
+        slot0.seqBinlog.headLsn() == 0
+        slot1.seqBinlog.headLsn() == 0
 
         when: 'a dict is created (as a training result would be)'
         dictMap.putDict('cross-slot-prefix', dict)
 
         then: 'the dict-creation entry is appended to BOTH slot binlogs, so a replica of either slot receives it'
-        slot0.binlog.currentFileOffset > 0
-        slot1.binlog.currentFileOffset > 0
+        slot0.seqBinlog.headLsn() > 0
+        slot1.seqBinlog.headLsn() > 0
 
         when: 'a slot with binlog off is skipped (no append) while a binlog-on slot still gets the dict'
         slot1.dynConfig.binlogOn = false
-        def slot1OffsetBefore = slot1.binlog.currentFileOffset
-        def slot0OffsetBefore = slot0.binlog.currentFileOffset
+        def slot1OffsetBefore = slot1.seqBinlog.headLsn()
+        def slot0OffsetBefore = slot0.seqBinlog.headLsn()
         def dict2 = new Dict()
         dict2.dictBytes = 'second-dict'.bytes
         dict2.seq = 6789
@@ -152,8 +152,8 @@ class DictMapTest extends Specification {
         dictMap.putDict('second-prefix', dict2)
 
         then:
-        slot0.binlog.currentFileOffset > slot0OffsetBefore
-        slot1.binlog.currentFileOffset == slot1OffsetBefore
+        slot0.seqBinlog.headLsn() > slot0OffsetBefore
+        slot1.seqBinlog.headLsn() == slot1OffsetBefore
 
         cleanup:
         dictMap.clearAll()
@@ -294,13 +294,13 @@ class DictMapTest extends Specification {
         and: 'install a binlog whose append always throws IOException'
         def stubSlotDir = new File(Consts.testDir, 'stub-slot')
         FileUtils.forceMkdir(stubSlotDir)
-        def failingBinlog = new Binlog(slot, stubSlotDir, oneSlot.dynConfig) {
+        def failingBinlog = new SeqBinlog(slot, stubSlotDir) {
             @Override
-            void append(@NotNull BinlogContent content) throws IOException {
+            long append(@NotNull SeqBinlogRecord record) throws IOException {
                 throw new IOException("Simulated binlog failure")
             }
         }
-        oneSlot.setBinlog(failingBinlog)
+        oneSlot.setSeqBinlog(failingBinlog)
 
         and:
         def dict = new Dict()

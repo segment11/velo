@@ -4,8 +4,8 @@ import io.activej.bytebuf.ByteBuf
 import io.activej.bytebuf.ByteBufs
 import io.activej.common.exception.MalformedDataException
 import io.velo.repl.Repl
-import io.velo.repl.ReplType
-import io.velo.repl.content.Ping
+import io.velo.repl.v2.ReplMessageType
+import io.velo.repl.v2.ReplPayloads
 import spock.lang.Specification
 
 import java.nio.ByteBuffer
@@ -439,8 +439,8 @@ class RequestDecoderTest extends Specification {
         def decoder = new RequestDecoder()
 
         and:
-        def ping = new Ping('127.0.0.1:7379')
-        def buf = Repl.buffer(0L, (byte) 0, ReplType.ping, ping)
+        def hello = new ReplPayloads.HelloPayload((short) 1, 1024, '127.0.0.1:7379', 0L, 0L)
+        def buf = Repl.buffer(5L, (short) 0, ReplMessageType.HELLO, hello)
 
         def bufs = new ByteBufs(1)
         bufs.add(buf)
@@ -451,10 +451,10 @@ class RequestDecoderTest extends Specification {
         requestList.size() == 1
         requestList[0].isRepl()
         requestList[0].replRequest != null
-        requestList[0].replRequest.slaveUuid == 0L
+        requestList[0].replRequest.sessionId == 5L
         requestList[0].replRequest.slot == 0
-        requestList[0].replRequest.type == ReplType.ping
-        requestList[0].replRequest.data.length == ping.encodeLength()
+        requestList[0].replRequest.type == ReplMessageType.HELLO
+        requestList[0].replRequest.data.length == hello.encodeLength()
 
         when:
         def buf2 = ByteBuf.wrapForReading(
@@ -513,8 +513,8 @@ class RequestDecoderTest extends Specification {
     def 'test decode fragmented repl prefix shorter than 6 bytes'() {
         given:
         def decoder = new RequestDecoder()
-        def ping = new Ping('127.0.0.1:7379')
-        def replBuf = Repl.buffer(0L, (byte) 0, ReplType.ping, ping)
+        def hello = new ReplPayloads.HelloPayload((short) 1, 1024, '127.0.0.1:7379', 0L, 0L)
+        def replBuf = Repl.buffer(0L, (short) 0, ReplMessageType.HELLO, hello)
         def replBytes = replBuf.array()
         def firstPart = Arrays.copyOfRange(replBytes, 0, 4)
         def secondPart = Arrays.copyOfRange(replBytes, 4, replBuf.tail())
@@ -535,7 +535,7 @@ class RequestDecoderTest extends Specification {
         requestList.size() == 1
         requestList[0].isRepl()
         requestList[0].replRequest != null
-        requestList[0].replRequest.type == ReplType.ping
+        requestList[0].replRequest.type == ReplMessageType.HELLO
     }
 
     def 'test decode unknown repl type throws'() {

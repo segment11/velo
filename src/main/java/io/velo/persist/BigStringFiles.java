@@ -2,8 +2,6 @@ package io.velo.persist;
 
 import io.velo.*;
 import io.velo.metric.InSlotMetricCollector;
-import io.velo.repl.SlaveNeedReplay;
-import io.velo.repl.SlaveReplay;
 import org.apache.commons.collections4.map.LRUMap;
 import org.apache.commons.io.FileUtils;
 import org.apache.lucene.util.RamUsageEstimator;
@@ -605,8 +603,6 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
     /**
      * Deletes all big string files, clears the UUID maps, and resets counts and disk usage.
      */
-    @SlaveNeedReplay
-    @SlaveReplay
     public void deleteAllBigStringFiles() {
         if (bigStringBytesByUuidLRU != null) {
             bigStringBytesByUuidLRU.clear();

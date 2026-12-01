@@ -6,7 +6,7 @@ import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.net.socket.tcp.TcpSocket;
 import io.velo.command.BlockingList;
 import io.velo.command.BlockingZSet;
-import io.velo.command.XGroup;
+import io.velo.persist.LocalPersist;
 import io.velo.reply.Reply;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -90,6 +90,26 @@ public class SocketInspector implements TcpSocket.Inspector {
         var veloUserData = (VeloUserDataInSocket) ((TcpSocket) socket).getUserData();
         assert veloUserData != null;
         veloUserData.lastSetSeq = lastSetSeq;
+        veloUserData.lastSetSlot = lastSetSlot;
+    }
+
+    /**
+     * Updates the last binlog LSN written by a client socket for {@code WAIT}.
+     *
+     * @param socket      the socket to update
+     * @param lastSetLsn  the binlog head LSN after the write
+     * @param lastSetSlot the slot index of the write
+     */
+    public static void updateLastSetLsn(ITcpSocket socket, long lastSetLsn, short lastSetSlot) {
+        if (socket == null) {
+            return;
+        }
+
+        var veloUserData = (VeloUserDataInSocket) ((TcpSocket) socket).getUserData();
+        if (veloUserData == null) {
+            return;
+        }
+        veloUserData.lastSetLsn = lastSetLsn;
         veloUserData.lastSetSlot = lastSetSlot;
     }
 
@@ -868,11 +888,12 @@ public class SocketInspector implements TcpSocket.Inspector {
         }
 
         var veloUserData = createUserDataIfNotSet(socket);
-        if (veloUserData.replPairAsSlaveInTcpClient != null) {
-            // this socket is a slave connection master
+        if (veloUserData.upstreamSessionInTcpClient != null) {
+            // this socket is an outbound slave connection to upstream master
             // need not check max connections
             var remoteAddress = socket.getRemoteAddress();
-            log.info("Inspector on repl connect, remote address={}, slot={}", remoteAddress, veloUserData.replPairAsSlaveInTcpClient.getSlot());
+            log.info("Inspector on repl connect, remote address={}, slot={}",
+                    remoteAddress, veloUserData.upstreamSessionInTcpClient.slot());
             return;
         }
 
@@ -1022,12 +1043,22 @@ public class SocketInspector implements TcpSocket.Inspector {
         var remoteAddress = socket.getRemoteAddress();
 
         var veloUserData = (VeloUserDataInSocket) socket.getUserData();
-        if (veloUserData != null && veloUserData.replPairAsSlaveInTcpClient != null) {
-            var replPair = veloUserData.replPairAsSlaveInTcpClient;
-            log.info("Inspector on repl disconnect, remote address={}, slot={}", remoteAddress, replPair.getSlot());
-            replPair.setDisconnectTimeMillis(System.currentTimeMillis());
-            XGroup.tryCatchUpAgainAfterSlaveTcpClientClosed(replPair, null);
+        if (veloUserData != null && veloUserData.upstreamSessionInTcpClient != null) {
+            var session = veloUserData.upstreamSessionInTcpClient;
+            log.info("Inspector on repl disconnect, remote address={}, slot={}, sessionId={}",
+                    remoteAddress, session.slot(), session.sessionId());
             return;
+        }
+
+        if (veloUserData != null && veloUserData.getDownstreamSessionId() != 0L && veloUserData.getDownstreamSlot() >= 0) {
+            long downstreamSessionId = veloUserData.getDownstreamSessionId();
+            short downstreamSlot = veloUserData.getDownstreamSlot();
+            veloUserData.setDownstreamSessionId(0L);
+            veloUserData.setDownstreamSlot((short) -1);
+            var oneSlot = LocalPersist.getInstance().oneSlot(downstreamSlot);
+            if (oneSlot != null && oneSlot.getDownstreamRegistry() != null) {
+                oneSlot.asyncRun(() -> oneSlot.getDownstreamRegistry().onDisconnect(downstreamSessionId));
+            }
         }
 
         log.info("Inspector on disconnect, remote address={}", remoteAddress);

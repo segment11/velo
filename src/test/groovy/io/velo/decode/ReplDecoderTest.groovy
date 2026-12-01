@@ -4,8 +4,8 @@ import io.activej.bytebuf.ByteBuf
 import io.activej.bytebuf.ByteBufs
 import io.activej.common.exception.MalformedDataException
 import io.velo.repl.Repl
-import io.velo.repl.ReplType
-import io.velo.repl.content.Ping
+import io.velo.repl.v2.ReplMessageType
+import io.velo.repl.v2.ReplPayloads
 import spock.lang.Specification
 
 import java.nio.ByteBuffer
@@ -17,23 +17,23 @@ class ReplDecoderTest extends Specification {
 
         when:
         // fully read
-        def ping = new Ping('127.0.0.1:7379')
-        def buf = Repl.buffer(0L, (byte) 0, ReplType.ping, ping)
+        def hello = new ReplPayloads.HelloPayload((short) 1, 1024, '127.0.0.1:7379', 0L, 0L)
+        def buf = Repl.buffer(7L, (short) 0, ReplMessageType.HELLO, hello)
         def bufs = new ByteBufs(1)
         bufs.add(buf)
         def requestList = decoder.tryDecode(bufs)
         then:
         requestList.size() == 1
-        requestList[0].slaveUuid == 0L
+        requestList[0].sessionId == 7L
         requestList[0].slot == 0
-        requestList[0].type == ReplType.ping
-        requestList[0].data.length == ping.encodeLength()
+        requestList[0].type == ReplMessageType.HELLO
+        requestList[0].data.length == hello.encodeLength()
         decoder.toFullyReadRequest == null
 
         when:
         // data not ready
         def buf2 = ByteBuf.wrapForReading(
-                "X-REPLx".bytes
+                'X-REPLx'.bytes
         )
         def bufs2 = new ByteBufs(1)
         bufs2.add(buf2)
@@ -48,7 +48,7 @@ class ReplDecoderTest extends Specification {
         buffer.put('X-REPL'.bytes)
         buffer.putLong(0L)
         buffer.putShort((short) 0)
-        buffer.put(ReplType.test.code)
+        buffer.put(ReplMessageType.FETCH_BATCH.code)
         // expect data length 20
         buffer.putInt(20)
         buf2 = ByteBuf.wrapForReading(bb)
@@ -114,7 +114,7 @@ class ReplDecoderTest extends Specification {
         buffer.put('Y-REPL'.bytes)
         buffer.putLong(0L)
         buffer.putShort((short) 0)
-        buffer.put(ReplType.ping.code)
+        buffer.put(ReplMessageType.HELLO.code)
         buffer.putInt(1)
         buffer.put((byte) 1)
         def bufs = new ByteBufs(1)
@@ -127,17 +127,16 @@ class ReplDecoderTest extends Specification {
         thrown(MalformedDataException)
     }
 
-    def 'test decode zero repl content length throws'() {
+    def 'test decode negative repl content length throws'() {
         given:
         def decoder = new ReplDecoder()
-        def bb = new byte[21 + 1]
+        def bb = new byte[21]
         def buffer = ByteBuffer.wrap(bb)
         buffer.put('X-REPL'.bytes)
         buffer.putLong(0L)
         buffer.putShort((short) 0)
-        buffer.put(ReplType.ping.code)
-        buffer.putInt(0)
-        buffer.put((byte) 1)
+        buffer.put(ReplMessageType.HELLO.code)
+        buffer.putInt(-1)
         def bufs = new ByteBufs(1)
         bufs.add(ByteBuf.wrapForReading(bb))
 
@@ -156,7 +155,7 @@ class ReplDecoderTest extends Specification {
         buffer.put('X-REPL'.bytes)
         buffer.putLong(0L)
         buffer.putShort((short) 0)
-        buffer.put(ReplType.ping.code)
+        buffer.put(ReplMessageType.HELLO.code)
         buffer.putInt(3)
         def bufs = new ByteBufs(1)
         bufs.add(ByteBuf.wrapForReading(bb))
@@ -170,23 +169,21 @@ class ReplDecoderTest extends Specification {
         decoder.toFullyReadRequest.leftToRead() == 3
     }
 
-    def 'test decode header only zero repl content length throws'() {
+    def 'test decode zero length bye frame succeeds'() {
         given:
         def decoder = new ReplDecoder()
-        def bb = new byte[Repl.HEADER_LENGTH]
-        def buffer = ByteBuffer.wrap(bb)
-        buffer.put('X-REPL'.bytes)
-        buffer.putLong(0L)
-        buffer.putShort((short) 0)
-        buffer.put(ReplType.ping.code)
-        buffer.putInt(0)
+        def buf = Repl.buffer(9L, (short) 0, ReplMessageType.BYE, ReplPayloads.ByePayload.INSTANCE)
         def bufs = new ByteBufs(1)
-        bufs.add(ByteBuf.wrapForReading(bb))
+        bufs.add(buf)
 
         when:
-        decoder.tryDecode(bufs)
+        def requestList = decoder.tryDecode(bufs)
 
         then:
-        thrown(MalformedDataException)
+        requestList.size() == 1
+        requestList[0].sessionId == 9L
+        requestList[0].type == ReplMessageType.BYE
+        requestList[0].data.length == 0
+        requestList[0].fullyRead
     }
 }

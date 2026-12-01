@@ -1,8 +1,6 @@
 package io.velo.persist;
 
 import io.velo.*;
-import io.velo.repl.SlaveNeedReplay;
-import io.velo.repl.SlaveReplay;
 import org.apache.lucene.util.RamUsageEstimator;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -650,8 +648,6 @@ public class Wal implements InMemoryEstimate {
     /**
      * @param writeBytes0ToRaf whether to write empty bytes to file. Skip this when pure memory mode.
      */
-    @SlaveNeedReplay
-    @SlaveReplay
     void clear(boolean writeBytes0ToRaf) {
         delayToKeyBucketValues.clear();
         delayToKeyBucketShortValues.clear();
@@ -775,7 +771,6 @@ public class Wal implements InMemoryEstimate {
      * @param isValueShort whether the value is short
      * @param offset       the offset to write at
      */
-    @SlaveReplay
     public void putFromX(@NotNull V v, boolean isValueShort, int offset) {
         var targetGroupBeginOffset = ONE_GROUP_BUFFER_SIZE * groupIndex;
         putVToFile(v, isValueShort, offset, targetGroupBeginOffset);
@@ -1028,7 +1023,6 @@ public class Wal implements InMemoryEstimate {
      * @return the byte array representation of this WAL group
      * @throws IOException if an I/O error occurs
      */
-    @SlaveReplay
     public byte[] toSlaveExistsOneWalGroupBytes() throws IOException {
         if (delayToKeyBucketValues.isEmpty() && delayToKeyBucketShortValues.isEmpty()) {
             return null;
@@ -1073,7 +1067,6 @@ public class Wal implements InMemoryEstimate {
      * @param bytes the byte array to decode
      * @throws IOException if an I/O error occurs
      */
-    @SlaveReplay
     public void fromMasterExistsOneWalGroupBytes(byte[] bytes, FromMasterVCallback handle) throws IOException {
         var buffer = ByteBuffer.wrap(bytes);
         // remote master wal group

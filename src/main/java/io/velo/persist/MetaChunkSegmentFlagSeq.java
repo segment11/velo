@@ -3,8 +3,6 @@ package io.velo.persist;
 import io.velo.ConfForSlot;
 import io.velo.NeedCleanUp;
 import io.velo.StaticMemoryPrepareBytesStats;
-import io.velo.repl.SlaveNeedReplay;
-import io.velo.repl.SlaveReplay;
 import io.velo.task.ITask;
 import org.apache.commons.io.FileUtils;
 import org.jetbrains.annotations.NotNull;
@@ -703,8 +701,6 @@ public class MetaChunkSegmentFlagSeq implements InMemoryEstimate, NeedCleanUp, I
                 inMemoryCachedByteBuffer.getInt(offset + 1 + 8));
     }
 
-    @SlaveNeedReplay
-    @SlaveReplay
     void clear() {
         try {
             var tmpBytes = new byte[allCapacity];

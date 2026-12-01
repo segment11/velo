@@ -24,14 +24,10 @@ class ConfForGlobalTest extends Specification {
         println ConfForGlobal.netWorkers
         println ConfForGlobal.eventloopIdleMillis
 
-        println ConfForGlobal.zookeeperConnectString
-        println ConfForGlobal.zookeeperSessionTimeoutMs
-        println ConfForGlobal.zookeeperConnectionTimeoutMs
-        println ConfForGlobal.zookeeperRootPath
-        println ConfForGlobal.canBeLeader
         println ConfForGlobal.isAsSlaveOfSlave
-
-        println ConfForGlobal.LEADER_LATCH_PATH
+        println ConfForGlobal.sentinelModeEnabled
+        println ConfForGlobal.sentinelMasterName
+        println ConfForGlobal.sentinelReplicaPriority
 
         println ConfForGlobal.doubleScale
         println ConfForGlobal.initDynConfigItems
@@ -105,11 +101,9 @@ class ConfForGlobalTest extends Specification {
         // 'test all' may have left keyAnalysisNumberPercent = 101 dirty; reset for valid baseline.
         def savedPercent = ConfForGlobal.keyAnalysisNumberPercent
         def savedSentinelEnabled = ConfForGlobal.sentinelModeEnabled
-        def savedZk = ConfForGlobal.zookeeperConnectString
         def savedPriority = ConfForGlobal.sentinelReplicaPriority
         ConfForGlobal.keyAnalysisNumberPercent = 1
         ConfForGlobal.sentinelModeEnabled = false
-        ConfForGlobal.zookeeperConnectString = null
 
         boolean exception = false
         String message = null
@@ -126,26 +120,11 @@ class ConfForGlobalTest extends Specification {
         exception
         message.contains('Sentinel replica priority')
 
-        when: 'sentinel mode combined with zookeeper is rejected'
+        when: 'sentinel mode with valid priority is accepted'
         exception = false
         message = null
         ConfForGlobal.sentinelReplicaPriority = 100
         ConfForGlobal.sentinelModeEnabled = true
-        ConfForGlobal.zookeeperConnectString = '127.0.0.1:2181'
-        try {
-            ConfForGlobal.checkIfValid()
-        } catch (IllegalArgumentException e) {
-            message = e.message
-            exception = true
-        }
-        then:
-        exception
-        message.contains('Sentinel mode and ZooKeeper mode')
-
-        when: 'sentinel mode without zookeeper is accepted'
-        exception = false
-        message = null
-        ConfForGlobal.zookeeperConnectString = null
         try {
             ConfForGlobal.checkIfValid()
         } catch (IllegalArgumentException e) {
@@ -158,7 +137,6 @@ class ConfForGlobalTest extends Specification {
         cleanup:
         ConfForGlobal.keyAnalysisNumberPercent = savedPercent
         ConfForGlobal.sentinelModeEnabled = savedSentinelEnabled
-        ConfForGlobal.zookeeperConnectString = savedZk
         ConfForGlobal.sentinelReplicaPriority = savedPriority
     }
 

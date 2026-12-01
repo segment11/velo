@@ -10,10 +10,11 @@ import io.velo.decode.Request
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
-import io.velo.repl.LeaderSelector
 import io.velo.repl.Repl
 import io.velo.repl.ReplRequest
-import io.velo.repl.ReplType
+import io.velo.repl.v2.ReplMessageType
+import io.velo.repl.v2.ReplPayloads
+import io.velo.repl.v2.RoleController
 import io.velo.reply.BulkReply
 import io.velo.reply.ErrorReply
 import io.velo.reply.NilReply
@@ -401,7 +402,7 @@ class RequestHandlerTest extends Specification {
         def replParseData = new byte[1][]
         replParseData[0] = 'ignored'.bytes
         def replParseRequest = new Request(replParseData, false, true)
-        replParseRequest.replRequest = new ReplRequest(0L, slot, ReplType.ping, new byte[4], 4)
+        replParseRequest.replRequest = new ReplRequest(0L, slot, ReplMessageType.HELLO, new byte[4], 4)
         requestHandler.parseSlots(replParseRequest)
         then:
         replParseRequest.slotWithKeyHashList.size() == 1
@@ -706,20 +707,12 @@ class RequestHandlerTest extends Specification {
 
         when:
         oneSlot.readonly = false
-        // repl
-        def slaveUuid = 11L
-        def replData = new byte[4][]
-        replData[0] = new byte[8]
-        ByteBuffer.wrap(replData[0]).putLong(slaveUuid)
-        replData[1] = new byte[2]
-        ByteBuffer.wrap(replData[1]).putShort(slot)
-        replData[2] = new byte[1]
-        replData[2][0] = ReplType.test.code
-        replData[3] = new byte[0]
-        oneSlot.createIfNotExistReplPairAsMaster(slaveUuid, 'localhost', 6380)
-        def replRequest = new Request(replData, false, true)
+        // repl v2
+        def helloPayload = new ReplPayloads.HelloPayload(slotNumber, ConfForSlot.global.confBucket.bucketsPerSlot, 'localhost:6380', 0L, 0L)
+        def helloBytes = helloPayload.encode()
+        def replRequest = new Request(null, false, true)
         replRequest.slotNumber = slotNumber
-        replRequest.replRequest = new ReplRequest(0L, (short) 0, ReplType.hi, new byte[10], 10)
+        replRequest.replRequest = new ReplRequest(11L, slot, ReplMessageType.HELLO, helloBytes, helloBytes.length)
         reply = requestHandler.handle(replRequest, socket)
         then:
         reply instanceof Repl.ReplReply
@@ -736,9 +729,14 @@ class RequestHandlerTest extends Specification {
 
         when:
         // for haproxy
-        // http metrics
-        def leaderSelector = LeaderSelector.instance
-        leaderSelector.hasLeadershipLocalMocked = true
+        def rcTempDir = File.createTempDir('velo-rh-rc-', '')
+        def rcOps = Stub(RoleController.SlotRoleOperations) {
+            initializedSlots() >> ([] as short[])
+            persistDir() >> rcTempDir
+            runOnSlot(_, _) >> { short s, Runnable r -> r.run() }
+        }
+        def rc = new RoleController(rcOps)
+        RoleController.setInstanceForTest(rc)
         httpData[0] = 'master'.bytes
         reply = requestHandler.handle(httpRequest, socket)
         then:
@@ -746,7 +744,7 @@ class RequestHandlerTest extends Specification {
         (reply as BulkReply).asString().contains('master')
 
         when:
-        leaderSelector.hasLeadershipLocalMocked = false
+        rc.demoteToSlave('127.0.0.1', 6379, null)
         reply = requestHandler.handle(httpRequest, socket)
         then:
         reply == NilReply.INSTANCE
@@ -759,14 +757,14 @@ class RequestHandlerTest extends Specification {
         (reply as BulkReply).asString().contains('master or slave')
 
         when:
-        leaderSelector.hasLeadershipLocalMocked = true
+        rc.promoteToMaster(null)
         httpData[0] = 'slave'.bytes
         reply = requestHandler.handle(httpRequest, socket)
         then:
         reply == NilReply.INSTANCE
 
         when:
-        leaderSelector.hasLeadershipLocalMocked = false
+        rc.demoteToSlave('127.0.0.1', 6379, null)
         httpData[0] = 'slave'.bytes
         reply = requestHandler.handle(httpRequest, socket)
         then:
@@ -780,13 +778,13 @@ class RequestHandlerTest extends Specification {
         reply == NilReply.INSTANCE
 
         when:
-        leaderSelector.hasLeadershipLocalMocked = true
+        rc.promoteToMaster(null)
         reply = requestHandler.handle(httpRequest, socket)
         then:
         reply == NilReply.INSTANCE
 
         when:
-        leaderSelector.hasLeadershipLocalMocked = false
+        rc.demoteToSlave('127.0.0.1', 6379, null)
         ConfForGlobal.targetAvailableZone = 'zone1'
         reply = requestHandler.handle(httpRequest, socket)
         then:
@@ -827,6 +825,9 @@ class RequestHandlerTest extends Specification {
         reply == ErrorReply.FORMAT
 
         cleanup:
+        RoleController.resetForTest()
+        rcTempDir?.deleteDir()
+        ConfForGlobal.targetAvailableZone = null
         Debug.instance.logCmd = false
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
@@ -868,21 +869,21 @@ class RequestHandlerTest extends Specification {
         reply == ErrorReply.NO_AUTH
 
         when:
-        // HAProxy endpoints should work without auth
-        LeaderSelector.instance.hasLeadershipLocalMocked = true
+        // HAProxy endpoints should work without auth (RoleController defaults to MASTER)
+        RoleController.resetForTest()
         httpData[0] = 'master'.bytes
         reply = requestHandler.handle(httpRequest, socket)
         then:
         reply instanceof BulkReply
 
         when:
-        LeaderSelector.instance.hasLeadershipLocalMocked = false
         httpData[0] = 'master_or_slave'.bytes
         reply = requestHandler.handle(httpRequest, socket)
         then:
         reply instanceof BulkReply
 
         cleanup:
+        RoleController.resetForTest()
         ConfForGlobal.PASSWORD = null
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()

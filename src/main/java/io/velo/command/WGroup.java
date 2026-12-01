@@ -1,20 +1,32 @@
 package io.velo.command;
 
-import io.activej.net.socket.tcp.ITcpSocket;
-import io.activej.promise.SettablePromise;
-import io.velo.BaseCommand;
-import io.velo.SocketInspector;
-import io.velo.persist.OneSlot;
-import io.velo.reply.*;
-import org.jetbrains.annotations.NotNull;
-
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import io.activej.net.socket.tcp.ITcpSocket;
+import io.activej.net.socket.tcp.TcpSocket;
+import io.activej.promise.SettablePromise;
+import io.activej.reactor.Reactor;
+import io.activej.reactor.schedule.ScheduledRunnable;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import io.velo.BaseCommand;
+import io.velo.SocketInspector;
+import io.velo.persist.OneSlot;
+import io.velo.repl.v2.DownstreamRegistry;
+import io.velo.reply.AsyncReply;
+import io.velo.reply.ErrorReply;
+import io.velo.reply.IntegerReply;
+import io.velo.reply.Reply;
 
 /**
  * Handles Redis commands starting with letter 'W'.
- * This includes commands like WAIT.
+ * This includes the event-driven {@code WAIT} command backed by {@link DownstreamRegistry}.
  */
 public class WGroup extends BaseCommand {
     static {
@@ -30,39 +42,24 @@ public class WGroup extends BaseCommand {
 
     /**
      * @param cmd    the command string
-     * @param data   the data array
+     * @param data   the command arguments
      * @param socket the TCP socket
      */
     public WGroup(String cmd, byte[][] data, ITcpSocket socket) {
         super(cmd, data, socket);
     }
 
-    /**
-     * Parses slot information from the command.
-     *
-     * @param cmd        the command name
-     * @param data       the command arguments
-     * @param slotNumber current slot number
-     * @return list containing slot with key hash, or empty list
-     */
     @Override
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
-        ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
-        return slotWithKeyHashList;
+        return new ArrayList<>();
     }
 
-    /**
-     * Handles the command and returns the reply.
-     *
-     * @return the reply for this command
-     */
     @Override
     public Reply handle() {
         if ("wait".equals(cmd)) {
             return cmdWait();
         }
 
-        // the command is not implemented, redis answers an unknown command error
         return ErrorReply.UNKNOWN_COMMAND(cmd);
     }
 
@@ -74,117 +71,136 @@ public class WGroup extends BaseCommand {
         long numReplicas;
         long timeoutMillis;
         try {
-            numReplicas = Long.parseLong(new String(data[1]));
+            numReplicas = Long.parseLong(new String(data[1], StandardCharsets.UTF_8));
         } catch (NumberFormatException e) {
             return ErrorReply.INVALID_INTEGER;
         }
         try {
-            timeoutMillis = Long.parseLong(new String(data[2]));
+            timeoutMillis = Long.parseLong(new String(data[2], StandardCharsets.UTF_8));
         } catch (NumberFormatException e) {
             return new ErrorReply("timeout is not an integer or out of range");
         }
 
-        // redis only rejects a negative timeout, with this exact text; timeout 0 means no deadline
         if (timeoutMillis < 0) {
             return new ErrorReply("timeout is negative");
         }
 
         var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
-        var lastSetSeq = veloUserData.getLastSetSeq();
-        if (lastSetSeq == 0L) {
-            // redis waits on offset 0 for a client without writes, satisfied by every online replica;
-            // velo replicates per slot, so count the distinct replica endpoints of the slots this node masters
+        var lastSetLsn = veloUserData.getLastSetLsn();
+        if (lastSetLsn == 0L) {
+            // Redis waits on offset 0 for a client without writes, satisfied by every online replica.
             return new IntegerReply(countDistinctReplicas());
         }
 
         var oneSlot = localPersist.oneSlot(veloUserData.getLastSetSlot());
-        var isAsSlave = oneSlot.isAsSlave();
-        if (isAsSlave) {
-            // the redis error, so a client can tell a replica from "0 replicas acked"
+        if (oneSlot == null) {
+            return IntegerReply.REPLY_0;
+        }
+        if (oneSlot.isAsSlave()) {
             return new ErrorReply("WAIT cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is configured to be writable (which is not the default) writes to replicas are just local and are not propagated.");
         }
 
-        // as master
-
-        // redis answers immediately with the current ack count when numreplicas <= 0
-        if (numReplicas <= 0) {
-            return new IntegerReply(countCaughtUpSlaves(oneSlot, lastSetSeq));
+        var registry = oneSlot.getDownstreamRegistry();
+        if (registry == null) {
+            return IntegerReply.REPLY_0;
         }
 
-        // first try without blocking at all, like redis replication.c waitCommand
-        int firstTryCount = countCaughtUpSlaves(oneSlot, lastSetSeq);
-        if (firstTryCount >= numReplicas) {
-            return new IntegerReply(firstTryCount);
+        int requiredReplicas = numReplicas <= 0L ? 0 : (int) Math.min(numReplicas, Integer.MAX_VALUE);
+
+        if (oneSlot.isOwnedByCurrentThread() || oneSlot.getSlotWorkerEventloop() == null) {
+            int currentCount = registry.countReplicasAtOrAbove(lastSetLsn);
+            if (requiredReplicas == 0 || currentCount >= requiredReplicas) {
+                return new IntegerReply(currentCount);
+            }
+            SettablePromise<Reply> finalPromise = new SettablePromise<>();
+            registerEventDrivenWait(oneSlot, registry, finalPromise, lastSetLsn, requiredReplicas, timeoutMillis);
+            return finalPromise.isComplete() ? finalPromise.getResult() : new AsyncReply(finalPromise);
         }
 
         SettablePromise<Reply> finalPromise = new SettablePromise<>();
         var asyncReply = new AsyncReply(finalPromise);
-
-        // poll until satisfied or the deadline; timeout 0 means no deadline, like redis
-        pollWaitForReplicas(oneSlot, finalPromise, lastSetSeq, numReplicas, timeoutMillis, System.currentTimeMillis());
-
+        oneSlot.getSlotWorkerEventloop().execute(() -> {
+            int currentCount = registry.countReplicasAtOrAbove(lastSetLsn);
+            if (requiredReplicas == 0 || currentCount >= requiredReplicas) {
+                completePromiseOnSocketReactor(socket, finalPromise, new IntegerReply(currentCount));
+                return;
+            }
+            registerEventDrivenWait(oneSlot, registry, finalPromise, lastSetLsn, requiredReplicas, timeoutMillis);
+        });
         return asyncReply;
     }
 
-    /**
-     * Polls the slave catch-up state on the slot event loop until enough slaves acknowledged the sequence number,
-     * or until the deadline. A timeout of 0 never expires, like redis.
-     *
-     * @param oneSlot       the slot this node acts as master for
-     * @param finalPromise  the promise to settle with the ack count
-     * @param lastSetSeq    the sequence number to compare against
-     * @param numReplicas   the number of replicas the client waits for, always positive here
-     * @param timeoutMillis the timeout in milliseconds, 0 means no deadline
-     * @param beginMillis   the wall clock when the wait started
-     */
-    private static void pollWaitForReplicas(@NotNull OneSlot oneSlot, SettablePromise<Reply> finalPromise,
-                                            long lastSetSeq, long numReplicas, long timeoutMillis, long beginMillis) {
-        final int pollIntervalMillis = 10;
-        oneSlot.delayRun(pollIntervalMillis, () -> {
-            // re-read the slave list on every tick, the list may change while waiting
-            int count = countCaughtUpSlaves(oneSlot, lastSetSeq);
-            if (count >= numReplicas) {
-                finalPromise.set(new IntegerReply(count));
-                return;
-            }
+    private void registerEventDrivenWait(@NotNull OneSlot oneSlot,
+                                         @NotNull DownstreamRegistry registry,
+                                         @NotNull SettablePromise<Reply> finalPromise,
+                                         long targetLsn,
+                                         int requiredReplicas,
+                                         long timeoutMillis) {
+        var settled = new AtomicBoolean(false);
+        var waiterRef = new AtomicReference<DownstreamRegistry.Cancellable>();
+        var timerRef = new AtomicReference<ScheduledRunnable>();
 
-            if (timeoutMillis > 0 && System.currentTimeMillis() - beginMillis >= timeoutMillis) {
-                finalPromise.set(new IntegerReply(count));
-                return;
+        var waiter = registry.registerWaiter(targetLsn, requiredReplicas, () -> {
+            if (settled.compareAndSet(false, true)) {
+                var timer = timerRef.getAndSet(null);
+                if (timer != null) {
+                    timer.cancel();
+                }
+                int count = registry.countReplicasAtOrAbove(targetLsn);
+                completePromiseOnSocketReactor(socket, finalPromise, new IntegerReply(count));
             }
-
-            pollWaitForReplicas(oneSlot, finalPromise, lastSetSeq, numReplicas, timeoutMillis, beginMillis);
         });
-    }
+        waiterRef.set(waiter);
 
-    /**
-     * Counts the slaves of the slot that acknowledged the given sequence number.
-     *
-     * @param oneSlot    the slot this node acts as master for
-     * @param lastSetSeq the sequence number to compare against
-     * @return the number of slaves whose catch-up seq is at least lastSetSeq
-     */
-    private static int countCaughtUpSlaves(@NotNull OneSlot oneSlot, long lastSetSeq) {
-        int count = 0;
-        for (var slaveReplPair : oneSlot.getSlaveReplPairListSelfAsMaster()) {
-            if (slaveReplPair.getSlaveCatchUpLastSeq() >= lastSetSeq) {
-                count++;
+        if (!settled.get() && timeoutMillis > 0) {
+            var loop = oneSlot.getSlotWorkerEventloop();
+            if (loop != null) {
+                var scheduled = loop.delay(timeoutMillis, () -> {
+                    if (settled.compareAndSet(false, true)) {
+                        var w = waiterRef.getAndSet(null);
+                        if (w != null) {
+                            w.cancel();
+                        }
+                        int count = registry.countReplicasAtOrAbove(targetLsn);
+                        completePromiseOnSocketReactor(socket, finalPromise, new IntegerReply(count));
+                    }
+                });
+                timerRef.set(scheduled);
+                if (settled.get()) {
+                    scheduled.cancel();
+                }
             }
         }
-        return count;
+    }
+
+    private static void completePromiseOnSocketReactor(@Nullable ITcpSocket socket,
+                                                       @NotNull SettablePromise<Reply> promise,
+                                                       @NotNull Reply reply) {
+        if (socket instanceof TcpSocket tcpSocket) {
+            var reactor = tcpSocket.getReactor();
+            if (reactor != null && reactor != Reactor.getCurrentReactorOrNull()) {
+                reactor.execute(() -> promise.set(reply));
+                return;
+            }
+        }
+        promise.set(reply);
     }
 
     /**
-     * Counts the distinct replicas of all the slots this node acts as master for, by remote endpoint.
-     * Used for a client without writes: like redis, every online replica already satisfies offset 0.
+     * Counts distinct connected downstream replicas across all initialized slots.
      *
-     * @return the number of distinct replica endpoints
+     * @return number of distinct connected downstream replicas
      */
     private int countDistinctReplicas() {
         var endpoints = new HashSet<String>();
         for (var oneSlot : localPersist.initializedOneSlots()) {
-            for (var replPair : oneSlot.getSlaveReplPairListSelfAsMaster()) {
-                endpoints.add(replPair.getHostAndPort());
+            var registry = oneSlot.getDownstreamRegistry();
+            if (registry == null) {
+                continue;
+            }
+            for (var session : registry.sessionsSnapshot()) {
+                String addr = session.announceAddr();
+                endpoints.add((addr != null && !addr.isEmpty()) ? addr : ("session:" + session.sessionId()));
             }
         }
         return endpoints.size();

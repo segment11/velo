@@ -3,7 +3,6 @@ package io.velo.repl.cluster.watch
 import io.velo.ConfForGlobal
 import io.velo.HostAndPort
 import io.velo.persist.Consts
-import io.velo.repl.LeaderSelector
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
 import io.velo.repl.support.JedisPoolHolder
@@ -49,21 +48,21 @@ class FailoverManagerTest extends Specification {
 
         def fm = FailoverManager.instance
         fm.zookeeperVeloMetaBasePath = '/velo/failover_manager'
-        ConfForGlobal.zookeeperRootPath = fm.zookeeperVeloMetaBasePath
 
-        def leaderSelector = LeaderSelector.instance
+        def zkClient = ClusterWatchZkClient.instance
+        zkClient.zookeeperRootPath = fm.zookeeperVeloMetaBasePath
 
         boolean doThisCase = Consts.checkConnectAvailable()
         if (!doThisCase) {
-            ConfForGlobal.zookeeperConnectString = null
+            zkClient.zookeeperConnectString = null
             println 'zookeeper not running, skip'
         } else {
-            ConfForGlobal.zookeeperConnectString = 'localhost:2181'
+            zkClient.zookeeperConnectString = 'localhost:2181'
         }
 
         when:
         if (doThisCase) {
-            leaderSelector.tryConnectAndGetMasterListenAddress(true)
+            zkClient.tryConnectAndGetMasterListenAddress(true)
             fm.addOneMetaToZookeeper('cluster1', [new HostAndPort('localhost', 7379)])
             fm.addOneMetaToZookeeper('cluster1', [new HostAndPort('localhost', 7379)])
         }
@@ -105,7 +104,6 @@ class FailoverManagerTest extends Specification {
 
         when:
         if (doThisCase) {
-            leaderSelector.hasLeadershipLocalMocked = false
             fm.checkFailover()
         }
         then:
@@ -144,7 +142,7 @@ yyy localhost 17380 slave bbb
 
         cleanup:
         fm.mockSetNodes = false
-        leaderSelector.cleanUp()
+        zkClient.cleanUp()
     }
 
     def 'test do failover'() {
@@ -209,11 +207,11 @@ yyy localhost 17380 slave bbb
             ConfForGlobal.netListenAddress = 'localhost:27379'
 
             fm.zookeeperVeloMetaBasePath = '/velo/failover_manager'
-            ConfForGlobal.zookeeperRootPath = fm.zookeeperVeloMetaBasePath
 
-            def leaderSelector = LeaderSelector.instance
-            ConfForGlobal.zookeeperConnectString = 'localhost:2181'
-            leaderSelector.tryConnectAndGetMasterListenAddress(true)
+            def zkClient = ClusterWatchZkClient.instance
+            zkClient.zookeeperRootPath = fm.zookeeperVeloMetaBasePath
+            zkClient.zookeeperConnectString = 'localhost:2181'
+            zkClient.tryConnectAndGetMasterListenAddress(true)
 
             fm.doFailoverOneShard('cluster1', failHostAndPort, lines)
         }

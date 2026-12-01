@@ -442,7 +442,7 @@ public class CGroup extends BaseCommand {
      */
     private String clientType(ITcpSocket candidate) {
         var ud = (VeloUserDataInSocket) ((TcpSocket) candidate).getUserData();
-        if (ud != null && ud.getReplPairAsSlaveInTcpClient() != null) {
+        if (ud != null && ud.getUpstreamSessionInTcpClient() != null) {
             return "replica";
         }
         var inspector = localPersist.getSocketInspector();

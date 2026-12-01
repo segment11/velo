@@ -5,7 +5,7 @@ import io.velo.acl.AclUsers
 import io.velo.acl.RCmd
 import io.velo.acl.U
 import io.velo.repl.ReplRequest
-import io.velo.repl.ReplType
+import io.velo.repl.v2.ReplMessageType
 import spock.lang.Specification
 
 class RequestTest extends Specification {
@@ -61,7 +61,7 @@ class RequestTest extends Specification {
 
         when:
         def requestRepl = new Request(null, false, true)
-        requestRepl.replRequest = new ReplRequest(1L, (short) 0, ReplType.test, new byte[0], 10)
+        requestRepl.replRequest = new ReplRequest(1L, (short) 0, ReplMessageType.HELLO, new byte[0], 10)
         then:
         requestRepl.isRepl()
         requestRepl.replRequest != null

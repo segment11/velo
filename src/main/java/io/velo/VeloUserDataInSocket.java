@@ -1,7 +1,8 @@
 package io.velo;
 
 import io.activej.eventloop.Eventloop;
-import io.velo.repl.ReplPair;
+import io.velo.repl.v2.UpstreamSession;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 
 /**
@@ -69,6 +70,20 @@ public class VeloUserDataInSocket {
      */
     public long getLastSetSeq() {
         return lastSetSeq;
+    }
+
+    /**
+     * The last binlog LSN written by the client on {@link #lastSetSlot}, used by {@code WAIT}.
+     */
+    long lastSetLsn;
+
+    /**
+     * Returns the last binlog LSN written by the client.
+     *
+     * @return the last binlog LSN written by the client, or {@code 0} if none
+     */
+    public long getLastSetLsn() {
+        return lastSetLsn;
     }
 
     /**
@@ -279,15 +294,54 @@ public class VeloUserDataInSocket {
     }
 
     /**
-     * The ReplPair representing the slave in the TCP client for the socket connection.
+     * The {@link UpstreamSession} owning this outbound slave-to-master TCP client socket, or {@code null}.
      */
-    ReplPair replPairAsSlaveInTcpClient = null;
+    @Nullable
+    UpstreamSession upstreamSessionInTcpClient = null;
 
     /**
-     * @return the ReplPair representing the slave in the TCP client, or null if this is a normal client socket.
+     * @return the {@link UpstreamSession} for an outbound slave TCP client socket, or {@code null} for normal client sockets
      */
-    public ReplPair getReplPairAsSlaveInTcpClient() {
-        return replPairAsSlaveInTcpClient;
+    public @Nullable UpstreamSession getUpstreamSessionInTcpClient() {
+        return upstreamSessionInTcpClient;
+    }
+
+    /**
+     * Downstream session ID registered on this inbound master-side replication socket via {@code HELLO}, or {@code 0}.
+     */
+    private volatile long downstreamSessionId = 0L;
+
+    /**
+     * Owning slot index for {@link #downstreamSessionId}, or {@code -1} if unset.
+     */
+    private volatile short downstreamSlot = -1;
+
+    /**
+     * @return the downstream replication session ID bound to this socket, or {@code 0} if none
+     */
+    public long getDownstreamSessionId() {
+        return downstreamSessionId;
+    }
+
+    /**
+     * @param downstreamSessionId the downstream replication session ID bound to this socket
+     */
+    public void setDownstreamSessionId(long downstreamSessionId) {
+        this.downstreamSessionId = downstreamSessionId;
+    }
+
+    /**
+     * @return the slot index bound to {@link #getDownstreamSessionId()}, or {@code -1} if none
+     */
+    public short getDownstreamSlot() {
+        return downstreamSlot;
+    }
+
+    /**
+     * @param downstreamSlot the slot index bound to {@link #getDownstreamSessionId()}
+     */
+    public void setDownstreamSlot(short downstreamSlot) {
+        this.downstreamSlot = downstreamSlot;
     }
 
     Eventloop netWorkerEventloop;
@@ -299,11 +353,11 @@ public class VeloUserDataInSocket {
     }
 
     /**
-     * Constructs a new instance of VeloUserDataInSocket with the specified ReplPair.
+     * Constructs a new instance of VeloUserDataInSocket for an outbound slave TCP client socket.
      *
-     * @param replPairAsSlaveInTcpClient the ReplPair representing the slave in the TCP client
+     * @param upstreamSessionInTcpClient the {@link UpstreamSession} owning the outbound connection
      */
-    public VeloUserDataInSocket(ReplPair replPairAsSlaveInTcpClient) {
-        this.replPairAsSlaveInTcpClient = replPairAsSlaveInTcpClient;
+    public VeloUserDataInSocket(@Nullable UpstreamSession upstreamSessionInTcpClient) {
+        this.upstreamSessionInTcpClient = upstreamSessionInTcpClient;
     }
 }

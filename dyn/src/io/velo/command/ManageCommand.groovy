@@ -591,17 +591,14 @@ class ManageCommand extends BaseCommand {
 
         def oneSlot = localPersist.ensureOneSlotInitialized(innerSlot as short)
 
-        var replPairAsSlave = oneSlot.onlyOneReplPairAsSlave
-        if (replPairAsSlave) {
-            if (replPairAsSlave.host == host && replPairAsSlave.port == port) {
+        def upstream = oneSlot.getUpstreamSession()
+        if (upstream != null) {
+            if (upstream.masterHost() == host && upstream.masterPort() == port) {
                 if (force) {
-                    // force a fresh import even from the same master. The pre-cutover downstream resync uses this:
-                    // a replica may already have an (empty, bootstrap-era) pair to this master, but the master's
-                    // slot data changed since, so a fresh exists-fetch is required — the idempotent no-op would
-                    // otherwise leave the replica missing the imported historical data.
+                    // force a fresh import even from the same master: clearing the checkpoint via addUpstream
+                    // triggers a full snapshot so a replica with a stale bootstrap-era session gets all data.
                     log.warn 'Manage migrate_from, force fresh import from same master host={}, port={}, slot={}',
                             host, port, oneSlot.slot()
-                    oneSlot.removeReplPairAsSlave()
                     oneSlot.addUpstream(host, port)
                     return ClusterxCommand.OK
                 }
@@ -610,17 +607,16 @@ class ManageCommand extends BaseCommand {
                 return ClusterxCommand.OK
             } else {
                 log.warn 'Manage migrate_from, already slave of other host={}, port={}, slot={}',
-                        replPairAsSlave.host, replPairAsSlave.port, oneSlot.slot()
+                        upstream.masterHost(), upstream.masterPort(), oneSlot.slot()
                 if (force) {
-                    log.warn 'Manage migrate_from, force remove exist repl pair as slave'
-                    oneSlot.removeReplPairAsSlave()
+                    log.warn 'Manage migrate_from, force replace existing upstream session'
                     // dual-role import: keep serving downstream replicas and keep binlog on so the import
-                    // relays to them, instead of resetAsSlave which would demote and stop relaying
+                    // relays to them, instead of demoteToSlave which would close downstream and stop relaying
                     oneSlot.addUpstream(host, port)
 
                     return ClusterxCommand.OK
                 } else {
-                    return new ErrorReply('Already slave of other host: ' + replPairAsSlave.host + ':' + replPairAsSlave.port)
+                    return new ErrorReply('Already slave of other host: ' + upstream.masterHost() + ':' + upstream.masterPort())
                 }
             }
         } else {
@@ -666,8 +662,7 @@ class ManageCommand extends BaseCommand {
         oneSlot.asyncRun(() -> {
             // revert the in-flight import: stop fetching, drop any relay downstream, discard partial data —
             // the target reverts to not owning this slot (the source still owns it, untouched)
-            oneSlot.removeReplPairAsSlave()
-            oneSlot.removeReplPairAsMaster()
+            oneSlot.closeReplicationForRelease()
             oneSlot.flush()
             importShard.importMigratingSlot = Shard.NO_MIGRATING_SLOT
             log.warn 'Manage migrate_from_abort done, slot={}, inner slot={}', toClientSlot, innerSlot

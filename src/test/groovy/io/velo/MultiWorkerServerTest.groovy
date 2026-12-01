@@ -9,9 +9,8 @@ import io.velo.acl.RCmd
 import io.velo.acl.U
 import io.velo.decode.Request
 import io.velo.persist.*
-import io.velo.repl.LeaderSelector
 import io.velo.repl.ReplRequest
-import io.velo.repl.ReplType
+import io.velo.repl.v2.ReplMessageType
 import io.velo.repl.cluster.MultiSlotRange
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
@@ -587,6 +586,8 @@ class MultiWorkerServerTest extends Specification {
 
     def 'test pipeline readonly barrier before write commands'() {
         given:
+        def oldClusterEnabled = ConfForGlobal.clusterEnabled
+        ConfForGlobal.clusterEnabled = true
         def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
         def config = Config.create()
                 .with('doFileLock', "false")
@@ -677,6 +678,7 @@ class MultiWorkerServerTest extends Specification {
         !SocketInspector.isConnectionReadonly(socket)
 
         cleanup:
+        ConfForGlobal.clusterEnabled = oldClusterEnabled
         ConfForGlobal.PASSWORD = null
         MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector
         if (m?.primaryScheduleRunnable != null) {
@@ -686,6 +688,8 @@ class MultiWorkerServerTest extends Specification {
 
     def 'test pipeline connection state command at end'() {
         given:
+        def oldClusterEnabled = ConfForGlobal.clusterEnabled
+        ConfForGlobal.clusterEnabled = true
         def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
         def config = Config.create()
                 .with('doFileLock', "false")
@@ -767,6 +771,7 @@ class MultiWorkerServerTest extends Specification {
         responseText.contains('+OK')
 
         cleanup:
+        ConfForGlobal.clusterEnabled = oldClusterEnabled
         ConfForGlobal.PASSWORD = null
         MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector
         if (m?.primaryScheduleRunnable != null) {
@@ -776,6 +781,8 @@ class MultiWorkerServerTest extends Specification {
 
     def 'test pipeline with commands before and after barrier'() {
         given:
+        def oldClusterEnabled = ConfForGlobal.clusterEnabled
+        ConfForGlobal.clusterEnabled = true
         def oldPassword = ConfForGlobal.PASSWORD
         def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
         def config = Config.create()
@@ -869,6 +876,7 @@ class MultiWorkerServerTest extends Specification {
         !SocketInspector.isConnectionReadonly(socket)
 
         cleanup:
+        ConfForGlobal.clusterEnabled = oldClusterEnabled
         ConfForGlobal.PASSWORD = oldPassword
         MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector
         if (m?.primaryScheduleRunnable != null) {
@@ -1215,12 +1223,6 @@ class MultiWorkerServerTest extends Specification {
         p != null
 
         when:
-        def emptyPipeline = new ArrayList<Request>()
-        p = m.handlePipeline(emptyPipeline, socket, slotNumber)
-        then:
-        p != null
-
-        when:
         ArrayList<Request> pipeline = new ArrayList<>()
         pipeline << getRequest
         p = m.handlePipeline(pipeline, socket, slotNumber)
@@ -1237,14 +1239,8 @@ class MultiWorkerServerTest extends Specification {
 
         when:
         pipeline.clear()
-        def replData = new byte[4][]
-        replData[0] = new byte[8]
-        replData[1] = new byte[2]
-        replData[2] = new byte[1]
-        ByteBuffer.wrap(replData[0]).putLong(11L)
-        replData[2][0] = ReplType.hello.code
-        def replRequest = new Request(replData, false, true)
-        replRequest.replRequest = new ReplRequest(0L, (short) 0, ReplType.hi, new byte[10], 10)
+        def replRequest = new Request(null, false, true)
+        replRequest.replRequest = new ReplRequest(11L, (short) 0, ReplMessageType.BYE, new byte[0], 0)
         pipeline << replRequest
         p = m.handlePipeline(pipeline, socket, slotNumber)
         eventloopCurrent.run()
@@ -1278,7 +1274,6 @@ class MultiWorkerServerTest extends Specification {
                 .with("net.listenAddresses", "localhost:7379")
                 .with("debugMode", "true")
                 .with("pureMemory", "true")
-                .with("zookeeperConnectString", 'localhost:2181')
                 .with("bucket.bucketsPerSlot", cc.confBucket.bucketsPerSlot.toString())
                 .with("bucket.initialSplitNumber", cc.confBucket.initialSplitNumber.toString())
                 .with("bucket.lruPerFd.percent", "100")
@@ -1289,11 +1284,10 @@ class MultiWorkerServerTest extends Specification {
                 .with("wal.oneChargeBucketNumber", cc.confWal.oneChargeBucketNumber.toString())
                 .with("wal.valueSizeTrigger", cc.confWal.valueSizeTrigger.toString())
                 .with("wal.shortValueSizeTrigger", cc.confWal.shortValueSizeTrigger.toString())
-                .with("repl.binlogForReadCacheSegmentMaxCount", cc.confRepl.binlogForReadCacheSegmentMaxCount.toString())
+                .with("repl.binlogFileKeepMaxCount", cc.confRepl.binlogFileKeepMaxCount.toString())
                 .with("bigString.lru.maxSize", cc.lruBigString.maxSize.toString())
                 .with("kv.lru.maxSize", cc.lruKeyAndCompressedValueEncoded.maxSize.toString())
                 .with("dynConfig", Config.create().with("repl_connect_timeout_millis", "6000"))
-        m1.skipZookeeperConnectCheck = true
         m1.confForSlot(configX)
         m1.beforeCreateHandler(c, snowFlakes, configX)
         then:
@@ -1301,19 +1295,6 @@ class MultiWorkerServerTest extends Specification {
         1 == 1
 
         when:
-        exception = false
-        m1.skipZookeeperConnectCheck = false
-        try {
-            m1.confForSlot(configX)
-        } catch (IllegalArgumentException e) {
-            println e.message
-            exception = true
-        }
-        then:
-        1 == 1
-
-        when:
-        m1.skipZookeeperConnectCheck = true
         exception = false
         def config2 = Config.create()
                 .with("slotNumber", (LocalPersist.MAX_SLOT_NUMBER + 1).toString())
@@ -1522,60 +1503,16 @@ class MultiWorkerServerTest extends Specification {
         1 == 1
 
         cleanup:
+        ConfForSlot.c1m.confBucket.bucketsPerSlot = KeyBucket.DEFAULT_BUCKETS_PER_SLOT
+        ConfForSlot.c1m.confChunk.fdPerChunk = (byte) 1
+        ConfForSlot.c1m.confWal.oneChargeBucketNumber = 32
+        ConfForSlot.debugMode.confBucket.bucketsPerSlot = 4096
+        ConfForSlot.debugMode.confChunk.fdPerChunk = (byte) 2
+        ConfForSlot.debugMode.confWal.oneChargeBucketNumber = 32
+        ConfForSlot.global = ConfForSlot.c1m
         givenConfigFile.delete()
         eventloop0.breakEventloop()
         eventloop1.breakEventloop()
-    }
-
-    // need zookeeper server
-    def 'test do repl'() {
-        given:
-        ConfForGlobal.slotNumber = 1
-        def leaderSelector = LeaderSelector.instance
-        leaderSelector.masterAddressLocalMocked = 'localhost:7379'
-        ConfForGlobal.netListenAddress = leaderSelector.masterAddressLocalMocked
-
-        and:
-        LocalPersistTest.prepareLocalPersist()
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot0, Thread.currentThread().threadId())
-
-        boolean doThisCase = Consts.checkConnectAvailable()
-
-        when:
-        if (doThisCase) {
-            MultiWorkerServer.doReplAfterLeaderSelect(slot0)
-        }
-        then:
-        1 == 1
-
-        when:
-        leaderSelector.masterAddressLocalMocked = 'localhost:7380'
-        if (doThisCase) {
-            MultiWorkerServer.doReplAfterLeaderSelect(slot0)
-        }
-        then:
-        1 == 1
-
-        when:
-        ConfForGlobal.isAsSlaveOfSlave = true
-        if (doThisCase) {
-            MultiWorkerServer.doReplAfterLeaderSelect(slot0)
-        }
-        then:
-        1 == 1
-
-        when:
-        leaderSelector.masterAddressLocalMocked = null
-        if (doThisCase) {
-            MultiWorkerServer.doReplAfterLeaderSelect(slot0)
-        }
-        then:
-        1 == 1
-
-        cleanup:
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
     }
 
     def 'test static global v'() {
@@ -1643,6 +1580,7 @@ class MultiWorkerServerTest extends Specification {
         multiShard.shards << shard1
 
         when:
+        AclUsers.instance.initForTest()
         // handle request
         def getData2 = new byte[2][]
         getData2[0] = 'get'.bytes
@@ -1782,7 +1720,6 @@ class MultiWorkerServerTest extends Specification {
                 .with("net.listenAddresses", "localhost:7379")
                 .with("debugMode", "true")
                 .with("pureMemory", "true")
-                .with("zookeeperConnectString", 'localhost:2181')
                 .with("bucket.bucketsPerSlot", cc.confBucket.bucketsPerSlot.toString())
                 .with("bucket.initialSplitNumber", cc.confBucket.initialSplitNumber.toString())
                 .with("bucket.lruPerFd.percent", "50")
@@ -1792,7 +1729,6 @@ class MultiWorkerServerTest extends Specification {
                 .with("wal.oneChargeBucketNumber", cc.confWal.oneChargeBucketNumber.toString())
                 .with("wal.valueSizeTrigger", cc.confWal.valueSizeTrigger.toString())
                 .with("wal.shortValueSizeTrigger", cc.confWal.shortValueSizeTrigger.toString())
-        m1.skipZookeeperConnectCheck = true
 
         when:
         m1.confForSlot(config50)
@@ -1806,7 +1742,6 @@ class MultiWorkerServerTest extends Specification {
         given:
         var m1 = new MultiWorkerServer.InnerModule()
         var cc = ConfForSlot.global
-        m1.skipZookeeperConnectCheck = true
         ConfForGlobal.initDynConfigItems.clear()
 
         def baseConfig = {
@@ -1815,7 +1750,6 @@ class MultiWorkerServerTest extends Specification {
                     .with("net.listenAddresses", "localhost:7379")
                     .with("debugMode", "true")
                     .with("pureMemory", "true")
-                    .with("zookeeperConnectString", 'localhost:2181')
                     .with("bucket.bucketsPerSlot", cc.confBucket.bucketsPerSlot.toString())
                     .with("bucket.initialSplitNumber", cc.confBucket.initialSplitNumber.toString())
                     .with("chunk.segmentNumberPerFd", cc.confChunk.segmentNumberPerFd.toString())
@@ -1852,7 +1786,6 @@ class MultiWorkerServerTest extends Specification {
                 .with("net.listenAddresses", "localhost:7379")
                 .with("debugMode", "true")
                 .with("pureMemory", "true")
-                .with("zookeeperConnectString", 'localhost:2181')
                 .with("bucket.bucketsPerSlot", cc.confBucket.bucketsPerSlot.toString())
                 .with("bucket.initialSplitNumber", cc.confBucket.initialSplitNumber.toString())
                 .with("bucket.onceScanMaxLoopCount", "512")
@@ -1863,7 +1796,6 @@ class MultiWorkerServerTest extends Specification {
                 .with("wal.valueSizeTrigger", cc.confWal.valueSizeTrigger.toString())
                 .with("wal.shortValueSizeTrigger", cc.confWal.shortValueSizeTrigger.toString())
                 .with("wal.onceScanMaxLoopCount", "512")
-        m1.skipZookeeperConnectCheck = true
 
         when:
         m1.confForSlot(config)
@@ -1877,7 +1809,6 @@ class MultiWorkerServerTest extends Specification {
         given:
         var m1 = new MultiWorkerServer.InnerModule()
         var cc = ConfForSlot.global
-        m1.skipZookeeperConnectCheck = true
 
         def makeConfig = { String key, String value ->
             Config.create()
@@ -1885,7 +1816,6 @@ class MultiWorkerServerTest extends Specification {
                     .with("net.listenAddresses", "localhost:7379")
                     .with("debugMode", "true")
                     .with("pureMemory", "true")
-                    .with("zookeeperConnectString", 'localhost:2181')
                     .with("bucket.bucketsPerSlot", cc.confBucket.bucketsPerSlot.toString())
                     .with("bucket.initialSplitNumber", cc.confBucket.initialSplitNumber.toString())
                     .with("chunk.segmentNumberPerFd", cc.confChunk.segmentNumberPerFd.toString())
@@ -1897,23 +1827,11 @@ class MultiWorkerServerTest extends Specification {
                     .with(key, value)
         }
 
-        when: '65537 would truncate to short 1, should be rejected'
-        m1.confForSlot(makeConfig("repl.binlogForReadCacheSegmentMaxCount", "65537"))
-        then:
-        def e1 = thrown(IllegalArgumentException)
-        e1.message.contains("binlogForReadCacheSegmentMaxCount")
-
         when: '65538 would truncate to short 2, should be rejected'
         m1.confForSlot(makeConfig("repl.binlogFileKeepMaxCount", "65538"))
         then:
         def e2 = thrown(IllegalArgumentException)
         e2.message.contains("binlogFileKeepMaxCount")
-
-        when: 'negative value should be rejected for cache segment max count'
-        m1.confForSlot(makeConfig("repl.binlogForReadCacheSegmentMaxCount", "-1"))
-        then:
-        def e3 = thrown(IllegalArgumentException)
-        e3.message.contains("binlogForReadCacheSegmentMaxCount")
 
         when: 'negative value should be rejected for file keep max count'
         m1.confForSlot(makeConfig("repl.binlogFileKeepMaxCount", "-1"))
@@ -1927,7 +1845,6 @@ class MultiWorkerServerTest extends Specification {
                 .with("net.listenAddresses", "localhost:7379")
                 .with("debugMode", "true")
                 .with("pureMemory", "true")
-                .with("zookeeperConnectString", 'localhost:2181')
                 .with("bucket.bucketsPerSlot", cc.confBucket.bucketsPerSlot.toString())
                 .with("bucket.initialSplitNumber", cc.confBucket.initialSplitNumber.toString())
                 .with("chunk.segmentNumberPerFd", cc.confChunk.segmentNumberPerFd.toString())
@@ -1936,11 +1853,9 @@ class MultiWorkerServerTest extends Specification {
                 .with("wal.oneChargeBucketNumber", cc.confWal.oneChargeBucketNumber.toString())
                 .with("wal.valueSizeTrigger", cc.confWal.valueSizeTrigger.toString())
                 .with("wal.shortValueSizeTrigger", cc.confWal.shortValueSizeTrigger.toString())
-                .with("repl.binlogForReadCacheSegmentMaxCount", "20")
                 .with("repl.binlogFileKeepMaxCount", "30")
         m1.confForSlot(validConfig)
         then:
-        ConfForSlot.global.confRepl.binlogForReadCacheSegmentMaxCount == (short) 20
         ConfForSlot.global.confRepl.binlogFileKeepMaxCount == (short) 30
     }
 
@@ -1948,14 +1863,12 @@ class MultiWorkerServerTest extends Specification {
         given:
         var m1 = new MultiWorkerServer.InnerModule()
         var cc = ConfForSlot.global
-        m1.skipZookeeperConnectCheck = true
 
         def makeConfig = { String value ->
             Config.create()
                     .with('doFileLock', "false")
                     .with("net.listenAddresses", "localhost:7379")
                     .with("pureMemory", "true")
-                    .with("zookeeperConnectString", 'localhost:2181')
                     .with("bucket.bucketsPerSlot", cc.confBucket.bucketsPerSlot.toString())
                     .with("bucket.initialSplitNumber", value)
                     .with("chunk.segmentNumberPerFd", cc.confChunk.segmentNumberPerFd.toString())
@@ -2201,113 +2114,5 @@ class MultiWorkerServerTest extends Specification {
         } catch (Exception ignored) {
         }
         tempDir.deleteDir()
-    }
-
-    def 'test sentinel mode is rejected before zookeeper connect-check'() {
-        given:
-        // Sentinel mode and ZooKeeper are mutually exclusive per the plan's hard
-        // architectural rule. When both are configured the mutual-exclusion error
-        // must fire BEFORE the ZK TCP connect-check side effect — otherwise the
-        // connect-check throws first and the user sees a ZK connectivity error
-        // instead of the actual configuration mistake.
-        var m1 = new MultiWorkerServer.InnerModule()
-        m1.skipZookeeperConnectCheck = false
-
-        def savedSentinel = ConfForGlobal.sentinelModeEnabled
-        def savedZk = ConfForGlobal.zookeeperConnectString
-        def savedMasterName = ConfForGlobal.sentinelMasterName
-        def savedPriority = ConfForGlobal.sentinelReplicaPriority
-        def savedAnnounceIp = ConfForGlobal.replicaAnnounceIp
-        def savedAnnouncePort = ConfForGlobal.replicaAnnouncePort
-
-        var cc = ConfForSlot.global
-        def config = Config.create()
-                .with('doFileLock', "false")
-                .with("net.listenAddresses", "localhost:7379")
-                .with("debugMode", "true")
-                .with("pureMemory", "true")
-                .with("sentinelModeEnabled", "true")
-                // localhost:1 is reserved and not listening — connect-check would throw
-                // 'Zookeeper connect string invalid' if the ZK block ran first.
-                .with("zookeeperConnectString", "localhost:1")
-                .with("bucket.bucketsPerSlot", cc.confBucket.bucketsPerSlot.toString())
-                .with("bucket.initialSplitNumber", cc.confBucket.initialSplitNumber.toString())
-                .with("chunk.segmentNumberPerFd", cc.confChunk.segmentNumberPerFd.toString())
-                .with("chunk.fdPerChunk", cc.confChunk.fdPerChunk.toString())
-                .with("chunk.segmentLength", cc.confChunk.segmentLength.toString())
-                .with("wal.oneChargeBucketNumber", cc.confWal.oneChargeBucketNumber.toString())
-                .with("wal.valueSizeTrigger", cc.confWal.valueSizeTrigger.toString())
-                .with("wal.shortValueSizeTrigger", cc.confWal.shortValueSizeTrigger.toString())
-
-        when:
-        boolean exception = false
-        String message = null
-        try {
-            m1.confForSlot(config)
-        } catch (IllegalArgumentException e) {
-            exception = true
-            message = e.message
-        }
-
-        then:
-        exception
-        // The mutual-exclusion error must come from the early check, not the ZK connect.
-        message != null
-        message.contains('Sentinel mode and ZooKeeper mode')
-        // It must NOT be the ZK connect-check error (which would mean the ZK block ran first).
-        !message.contains('Zookeeper connect string invalid')
-
-        cleanup:
-        ConfForGlobal.sentinelModeEnabled = savedSentinel
-        ConfForGlobal.zookeeperConnectString = savedZk
-        ConfForGlobal.sentinelMasterName = savedMasterName
-        ConfForGlobal.sentinelReplicaPriority = savedPriority
-        ConfForGlobal.replicaAnnounceIp = savedAnnounceIp
-        ConfForGlobal.replicaAnnouncePort = savedAnnouncePort
-    }
-
-    def 'test doReplAfterLeaderSelect honors REPL_FAILOVER_SLAVE_WAIT_SECONDS in milliseconds (bug 95-11)'() {
-        given:
-        def savedSentinel = ConfForGlobal.sentinelModeEnabled
-        def savedListen = ConfForGlobal.netListenAddress
-        def savedAnnounceIp = ConfForGlobal.replicaAnnounceIp
-        def savedAnnouncePort = ConfForGlobal.replicaAnnouncePort
-
-        def leaderSelector = LeaderSelector.instance
-        def savedMockedAddr = leaderSelector.masterAddressLocalMocked
-        def stopField = LeaderSelector.getDeclaredField('lastStopLeaderLatchTimeMillis')
-        stopField.setAccessible(true)
-        def savedStopTime = stopField.getLong(leaderSelector)
-
-        ConfForGlobal.sentinelModeEnabled = false
-        ConfForGlobal.netListenAddress = '127.0.0.1:7379'
-        ConfForGlobal.replicaAnnounceIp = null
-        ConfForGlobal.replicaAnnouncePort = 0
-        // Sentinel value that throws NumberFormatException if doReplAfterLeaderSelect gets past the cooldown guard
-        leaderSelector.masterAddressLocalMocked = '127.0.0.1:notaport'
-
-        when: '100 ms have elapsed since stopLeaderLatch (well inside the 5 s cooldown)'
-        stopField.setLong(leaderSelector, System.currentTimeMillis() - 100L)
-        MultiWorkerServer.doReplAfterLeaderSelect(slot0)
-
-        then: 'cooldown blocks leader re-selection (returns early without parsing master address) and field is volatile'
-        noExceptionThrown()
-        Modifier.isVolatile(stopField.modifiers)
-
-        when: 'more than REPL_FAILOVER_SLAVE_WAIT_SECONDS seconds have elapsed'
-        stopField.setLong(leaderSelector,
-                System.currentTimeMillis() - (ConfForGlobal.REPL_FAILOVER_SLAVE_WAIT_SECONDS * 1000L + 500L))
-        MultiWorkerServer.doReplAfterLeaderSelect(slot0)
-
-        then: 'cooldown has expired so doReplAfterLeaderSelect proceeds past the guard'
-        thrown(NumberFormatException)
-
-        cleanup:
-        stopField.setLong(leaderSelector, savedStopTime)
-        leaderSelector.masterAddressLocalMocked = savedMockedAddr
-        ConfForGlobal.sentinelModeEnabled = savedSentinel
-        ConfForGlobal.netListenAddress = savedListen
-        ConfForGlobal.replicaAnnounceIp = savedAnnounceIp
-        ConfForGlobal.replicaAnnouncePort = savedAnnouncePort
     }
 }

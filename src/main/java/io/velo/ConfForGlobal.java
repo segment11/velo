@@ -100,14 +100,6 @@ public class ConfForGlobal {
     public static short slotNumber = 1;
 
     /**
-     * Remote master's slot count while this node acts as a slave.
-     * 0 means no known remote master / not currently in slave topology mode.
-     * Set when {@code resetAsSlave} succeeds, cleared when {@code resetAsMaster} succeeds.
-     * Volatile: read by eventloop threads (e.g. {@code isAsSlaveScaleUp}), written during role transitions.
-     */
-    public static volatile short masterSlotNumber = 0;
-
-    /**
      * Number of network workers (default is 1).
      */
     public static byte netWorkers = 1;
@@ -128,45 +120,12 @@ public class ConfForGlobal {
     public static int eventloopIdleMillis = 10;
 
     /**
-     * Replication delay-close timeout in seconds (default is 60s).
-     * After a repl pair is bye-ed, it stays in the replPairs list this long so a failover-triggered
-     * resetAsMaster can still find and tear it down through the normal removeReplPairAsSlave path.
-     * Must cover the worst-case failover window: Redis Sentinel down-after-ms (default 30s) +
-     * failover orchestration (~15-20s).
-     */
-    public static int replDelayCloseTimeoutSeconds = 60;
-
-    /**
-     * Zookeeper connection string.
-     */
-    public static String zookeeperConnectString;
-
-    /**
-     * Session timeout for Zookeeper in milliseconds (default is 30_000 ms).
-     */
-    public static int zookeeperSessionTimeoutMs = 30000;
-
-    /**
-     * Connection timeout for Zookeeper in milliseconds (default is 10_000 ms).
-     */
-    public static int zookeeperConnectionTimeoutMs = 10000;
-
-    /**
-     * Root path for Zookeeper (also used as sentinel master name).
-     */
-    public static String zookeeperRootPath;
-
-    /**
      * When {@code true}, this instance is managed by an external Redis Sentinel process.
-     * Sentinel owns topology decisions in this mode; ZooKeeper leader election must be disabled
-     * and {@link #zookeeperConnectString} must not be set.
      */
     public static boolean sentinelModeEnabled = false;
 
     /**
-     * Master name advertised to an external Redis Sentinel. Decoupled from
-     * {@link #zookeeperRootPath} so Sentinel-managed deployments do not collide with the
-     * existing ZooKeeper-based cluster name.
+     * Master name advertised to an external Redis Sentinel.
      */
     public static String sentinelMasterName = "mymaster";
 
@@ -189,11 +148,6 @@ public class ConfForGlobal {
     public static int sentinelReplicaPriority = 100;
 
     /**
-     * Flag to indicate if this instance can be a leader.
-     */
-    public static boolean canBeLeader = true;
-
-    /**
      * Flag to indicate if this instance is a slave of a slave.
      */
     public static boolean isAsSlaveOfSlave = false;
@@ -202,16 +156,6 @@ public class ConfForGlobal {
      * Wait time in seconds for a slave to become a leader during failover (default is 5 seconds).
      */
     public static final int REPL_FAILOVER_SLAVE_WAIT_SECONDS = 5;
-
-    /**
-     * Node name for leader latch.
-     */
-    public static final String LEADER_LATCH_NODE_NAME = "leader_latch";
-
-    /**
-     * Path for leader latch.
-     */
-    public static final String LEADER_LATCH_PATH = "/" + LEADER_LATCH_NODE_NAME;
 
     /**
      * Target available zone.
@@ -278,16 +222,6 @@ public class ConfForGlobal {
 
         if (sentinelReplicaPriority < 0) {
             throw new IllegalArgumentException("Sentinel replica priority must be >= 0");
-        }
-
-        if (sentinelModeEnabled && zookeeperConnectString != null) {
-            // Defense in depth: the same check fires earlier in
-            // MultiWorkerServer.InnerModule.confForSlot() before the ZK connect-check
-            // side effect. This re-check guards against stale static state left by a
-            // previous config load, or direct callers that mutate the static fields
-            // without going through confForSlot().
-            throw new IllegalArgumentException(
-                    "Sentinel mode and ZooKeeper mode are mutually exclusive: leave zookeeperConnectString unset when sentinelModeEnabled=true");
         }
 
         if (ConfForGlobal.PASSWORD != null) {

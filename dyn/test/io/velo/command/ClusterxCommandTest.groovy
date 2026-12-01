@@ -3,16 +3,22 @@ package io.velo.command
 import io.activej.config.Config
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
+import io.velo.ConfForSlot
 import io.velo.SnowFlake
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
 import io.velo.persist.OneSlot
-import io.velo.repl.LeaderSelector
 import io.velo.repl.cluster.MultiShard
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
+import io.velo.repl.v2.DownstreamRegistry
+import io.velo.repl.v2.LocalPersistSlotRoleOperations
+import io.velo.repl.v2.ReplPayloads
+import io.velo.repl.v2.RoleController
+import io.velo.repl.v2.UpstreamSession
+import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.*
 import org.apache.commons.codec.digest.DigestUtils
 import spock.lang.Specification
@@ -380,15 +386,20 @@ slots
         infoToLines(reply).find { it.contains('migrating_state:migrating') } != null
         infoToLines(reply).find { it.contains('export_migrating_slot:0') } != null
 
-        when:
-        oneSlot.createIfNotExistReplPairAsMaster(11L, 'localhost', 7380)
+        when: 'downstream target connects in snapshot mode -> still migrating'
+        def bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot
+        oneSlot.downstreamRegistry.handleHello(11L,
+                new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, 'localhost:7380', 0L, 0L))
         reply = clusterx.info()
         then:
         infoToLines(reply).find { it.contains('migrating_state:migrating') } != null
         infoToLines(reply).find { it.contains('export_migrating_slot:0') } != null
 
-        when:
-        oneSlot.replPairAsMasterList[0].allCaughtUp = true
+        when: 'downstream target catches up (incremental at headLsn) -> success'
+        oneSlot.downstreamRegistry.closeAll()
+        oneSlot.downstreamRegistry.handleHello(12L,
+                new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, 'localhost:7380',
+                        oneSlot.seqBinlog.replId(), oneSlot.seqBinlog.headLsn()))
         reply = clusterx.info()
         then:
         infoToLines(reply).find { it.contains('migrating_state:success') } != null
@@ -884,8 +895,9 @@ slots
         reply == ErrorReply.FORMAT
 
         when:
-        def leaderSelector = LeaderSelector.instance
-        leaderSelector.masterAddressLocalMocked = 'localhost:7379'
+        localPersist.oneSlot(slot).setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
+        RoleController.resetForTest()
+        RoleController.instance.configure(new LocalPersistSlotRoleOperations(localPersist))
         def data4 = new byte[4][]
         data4[1] = 'setnodes'.bytes
         data4[2] = 'new_node_id localhost 7379 master - 0 10-20 \nnew_node_id2 localhost 7380 slave new_node_id\n'.bytes
@@ -924,14 +936,13 @@ slots
         (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
 
         when:
-        // setnodes error path: my self is slave, reset as slave fails
-        def oldMocked = leaderSelector.masterAddressLocalMocked
+        // setnodes error path: my self is slave, reset as slave fails (RoleController unconfigured)
+        RoleController.resetForTest()
         try {
-            leaderSelector.masterAddressLocalMocked = null
             data4[2] = 'new_node_id2 localhost 7380 master - 0 10-20 \nnew_node_id localhost 7379 slave new_node_id2\n'.bytes
             reply = clusterx.setnodes()
         } finally {
-            leaderSelector.masterAddressLocalMocked = oldMocked
+            RoleController.instance.configure(new LocalPersistSlotRoleOperations(localPersist))
         }
         then:
         reply instanceof AsyncReply
@@ -944,7 +955,6 @@ slots
 
         when:
         // clean up: delete from cluster so subsequent failover test sees 'not in cluster'
-        leaderSelector.masterAddressLocalMocked = 'localhost:7379'
         data4[2] = 'new_node_id2 localhost 7380 master - 0 10-20 \n'.bytes
         reply = clusterx.setnodes()
         then:
@@ -985,11 +995,11 @@ slots
         when:
         // two shards
         def shard0 = new Shard()
-        shard0.nodes << new Node(nodeIdFix: 'new_node_id1', master: true, slaveIndex: 0, mySelf: true)
-        shard0.nodes << new Node(nodeIdFix: 'new_node_id2', master: false, slaveIndex: 0, followNodeId: 'new_node_id1')
+        shard0.nodes << new Node(nodeIdFix: 'new_node_id1', host: 'localhost', port: 7378, master: true, slaveIndex: 0, mySelf: true)
+        shard0.nodes << new Node(nodeIdFix: 'new_node_id2', host: 'localhost', port: 7379, master: false, slaveIndex: 0, followNodeId: 'new_node_id1')
         def shard1 = new Shard()
-        shard1.nodes << new Node(nodeIdFix: 'new_node_id3', master: true, slaveIndex: 0)
-        shard1.nodes << new Node(nodeIdFix: 'new_node_id4', master: false, slaveIndex: 0, followNodeId: 'new_node_id3')
+        shard1.nodes << new Node(nodeIdFix: 'new_node_id3', host: 'localhost', port: 7380, master: true, slaveIndex: 0)
+        shard1.nodes << new Node(nodeIdFix: 'new_node_id4', host: 'localhost', port: 7381, master: false, slaveIndex: 0, followNodeId: 'new_node_id3')
         shards.clear()
         shards << shard0
         shards << shard1
@@ -1039,13 +1049,12 @@ slots
         (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
 
         when:
-        // replicate error path: reset as slave fails
-        def oldMockedR = leaderSelector.masterAddressLocalMocked
+        // replicate error path: reset as slave fails (RoleController unconfigured)
+        RoleController.resetForTest()
         try {
-            leaderSelector.masterAddressLocalMocked = null
             reply = clusterx.replicate()
         } finally {
-            leaderSelector.masterAddressLocalMocked = oldMockedR
+            RoleController.instance.configure(new LocalPersistSlotRoleOperations(localPersist))
         }
         then:
         reply instanceof AsyncReply
@@ -1059,7 +1068,6 @@ slots
         // new slave must get smallest unused non-negative slaveIndex (0), not size-1 (1)
         shard1.nodes[1].slaveIndex = 5
         data3[2] = 'new_node_id3'.bytes
-        leaderSelector.masterAddressLocalMocked = 'localhost:7379'
         reply = clusterx.replicate()
         then:
         reply instanceof AsyncReply
@@ -1144,6 +1152,7 @@ slots
         reply == ErrorReply.FORMAT
 
         cleanup:
+        RoleController.resetForTest()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
@@ -1166,7 +1175,7 @@ slots
         var multiShard = localPersist.multiShard
         var shards = multiShard.shards
         def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
 
         def shard0 = shards[0]
         shard0.multiSlotRange.addSingle(0, 16383)
@@ -1210,16 +1219,16 @@ slots
         shard1.nodes << new Node(nodeIdFix: 'xxx')
         shards << shard1
         data6[4] = shard1.nodes[0].nodeId().bytes
-        def oldSlavePair = oneSlot.createReplPairAsSlave('localhost', 6380)
-        def oldMasterPair = oneSlot.createIfNotExistReplPairAsMaster(11L, 'localhost', 6381)
+        def oldUpstream = oneSlot.attachUpstream('localhost', 6380)
+        oneSlot.downstreamRegistry.handleHello(11L,
+                new ReplPayloads.HelloPayload((short) 1, ConfForSlot.global.confBucket.bucketsPerSlot, 'localhost:6381', 0L, 0L))
         reply = clusterx.setslot()
         then:
         reply instanceof AsyncReply
         (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
-        oldSlavePair.sendBye
-        oldMasterPair.sendBye
-        oneSlot.onlyOneReplPairAsSlave == null
-        oneSlot.replPairAsMasterList.isEmpty()
+        oldUpstream.state() == UpstreamSession.State.CLOSED
+        oneSlot.upstreamSession == null
+        !oneSlot.isHasDownstreamReplicas()
 
         when:
         shard1.multiSlotRange.addSingle(0, 8191)
@@ -1269,10 +1278,8 @@ slots
         LocalPersistTest.prepareLocalPersist((byte) 1, (short) 4)
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
-
-        def leaderSelector = LeaderSelector.instance
-        def oldMocked = leaderSelector.masterAddressLocalMocked
-        leaderSelector.masterAddressLocalMocked = 'localhost:7379'
+        RoleController.resetForTest()
+        RoleController.instance.configure(new LocalPersistSlotRoleOperations(localPersist))
 
         def data4 = new byte[4][]
         data4[1] = 'setnodes'.bytes
@@ -1294,7 +1301,7 @@ slots
         localPersist.isOneSlotInitialized((short) 1)
 
         cleanup:
-        leaderSelector.masterAddressLocalMocked = oldMocked
+        RoleController.resetForTest()
         ConfForGlobal.clusterEnabled = savedClusterEnabled
         ConfForGlobal.slotNumber = savedSlotNumber
         localPersist.cleanUp()
@@ -1365,7 +1372,7 @@ slots
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
 
         and:
         def multiShard = localPersist.multiShard
@@ -1379,7 +1386,7 @@ slots
         targetShard.multiSlotRange.addSingle(4096, 8191)
 
         and:
-        def oldSlavePair = oneSlot.createReplPairAsSlave('localhost', 6380)
+        def oldUpstream = oneSlot.attachUpstream('localhost', 6380)
         def data6 = new byte[6][]
         data6[1] = 'setslot'.bytes
         data6[2] = '0'.bytes
@@ -1394,11 +1401,11 @@ slots
         then:
         reply instanceof AsyncReply
         (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
-        oldSlavePair.sendBye
-        oneSlot.onlyOneReplPairAsSlave != null
-        !oneSlot.onlyOneReplPairAsSlave.is(oldSlavePair)
-        oneSlot.onlyOneReplPairAsSlave.host == 'localhost'
-        oneSlot.onlyOneReplPairAsSlave.port == 6380
+        oldUpstream.state() == UpstreamSession.State.CLOSED
+        oneSlot.upstreamSession != null
+        !oneSlot.upstreamSession.is(oldUpstream)
+        oneSlot.upstreamSession.masterHost() == 'localhost'
+        oneSlot.upstreamSession.masterPort() == 6380
         !oneSlot.canRead
         targetShard.multiSlotRange.contains(0)
 
@@ -1424,7 +1431,7 @@ slots
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
 
         and: 'self node is the migration target; it was importing (a slave) and now owns the slot'
         def multiShard = localPersist.multiShard
@@ -1436,7 +1443,7 @@ slots
         targetShard.multiSlotRange.addSingle(4096, 8191)
 
         and:
-        def oldSlavePair = oneSlot.createReplPairAsSlave('localhost', 6380)
+        def oldUpstream = oneSlot.attachUpstream('localhost', 6380)
         def data6 = new byte[6][]
         data6[1] = 'setslot'.bytes
         data6[2] = '0'.bytes
@@ -1451,9 +1458,9 @@ slots
         then:
         reply instanceof AsyncReply
         (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
-        and: 'old slave repl pair is closed and NOT replaced — promoted to master, not re-slaved'
-        oldSlavePair.sendBye
-        oneSlot.onlyOneReplPairAsSlave == null
+        and: 'old upstream session is closed and NOT replaced — promoted to master, not re-slaved'
+        oldUpstream.state() == UpstreamSession.State.CLOSED
+        oneSlot.upstreamSession == null
         and: 'slot is now writable/readable on the new owner'
         oneSlot.canRead
         !oneSlot.isReadonly()
@@ -1480,7 +1487,7 @@ slots
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
 
         and: 'self node is the migration target (importing, has an upstream) and the shard has a replica node'
         def targetShard = localPersist.multiShard.shards[0]
@@ -1488,7 +1495,7 @@ slots
         localNode.master = false
         targetShard.multiSlotRange.addSingle(4096, 8191)
         targetShard.nodes << new Node(master: false, nodeIdFix: 'replica_node', host: 'localhost', port: 6390)
-        oneSlot.createReplPairAsSlave('localhost', 6380) // the import upstream
+        oneSlot.addUpstream('localhost', 6380) // the import upstream (also enables binlogOn for dual-role serving)
 
         def data6 = new byte[6][]
         data6[1] = 'setslot'.bytes
@@ -1504,9 +1511,20 @@ slots
         (reply as AsyncReply).settablePromise.getResult() instanceof ErrorReply
         !targetShard.multiSlotRange.contains(0)
 
-        when: 'a caught-up downstream replica pair now exists'
-        def downstream = oneSlot.createIfNotExistReplPairAsMaster(11L, 'localhost', 6390)
-        downstream.allCaughtUp = true
+        when: 'a caught-up downstream replica session now exists'
+        // mark upstream caught up or make slot serving so handleHello accepts the downstream replica
+        def savedUpstream = oneSlot.upstreamSession
+        DownstreamRegistry.TimerScheduler noOpTimer = { long d, Runnable r -> ({ -> } as DownstreamRegistry.Cancellable) }
+        oneSlot.setUpstreamSession(new UpstreamSession(
+                oneSlot, (short) 4, 'localhost', 6380, 'localhost:7379',
+                Stub(UpstreamTransport), Stub(UpstreamSession.CheckpointStore), noOpTimer) {
+            @Override
+            boolean isCaughtUp() { true }
+        })
+        savedUpstream?.close()
+        oneSlot.downstreamRegistry.handleHello(11L,
+                new ReplPayloads.HelloPayload((short) 4, ConfForSlot.global.confBucket.bucketsPerSlot, 'localhost:6390',
+                        oneSlot.seqBinlog.replId(), oneSlot.seqBinlog.headLsn()))
         reply = clusterx.setslot()
         then: 'cutover proceeds'
         (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
@@ -1822,7 +1840,7 @@ slots
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
 
         and: 'self shard currently owns the slot; the slot migrates to a different shard'
         def multiShard = localPersist.multiShard
@@ -1832,9 +1850,10 @@ slots
         shards << new Shard()
         shards[1].nodes << new Node(master: true, nodeIdFix: 'new_node_id', host: 'localhost', port: 7379)
 
-        and: 'the old source has both a slave-side and a master-side repl pair open'
-        def oldSlavePair = oneSlot.createReplPairAsSlave('localhost', 6380)
-        def oldMasterPair = oneSlot.createIfNotExistReplPairAsMaster(123L, 'localhost', 7399)
+        and: 'the old source has both an upstream and a downstream session open'
+        def oldUpstream = oneSlot.attachUpstream('localhost', 6380)
+        oneSlot.downstreamRegistry.handleHello(123L,
+                new ReplPayloads.HelloPayload((short) 1, ConfForSlot.global.confBucket.bucketsPerSlot, 'localhost:7399', 0L, 0L))
 
         and:
         def data6 = new byte[6][]
@@ -1851,11 +1870,10 @@ slots
         then:
         reply instanceof AsyncReply
         (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
-        and: 'both repl pairs are closed (before the flush) so no stray XFlush reaches the new owner'
-        oldSlavePair.sendBye
-        oldMasterPair.sendBye
-        oneSlot.onlyOneReplPairAsSlave == null
-        oneSlot.getReplPairAsMasterList().isEmpty()
+        and: 'both replication sessions are closed (before the flush) so no stray Flush reaches the new owner'
+        oldUpstream.state() == UpstreamSession.State.CLOSED
+        oneSlot.upstreamSession == null
+        !oneSlot.isHasDownstreamReplicas()
         and: 'ownership moved from the old source shard to the target shard'
         shards[1].multiSlotRange.contains(0)
         !mySelfShard.multiSlotRange.contains(0)
@@ -1882,7 +1900,7 @@ slots
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.doMockWhenCreateReplPairAsSlave = true
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
 
         and:
         def multiShard = localPersist.multiShard
@@ -1893,9 +1911,11 @@ slots
         shards[1].nodes << new Node(master: true, nodeIdFix: 'new_node_id', host: 'localhost', port: 7379)
         multiShard.updateClusterVersion(10) // advance epoch to 10
 
-        and: 'the old source has repl pairs open that a real cutover would tear down'
-        def oldSlavePair = oneSlot.createReplPairAsSlave('localhost', 6380)
-        def oldMasterPair = oneSlot.createIfNotExistReplPairAsMaster(123L, 'localhost', 7399)
+        and: 'the old source has replication sessions open that a real cutover would tear down'
+        oneSlot.dynConfig.setBinlogOn(true)
+        def oldUpstream = oneSlot.attachUpstream('localhost', 6380)
+        oneSlot.downstreamRegistry.handleHello(123L,
+                new ReplPayloads.HelloPayload((short) 1, ConfForSlot.global.confBucket.bucketsPerSlot, 'localhost:7399', 0L, 0L))
 
         and: 'a stale setslot (version 5 < current epoch 10) targeting the other shard'
         def data6 = new byte[6][]
@@ -1911,8 +1931,8 @@ slots
 
         then: 'the stale version is ignored synchronously, with no teardown and no ownership change'
         reply == ClusterxCommand.OK
-        !oldSlavePair.sendBye
-        !oldMasterPair.sendBye
+        oldUpstream.state() != UpstreamSession.State.CLOSED
+        oneSlot.isHasDownstreamReplicas()
         multiShard.clusterCurrentEpoch == 10
         mySelfShard.multiSlotRange.contains(0)
         !shards[1].multiSlotRange.contains(0)
@@ -1935,10 +1955,6 @@ slots
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
 
-        def leaderSelector = LeaderSelector.instance
-        def oldMocked = leaderSelector.masterAddressLocalMocked
-        leaderSelector.masterAddressLocalMocked = 'localhost:7379'
-
         def multiShard = localPersist.multiShard
         multiShard.updateClusterVersion(20) // advance epoch to 20
         def shardsSizeBefore = multiShard.shards.size()
@@ -1960,7 +1976,6 @@ slots
         multiShard.shards.size() == shardsSizeBefore
 
         cleanup:
-        leaderSelector.masterAddressLocalMocked = oldMocked
         ConfForGlobal.clusterEnabled = savedClusterEnabled
         ConfForGlobal.slotNumber = savedSlotNumber
         localPersist.cleanUp()

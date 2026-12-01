@@ -6,7 +6,6 @@ import com.segment.common.Utils
 import io.prometheus.client.exporter.HTTPServer
 import io.prometheus.client.hotspot.DefaultExports
 import io.velo.ConfForGlobal
-import io.velo.repl.LeaderSelector
 import io.velo.repl.support.JedisPoolHolder
 import org.segment.web.RouteRefreshLoader
 import org.segment.web.RouteServer
@@ -59,18 +58,18 @@ if (Utils.isPortListenAvailable(zookeeperListenPort, zookeeperListenHost)) {
     log.error 'zookeeper is not available'
     return
 }
-ConfForGlobal.zookeeperConnectString = zookeeperConnectString
+ClusterWatchZkClient.instance.zookeeperConnectString = zookeeperConnectString
 
 def zookeeperVeloMetaBasePath = c.getString('zookeeperVeloFailoverManagerBasePath', '/velo/failover_manager')
 FailoverManager.instance.zookeeperVeloMetaBasePath = zookeeperVeloMetaBasePath
-ConfForGlobal.zookeeperRootPath = zookeeperVeloMetaBasePath
+ClusterWatchZkClient.instance.zookeeperRootPath = zookeeperVeloMetaBasePath
 
 def schedulePeriodSeconds = c.getInt('schedulePeriodSeconds', 5)
 
 def singleThreadScheduledExecutor = Executors.newSingleThreadScheduledExecutor()
 singleThreadScheduledExecutor.scheduleAtFixedRate(() -> {
-    def leaderSelector = LeaderSelector.instance
-    leaderSelector.tryConnectAndGetMasterListenAddress(true)
+    def zkClient = ClusterWatchZkClient.instance
+    zkClient.tryConnectAndGetMasterListenAddress(true)
     try {
         FailoverManager.instance.checkFailover()
     } catch (Exception e) {
@@ -104,6 +103,7 @@ log.info 'velo guarder prometheus metrics server started - {}', listenPort + 100
 def stopCl = {
     singleThreadScheduledExecutor.shutdown()
     log.info 'leader selector and failover manager scheduled stopped'
+    ClusterWatchZkClient.instance.cleanUp()
     JedisPoolHolder.instance.cleanUp()
     log.info 'jedis pool holder clean up'
     metricsServer.close()

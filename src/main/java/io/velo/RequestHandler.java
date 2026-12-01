@@ -14,7 +14,7 @@ import io.velo.metric.SimpleGauge;
 import io.velo.persist.CannotReadException;
 import io.velo.persist.ReadonlyException;
 import io.velo.persist.Wal;
-import io.velo.repl.LeaderSelector;
+import io.velo.repl.v2.RoleController;
 import io.velo.reply.*;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.VisibleForTesting;
@@ -287,8 +287,7 @@ public class RequestHandler {
 
         if (request.isRepl()) {
             var xGroup = new XGroup(Request.REPL_AS_CMD, null, socket, this, request);
-            // try to catch in handle repl method
-            return xGroup.handleRepl(request.getReplRequest());
+            return xGroup.handleReplRequest(request.getReplRequest());
         }
 
         // http special handle
@@ -357,11 +356,11 @@ public class RequestHandler {
                 return ErrorReply.FORMAT;
             }
 
-            var leaderSelector = LeaderSelector.getInstance();
+            var roleController = RoleController.getInstance();
             var firstDataString = new String(firstDataBytes, StandardCharsets.UTF_8);
             switch (firstDataString) {
                 case URL_QUERY_FOR_HAPROXY_FILTER_MASTER -> {
-                    var isMaster = leaderSelector.hasLeadership();
+                    var isMaster = roleController.isMaster();
                     if (isMaster) {
                         // will response 200 status
                         return new BulkReply("master");
@@ -375,7 +374,7 @@ public class RequestHandler {
                     return new BulkReply("master or slave");
                 }
                 case URL_QUERY_FOR_HAPROXY_FILTER_SLAVE -> {
-                    var isMaster = leaderSelector.hasLeadership();
+                    var isMaster = roleController.isMaster();
                     if (!isMaster) {
                         // will response 200 status
                         return new BulkReply("slave");
@@ -389,7 +388,7 @@ public class RequestHandler {
             if (firstDataString.startsWith(URL_QUERY_FOR_HAPROXY_FILTER_SLAVE_WITH_ZONE)) {
                 // eg. slave_with_zone=zone1
                 var targetZone = firstDataString.substring(URL_QUERY_FOR_HAPROXY_FILTER_SLAVE_WITH_ZONE.length() + 1);
-                var isMaster = leaderSelector.hasLeadership();
+                var isMaster = roleController.isMaster();
                 if (isMaster) {
                     // will response 404 status
                     return NilReply.INSTANCE;

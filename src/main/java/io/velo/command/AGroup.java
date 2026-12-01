@@ -7,7 +7,7 @@ import io.velo.Utils;
 import io.velo.ValkeyRawConfSupport;
 import io.velo.acl.*;
 import io.velo.decode.Request;
-import io.velo.repl.incremental.XAclUpdate;
+import io.velo.repl.v2.BinlogPayloadCodec;
 import io.velo.reply.*;
 import org.apache.commons.io.FileUtils;
 
@@ -314,7 +314,7 @@ public class AGroup extends BaseCommand {
                         lines.add(setuserLine);
                     }
 
-                    return appendAclUpdateBinlog(new XAclUpdate(lines), OKReply.INSTANCE);
+                    return appendAclUpdateBinlog(new BinlogPayloadCodec.AclUpdatePayload(lines), OKReply.INSTANCE);
                 }
 
                 return OKReply.INSTANCE;
@@ -488,18 +488,19 @@ public class AGroup extends BaseCommand {
     }
 
     private Reply appendAclUpdateBinlog(Reply reply) {
-        return appendAclUpdateBinlog(new XAclUpdate(dataToLine()), reply);
+        return appendAclUpdateBinlog(new BinlogPayloadCodec.AclUpdatePayload(dataToLine()), reply);
     }
 
-    private Reply appendAclUpdateBinlog(XAclUpdate update, Reply reply) {
+    private Reply appendAclUpdateBinlog(BinlogPayloadCodec.AclUpdatePayload update, Reply reply) {
         var firstOneSlot = localPersist.firstOneSlot();
         if (firstOneSlot == null || !firstOneSlot.getDynConfig().isBinlogOn()) {
             return reply;
         }
 
+        var record = update.toRecord();
         SettablePromise<Reply> promise = new SettablePromise<>();
         firstOneSlot.asyncCall(() -> {
-            firstOneSlot.getBinlog().append(update);
+            firstOneSlot.appendBinlogRecord(record);
             return reply;
         }).whenComplete((r, e) -> {
             if (e != null) {

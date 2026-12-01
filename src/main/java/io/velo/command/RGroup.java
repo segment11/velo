@@ -8,6 +8,9 @@ import io.velo.*;
 import io.velo.persist.OneSlot;
 import io.velo.persist.ReadonlyException;
 import io.velo.persist.Wal;
+import io.velo.repl.v2.DownstreamSession;
+import io.velo.repl.v2.RoleController;
+import io.velo.repl.v2.UpstreamSession;
 import io.velo.reply.*;
 import io.velo.type.RedisHH;
 import io.velo.type.RedisHashKeys;
@@ -642,47 +645,71 @@ public class RGroup extends BaseCommand {
         }
 
         var firstOneSlot = localPersist.currentThreadFirstOneSlot();
-        var isSelfSlave = firstOneSlot.isAsSlave();
+        var roleController = RoleController.getInstance();
+        var isSelfSlave = roleController.isSlave() || (firstOneSlot != null && firstOneSlot.isAsSlave());
 
         if (!isSelfSlave) {
-            var slaveReplPairList = firstOneSlot.getSlaveReplPairListSelfAsMaster();
-            // no slaves
-            if (slaveReplPairList.isEmpty()) {
-                return ROLE_AS_MASTER_REPLY;
-            } else {
-                var array = slaveReplPairList.stream().map(x -> new MultiBulkReply(new Reply[]{
-                        new BulkReply(x.getHost()),
-                        new BulkReply(x.getPort()),
-                        new BulkReply(x.getSlaveLastCatchUpBinlogAsReplOffset())
-                })).toArray();
-                var replies = new Reply[array.length];
-                for (int i = 0; i < array.length; i++) {
-                    replies[i] = (MultiBulkReply) array[i];
-                }
+            var registry = firstOneSlot != null ? firstOneSlot.getDownstreamRegistry() : null;
+            var sessions = registry != null ? registry.sessionsSnapshot() : java.util.List.<DownstreamSession>of();
+            long headLsn = (firstOneSlot != null && firstOneSlot.getSeqBinlog() != null)
+                    ? firstOneSlot.getSeqBinlog().headLsn()
+                    : 0L;
 
-                return new MultiBulkReply(new Reply[]{
-                        new BulkReply("master"),
-                        new IntegerReply(firstOneSlot.getBinlog().currentReplOffset()),
-                        new MultiBulkReply(replies)
+            if (sessions.isEmpty() && headLsn == 0L) {
+                return ROLE_AS_MASTER_REPLY;
+            }
+
+            var replies = new Reply[sessions.size()];
+            for (int i = 0; i < sessions.size(); i++) {
+                var ds = sessions.get(i);
+                var hp = parseAnnounceAddr(ds.announceAddr());
+                replies[i] = new MultiBulkReply(new Reply[]{
+                        new BulkReply(hp.host),
+                        new BulkReply(String.valueOf(hp.port)),
+                        new BulkReply(String.valueOf(ds.ackedLsn()))
                 });
             }
-        } else {
-            // as slave
-            var replPair = firstOneSlot.getOnlyOneReplPairAsSlave();
-            assert replPair != null;
 
-            // Redis-compatible link state: report "connected" only when the slave TCP client is
-            // actually up; otherwise "down" so Sentinel can mark the slave SDOWN / ODOWN.
-            var linkState = replPair.isLinkUpAnyOk() ? "connected" : "connecting";
+            return new MultiBulkReply(new Reply[]{
+                    new BulkReply("master"),
+                    new IntegerReply(headLsn),
+                    new MultiBulkReply(replies)
+            });
+        } else {
+            var upstream = firstOneSlot != null ? firstOneSlot.getUpstreamSession() : null;
+            String masterHost = upstream != null
+                    ? upstream.masterHost()
+                    : (roleController.masterHost() != null ? roleController.masterHost() : "");
+            int masterPort = upstream != null ? upstream.masterPort() : roleController.masterPort();
+            var linkState = (upstream != null && upstream.state() == UpstreamSession.State.STREAMING)
+                    ? "connected"
+                    : "connect";
+            long appliedLsn = upstream != null ? upstream.appliedLsn() : 0L;
 
             var replies = new Reply[]{
                     new BulkReply("slave"),
-                    new BulkReply(replPair.getHost()),
-                    new IntegerReply(replPair.getPort()),
+                    new BulkReply(masterHost),
+                    new IntegerReply(masterPort),
                     new BulkReply(linkState),
-                    new IntegerReply(replPair.getSlaveLastCatchUpBinlogAsReplOffset())
+                    new IntegerReply(appliedLsn)
             };
             return new MultiBulkReply(replies);
+        }
+    }
+
+    private static HostAndPort parseAnnounceAddr(String announceAddr) {
+        if (announceAddr == null || announceAddr.isEmpty()) {
+            return new HostAndPort("", 0);
+        }
+        int lastColon = announceAddr.lastIndexOf(':');
+        if (lastColon <= 0 || lastColon == announceAddr.length() - 1) {
+            return new HostAndPort(announceAddr, 0);
+        }
+        try {
+            int port = Integer.parseInt(announceAddr.substring(lastColon + 1));
+            return new HostAndPort(announceAddr.substring(0, lastColon), port);
+        } catch (NumberFormatException e) {
+            return new HostAndPort(announceAddr, 0);
         }
     }
 

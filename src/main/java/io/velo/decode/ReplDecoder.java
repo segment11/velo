@@ -14,7 +14,7 @@ import java.util.ArrayList;
  * Decoder for incoming Velo replication protocol requests.
  */
 public class ReplDecoder implements ByteBufsDecoder<ArrayList<ReplRequest>> {
-    // slave tcp client is only one in one slot, one repl pair
+    // slave tcp client is only one per slot, one upstream session
     @VisibleForTesting
     ReplRequest toFullyReadRequest;
 

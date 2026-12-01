@@ -5,8 +5,6 @@ import io.velo.ConfForSlot;
 import io.velo.NeedCleanUp;
 import io.velo.NullableOnlyTest;
 import io.velo.metric.InSlotMetricCollector;
-import io.velo.repl.SlaveNeedReplay;
-import io.velo.repl.SlaveReplay;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.VisibleForTesting;
@@ -229,8 +227,6 @@ public class Chunk implements InMemoryEstimate, InSlotMetricCollector, NeedClean
         this.segmentIndex = segmentIndex;
     }
 
-    @SlaveNeedReplay
-    @SlaveReplay
     void resetAsFlush() {
         segmentIndex = 0;
     }

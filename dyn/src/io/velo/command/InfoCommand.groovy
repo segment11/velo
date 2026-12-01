@@ -3,9 +3,12 @@ package io.velo.command
 import groovy.transform.CompileStatic
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
+import io.velo.HostAndPort
 import io.velo.MultiWorkerServer
 import io.velo.monitor.RuntimeCpuCollector
-import io.velo.repl.ReplPair
+import io.velo.repl.v2.DownstreamSession
+import io.velo.repl.v2.RoleController
+import io.velo.repl.v2.UpstreamSession
 import io.velo.reply.AsyncReply
 import io.velo.reply.BulkReply
 import io.velo.reply.Reply
@@ -188,14 +191,31 @@ total_blocking_keys:${BlockingList.blockingKeyCount() + BlockingZSet.blockingKey
         r.toString()
     }
 
-    private static List<Tuple2<String, Object>> slaveConnectState(ReplPair replPairAsSlave, int slaveIndex) {
-        List<Tuple2<String, Object>> list = []
+    private static HostAndPort parseAnnounceAddr(String announceAddr) {
+        if (announceAddr == null || announceAddr.isEmpty()) {
+            return new HostAndPort('', 0)
+        }
+        int lastColon = announceAddr.lastIndexOf(':')
+        if (lastColon <= 0 || lastColon == announceAddr.length() - 1) {
+            return new HostAndPort(announceAddr, 0)
+        }
+        try {
+            int port = Integer.parseInt(announceAddr.substring(lastColon + 1))
+            return new HostAndPort(announceAddr.substring(0, lastColon), port)
+        } catch (NumberFormatException ignored) {
+            return new HostAndPort(announceAddr, 0)
+        }
+    }
 
-        def state = "ip=${replPairAsSlave.host},port=${replPairAsSlave.port}," +
-                "state=${replPairAsSlave.isLinkUpAnyOk() ? 'online' : 'offline'},offset=${replPairAsSlave.slaveLastCatchUpBinlogAsReplOffset},lag=1"
-        list << new Tuple2("slave${slaveIndex}", state)
+    private static String formatReplId(long replId) {
+        Long.toHexString(replId).padLeft(40, '0')
+    }
 
-        list
+    private static Tuple2<String, Object> slaveConnectState(DownstreamSession session, int slaveIndex) {
+        def hp = parseAnnounceAddr(session.announceAddr())
+        def stateStr = session.isInSnapshot() ? 'wait_bgsave' : 'online'
+        def state = "ip=${hp.host},port=${hp.port},state=${stateStr},offset=${session.ackedLsn()},lag=0".toString()
+        new Tuple2<String, Object>("slave${slaveIndex}".toString(), state)
     }
 
     static String memory() {
@@ -242,108 +262,83 @@ maxmemory_human:${totalMaxHumanReadable}
 
     private String replication() {
         def firstOneSlot = localPersist.currentThreadFirstOneSlot()
+        def roleController = RoleController.getInstance()
+        def seqBinlog = firstOneSlot?.getSeqBinlog()
+        long earliestLsn = seqBinlog != null ? seqBinlog.earliestLsn() : 0L
+        long headLsn = seqBinlog != null ? seqBinlog.headLsn() : 0L
+        long histlen = Math.max(0L, headLsn - earliestLsn)
 
         LinkedList<Tuple2<String, Object>> list = []
 
-        def isSelfSlave = firstOneSlot.isAsSlave()
-        list << new Tuple2('role', isSelfSlave ? 'slave' : 'master')
+        def isSelfSlave = roleController.isSlave() || (firstOneSlot != null && firstOneSlot.isAsSlave())
+        list << new Tuple2<String, Object>('role', isSelfSlave ? 'slave' : 'master')
 
         if (isSelfSlave) {
-            list << new Tuple2('connected_slaves', 0)
-        } else {
-            def slaveReplPairList = firstOneSlot.slaveReplPairListSelfAsMaster
-            list << new Tuple2('connected_slaves', slaveReplPairList.size())
-        }
+            def upstream = firstOneSlot?.getUpstreamSession()
+            String masterHost = upstream != null
+                    ? upstream.masterHost()
+                    : (roleController.masterHost() ?: '')
+            int masterPort = upstream != null ? upstream.masterPort() : roleController.masterPort()
+            boolean linkUp = upstream != null && upstream.state() == UpstreamSession.State.STREAMING
+            long appliedLsn = upstream != null ? upstream.appliedLsn() : 0L
+            long masterHeadLsn = upstream != null ? upstream.lastMasterHeadLsn() : 0L
+            long replId = upstream != null ? upstream.replId() : 0L
 
-        if (isSelfSlave) {
-            def replPairAsSlave = firstOneSlot.onlyOneReplPairAsSlave
-            list << new Tuple2('master_host', replPairAsSlave.host)
-            list << new Tuple2('master_port', replPairAsSlave.port)
-
-            list << new Tuple2('master_replid', replPairAsSlave.slaveUuid.toString().padLeft(40, '0'))
-            list << new Tuple2('master_replid2', '0' * 40)
-
-            // Real link state from the actual replication TCP client.
-            // Previously hard-coded "connected" — which masked Sentinel failover signals.
-            def tcpClientUp = replPairAsSlave.isLinkUpAnyOk()
-            list << new Tuple2('master_link_status', tcpClientUp ? 'up' : 'down')
-
-            def masterFo = replPairAsSlave.masterBinlogCurrentFileIndexAndOffset
-            list << new Tuple2('master_repl_offset', masterFo ? masterFo.asReplOffset() : 0)
-
-            list << new Tuple2('slave_read_repl_offset', replPairAsSlave.slaveLastCatchUpBinlogAsReplOffset)
-            list << new Tuple2('slave_repl_offset', replPairAsSlave.slaveLastCatchUpBinlogAsReplOffset)
-
-            list << new Tuple2('slave_read_only', firstOneSlot.isReadonly() ? 1 : 0)
-            list << new Tuple2('slave_priority', ConfForGlobal.sentinelReplicaPriority)
-            list << new Tuple2('replica_priority', ConfForGlobal.sentinelReplicaPriority)
+            list << new Tuple2<String, Object>('master_host', masterHost)
+            list << new Tuple2<String, Object>('master_port', masterPort)
+            list << new Tuple2<String, Object>('master_link_status', linkUp ? 'up' : 'down')
+            list << new Tuple2<String, Object>('slave_read_repl_offset', appliedLsn)
+            list << new Tuple2<String, Object>('slave_repl_offset', appliedLsn)
+            list << new Tuple2<String, Object>('slave_read_only', 1)
+            list << new Tuple2<String, Object>('slave_priority', ConfForGlobal.sentinelReplicaPriority)
+            list << new Tuple2<String, Object>('replica_priority', ConfForGlobal.sentinelReplicaPriority)
 
             // Sentinel-configured announce host/port, with fall-back to local listen address.
             def announcedHp = ConfForGlobal.announcedHostPort()
-            list << new Tuple2('replica_announced', 1)
-            list << new Tuple2('replica-announce-ip', announcedHp.host ?: '')
-            list << new Tuple2('replica-announce-port', String.valueOf(announcedHp.port))
+            list << new Tuple2<String, Object>('replica_announced', 1)
+            list << new Tuple2<String, Object>('replica-announce-ip', announcedHp.host ?: '')
+            list << new Tuple2<String, Object>('replica-announce-port', String.valueOf(announcedHp.port))
 
-            list << new Tuple2('master_failover_state', MultiWorkerServer.STATIC_GLOBAL_V.masterFailoverState)
-            list << new Tuple2('repl_backlog_active', 1)
-            list << new Tuple2('repl_backlog_size', 1048576)
-            list << new Tuple2('repl_backlog_first_byte_offset', 1)
-            list << new Tuple2('repl_backlog_histlen', replPairAsSlave.slaveLastCatchUpBinlogAsReplOffset)
+            list << new Tuple2<String, Object>('connected_slaves', 0)
+            list << new Tuple2<String, Object>('master_failover_state', roleController.masterFailoverState())
+            list << new Tuple2<String, Object>('master_replid', formatReplId(replId))
+            list << new Tuple2<String, Object>('master_replid2', '0' * 40)
+            list << new Tuple2<String, Object>('master_repl_offset', masterHeadLsn)
+            list << new Tuple2<String, Object>('second_repl_offset', -1)
+            list << new Tuple2<String, Object>('repl_backlog_active', 1)
+            list << new Tuple2<String, Object>('repl_backlog_size', 1048576)
+            list << new Tuple2<String, Object>('repl_backlog_first_byte_offset', earliestLsn)
+            list << new Tuple2<String, Object>('repl_backlog_histlen', histlen)
         } else {
-            // Master mode: prefer replicaAnnounceIp/Port so Sentinel sees a reachable address.
-            def announcedHp = ConfForGlobal.announcedHostPort()
-            list << new Tuple2('master_host', announcedHp.host ?: '')
-            list << new Tuple2('master_port', String.valueOf(announcedHp.port))
+            def registry = firstOneSlot?.getDownstreamRegistry()
+            List<DownstreamSession> sessions = registry != null
+                    ? registry.sessionsSnapshot()
+                    : Collections.<DownstreamSession>emptyList()
+            long replId = seqBinlog != null ? seqBinlog.replId() : 0L
 
-            def replPairAsMasterList = firstOneSlot.replPairAsMasterList
-            if (!replPairAsMasterList.isEmpty()) {
-                // Real Redis emits all slaveN: lines consecutively immediately after connected_slaves
-                // and before master_replid; keep the same order so Redis Sentinel's line-based parser
-                // sees every replica in the expected position. One line per replica, so that
-                // connected_slaves and the emitted slaveN lines always agree (no hard cap).
-                for (int i = 0; i < replPairAsMasterList.size(); i++) {
-                    list.addAll slaveConnectState(replPairAsMasterList.get(i), i)
-                }
-
-                def firstReplPair = replPairAsMasterList.getFirst()
-                list << new Tuple2('master_replid', firstReplPair.slaveUuid.toString().padLeft(40, '0'))
-                list << new Tuple2('master_repl_offset', firstOneSlot.binlog.currentReplOffset())
-
-                // for redis 6.x compat
-                list << new Tuple2('master_link_status', firstReplPair.isLinkUpAnyOk() ? 'up' : 'down')
-                list << new Tuple2('slave_repl_offset', firstReplPair.slaveLastCatchUpBinlogAsReplOffset)
-
-                if (replPairAsMasterList.size() > 1) {
-                    def secondReplPair = replPairAsMasterList.get(1)
-
-                    list << new Tuple2('master_replid2', secondReplPair.slaveUuid.toString().padLeft(40, '0'))
-                    list << new Tuple2('second_repl_offset', secondReplPair.slaveLastCatchUpBinlogAsReplOffset)
-                } else {
-                    list << new Tuple2('master_replid2', '0' * 40)
-                    list << new Tuple2('second_repl_offset', -1)
-                }
-
-                list << new Tuple2('repl_backlog_histlen', firstReplPair.slaveLastCatchUpBinlogAsReplOffset)
-            } else {
-                list << new Tuple2('master_replid', '0' * 40)
-                list << new Tuple2('master_replid2', '0' * 40)
-
-                // Healthy master with no replicas still produces binlog; report real offset.
-                // Previous code emitted -1 here, which Sentinel treats as a broken master.
-                list << new Tuple2('master_repl_offset', firstOneSlot.binlog.currentReplOffset())
-                list << new Tuple2('second_repl_offset', -1)
-
-                // for redis 6.x compat — no slaves so no link to report.
-                list << new Tuple2('master_link_status', 'down')
-                list << new Tuple2('slave_repl_offset', '0')
-
-                list << new Tuple2('repl_backlog_histlen', 0)
+            // Real Redis emits all slaveN: lines consecutively immediately after connected_slaves
+            // and before master_replid; keep the same order so Redis Sentinel's line-based parser
+            // sees every replica in the expected position. One line per replica, so that
+            // connected_slaves and the emitted slaveN lines always agree (no hard cap).
+            list << new Tuple2<String, Object>('connected_slaves', sessions.size())
+            for (int i = 0; i < sessions.size(); i++) {
+                list << slaveConnectState(sessions.get(i), i)
             }
 
-            list << new Tuple2('master_failover_state', MultiWorkerServer.STATIC_GLOBAL_V.masterFailoverState)
-            list << new Tuple2('repl_backlog_active', 1)
-            list << new Tuple2('repl_backlog_size', 1048576)
-            list << new Tuple2('repl_backlog_first_byte_offset', 1)
+            // Master mode: prefer replicaAnnounceIp/Port so Sentinel sees a reachable address.
+            def announcedHp = ConfForGlobal.announcedHostPort()
+            list << new Tuple2<String, Object>('master_host', announcedHp.host ?: '')
+            list << new Tuple2<String, Object>('master_port', String.valueOf(announcedHp.port))
+
+            list << new Tuple2<String, Object>('master_failover_state', roleController.masterFailoverState())
+            list << new Tuple2<String, Object>('master_replid', formatReplId(replId))
+            list << new Tuple2<String, Object>('master_replid2', '0' * 40)
+            list << new Tuple2<String, Object>('master_repl_offset', headLsn)
+            list << new Tuple2<String, Object>('second_repl_offset', -1)
+            list << new Tuple2<String, Object>('repl_backlog_active', 1)
+            list << new Tuple2<String, Object>('repl_backlog_size', 1048576)
+            list << new Tuple2<String, Object>('repl_backlog_first_byte_offset', earliestLsn)
+            list << new Tuple2<String, Object>('repl_backlog_histlen', histlen)
         }
 
         def sb = new StringBuilder()

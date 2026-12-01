@@ -1,13 +1,32 @@
 package io.velo
 
-import io.velo.repl.ReplPairTest
+import io.velo.persist.BigStringFiles
+import io.velo.persist.OneSlot
+import io.velo.repl.v2.BigStringStaging
+import io.velo.repl.v2.DownstreamRegistry
+import io.velo.repl.v2.UpstreamSession
+import io.velo.repl.v2.UpstreamTransport
 import spock.lang.Specification
 
 class VeloUserDataInSocketTest extends Specification {
     def 'test base'() {
         given:
+        def tempDir = File.createTempDir('velo-ud-', '')
+        def dummySlot = new OneSlot((short) 0)
+        def upstream = new UpstreamSession(
+                dummySlot, (short) 1, '127.0.0.1', 6379, '127.0.0.1:6380',
+                Stub(UpstreamTransport), Stub(UpstreamSession.CheckpointStore),
+                { long d, Runnable r -> ({ -> } as DownstreamRegistry.Cancellable) } as DownstreamRegistry.TimerScheduler,
+                1L, DictMap.instance, null, null,
+                UpstreamSession.DEFAULT_SNAPSHOT_MAX_BYTES,
+                UpstreamSession.DEFAULT_FETCH_MAX_BYTES,
+                UpstreamSession.DEFAULT_FETCH_WAIT_MS,
+                UpstreamSession.DEFAULT_FETCH_TIMEOUT_GRACE_MS,
+                UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES,
+                new BigStringStaging(new BigStringFiles((short) 0, tempDir)))
+
         def one = new VeloUserDataInSocket()
-        def two = new VeloUserDataInSocket(ReplPairTest.mockAsSlave())
+        def two = new VeloUserDataInSocket(upstream)
 
         expect:
         one.connectedTimeMillis > 0L
@@ -15,6 +34,7 @@ class VeloUserDataInSocketTest extends Specification {
         one.lastSendCommand == null
         one.sendCommandCount == 0L
         one.lastSetSeq == 0L
+        one.lastSetLsn == 0L
         one.lastSetSlot == (short) 0
         one.netInBytesLength == 0L
         one.netOutBytesLength == 0L
@@ -26,8 +46,10 @@ class VeloUserDataInSocketTest extends Specification {
         one.replyMode == VeloUserDataInSocket.ReplyMode.on
         one.lastScanAssignCursor == 0
         one.beginScanSeq == 0
-        one.replPairAsSlaveInTcpClient == null
-        two.replPairAsSlaveInTcpClient != null
+        one.upstreamSessionInTcpClient == null
+        two.upstreamSessionInTcpClient.is(upstream)
+        one.downstreamSessionId == 0L
+        one.downstreamSlot == (short) -1
 
         VeloUserDataInSocket.ReplyMode.from('on') == VeloUserDataInSocket.ReplyMode.on
         VeloUserDataInSocket.ReplyMode.from('off') == VeloUserDataInSocket.ReplyMode.off
@@ -52,6 +74,8 @@ class VeloUserDataInSocketTest extends Specification {
         one.libName = 'Jedis'
         one.libVer = '4.3'
         one.setClientId(42L)
+        one.setDownstreamSessionId(99L)
+        one.setDownstreamSlot((short) 2)
         then:
         one.replyMode == VeloUserDataInSocket.ReplyMode.off
         one.lastScanAssignCursor == 1
@@ -61,5 +85,10 @@ class VeloUserDataInSocketTest extends Specification {
         one.libVer == '4.3'
         one.getClientId() == 42L
         one.clientId == 42L
+        one.getDownstreamSessionId() == 99L
+        one.getDownstreamSlot() == (short) 2
+
+        cleanup:
+        tempDir.deleteDir()
     }
 }

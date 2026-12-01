@@ -1,28 +1,30 @@
 package io.velo.repl;
 
+import java.util.Arrays;
+
 import io.netty.buffer.ByteBuf;
 import org.jetbrains.annotations.TestOnly;
 
-import java.util.Arrays;
+import io.velo.repl.v2.ReplMessageType;
 
 /**
- * Represents a request message from bytes in the REPL protocol.
+ * Represents a decoded frame in the X-REPL v2 replication protocol.
  */
 public class ReplRequest {
-    private long slaveUuid;
+    private long sessionId;
     private short slot;
-    private ReplType type;
+    private ReplMessageType type;
     private int expectLength;
     private byte[] data;
     private int dataLength;
 
     /**
-     * Gets the slave's UUID.
+     * Gets the replication session identifier.
      *
-     * @return the slave's UUID
+     * @return the session identifier
      */
-    public long getSlaveUuid() {
-        return slaveUuid;
+    public long getSessionId() {
+        return sessionId;
     }
 
     /**
@@ -35,27 +37,27 @@ public class ReplRequest {
     }
 
     /**
-     * Gets the replication type.
+     * Gets the replication message type.
      *
-     * @return the replication type
+     * @return the message type
      */
-    public ReplType getType() {
+    public ReplMessageType getType() {
         return type;
     }
 
     /**
-     * Gets the data bytes.
+     * Gets the payload bytes.
      *
-     * @return the data bytes
+     * @return the payload bytes
      */
     public byte[] getData() {
         return isFullyRead() ? data : Arrays.copyOf(data, dataLength);
     }
 
     /**
-     * Gets the backing data array directly without copying. Test only.
+     * Gets the backing payload array directly without copying. Test only.
      *
-     * @return the raw backing data array
+     * @return the raw backing payload array
      */
     @TestOnly
     public byte[] getRawData() {
@@ -63,13 +65,13 @@ public class ReplRequest {
     }
 
     /**
-     * Sets the slave's UUID (test only).
+     * Sets the replication session identifier (test only).
      *
-     * @param slaveUuid the slave's UUID
+     * @param sessionId the session identifier
      */
     @TestOnly
-    public void setSlaveUuid(long slaveUuid) {
-        this.slaveUuid = slaveUuid;
+    public void setSessionId(long sessionId) {
+        this.sessionId = sessionId;
     }
 
     /**
@@ -83,19 +85,19 @@ public class ReplRequest {
     }
 
     /**
-     * Sets the replication type (test only).
+     * Sets the replication message type (test only).
      *
-     * @param type the replication type
+     * @param type the message type
      */
     @TestOnly
-    public void setType(ReplType type) {
+    public void setType(ReplMessageType type) {
         this.type = type;
     }
 
     /**
-     * Sets the data bytes (test only).
+     * Sets the payload bytes (test only).
      *
-     * @param data the data bytes
+     * @param data the payload bytes
      */
     @TestOnly
     public void setData(byte[] data) {
@@ -105,21 +107,23 @@ public class ReplRequest {
     }
 
     /**
-     * @param slaveUuid    the slave UUID
+     * Creates a new decoded or partially decoded X-REPL v2 frame.
+     *
+     * @param sessionId    the replication session identifier
      * @param slot         the slot index
-     * @param type         the replication type
-     * @param data         the data bytes
-     * @param expectLength the expected data length
+     * @param type         the message type
+     * @param data         the initially read payload bytes
+     * @param expectLength the expected total payload length (may be {@code 0} for empty payloads such as {@code BYE})
      */
-    public ReplRequest(long slaveUuid, short slot, ReplType type, byte[] data, int expectLength) {
-        if (expectLength <= 0) {
-            throw new IllegalArgumentException("Repl request expected length should be positive");
+    public ReplRequest(long sessionId, short slot, ReplMessageType type, byte[] data, int expectLength) {
+        if (expectLength < 0) {
+            throw new IllegalArgumentException("Repl request expected length should be non-negative");
         }
         if (data.length > expectLength) {
             throw new IllegalArgumentException("Repl request data length exceeds expected length");
         }
 
-        this.slaveUuid = slaveUuid;
+        this.sessionId = sessionId;
         this.slot = slot;
         this.type = type;
         this.expectLength = expectLength;
@@ -134,7 +138,7 @@ public class ReplRequest {
     }
 
     /**
-     * Checks if the request is fully read.
+     * Checks if the request payload is fully read.
      *
      * @return true if the request is fully read, false otherwise
      */
@@ -152,7 +156,7 @@ public class ReplRequest {
     }
 
     /**
-     * Updates the request with the next bytes to read.
+     * Appends the next {@code n} payload bytes from {@code nettyBuf}.
      *
      * @param nettyBuf the source of bytes to read
      * @param n        the number of bytes to read
@@ -169,11 +173,11 @@ public class ReplRequest {
     }
 
     /**
-     * Creates a copy of the request.
+     * Creates a shallow copy of this request.
      *
      * @return a copy of the request
      */
     public ReplRequest copyShadow() {
-        return new ReplRequest(slaveUuid, slot, type, getData(), expectLength);
+        return new ReplRequest(sessionId, slot, type, getData(), expectLength);
     }
 }

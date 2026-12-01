@@ -6,7 +6,6 @@ import groovy.transform.CompileStatic
 import groovy.util.logging.Slf4j
 import io.velo.ConfForGlobal
 import io.velo.HostAndPort
-import io.velo.repl.LeaderSelector
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
 import io.velo.repl.support.ExtendProtocolCommand
@@ -137,7 +136,7 @@ class FailoverManager {
         oneEndpointStatusMap[hostAndPort] = oneEndpointStatus
     }
 
-    private final LeaderSelector leaderSelector = LeaderSelector.instance
+    private final ClusterWatchZkClient zkClient = ClusterWatchZkClient.instance
 
     @TestOnly
     Closure<Long> slaveReplOffsetProviderForTest
@@ -171,7 +170,7 @@ class FailoverManager {
         oneClusterMeta.masterHostAndPortList = masterHostAndPortList
         def data = objectMapper.writeValueAsString(oneClusterMeta)
 
-        def client = leaderSelector.client
+        def client = zkClient.client
         // zookeeperVeloMetaBasePath already exists
         def nodeStat = client.checkExists().forPath(zookeeperVeloMetaBasePath + '/' + oneClusterName)
         if (nodeStat == null) {
@@ -189,7 +188,7 @@ class FailoverManager {
     synchronized void removeOneMetaFromZookeeper(String oneClusterName) {
         oneEndpointStatusMapByClusterName.remove(oneClusterName)
 
-        def client = leaderSelector.client
+        def client = zkClient.client
         def nodeStat = client.checkExists().forPath(zookeeperVeloMetaBasePath + '/' + oneClusterName)
         if (nodeStat != null) {
             client.delete().forPath(zookeeperVeloMetaBasePath + '/' + oneClusterName)
@@ -237,7 +236,7 @@ class FailoverManager {
         log.warn 'failover manager add delay restart check for failed host and port node, host and port={}:{}', failHostAndPort.host, failHostAndPort.port
         def path = zookeeperVeloMetaBasePath + '/' + DELAY_RESTART_CHECK_FOR_FAILED_HOST_AND_PORT_NODE_NAME_PREFIX + failHostAndPort.toString()
 
-        def client = leaderSelector.client
+        def client = zkClient.client
         def nodeStat = client.checkExists().forPath(path)
         if (nodeStat == null) {
             client.create().forPath(path, clusterxNodesArgs.bytes)
@@ -336,7 +335,7 @@ class FailoverManager {
             return
         }
 
-        def client = leaderSelector.client
+        def client = zkClient.client
         try {
             def clusterxNodesArgs = new String(client.getData().forPath(zookeeperVeloMetaBasePath + '/' + nodeName))
             def jedisPool = jedisPoolHolder.createIfNotCached(hostAndPort.host, hostAndPort.port)
@@ -373,7 +372,7 @@ class FailoverManager {
      * Checks the status of the cluster and performs failover if necessary.
      */
     void checkFailover() {
-        def client = leaderSelector.client
+        def client = zkClient.client
         if (client == null) {
             // not init yet
             return
@@ -382,7 +381,7 @@ class FailoverManager {
         var children = client.getChildren().forPath(zookeeperVeloMetaBasePath)
 
         for (nodeName in children) {
-            if (nodeName == ConfForGlobal.LEADER_LATCH_NODE_NAME) {
+            if (nodeName == ClusterWatchZkClient.LEADER_LATCH_NODE_NAME) {
                 continue
             }
 
@@ -443,7 +442,7 @@ class FailoverManager {
     void postStatusToLeader() {
         loopCount++
 
-        def isSelfLeader = leaderSelector.hasLeadership()
+        def isSelfLeader = zkClient.hasLeadership()
         if (isSelfLeader) {
             if (loopCount % 10 == 0) {
                 log.info 'failover manager as leader, i am alive, loop count={}', loopCount
@@ -452,7 +451,7 @@ class FailoverManager {
             return
         }
 
-        def leaderListenAddress = leaderSelector.getLastGetMasterListenAddressAsSlave()
+        def leaderListenAddress = zkClient.getLastGetMasterListenAddressAsSlave()
         if (!leaderListenAddress) {
             log.warn 'failover manager as slave, leader is null'
             return
