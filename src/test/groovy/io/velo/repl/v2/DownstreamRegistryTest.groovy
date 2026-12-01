@@ -784,10 +784,11 @@ class DownstreamRegistryTest extends Specification {
         when: 'binlog.rebase is called while session 4 is parked'
         binlog.rebase(9999L)
 
-        then: 'parked fetch on session 4 is cancelled cleanly'
+        then: 'parked fetch on session 4 is cancelled with REPLID_MISMATCH'
         t4New.cancelled
         f4New.isDone()
         f4New.get().type() == ReplMessageType.ERROR
+        (f4New.get().payload() as ErrorPayload).code() == ReplErrorCode.REPLID_MISMATCH
         binlog.parkedWaiterCount() == 0
 
         when: 'park again on session 4 and call closeAll'
@@ -914,12 +915,7 @@ class DownstreamRegistryTest extends Specification {
         thrown(IllegalArgumentException)
         !registry.getSession(1L).isInSnapshot()
 
-        when: 'FETCH parks at lsn1 and next append rotates active file (maxKeepFiles=1) expiring lsn1'
-        // Wait: rotation keeps active file starting at lsn1; append 2 records to expire lsn1 on first?
-        // With maxFileLength=40 and maxKeepFiles=1, activeSize > 0 and activeSize + rec2 > 40 rotates to startLsn=lsn1,
-        // deleting file 0 (startLsn=0). So fromLsn=lsn1 is STILL earliestLsn. Instead park at 0 before first?
-        // Actually if we park at lsn1, then append rec2 (rotates to lsn1, earliestLsn=lsn1) -> not expired.
-        // So let's test scheduler throwing RuntimeException cleanly cleans up parked waiter!
+        when: 'scheduler throws RuntimeException while parking fetch'
         registry.handleFetch(1L, new FetchPayload(lsn1, 4096, 500), { delay, task ->
             throw new IllegalStateException('scheduler broken')
         } as TimerScheduler)
@@ -968,6 +964,105 @@ class DownstreamRegistryTest extends Specification {
 
         cleanup:
         registry.cleanUp()
+        oneSlot.cleanUp()
+    }
+
+    def 'test handleFetch validation preserves snapshot state and WAIT callback reentrancy'() {
+        given:
+        def oneSlot = createIsolatedSlot('reentrancy')
+        def binlog = createBinlog('reentrancy_binlog', 120L, 1, 7070L)
+        def serving = new AtomicBoolean(true)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, SLOT_NUMBER,
+                { serving.get() } as BooleanSupplier, { 9000L } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        int buckets = oneSlot.getBucketsPerSlot()
+        def scheduler = new FakeTimerScheduler()
+
+        // Append records so earliestLsn > 0
+        binlog.append(makeWalPut('r1', 1L, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa').toRecord())
+        binlog.append(makeWalPut('r2', 2L, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb').toRecord())
+        long head = binlog.append(makeWalPut('r3', 3L, 'cccccccccccccccccccccccccccccc').toRecord())
+        assert binlog.earliestLsn() > 0L
+
+        // Session 1 starts in FULL_SNAPSHOT mode
+        registry.handleHello(1L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7391', 0L, 0L))
+        assert registry.getSession(1L).isInSnapshot()
+
+        when: 'rejected FETCH with fromLsn > headLsn arrives while session is in snapshot'
+        def aheadRes = registry.handleFetch(1L, new FetchPayload(head + 10L, 4096, 0), scheduler) as SyncResult
+
+        then: 'session remains in snapshot and snapshotCursor is preserved'
+        aheadRes.reply().type() == ReplMessageType.ERROR
+        (aheadRes.reply().payload() as ErrorPayload).code() == ReplErrorCode.REPLID_MISMATCH
+        registry.getSession(1L).isInSnapshot()
+        registry.getSession(1L).ackedLsn() == 0L
+
+        when: 'rejected FETCH with fromLsn < earliestLsn arrives while session is in snapshot'
+        def expiredRes = registry.handleFetch(1L, new FetchPayload(0L, 4096, 0), scheduler) as SyncResult
+
+        then: 'session still remains in snapshot and SNAPSHOT_NEXT still works'
+        expiredRes.reply().type() == ReplMessageType.ERROR
+        (expiredRes.reply().payload() as ErrorPayload).code() == ReplErrorCode.LSN_EXPIRED
+        registry.getSession(1L).isInSnapshot()
+        registry.handleSnapshotNext(1L, new SnapshotNextPayload(4096)).type() == ReplMessageType.SNAPSHOT_DATA
+
+        when: 'WAIT callback synchronously appends to binlog during handleFetch at headLsn'
+        registry.handleHello(2L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7392', 7070L, binlog.earliestLsn()))
+        long currentHead = binlog.headLsn()
+        def appendedLsn = new AtomicLong(0L)
+        registry.registerWaiter(currentHead, 1, {
+            appendedLsn.set(binlog.append(makeWalPut('reentrant:append', 10L, 'v10').toRecord()))
+        })
+        def reentrantAppendRes = registry.handleFetch(2L, new FetchPayload(currentHead, 4096, 1000), scheduler)
+
+        then: 'handleFetch serves the newly appended record synchronously instead of parking'
+        reentrantAppendRes instanceof SyncResult
+        def reentrantReply = (reentrantAppendRes as SyncResult).reply()
+        reentrantReply.type() == ReplMessageType.FETCH_BATCH
+        def reentrantBatch = reentrantReply.payload() as FetchBatchPayload
+        reentrantBatch.nextLsn() == appendedLsn.get()
+        reentrantBatch.headLsn() == appendedLsn.get()
+        def reentrantItems = BinlogPayloadCodec.decodeWireItems(reentrantBatch.recordBytes())
+        reentrantItems.size() == 1
+        WalPutPayload.decode((reentrantItems[0] as WireRecordItem).payload()).key() == 'reentrant:append'
+        binlog.parkedWaiterCount() == 0
+        registry.pendingFetchCount() == 0
+
+        when: 'WAIT callback synchronously calls onDisconnect(sessionId) during handleFetch'
+        long headBeforeDisconnect = binlog.headLsn()
+        registry.registerWaiter(headBeforeDisconnect, 1, {
+            registry.onDisconnect(2L)
+        })
+        def disconnectRes = registry.handleFetch(2L, new FetchPayload(headBeforeDisconnect, 4096, 1000), scheduler)
+
+        then: 'handleFetch returns ERROR(NOT_SERVING) immediately and parks 0 waiters'
+        disconnectRes instanceof SyncResult
+        def discReply = (disconnectRes as SyncResult).reply()
+        discReply.type() == ReplMessageType.ERROR
+        (discReply.payload() as ErrorPayload).code() == ReplErrorCode.NOT_SERVING
+        registry.getSession(2L) == null
+        binlog.parkedWaiterCount() == 0
+        registry.pendingFetchCount() == 0
+
+        when: 'WAIT callback flips serveSlot to false during handleFetch'
+        registry.handleHello(3L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7393', 7070L, binlog.earliestLsn()))
+        long headBeforeStop = binlog.headLsn()
+        registry.registerWaiter(headBeforeStop, 1, {
+            serving.set(false)
+        })
+        def stopServingRes = registry.handleFetch(3L, new FetchPayload(headBeforeStop, 4096, 1000), scheduler)
+
+        then: 'handleFetch returns FETCH_BATCH with serveSlot == false instead of parking'
+        stopServingRes instanceof SyncResult
+        def stopReply = (stopServingRes as SyncResult).reply()
+        stopReply.type() == ReplMessageType.FETCH_BATCH
+        !(stopReply.payload() as FetchBatchPayload).serveSlot()
+        binlog.parkedWaiterCount() == 0
+        registry.pendingFetchCount() == 0
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
         oneSlot.cleanUp()
     }
 }

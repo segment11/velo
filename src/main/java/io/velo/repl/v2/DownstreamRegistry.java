@@ -184,7 +184,9 @@ public class DownstreamRegistry implements NeedCleanUp {
             detachPending(sessionId, this);
             cancelTimerOnce();
             WireReply reply;
-            if (!serveSlotSupplier.getAsBoolean()) {
+            if (binlog.replId() != parkedReplId) {
+                reply = errorReply(ReplErrorCode.REPLID_MISMATCH, "Replication ID changed");
+            } else if (!serveSlotSupplier.getAsBoolean()) {
                 reply = new WireReply(ReplMessageType.FETCH_BATCH,
                         new FetchBatchPayload(binlog.replId(), binlog.headLsn(), fromLsn,
                                 oneSlot.isReadonly(), false, new byte[0]));
@@ -201,6 +203,10 @@ public class DownstreamRegistry implements NeedCleanUp {
             timedOut = true;
             detachPending(sessionId, this);
             binlog.cancelWaiter(sessionId);
+            if (binlog.replId() != parkedReplId) {
+                future.complete(errorReply(ReplErrorCode.REPLID_MISMATCH, "Replication ID changed"));
+                return;
+            }
             boolean serving = serveSlotSupplier.getAsBoolean();
             future.complete(new WireReply(ReplMessageType.FETCH_BATCH,
                     new FetchBatchPayload(binlog.replId(), binlog.headLsn(), fromLsn,
@@ -213,7 +219,7 @@ public class DownstreamRegistry implements NeedCleanUp {
             }
             detachPending(sessionId, this);
             cancelTimerOnce();
-            boolean rebased = binlog.replId() != parkedReplId;
+            boolean rebased = binlog.isRebasing() || binlog.replId() != parkedReplId;
             var code = rebased ? ReplErrorCode.REPLID_MISMATCH : ReplErrorCode.NOT_SERVING;
             var message = rebased ? "Binlog rebased while fetch was parked" : "Fetch cancelled";
             future.complete(errorReply(code, message));
@@ -416,26 +422,43 @@ public class DownstreamRegistry implements NeedCleanUp {
 
         session.touch(clockMs.getAsLong());
         cancelPendingFetch(sessionId);
+
+        if (!serveSlotSupplier.getAsBoolean()) {
+            return new SyncResult(new WireReply(ReplMessageType.FETCH_BATCH,
+                    new FetchBatchPayload(binlog.replId(), binlog.headLsn(), req.fromLsn(),
+                            oneSlot.isReadonly(), false, new byte[0])));
+        }
+
+        long earliestLsn = binlog.earliestLsn();
+        if (req.fromLsn() < earliestLsn) {
+            return new SyncResult(errorReply(ReplErrorCode.LSN_EXPIRED,
+                    "Requested LSN " + req.fromLsn() + " is older than earliestLsn " + earliestLsn));
+        }
+
+        long headLsn = binlog.headLsn();
+        if (req.fromLsn() > headLsn) {
+            return new SyncResult(errorReply(ReplErrorCode.REPLID_MISMATCH,
+                    "Requested LSN " + req.fromLsn() + " exceeds headLsn " + headLsn));
+        }
+
         if (session.isInSnapshot()) {
             session.setSnapshotCursor(null);
             session.setInSnapshot(false);
         }
 
-        long headLsn = binlog.headLsn();
-        if (req.fromLsn() <= headLsn) {
-            session.setAckedLsn(req.fromLsn());
-            notifyWaitListeners();
+        session.setAckedLsn(Math.max(session.ackedLsn(), req.fromLsn()));
+        notifyWaitListeners();
+
+        // Re-verify session, serving state, and binlog head in case a WAIT callback mutated state re-entrantly.
+        if (sessions.get(sessionId) != session) {
+            return new SyncResult(errorReply(ReplErrorCode.NOT_SERVING, "Session closed: " + sessionId));
         }
 
+        headLsn = binlog.headLsn();
         if (!serveSlotSupplier.getAsBoolean()) {
             return new SyncResult(new WireReply(ReplMessageType.FETCH_BATCH,
                     new FetchBatchPayload(binlog.replId(), headLsn, req.fromLsn(),
                             oneSlot.isReadonly(), false, new byte[0])));
-        }
-
-        if (req.fromLsn() < binlog.earliestLsn()) {
-            return new SyncResult(errorReply(ReplErrorCode.LSN_EXPIRED,
-                    "Requested LSN " + req.fromLsn() + " is older than earliestLsn " + binlog.earliestLsn()));
         }
 
         if (req.fromLsn() > headLsn) {
@@ -654,6 +677,10 @@ public class DownstreamRegistry implements NeedCleanUp {
         var sessionIds = new ArrayList<>(sessions.keySet());
         for (var id : sessionIds) {
             onDisconnect(id);
+        }
+        var remainingPendingIds = new ArrayList<>(pendingFetches.keySet());
+        for (var id : remainingPendingIds) {
+            cancelPendingFetch(id);
         }
         sessions.clear();
         for (var listener : waitListeners.values()) {

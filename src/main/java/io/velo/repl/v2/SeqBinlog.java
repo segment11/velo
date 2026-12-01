@@ -116,6 +116,7 @@ public class SeqBinlog implements NeedCleanUp {
     private long activeSize;
     private long headLsn;
     private boolean closed;
+    private boolean rebasing;
 
     /**
      * Opens or initializes a sequential binlog using default limits from {@link ConfForSlot#global}.
@@ -270,9 +271,11 @@ public class SeqBinlog implements NeedCleanUp {
         // Detach activeChannel before cancelling waiters so re-entrant parkWaiter/append calls fail fast.
         var oldActiveChannel = activeChannel;
         activeChannel = null;
+        rebasing = true;
         try {
             cancelAllWaiters();
         } finally {
+            rebasing = false;
             for (var ch : readChannelCache.values()) {
                 closeQuietly(ch);
             }
@@ -451,6 +454,16 @@ public class SeqBinlog implements NeedCleanUp {
         }
 
         return new ReadResult(out.toByteArray(), cursorLsn, false);
+    }
+
+    /**
+     * Returns whether a {@link #rebase(long)} operation is currently in progress (for example, while
+     * cancelling parked {@link FetchWaiter}s).
+     *
+     * @return {@code true} while rebasing, {@code false} otherwise
+     */
+    public boolean isRebasing() {
+        return rebasing;
     }
 
     /**
