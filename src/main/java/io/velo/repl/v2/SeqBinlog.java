@@ -78,7 +78,7 @@ public class SeqBinlog implements NeedCleanUp {
      * The active writer channel is never inserted into this map.
      */
     private final LinkedHashMap<Long, FileChannel> readChannelCache =
-            new LinkedHashMap<>(READ_CHANNEL_CACHE_MAX + 1, 0.75f, true) {
+            new LinkedHashMap<>((int) Math.ceil(READ_CHANNEL_CACHE_MAX / 0.75f) + 1, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<Long, FileChannel> eldest) {
                     if (size() > READ_CHANNEL_CACHE_MAX) {
@@ -148,24 +148,27 @@ public class SeqBinlog implements NeedCleanUp {
 
         discoverExistingFiles();
 
+        File activeFile;
         if (filesByStartLsn.isEmpty()) {
-            var firstFile = binlogFileForStartLsn(0L);
             activeStartLsn = 0L;
-            activeChannel = FileChannel.open(firstFile.toPath(),
-                    StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.CREATE);
-            activeSize = activeChannel.size();
-            activeChannel.position(activeSize);
-            filesByStartLsn.put(0L, firstFile);
+            activeFile = binlogFileForStartLsn(0L);
+            filesByStartLsn.put(0L, activeFile);
         } else {
             var lastEntry = filesByStartLsn.lastEntry();
             activeStartLsn = lastEntry.getKey();
-            activeChannel = FileChannel.open(lastEntry.getValue().toPath(),
-                    StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.CREATE);
-            activeSize = activeChannel.size();
-            activeChannel.position(activeSize);
+            activeFile = lastEntry.getValue();
         }
 
-        headLsn = activeStartLsn + activeSize;
+        var opened = FileChannel.open(activeFile.toPath(),
+                StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.CREATE);
+        try {
+            activeSize = opened.size();
+            activeChannel = opened;
+            headLsn = activeStartLsn + activeSize;
+        } catch (Throwable t) {
+            closeQuietly(opened);
+            throw t;
+        }
     }
 
     /**
@@ -188,7 +191,16 @@ public class SeqBinlog implements NeedCleanUp {
             rotateActiveFile();
         }
 
-        writeFullyAt(activeChannel, ByteBuffer.wrap(framed), activeSize);
+        try {
+            writeFullyAt(activeChannel, ByteBuffer.wrap(framed), activeSize);
+        } catch (IOException e) {
+            try {
+                activeChannel.truncate(activeSize);
+            } catch (IOException truncateEx) {
+                e.addSuppressed(truncateEx);
+            }
+            throw e;
+        }
         activeSize += framed.length;
         headLsn += framed.length;
         return headLsn;
@@ -268,7 +280,7 @@ public class SeqBinlog implements NeedCleanUp {
                                     + ": need " + frameLen + ", available " + (fileSize - posInFile));
                 }
 
-                if (recordCount > 0 && out.size() + frameLen > maxBytes) {
+                if (recordCount > 0 && (long) out.size() + frameLen > maxBytes) {
                     return new ReadResult(out.toByteArray(), cursorLsn, false);
                 }
 
@@ -367,16 +379,19 @@ public class SeqBinlog implements NeedCleanUp {
     }
 
     private void rotateActiveFile() throws IOException {
-        activeChannel.close();
-
         long newStartLsn = headLsn;
         var newFile = binlogFileForStartLsn(newStartLsn);
-        activeChannel = FileChannel.open(newFile.toPath(),
-                StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.CREATE);
+        var newChannel = FileChannel.open(newFile.toPath(),
+                StandardOpenOption.READ, StandardOpenOption.WRITE,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+
+        var oldChannel = activeChannel;
+        activeChannel = newChannel;
         activeStartLsn = newStartLsn;
         activeSize = 0L;
         filesByStartLsn.put(newStartLsn, newFile);
 
+        closeQuietly(oldChannel);
         enforceRetention();
     }
 

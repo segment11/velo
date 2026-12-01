@@ -64,6 +64,7 @@ class SeqBinlogTest extends Specification {
         reopened.fileCount() == 1
 
         cleanup:
+        binlog?.cleanUp()
         reopened?.cleanUp()
     }
 
@@ -90,6 +91,7 @@ class SeqBinlogTest extends Specification {
         reopened.replId() == generatedId
 
         cleanup:
+        binlog?.cleanUp()
         reopened?.cleanUp()
     }
 
@@ -135,6 +137,7 @@ class SeqBinlogTest extends Specification {
         decoded[3].type() == r4.type() && decoded[3].payload() == r4.payload()
 
         cleanup:
+        binlog?.cleanUp()
         reopened?.cleanUp()
     }
 
@@ -424,7 +427,7 @@ class SeqBinlogTest extends Specification {
         binlog?.cleanUp()
     }
 
-    def 'test invalid binlog.meta magic or length throws IOException on open'() {
+    def 'test invalid binlog meta magic or length throws IOException on open'() {
         given:
         def badMagicSlot = new File(tempDir, 'slot-bad-magic')
         def badMagicDir = new File(badMagicSlot, SeqBinlog.DIR_NAME)
@@ -505,6 +508,7 @@ class SeqBinlogTest extends Specification {
         decodeAll(read.bytes())[0].payload() == rec.payload()
 
         cleanup:
+        binlog?.cleanUp()
         reopened?.cleanUp()
     }
 
@@ -547,8 +551,58 @@ class SeqBinlogTest extends Specification {
         thrown(SeqBinlogRecord.CorruptRecordException)
 
         cleanup:
+        b1?.cleanUp()
+        b2?.cleanUp()
+        b3?.cleanUp()
         reopened1?.cleanUp()
         reopened2?.cleanUp()
         reopened3?.cleanUp()
+    }
+
+    def 'test failed rotation preserves activeChannel and rotation truncates pre-existing target file'() {
+        given:
+        def slotDir = new File(tempDir, 'slot-rotate-safe')
+        def r1 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000001'.getBytes(StandardCharsets.UTF_8)) // 20 bytes
+        def r2 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000002'.getBytes(StandardCharsets.UTF_8)) // 20 bytes
+        def r3 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000003'.getBytes(StandardCharsets.UTF_8)) // 20 bytes
+        def binlog = new SeqBinlog((short) 0, slotDir, 25L, 5, 321L)
+        binlog.append(r1)
+
+        and: 'block the target rotated filename with a directory so FileChannel.open fails'
+        def blockedPath = new File(binlog.binlogDir(), 'binlog-00000000000000000020.log')
+        assert blockedPath.mkdir()
+
+        when: 'append triggers rotation and fails opening target file'
+        binlog.append(r2)
+
+        then:
+        thrown(IOException)
+
+        and: 'previous activeChannel remains open and healthy'
+        binlog.headLsn() == 20L
+        binlog.fileCount() == 1
+        decodeAll(binlog.readBatch(0L, Integer.MAX_VALUE).bytes())[0].payload() == r1.payload()
+
+        when: 'remove obstructing directory and pre-populate stale trailing bytes at next rotation target'
+        assert blockedPath.delete()
+        binlog.append(r2)
+        def staleTarget = new File(binlog.binlogDir(), 'binlog-00000000000000000040.log')
+        Files.write(staleTarget.toPath(), new byte[256])
+        binlog.append(r3)
+        def allRead = binlog.readBatch(0L, Integer.MAX_VALUE)
+        def decoded = decodeAll(allRead.bytes())
+
+        then: 'rotation succeeds and truncates stale target file cleanly'
+        binlog.headLsn() == 60L
+        binlog.fileCount() == 3
+        staleTarget.length() == 20L
+        allRead.nextLsn() == 60L
+        decoded.size() == 3
+        decoded[0].payload() == r1.payload()
+        decoded[1].payload() == r2.payload()
+        decoded[2].payload() == r3.payload()
+
+        cleanup:
+        binlog?.cleanUp()
     }
 }
