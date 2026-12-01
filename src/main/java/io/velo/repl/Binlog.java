@@ -850,11 +850,11 @@ public class Binlog implements InMemoryEstimate, NeedCleanUp {
 
         try (var is = new BufferedInputStream(new FileInputStream(binlogFile))) {
             while (true) {
-                var n = is.read(oneSegmentBytes);
-                if (n < 0) {
+                var n = is.readNBytes(oneSegmentBytes, 0, binlogOneSegmentLength);
+                if (n == 0) {
                     break;
                 }
-                byteBuffer.position(0);
+                byteBuffer.position(0).limit(n);
 
                 while (true) {
                     if (byteBuffer.remaining() == 0) {

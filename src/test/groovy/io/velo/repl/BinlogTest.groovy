@@ -642,4 +642,37 @@ class BinlogTest extends Specification {
         slotDir.deleteDir()
         ConfForSlot.global.confRepl.binlogForReadCacheSegmentMaxCount = savedCacheMaxCount
     }
+
+    def 'test analyseBinlogFile limits buffer to partial final segment bytes (bug 95-15)'() {
+        given:
+        def oneSlot = new OneSlot(slot)
+        def dynConfig = new DynConfig(slot, DynConfigTest.tmpFile, oneSlot)
+        dynConfig.binlogOn = true
+        def slotDir = new File('/tmp/velo-data/test-persist/test-slot-analyse-95-15')
+        slotDir.deleteDir()
+        slotDir.mkdirs()
+
+        def binlog = new Binlog(slot, slotDir, dynConfig)
+        def binlogFile = new File(slotDir, 'binlog/binlog-0')
+
+        when: 'empty binlog file is analysed'
+        def emptyCount = Binlog.analyseBinlogFile(binlogFile)
+
+        then:
+        emptyCount == 0L
+
+        when: 'segment 0 holds 5 entries (padded to full segment) and segment 1 holds 1 entry (partial final segment)'
+        5.times { binlog.append(new XSkipApply(it + 1L)) }
+        binlog.moveToNextSegment()
+        binlog.append(new XSkipApply(100L))
+        binlog.cleanUp()
+
+        def totalCount = Binlog.analyseBinlogFile(binlogFile)
+
+        then: 'only the 6 real entries are counted, not stale bytes from segment 0'
+        totalCount == 6L
+
+        cleanup:
+        slotDir.deleteDir()
+    }
 }
