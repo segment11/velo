@@ -4,8 +4,12 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Objects;
 
 import org.jetbrains.annotations.NotNull;
@@ -26,7 +30,7 @@ public class BigStringStaging implements NeedCleanUp {
     public static final int DEFAULT_CHUNK_SIZE = 256 * 1024;
 
     /** File name suffix used for in-flight staged big-string files. */
-    public static final String TMP_SUFFIX = ".tmp";
+    public static final String TMP_SUFFIX = BigStringFiles.TMP_SUFFIX;
 
     private static final Logger log = LoggerFactory.getLogger(BigStringStaging.class);
 
@@ -68,13 +72,13 @@ public class BigStringStaging implements NeedCleanUp {
      */
     public boolean acceptChunk(long uuid, int bucketIndex, long keyHash,
                                int totalLength, int offset, @NotNull byte[] chunkBytes) throws IOException {
-        if (totalLength < 0 || offset < 0 || (long) offset + chunkBytes.length > totalLength) {
+        if (chunkBytes == null || totalLength < 0 || offset < 0 || (long) offset + chunkBytes.length > totalLength) {
             abortActive();
             throw new IOException("Invalid big string chunk bounds: uuid=" + uuid
                     + ", bucketIndex=" + bucketIndex
                     + ", totalLength=" + totalLength
                     + ", offset=" + offset
-                    + ", chunkLength=" + chunkBytes.length);
+                    + ", chunkLength=" + (chunkBytes == null ? -1 : chunkBytes.length));
         }
 
         if (offset == 0) {
@@ -156,16 +160,26 @@ public class BigStringStaging implements NeedCleanUp {
         if (root == null || !root.exists()) {
             return;
         }
-        try (var stream = Files.walk(root.toPath())) {
-            stream.filter(Files::isRegularFile)
-                    .filter(p -> p.getFileName().toString().endsWith(TMP_SUFFIX))
-                    .forEach(p -> {
+        try {
+            Files.walkFileTree(root.toPath(), new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    if (attrs.isRegularFile() && file.getFileName().toString().endsWith(TMP_SUFFIX)) {
                         try {
-                            Files.deleteIfExists(p);
+                            Files.deleteIfExists(file);
                         } catch (IOException e) {
-                            log.warn("Failed to delete leftover big string tmp file: {}", p, e);
+                            log.warn("Failed to delete leftover big string tmp file: {}", file, e);
                         }
-                    });
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    log.warn("Failed to access path during big string purgeAll: {}", file, exc);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
         } catch (IOException e) {
             log.warn("Failed to walk big string dir during purgeAll: {}", root, e);
         }

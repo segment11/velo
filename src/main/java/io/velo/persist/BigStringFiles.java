@@ -97,7 +97,9 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
     long bigStringMissingFileTotal = 0L;
 
     private static final String BIG_STRING_DIR_NAME = "big-string";
-    private static final String TMP_SUFFIX = ".tmp";
+
+    /** File name suffix used for in-flight staged temporary big-string files. */
+    public static final String TMP_SUFFIX = ".tmp";
 
     private LRUMap<Long, byte[]> bigStringBytesByUuidLRU;
 
@@ -520,12 +522,17 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
         if (!stagedTmpFile.exists() || !stagedTmpFile.isFile()) {
             throw new IOException("Staged big string file does not exist: " + stagedTmpFile);
         }
+        long actualLength = Files.size(stagedTmpFile.toPath());
+        if (actualLength != totalLength) {
+            throw new IOException("Staged big string file length mismatch: expected=" + totalLength
+                    + ", actual=" + actualLength + ", file=" + stagedTmpFile);
+        }
 
         var bucketDir = new File(bigStringDir, String.valueOf(bucketIndex));
         Files.createDirectories(bucketDir.toPath());
 
         var target = new File(bucketDir, uuid + "_" + keyHash);
-        var existed = target.exists();
+        var existed = target.isFile();
         var prevLen = existed ? target.length() : 0L;
 
         var beginT = System.nanoTime();

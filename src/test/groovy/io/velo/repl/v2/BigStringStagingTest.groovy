@@ -1,12 +1,13 @@
 package io.velo.repl.v2
 
-import io.velo.persist.BigStringFiles
-import spock.lang.Specification
-import spock.lang.TempDir
-
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+
+import spock.lang.Specification
+import spock.lang.TempDir
+
+import io.velo.persist.BigStringFiles
 
 class BigStringStagingTest extends Specification {
     static final short SLOT = 0
@@ -266,6 +267,15 @@ class BigStringStagingTest extends Specification {
         thrown(IOException)
         !staging.hasInFlight()
         !tmpFile.exists()
+
+        when: 'null chunkBytes aborts active staging and throws IOException'
+        assert !staging.acceptChunk(77L, 0, 777L, 100, 0, new byte[20])
+        staging.acceptChunk(77L, 0, 777L, 100, 20, null)
+
+        then:
+        thrown(IOException)
+        !staging.hasInFlight()
+        !tmpFile.exists()
     }
 
     def 'test abandoned in-flight tmp is cleaned up when new offset zero starts'() {
@@ -339,6 +349,21 @@ class BigStringStagingTest extends Specification {
 
         then:
         thrown(IOException)
+
+        when: 'commitStagedFile called directly with mismatched totalLength'
+        def mismatchedTmp = new File(bucketDir, '102_1002.tmp')
+        mismatchedTmp.bytes = [1, 2, 3, 4] as byte[]
+        def mismatchedTarget = new File(bucketDir, '102_1002')
+        bigStringFiles.commitStagedFile(102L, 5, 1002L, mismatchedTmp, 10)
+
+        then: 'throws IOException without moving tmp file or altering stats'
+        thrown(IOException)
+        mismatchedTmp.exists()
+        !mismatchedTarget.exists()
+        bigStringFiles.getWriteFileCountTotal() == 0L
+        bigStringFiles.getWriteByteLengthTotal() == 0L
+        bigStringFiles.getBigStringFilesCount() == 0
+        bigStringFiles.getDiskUsage() == 0L
 
         when: 'staging attempts to open tmp file in a read-only bucket directory'
         def roBucketDir = new File(bigStringFiles.getBigStringDir(), '6')
@@ -421,8 +446,26 @@ class BigStringStagingTest extends Specification {
         noExceptionThrown()
         lockedTmp.exists()
 
+        when: 'purgeAll encounters an unreadable bucket dir alongside readable sibling bucket with tmp files'
+        def unreadableDir = new File(bigStringFiles.getBigStringDir(), '8')
+        unreadableDir.mkdirs()
+        def siblingDir = new File(bigStringFiles.getBigStringDir(), '9')
+        siblingDir.mkdirs()
+        def siblingTmp = new File(siblingDir, "9_900${BigStringStaging.TMP_SUFFIX}")
+        siblingTmp.bytes = [9, 8, 7] as byte[]
+        Files.setAttribute(unreadableDir.toPath(),
+                'posix:permissions', PosixFilePermissions.fromString('---------'))
+        staging.purgeAll()
+
+        then: 'purgeAll does not throw and still cleans sibling bucket tmp files'
+        noExceptionThrown()
+        !siblingTmp.exists()
+        bigStringFiles.getBigStringBytes(1L, 0, 11L) == committed0
+
         when: 'purgeAll is called after bigStringDir is removed'
         Files.setAttribute(roDir.toPath(),
+                'posix:permissions', PosixFilePermissions.fromString('rwxrwxrwx'))
+        Files.setAttribute(unreadableDir.toPath(),
                 'posix:permissions', PosixFilePermissions.fromString('rwxrwxrwx'))
         bigStringFiles.getBigStringDir().deleteDir()
         staging.purgeAll()
@@ -433,6 +476,10 @@ class BigStringStagingTest extends Specification {
         cleanup:
         if (roDir != null && roDir.exists()) {
             Files.setAttribute(roDir.toPath(),
+                    'posix:permissions', PosixFilePermissions.fromString('rwxrwxrwx'))
+        }
+        if (unreadableDir != null && unreadableDir.exists()) {
+            Files.setAttribute(unreadableDir.toPath(),
                     'posix:permissions', PosixFilePermissions.fromString('rwxrwxrwx'))
         }
     }
