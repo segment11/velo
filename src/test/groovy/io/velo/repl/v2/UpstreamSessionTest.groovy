@@ -2,14 +2,11 @@ package io.velo.repl.v2
 
 import java.io.File
 import java.io.IOException
-import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.util.ArrayDeque
 import java.util.Queue
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import java.util.function.BooleanSupplier
 import java.util.function.Consumer
 import java.util.function.LongSupplier
@@ -171,6 +168,7 @@ class UpstreamSessionTest extends Specification {
         long appliedLsn = 0L
         int saveCount = 0
         int clearCount = 0
+        RuntimeException failNextSave = null
 
         @Override
         long loadReplId() {
@@ -184,6 +182,11 @@ class UpstreamSessionTest extends Specification {
 
         @Override
         void save(long replId, long appliedLsn) {
+            if (failNextSave != null) {
+                def ex = failNextSave
+                failNextSave = null
+                throw ex
+            }
             this.replId = replId
             this.appliedLsn = appliedLsn
             saveCount++
@@ -222,6 +225,10 @@ class UpstreamSessionTest extends Specification {
                 fired = true
                 task.run()
             }
+        }
+
+        void forceFireEvenIfCancelled() {
+            task.run()
         }
     }
 
@@ -521,9 +528,7 @@ class UpstreamSessionTest extends Specification {
         checkpoint.replId == 0L
         checkpoint.appliedLsn == 0L
 
-        when: 'resetting DictMap before applying snapshot batches so dict replication is verified end-to-end'
-        // Wait: master SnapshotReader already captured dicts or reads from DictMap during nextBatch.
-        // We pump all snapshot batches to completion while observing canRead == false throughout SNAPSHOT.
+        when: 'pumping all snapshot batches to completion while observing canRead stays false'
         boolean sawCanReadFalseDuringSnapshot = true
         while (session.state() == UpstreamSession.State.SNAPSHOT) {
             if (slaveSlot.isCanRead() || session.isCaughtUp()) {
@@ -1305,6 +1310,11 @@ class UpstreamSessionTest extends Specification {
         thrown(IllegalArgumentException)
 
         when:
+        new UpstreamSession(slaveSlot, SLOT_NUMBER, '127.0.0.1', 65536, 'addr', transport, checkpoint, timers)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
         new UpstreamSession(slaveSlot, SLOT_NUMBER, '127.0.0.1', 7379, 'addr', transport, checkpoint, timers,
                 1L, DictMap.getInstance(), null, null, 0, 1024, 1000, 4000L, 0L, null)
         then:
@@ -1701,6 +1711,173 @@ class UpstreamSessionTest extends Specification {
         replayedBigCv != null && replayedBigCv.isBigString()
         slaveSlot.getBigStringFiles().getBigStringBytes(
                 replayedBigCv.getBigStringMetaUuid(), bigBucket, bigHash) == fullBigBytes
+
+        cleanup:
+        session.cleanUp()
+        slaveSlot.cleanUp()
+    }
+
+    def 'test late frames ignored in INIT during backoff and without in-flight request plus stale reconnect timer and checkpoint save failure'() {
+        given:
+        def slaveSlot = createIsolatedSlot('resilience_slave')
+        def checkpoint = new InMemoryCheckpointStore()
+        checkpoint.replId = 6000L
+        checkpoint.appliedLsn = 80L
+        def transport = new InMemoryTransport()
+        transport.autoConnect = false
+        def timers = new FakeTimerScheduler()
+
+        def session = new UpstreamSession(
+                slaveSlot, SLOT_NUMBER, '127.0.0.1', 7379, '127.0.0.1:7380',
+                transport, checkpoint, timers,
+                951L, DictMap.getInstance(), null, null,
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+
+        when: 'delivering late ERROR and BYE while still in INIT'
+        session.onMessage(951L, ReplMessageType.ERROR,
+                new ErrorPayload(ReplErrorCode.INCOMPATIBLE, 'late init error').encode())
+        session.onMessage(951L, ReplMessageType.BYE, ByePayload.INSTANCE.encode())
+
+        then: 'ignored completely'
+        session.state() == UpstreamSession.State.INIT
+        checkpoint.replId == 6000L
+        checkpoint.appliedLsn == 80L
+        session.currentBackoffMs() == 0L
+
+        when: 'starting with async connect pending (inFlightRequest == false) and delivering unsolicited ERROR'
+        session.start()
+        assert session.state() == UpstreamSession.State.HANDSHAKING
+        assert !session.isInFlightRequest()
+        session.onMessage(951L, ReplMessageType.ERROR,
+                new ErrorPayload(ReplErrorCode.LSN_EXPIRED, 'unsolicited error before HELLO').encode())
+
+        then: 'unsolicited ERROR ignored without clearing checkpoint or triggering backoff'
+        session.state() == UpstreamSession.State.HANDSHAKING
+        checkpoint.replId == 6000L
+        checkpoint.appliedLsn == 80L
+        session.currentBackoffMs() == 0L
+
+        when: 'entering reconnect backoff and receiving late ERROR and BYE while waiting on reconnectTimer'
+        timers.lastActive().fire()
+        assert session.currentBackoffMs() == 200L
+        def backoffTimer1 = timers.lastActive()
+        assert backoffTimer1.delayMs == 200L
+
+        session.onMessage(951L, ReplMessageType.ERROR,
+                new ErrorPayload(ReplErrorCode.INCOMPATIBLE, 'late error during backoff').encode())
+        session.onMessage(951L, ReplMessageType.ERROR,
+                new ErrorPayload(ReplErrorCode.LSN_EXPIRED, 'late expired during backoff').encode())
+        session.onMessage(951L, ReplMessageType.BYE, ByePayload.INSTANCE.encode())
+
+        then: 'all late frames ignored: backoff unchanged, checkpoint intact, session not closed'
+        session.state() != UpstreamSession.State.CLOSED
+        session.currentBackoffMs() == 200L
+        checkpoint.replId == 6000L
+        checkpoint.appliedLsn == 80L
+        backoffTimer1.isActive()
+
+        when: 'reconnect succeeds into STREAMING, then stale cancelled backoffTimer1 fires late'
+        transport.autoConnect = true
+        backoffTimer1.fire()
+        session.onMessage(951L, ReplMessageType.HI,
+                new HiPayload(HiMode.INCREMENTAL, 6000L, 80L, 80L, false, true).encode())
+        session.onMessage(951L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(6000L, 80L, 80L, false, true, new byte[0]).encode())
+        assert session.state() == UpstreamSession.State.STREAMING
+        assert session.isCaughtUp()
+        assert slaveSlot.isCanRead()
+
+        // Simulate disconnect -> schedules timer T2, then cancel/reconnect to T3, then force-fire stale T2
+        transport.simulateDisconnect()
+        def staleTimerT2 = timers.lastActive()
+        assert staleTimerT2.delayMs == 200L
+        staleTimerT2.fire()
+        session.onMessage(951L, ReplMessageType.HI,
+                new HiPayload(HiMode.INCREMENTAL, 6000L, 80L, 80L, false, true).encode())
+        session.onMessage(951L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(6000L, 80L, 80L, false, true, new byte[0]).encode())
+        assert session.state() == UpstreamSession.State.STREAMING
+        assert slaveSlot.isCanRead()
+
+        // Force-fire already-cancelled staleTimerT2 while session is healthy and STREAMING
+        staleTimerT2.forceFireEvenIfCancelled()
+
+        then: 'stale reconnect timer callback is a no-op and does not disturb active STREAMING session'
+        session.state() == UpstreamSession.State.STREAMING
+        session.isCaughtUp()
+        slaveSlot.isCanRead()
+        session.currentBackoffMs() == 0L
+
+        when: 'FETCH_BATCH has nextLsn > headLsn'
+        session.onMessage(951L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(6000L, 100L, 120L, false, true, new byte[0]).encode())
+
+        then: 'rejected cleanly with reconnect backoff and unchanged appliedLsn'
+        session.appliedLsn() == 80L
+        !slaveSlot.isCanRead()
+        session.currentBackoffMs() == 200L
+
+        when: 'checkpointStore.save throws during FETCH_BATCH'
+        timers.lastActive().fire()
+        session.onMessage(951L, ReplMessageType.HI,
+                new HiPayload(HiMode.INCREMENTAL, 6000L, 80L, 150L, false, true).encode())
+        assert session.state() == UpstreamSession.State.STREAMING
+        checkpoint.failNextSave = new RuntimeException('Simulated checkpoint disk error')
+        session.onMessage(951L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(6000L, 150L, 150L, false, true, new byte[0]).encode())
+
+        then: 'triggers scheduleReconnect without advancing in-memory appliedLsn or wedging the session'
+        session.appliedLsn() == 80L
+        checkpoint.appliedLsn == 80L
+        !session.isCaughtUp()
+        !slaveSlot.isCanRead()
+        session.currentBackoffMs() == 200L
+        timers.lastActive().delayMs == 200L
+
+        when: 'checkpointStore.save throws during HI(INCREMENTAL)'
+        checkpoint.failNextSave = new RuntimeException('Simulated HI checkpoint error')
+        timers.lastActive().fire()
+        session.onMessage(951L, ReplMessageType.HI,
+                new HiPayload(HiMode.INCREMENTAL, 6000L, 90L, 150L, false, true).encode())
+
+        then: 'in-memory appliedLsn stays 80 and reconnect backoff advances to 400ms'
+        session.appliedLsn() == 80L
+        checkpoint.appliedLsn == 80L
+        session.currentBackoffMs() == 400L
+
+        when: 'checkpointStore.save throws on SNAPSHOT_DATA(done=true), then succeeds on retry'
+        timers.lastActive().fire()
+        session.onMessage(951L, ReplMessageType.HI,
+                new HiPayload(HiMode.FULL_SNAPSHOT, 6001L, 200L, 200L, false, true).encode())
+        assert session.state() == UpstreamSession.State.SNAPSHOT
+        checkpoint.failNextSave = new RuntimeException('Simulated snapshot checkpoint error')
+        def emptyDoneBatch = new SnapshotItem.SnapshotBatch(true, List.of()).encode()
+        session.onMessage(951L, ReplMessageType.SNAPSHOT_DATA,
+                new SnapshotDataPayload(true, emptyDoneBatch).encode())
+
+        then: 'in-memory replId/appliedLsn remain 0 and reconnect backoff advances to 800ms'
+        session.replId() == 0L
+        session.appliedLsn() == 0L
+        session.currentBackoffMs() == 800L
+
+        when: 'reconnecting after checkpointStore recovers'
+        timers.lastActive().fire()
+        session.onMessage(951L, ReplMessageType.HI,
+                new HiPayload(HiMode.FULL_SNAPSHOT, 6001L, 200L, 200L, false, true).encode())
+        session.onMessage(951L, ReplMessageType.SNAPSHOT_DATA,
+                new SnapshotDataPayload(true, emptyDoneBatch).encode())
+        session.onMessage(951L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(6001L, 200L, 200L, false, true, new byte[0]).encode())
+
+        then: 'recovers cleanly to STREAMING with saved checkpoint and canRead restored'
+        session.state() == UpstreamSession.State.STREAMING
+        session.replId() == 6001L
+        session.appliedLsn() == 200L
+        checkpoint.replId == 6001L
+        checkpoint.appliedLsn == 200L
+        session.currentBackoffMs() == 0L
+        session.isCaughtUp()
+        slaveSlot.isCanRead()
 
         cleanup:
         session.cleanUp()

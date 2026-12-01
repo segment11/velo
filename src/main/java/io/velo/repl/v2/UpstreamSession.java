@@ -160,6 +160,7 @@ public class UpstreamSession implements NeedCleanUp {
     private boolean inFlightRequest;
     private long requestGeneration;
     private long connectGeneration;
+    private long reconnectGeneration;
     private @Nullable Cancellable requestTimeoutTimer;
     private @Nullable Cancellable reconnectTimer;
     private boolean closedCallbackInvoked;
@@ -248,8 +249,8 @@ public class UpstreamSession implements NeedCleanUp {
             throw new IllegalArgumentException("masterHost must not be null or blank");
         }
         this.masterHost = masterHost;
-        if (masterPort <= 0) {
-            throw new IllegalArgumentException("masterPort must be > 0, got " + masterPort);
+        if (masterPort <= 0 || masterPort > 65535) {
+            throw new IllegalArgumentException("masterPort must be in [1, 65535], got " + masterPort);
         }
         this.masterPort = masterPort;
         this.announceAddr = Objects.requireNonNull(announceAddr, "announceAddr must not be null");
@@ -323,7 +324,7 @@ public class UpstreamSession implements NeedCleanUp {
      * @param payloadBytes   raw payload bytes
      */
     public void onMessage(long frameSessionId, @Nullable ReplMessageType type, @Nullable byte[] payloadBytes) {
-        if (state == State.CLOSED) {
+        if (state == State.INIT || state == State.CLOSED || reconnectTimer != null) {
             return;
         }
         if (frameSessionId != this.sessionId) {
@@ -668,10 +669,9 @@ public class UpstreamSession implements NeedCleanUp {
         if (hi.mode() == HiMode.FULL_SNAPSHOT) {
             transitionTo(State.SNAPSHOT);
         } else {
-            this.appliedLsn = hi.baseLsn();
-            this.savedReplId = hi.replId();
-            this.savedAppliedLsn = hi.baseLsn();
-            checkpointStore.save(this.savedReplId, this.savedAppliedLsn);
+            if (!persistCheckpoint(hi.replId(), hi.baseLsn())) {
+                return;
+            }
             transitionTo(State.STREAMING);
         }
     }
@@ -705,10 +705,9 @@ public class UpstreamSession implements NeedCleanUp {
         }
 
         if (done) {
-            this.appliedLsn = this.pendingBaseLsn;
-            this.savedReplId = this.activeReplId;
-            this.savedAppliedLsn = this.appliedLsn;
-            checkpointStore.save(this.savedReplId, this.savedAppliedLsn);
+            if (!persistCheckpoint(this.activeReplId, this.pendingBaseLsn)) {
+                return;
+            }
             transitionTo(State.STREAMING);
         } else {
             sendSnapshotNext();
@@ -741,9 +740,9 @@ public class UpstreamSession implements NeedCleanUp {
             return;
         }
 
-        if (batch.nextLsn() < this.appliedLsn) {
-            log.error("FETCH_BATCH nextLsn regressed for slot {}, sessionId={}: appliedLsn={}, nextLsn={}",
-                    slot, sessionId, appliedLsn, batch.nextLsn());
+        if (batch.nextLsn() < this.appliedLsn || batch.nextLsn() > batch.headLsn()) {
+            log.error("FETCH_BATCH invalid nextLsn for slot {}, sessionId={}: appliedLsn={}, nextLsn={}, headLsn={}",
+                    slot, sessionId, appliedLsn, batch.nextLsn(), batch.headLsn());
             scheduleReconnect();
             return;
         }
@@ -783,9 +782,9 @@ public class UpstreamSession implements NeedCleanUp {
 
         this.masterReadonly = batch.masterReadonly();
         this.lastMasterHeadLsn = batch.headLsn();
-        this.appliedLsn = batch.nextLsn();
-        this.savedAppliedLsn = this.appliedLsn;
-        checkpointStore.save(this.savedReplId, this.appliedLsn);
+        if (!persistCheckpoint(this.savedReplId, batch.nextLsn())) {
+            return;
+        }
 
         if (!batch.serveSlot()) {
             log.info("Master reported serveSlot=false in FETCH_BATCH for slot {}, sessionId={}; closing",
@@ -796,9 +795,7 @@ public class UpstreamSession implements NeedCleanUp {
 
         boolean nowCaughtUp = (batch.headLsn() - this.appliedLsn) <= catchUpLagBytes;
         this.caughtUp = nowCaughtUp;
-        if (oneSlot.isCanRead() != nowCaughtUp) {
-            setSlotCanRead(nowCaughtUp);
-        }
+        setSlotCanRead(nowCaughtUp);
 
         sendFetch();
     }
@@ -890,6 +887,11 @@ public class UpstreamSession implements NeedCleanUp {
     }
 
     private void handleError(byte[] payloadBytes) {
+        if (!inFlightRequest) {
+            log.warn("Ignoring unexpected ERROR without in-flight request in state {} for slot {}, sessionId={}",
+                    state, slot, sessionId);
+            return;
+        }
         cancelRequestTimeoutTimer();
         this.inFlightRequest = false;
 
@@ -964,11 +966,13 @@ public class UpstreamSession implements NeedCleanUp {
         log.info("Scheduling upstream reconnect in {} ms for slot {}, sessionId={}, master={}:{}",
                 currentBackoffMs, slot, sessionId, masterHost, masterPort);
 
+        long reconnectToken = ++this.reconnectGeneration;
         this.reconnectTimer = timerScheduler.schedule(this.currentBackoffMs, () -> {
-            this.reconnectTimer = null;
-            if (state != State.CLOSED) {
-                transitionTo(State.HANDSHAKING);
+            if (state == State.CLOSED || reconnectGeneration != reconnectToken) {
+                return;
             }
+            this.reconnectTimer = null;
+            transitionTo(State.HANDSHAKING);
         });
     }
 
@@ -998,6 +1002,7 @@ public class UpstreamSession implements NeedCleanUp {
     }
 
     private void cancelReconnectTimer() {
+        this.reconnectGeneration++;
         var timer = this.reconnectTimer;
         this.reconnectTimer = null;
         if (timer != null) {
@@ -1007,6 +1012,21 @@ public class UpstreamSession implements NeedCleanUp {
                 log.debug("Failed to cancel reconnect timer for slot {}, sessionId={}", slot, sessionId, e);
             }
         }
+    }
+
+    private boolean persistCheckpoint(long newReplId, long newLsn) {
+        try {
+            checkpointStore.save(newReplId, newLsn);
+        } catch (RuntimeException e) {
+            log.error("Failed to save checkpoint (replId={}, appliedLsn={}) for slot {}, sessionId={}",
+                    newReplId, newLsn, slot, sessionId, e);
+            scheduleReconnect();
+            return false;
+        }
+        this.savedReplId = newReplId;
+        this.savedAppliedLsn = newLsn;
+        this.appliedLsn = newLsn;
+        return true;
     }
 
     private void clearCheckpoint() {
