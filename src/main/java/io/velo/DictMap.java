@@ -169,6 +169,7 @@ public class DictMap implements NeedCleanUp {
         // persisted to disk above, so it is usable for compression/decompression
         // in this session regardless of binlog status.
         TrainSampleJob.addKeyPrefixGroupIfNotExist(keyPrefixOrSuffix);
+        dict.setKeyPrefixOrSuffix(keyPrefixOrSuffix);
         dict.initCtx();
         cacheDictBySeq.put(dict.getSeq(), dict);
         cacheDict.put(keyPrefixOrSuffix, dict);

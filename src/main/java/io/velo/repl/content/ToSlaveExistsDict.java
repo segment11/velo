@@ -5,6 +5,7 @@ import io.velo.Dict;
 import io.velo.repl.ReplContent;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.TreeMap;
 
@@ -14,8 +15,7 @@ import java.util.TreeMap;
  * It includes a map of dictionaries that need to be sent, excluding those that have already been sent.
  */
 public class ToSlaveExistsDict implements ReplContent {
-    private final HashMap<Dict, String> cacheKeyByDict;
-    private final TreeMap<Integer, Dict> toSendCacheDictBySeq;
+    private final ArrayList<Dict.DictWithKeyPrefixOrSuffix> toSendDictList;
 
     /**
      * Constructs a new {@link ToSlaveExistsDict} message.
@@ -29,16 +29,25 @@ public class ToSlaveExistsDict implements ReplContent {
         for (var entry : cacheDict.entrySet()) {
             cacheKeyByDict.put(entry.getValue(), entry.getKey());
         }
-        this.cacheKeyByDict = cacheKeyByDict;
 
-        var toSendCacheDictBySeq = new TreeMap<Integer, Dict>();
+        var toSendDictList = new ArrayList<Dict.DictWithKeyPrefixOrSuffix>();
         // Exclude dictionaries that have already been sent
         for (var entry : cacheDictBySeq.entrySet()) {
             if (!sentDictSeqList.contains(entry.getKey())) {
-                toSendCacheDictBySeq.put(entry.getKey(), entry.getValue());
+                var dict = entry.getValue();
+                var key = cacheKeyByDict.get(dict);
+                if (key == null) {
+                    key = dict.getKeyPrefixOrSuffix();
+                }
+                toSendDictList.add(new Dict.DictWithKeyPrefixOrSuffix(key, dict));
             }
         }
-        this.toSendCacheDictBySeq = toSendCacheDictBySeq;
+        // Apply superseded dicts before the current active dict for a prefix so the slave's cacheDict ends on the newest dict
+        toSendDictList.sort(Comparator
+                .comparing((Dict.DictWithKeyPrefixOrSuffix item) -> item.dict().equals(cacheDict.get(item.keyPrefixOrSuffix())))
+                .thenComparingLong(item -> item.dict().getCreatedTime())
+                .thenComparingInt(item -> item.dict().getSeq()));
+        this.toSendDictList = toSendDictList;
     }
 
     /**
@@ -54,16 +63,16 @@ public class ToSlaveExistsDict implements ReplContent {
      */
     @Override
     public void encodeTo(ByteBuf toBuf) {
-        if (toSendCacheDictBySeq.isEmpty()) {
+        if (toSendDictList.isEmpty()) {
             toBuf.writeInt(0);
             return;
         }
 
-        toBuf.writeInt(toSendCacheDictBySeq.size());
+        toBuf.writeInt(toSendDictList.size());
 
-        for (var entry : toSendCacheDictBySeq.entrySet()) {
-            var dict = entry.getValue();
-            var key = cacheKeyByDict.get(dict);
+        for (var item : toSendDictList) {
+            var dict = item.dict();
+            var key = item.keyPrefixOrSuffix();
 
             var encodeLength = dict.encodeLength(key);
             toBuf.writeInt(encodeLength);
@@ -84,14 +93,14 @@ public class ToSlaveExistsDict implements ReplContent {
      */
     @Override
     public int encodeLength() {
-        if (toSendCacheDictBySeq.isEmpty()) {
+        if (toSendDictList.isEmpty()) {
             return 4;
         }
 
         var length = 4;
-        for (var entry : toSendCacheDictBySeq.entrySet()) {
-            var dict = entry.getValue();
-            var key = cacheKeyByDict.get(dict);
+        for (var item : toSendDictList) {
+            var dict = item.dict();
+            var key = item.keyPrefixOrSuffix();
 
             var encodeLength = dict.encodeLength(key);
             length += 4 + encodeLength;

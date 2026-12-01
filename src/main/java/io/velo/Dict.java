@@ -92,6 +92,29 @@ public class Dict implements Serializable {
     }
 
     /**
+     * Key prefix or suffix associated with this dictionary when stored in {@link DictMap}.
+     */
+    private String keyPrefixOrSuffix;
+
+    /**
+     * Returns the key prefix or suffix associated with this dictionary.
+     *
+     * @return the key prefix or suffix, or null if not associated
+     */
+    public String getKeyPrefixOrSuffix() {
+        return keyPrefixOrSuffix;
+    }
+
+    /**
+     * Sets the key prefix or suffix associated with this dictionary.
+     *
+     * @param keyPrefixOrSuffix the key prefix or suffix to associate
+     */
+    public void setKeyPrefixOrSuffix(String keyPrefixOrSuffix) {
+        this.keyPrefixOrSuffix = keyPrefixOrSuffix;
+    }
+
+    /**
      * Dictionary bytes used for compression and decompression.
      */
     private byte[] dictBytes;
@@ -438,12 +461,14 @@ public class Dict implements Serializable {
             throw new IllegalStateException("Invalid length=" + vLength);
         }
 
+        var keyPrefixOrSuffix = Wal.keyString(keyPrefixOrSuffixBytes);
         var dict = new Dict();
         dict.seq = seq;
         dict.createdTime = createdTime;
         dict.dictBytes = dictBytes;
+        dict.keyPrefixOrSuffix = keyPrefixOrSuffix;
 
-        return new DictWithKeyPrefixOrSuffix(Wal.keyString(keyPrefixOrSuffixBytes), dict);
+        return new DictWithKeyPrefixOrSuffix(keyPrefixOrSuffix, dict);
     }
 
     /**

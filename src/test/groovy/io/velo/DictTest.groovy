@@ -73,8 +73,14 @@ class DictTest extends Specification {
         expect:
         dict.encodeLength(keyPrefix) == encoded.length
         dictWithKeyPrefixOrSuffix.keyPrefixOrSuffix() == keyPrefix
+        dict2.keyPrefixOrSuffix == keyPrefix
         dict == dict2
         dict2.dictBytes == dict.dictBytes
+
+        when:
+        dict2.setKeyPrefixOrSuffix('other:')
+        then:
+        dict2.getKeyPrefixOrSuffix() == 'other:'
 
         when:
         def dict3 = Dict.decode(new DataInputStream(new ByteArrayInputStream(new byte[3])))

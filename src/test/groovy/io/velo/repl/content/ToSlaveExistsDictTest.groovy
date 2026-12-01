@@ -2,6 +2,9 @@ package io.velo.repl.content
 
 import io.activej.bytebuf.ByteBuf
 import io.velo.Dict
+import io.velo.DictMap
+import io.velo.persist.Consts
+import org.apache.commons.io.FileUtils
 import spock.lang.Specification
 
 import java.nio.ByteBuffer
@@ -47,5 +50,67 @@ class ToSlaveExistsDictTest extends Specification {
         def buffer2 = ByteBuffer.wrap(bytes2)
         then:
         buffer2.getInt() == 2
+    }
+
+    def 'test superseded dict for re-trained prefix encodes without NPE and orders current dict last (bug 95.3)'() {
+        given:
+        def tmpDir = new File(Consts.testDir, 'to-slave-exists-dict-95-3')
+        tmpDir.deleteDir()
+        FileUtils.forceMkdir(tmpDir)
+
+        def dictMap = DictMap.instance
+        dictMap.cleanUp()
+        dictMap.initDictMap(tmpDir)
+        dictMap.clearAll()
+
+        def dict1 = new Dict('dict-v1'.bytes)
+        dict1.seq = 900001
+        dict1.createdTime = 1000L
+
+        def dict2 = new Dict('dict-v2'.bytes)
+        dict2.seq = 100002
+        dict2.createdTime = 2000L
+
+        dictMap.putDict('user:', dict1)
+        dictMap.putDict('user:', dict2)
+
+        when: 'encode ToSlaveExistsDict while dict1 is in cacheDictBySeq but superseded in cacheDict'
+        def content = new ToSlaveExistsDict(dictMap.getCacheDictCopy(), dictMap.getCacheDictBySeqCopy(), new ArrayList<Integer>())
+        def encodedLen = content.encodeLength()
+        def bytes = new byte[encodedLen]
+        def buf = ByteBuf.wrapForWriting(bytes)
+        content.encodeTo(buf)
+
+        def buffer = ByteBuffer.wrap(bytes)
+        def count = buffer.getInt()
+        def decoded = []
+        count.times {
+            def len = buffer.getInt()
+            def itemBytes = new byte[len]
+            buffer.get(itemBytes)
+            decoded << Dict.decode(new DataInputStream(new ByteArrayInputStream(itemBytes)))
+        }
+
+        then: 'both dicts encode cleanly with prefix user:, superseded dict first and current dict last'
+        count == 2
+        decoded[0].keyPrefixOrSuffix() == 'user:'
+        decoded[0].dict().seq == dict1.seq
+        decoded[1].keyPrefixOrSuffix() == 'user:'
+        decoded[1].dict().seq == dict2.seq
+
+        when: 'reload DictMap from dict-map.dat and encode again'
+        dictMap.cleanUp()
+        dictMap.initDictMap(tmpDir)
+        def contentAfterReload = new ToSlaveExistsDict(dictMap.getCacheDictCopy(), dictMap.getCacheDictBySeqCopy(), new ArrayList<Integer>())
+        def reloadBytes = new byte[contentAfterReload.encodeLength()]
+        contentAfterReload.encodeTo(ByteBuf.wrapForWriting(reloadBytes))
+
+        then: 'superseded dict loaded from disk still retains its prefix and encodes cleanly'
+        ByteBuffer.wrap(reloadBytes).getInt() == 2
+
+        cleanup:
+        dictMap.clearAll()
+        dictMap.cleanUp()
+        tmpDir.deleteDir()
     }
 }
