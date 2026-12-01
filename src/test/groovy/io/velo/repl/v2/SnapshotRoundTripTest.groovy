@@ -16,6 +16,7 @@ import io.velo.DictMap
 import io.velo.KeyHash
 import io.velo.SnowFlake
 import io.velo.persist.OneSlot
+import io.velo.persist.ReadonlyException
 import io.velo.persist.Wal
 
 class SnapshotRoundTripTest extends Specification {
@@ -268,14 +269,17 @@ class SnapshotRoundTripTest extends Specification {
 
         and: '2. Persisted bucket entries: short string, number, chunked/compressed value, expired key, deleted key, overwritten key, stale big string'
         def shortPersistedKey = 'short:persisted'
+        def emptyPersistedKey = 'empty:persisted'
         def numPersistedKey = 'num:persisted'
         def chunkPersistedKey = 'chunk:persisted'
         def ttlPersistedKey = 'ttl:persisted'
         def expiredPersistedKey = 'expired:persisted'
+        def zombieKey = 'zombie:key'
         def deletedKey = 'deleted:key'
         def overwrittenKey = 'overwritten:key'
         def staleBigKey = 'big:stale'
         def persistedBigKey = 'big:persisted'
+        def zeroBigKey = 'big:zero'
 
         def chunkRawBytes = ('chunk-compressed-payload-' * 32).getBytes(StandardCharsets.UTF_8)
         def compressedRes = CompressedValue.compress(chunkRawBytes, Dict.SELF_ZSTD_DICT)
@@ -293,6 +297,7 @@ class SnapshotRoundTripTest extends Specification {
         }
 
         putOnSource(shortPersistedKey, makeStringCv(shortPersistedKey, 10L, 'hello'.getBytes(StandardCharsets.UTF_8)))
+        putOnSource(emptyPersistedKey, makeStringCv(emptyPersistedKey, 19L, new byte[0]))
         putOnSource(numPersistedKey, makeIntCv(numPersistedKey, 11L, 424242))
         putOnSource(chunkPersistedKey, makeStringCv(chunkPersistedKey, 12L, compressedRes.data(),
                 CompressedValue.NO_EXPIRE, Dict.SELF_ZSTD_DICT_SEQ))
@@ -301,16 +306,35 @@ class SnapshotRoundTripTest extends Specification {
         // Persist while still alive so it actually lands in KeyBucket, then let it expire before snapshot
         putOnSource(expiredPersistedKey, makeStringCv(expiredPersistedKey, 13L, 'gone'.getBytes(StandardCharsets.UTF_8),
                 System.currentTimeMillis() + 150L))
+        // Live persisted key that will later be shadowed by an expired WAL entry
+        putOnSource(zombieKey, makeStringCv(zombieKey, 14L, 'live-in-bucket'.getBytes(StandardCharsets.UTF_8)))
         putOnSource(deletedKey, makeStringCv(deletedKey, 14L, 'to-be-deleted'.getBytes(StandardCharsets.UTF_8)))
         putOnSource(overwrittenKey, makeStringCv(overwrittenKey, 15L, 'old-value'.getBytes(StandardCharsets.UTF_8)))
         putOnSource(staleBigKey, makeStringCv(staleBigKey, 16L, staleBigPayload))
         putOnSource(persistedBigKey, makeStringCv(persistedBigKey, 17L, persistedBigPayload))
+
+        // 0-byte big string entry in source
+        def zeroBigKeyHash = KeyHash.hash(Wal.keyBytes(zeroBigKey))
+        def zeroBigBucket = KeyHash.bucketIndex(zeroBigKeyHash)
+        long zeroBigUuid = 88888L
+        assert sourceSlot.getBigStringFiles().writeBigStringBytes(zeroBigUuid, zeroBigBucket, zeroBigKeyHash, new byte[0])
+        def zeroBigCv = new CompressedValue()
+        zeroBigCv.setSeq(19L)
+        zeroBigCv.setKeyHash(zeroBigKeyHash)
+        zeroBigCv.setExpireAt(CompressedValue.NO_EXPIRE)
+        zeroBigCv.setDictSeqOrSpType(CompressedValue.SP_TYPE_BIG_STRING)
+        zeroBigCv.setCompressedDataAsBigString(zeroBigUuid, CompressedValue.NULL_DICT_SEQ)
+        putOnSource(zeroBigKey, zeroBigCv)
 
         // Flush all touched WAL groups into KeyLoader buckets + Chunk segments
         for (int wg : touchedWalGroups) {
             persistWalGroup(sourceSlot, wg, true)
             persistWalGroup(sourceSlot, wg, false)
         }
+
+        // Overwrite zombieKey in WAL with a short TTL before sleeping so it expires in WAL while still live in bucket
+        putOnSource(zombieKey, makeStringCv(zombieKey, 27L, 'shadowed-expired'.getBytes(StandardCharsets.UTF_8),
+                System.currentTimeMillis() + 100L))
         Thread.sleep(220L)
 
         // Manually delete stale big string backing file from source disk to simulate deleted/overwritten file
@@ -322,6 +346,7 @@ class SnapshotRoundTripTest extends Specification {
 
         and: '3. Unpersisted WAL entries: live short, live long, expired WAL key, tombstone overriding deletedKey, overwrite, and 600KB big string'
         def shortWalKey = 'short:wal'
+        def emptyWalKey = 'empty:wal'
         def longWalKey = 'long:wal'
         def expiredWalKey = 'expired:wal'
         def bigWalKey = 'big:wal:600k'
@@ -329,6 +354,7 @@ class SnapshotRoundTripTest extends Specification {
         def big600kPayload = patternBytes(600 * 1024, 41)
 
         putOnSource(shortWalKey, makeStringCv(shortWalKey, 20L, 'wal-short'.getBytes(StandardCharsets.UTF_8), futureExpireAt))
+        putOnSource(emptyWalKey, makeStringCv(emptyWalKey, 28L, new byte[0]))
         putOnSource(longWalKey, makeStringCv(longWalKey, 21L, longWalBytes))
         putOnSource(expiredWalKey, makeStringCv(expiredWalKey, 22L, 'wal-expired'.getBytes(StandardCharsets.UTF_8),
                 System.currentTimeMillis() - 10_000L))
@@ -415,6 +441,13 @@ class SnapshotRoundTripTest extends Specification {
         targetShortPersisted.getSeq() == 10L
         targetShortPersisted.getCompressedData() == 'hello'.getBytes(StandardCharsets.UTF_8)
 
+        def targetEmptyPersisted = readCvFromSlot(targetSlot, emptyPersistedKey)
+        targetEmptyPersisted != null
+        targetEmptyPersisted.getSeq() == 19L
+        targetEmptyPersisted.getCompressedData() != null
+        targetEmptyPersisted.getCompressedData().length == 0
+        targetEmptyPersisted.isShortString()
+
         def targetNum = readCvFromSlot(targetSlot, numPersistedKey)
         targetNum != null
         targetNum.getSeq() == 11L
@@ -438,12 +471,21 @@ class SnapshotRoundTripTest extends Specification {
         targetShortWal.getSeq() == 20L
         targetShortWal.getCompressedData() == 'wal-short'.getBytes(StandardCharsets.UTF_8)
 
+        def targetEmptyWal = readCvFromSlot(targetSlot, emptyWalKey)
+        targetEmptyWal != null
+        targetEmptyWal.getSeq() == 28L
+        targetEmptyWal.getCompressedData() != null
+        targetEmptyWal.getCompressedData().length == 0
+        targetEmptyWal.isShortString()
+
         def targetLongWal = readCvFromSlot(targetSlot, longWalKey)
         targetLongWal != null
         targetLongWal.getSeq() == 21L
         targetLongWal.getCompressedData() == longWalBytes
 
         readCvFromSlot(targetSlot, expiredWalKey) == null
+        readCvFromSlot(targetSlot, zombieKey) == null
+        !targetSlot.exists(zombieKey, KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes(zombieKey))), KeyHash.hash(Wal.keyBytes(zombieKey)))
 
         def targetOverwritten = readCvFromSlot(targetSlot, overwrittenKey)
         targetOverwritten != null
@@ -470,6 +512,14 @@ class SnapshotRoundTripTest extends Specification {
                 targetPersistedBigCv.getBigStringMetaUuid(),
                 KeyHash.bucketIndex(targetPersistedBigCv.getKeyHash()),
                 targetPersistedBigCv.getKeyHash()) == persistedBigPayload
+
+        def targetZeroBigCv = readCvFromSlot(targetSlot, zeroBigKey)
+        targetZeroBigCv != null
+        targetZeroBigCv.isBigString()
+        targetSlot.getBigStringFiles().getBigStringBytes(
+                targetZeroBigCv.getBigStringMetaUuid(),
+                zeroBigBucket,
+                zeroBigKeyHash) == new byte[0]
 
         readCvFromSlot(targetSlot, staleBigKey) == null
 
@@ -590,6 +640,23 @@ class SnapshotRoundTripTest extends Specification {
         selfDone
         dictMap.dictSize() == 0
 
+        when: 'SnapshotApplier normalizes full-header empty CompressedValue with null compressedData'
+        def emptyFullKey = 'empty:full:header'
+        def emptyFullCv = makeStringCv(emptyFullKey, 77L, new byte[0])
+        def emptyFullBucket = KeyHash.bucketIndex(emptyFullCv.getKeyHash())
+        def emptyFullBatch = new SnapshotItem.SnapshotBatch(true, [
+                new SnapshotItem.KvEntryItem(77L, emptyFullBucket, emptyFullCv.getKeyHash(),
+                        CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ, emptyFullKey, emptyFullCv.encode())
+        ])
+        applier.applyBatch(emptyFullBatch.encode())
+        def decodedEmptyFull = readCvFromSlot(slot, emptyFullKey)
+
+        then:
+        decodedEmptyFull != null
+        decodedEmptyFull.getCompressedData() != null
+        decodedEmptyFull.getCompressedData().length == 0
+        decodedEmptyFull.isShortString()
+
         when: 'SnapshotApplier encounters invalid chunk offset from BigStringStaging'
         def badChunkBatch = new SnapshotItem.SnapshotBatch(false, [
                 new SnapshotItem.BigChunkItem(777L, 0, 1234L, 4096, 1024, new byte[512])
@@ -606,5 +673,47 @@ class SnapshotRoundTripTest extends Specification {
             dictMap.clearAll()
             dictMap.cleanUp()
         }
+    }
+
+    def 'test removeIfSeqBigger readonly check persisted seq guard and big string cleanup'() {
+        given:
+        def slot = createIsolatedSlot('remove-seq-slot')
+        def key = 'persisted:guard'
+        def keyHash = KeyHash.hash(Wal.keyBytes(key))
+        def bucketIndex = KeyHash.bucketIndex(keyHash)
+        def walGroup = Wal.calcWalGroupIndex(bucketIndex)
+
+        slot.put(key, bucketIndex, makeStringCv(key, 50L, 'v50'.getBytes(StandardCharsets.UTF_8)))
+        persistWalGroup(slot, walGroup, true)
+        slot.setReadonly(true)
+
+        when: 'calling removeIfSeqBigger with ignoreReadonly=false on readonly slot'
+        slot.removeIfSeqBigger(key, bucketIndex, keyHash, 100L, false)
+
+        then:
+        thrown(ReadonlyException)
+
+        when: 'removing with seq <= persisted KeyLoader seq (WAL is empty)'
+        boolean rejected = slot.removeIfSeqBigger(key, bucketIndex, keyHash, 50L, true)
+
+        then:
+        !rejected
+        readCvFromSlot(slot, key)?.getSeq() == 50L
+
+        when: 'removing a big-string key with higher seq triggers big-string deletion bookkeeping'
+        def bigKey = 'big:to:remove'
+        def bigKeyHash = KeyHash.hash(Wal.keyBytes(bigKey))
+        def bigBucket = KeyHash.bucketIndex(bigKeyHash)
+        slot.put(bigKey, bigBucket, makeStringCv(bigKey, 60L, patternBytes(12 * 1024, 7)), true)
+        assert slot.getBigStringFiles().getBigStringUuid(bigKey) != null
+        boolean deleted = slot.removeIfSeqBigger(bigKey, bigBucket, bigKeyHash, 70L, true)
+
+        then:
+        deleted
+        readCvFromSlot(slot, bigKey) == null
+        slot.getBigStringFiles().getBigStringUuid(bigKey) == null
+
+        cleanup:
+        slot?.cleanUp()
     }
 }

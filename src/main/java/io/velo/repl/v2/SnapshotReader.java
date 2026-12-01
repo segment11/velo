@@ -120,7 +120,7 @@ public class SnapshotReader {
         }
 
         var batchItems = new ArrayList<SnapshotItem>();
-        int currentBytes = SnapshotBatch.BATCH_HEADER_SIZE;
+        long currentBytes = SnapshotBatch.BATCH_HEADER_SIZE;
 
         while (true) {
             while (pendingItems.isEmpty() && stage != Stage.DONE) {
@@ -253,11 +253,13 @@ public class SnapshotReader {
                 }
 
                 if (v.expireAt() != CompressedValue.NO_EXPIRE && v.expireAt() <= nowMs) {
+                    emitTombstoneIfShadowingBucket(v.seq(), v.bucketIndex(), v.keyHash(), v.key());
                     continue;
                 }
 
                 var cv = CompressedValue.decode(v.cvEncoded(), v.keyBytes(), v.keyHash());
                 if (cv.getExpireAt() != CompressedValue.NO_EXPIRE && cv.getExpireAt() <= nowMs) {
+                    emitTombstoneIfShadowingBucket(v.seq(), v.bucketIndex(), v.keyHash(), v.key());
                     continue;
                 }
 
@@ -267,6 +269,15 @@ public class SnapshotReader {
 
         if (nextWalGroupIndex >= walGroupNumber) {
             stage = Stage.DONE;
+        }
+    }
+
+    private void emitTombstoneIfShadowingBucket(long seq, int bucketIndex, long keyHash, String key) {
+        if (oneSlot.hasKeyInKeyBuckets(bucketIndex, key, keyHash)) {
+            pendingItems.addLast(new KvEntryItem(
+                    seq, bucketIndex, keyHash, CompressedValue.EXPIRE_NOW,
+                    CompressedValue.SP_TYPE_SHORT_STRING, key,
+                    new byte[]{CompressedValue.SP_FLAG_DELETE_TMP}));
         }
     }
 
@@ -297,8 +308,21 @@ public class SnapshotReader {
             }
         }
 
+        byte[] cvEncoded;
+        if (cv.isShortString() && !cv.isCompressed()) {
+            if (cv.isTypeNumber()) {
+                cvEncoded = cv.encodeAsNumber();
+            } else if (cv.isBigString()) {
+                cvEncoded = cv.encode();
+            } else {
+                cvEncoded = cv.encodeAsShortString();
+            }
+        } else {
+            cvEncoded = cv.encode();
+        }
+
         pendingItems.addLast(new KvEntryItem(
                 cv.getSeq(), bucketIndex, keyHash, cv.getExpireAt(),
-                cv.getDictSeqOrSpType(), key, cv.encode()));
+                cv.getDictSeqOrSpType(), key, cvEncoded));
     }
 }

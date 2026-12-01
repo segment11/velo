@@ -1934,6 +1934,19 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         return CompressedValue.decode(nettyBuf, keyBytes, keyHash);
     }
 
+    /**
+     * Returns whether a persisted entry for {@code key} currently exists in this slot's key buckets.
+     *
+     * @param bucketIndex the bucket index
+     * @param key         the key string
+     * @param keyHash     the 64-bit key hash
+     * @return {@code true} if an entry exists in {@link KeyLoader} for this key
+     */
+    public boolean hasKeyInKeyBuckets(int bucketIndex, @NotNull String key, long keyHash) {
+        checkCurrentThreadId();
+        return keyLoader != null && keyLoader.getExpireAtAndSeqByKey(bucketIndex, key, keyHash) != null;
+    }
+
     byte[] getOnlyKeyBytesFromSegment(PersistValueMeta pvm) {
         var segmentBytes = getSegmentBytesBySegmentIndex(pvm.segmentIndex);
         if (segmentBytes == null) {

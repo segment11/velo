@@ -108,6 +108,9 @@ public class SnapshotApplier {
         }
 
         var cv = CompressedValue.decode(item.cvEncoded(), Wal.keyBytes(item.key()), item.keyHash());
+        if (cv.getCompressedData() == null) {
+            cv.setCompressedData(new byte[0]);
+        }
         oneSlot.putIfSeqBigger(item.key(), item.bucketIndex(), cv, true);
     }
 }
