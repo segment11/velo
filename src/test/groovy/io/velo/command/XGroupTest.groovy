@@ -4447,4 +4447,89 @@ class XGroupTest extends Specification {
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
+
+    def 'test case error and hi full resync reset canRead allCaughtUp 2N gate and big string queues (bug 95-5)'() {
+        given:
+        def ctx = setupSlaveContext()
+        def localPersist = ctx.localPersist
+        def oneSlot = ctx.oneSlot
+        def masterUuid = ctx.masterUuid
+        def x = ctx.x
+        def savedSlotNumber = ConfForGlobal.slotNumber
+        def savedMasterSlotNumber = ConfForGlobal.masterSlotNumber
+        ConfForGlobal.masterSlotNumber = 0
+
+        def slavePair = oneSlot.createReplPairAsSlave('localhost', 6379)
+        slavePair.masterUuid = masterUuid
+        x.replPair = slavePair
+
+        when: 'synced equal-slot slave receives ReplType.error'
+        oneSlot.setCanRead(true)
+        slavePair.setAllCaughtUp(true)
+        slavePair.addToFetchBigStringId(11L, 0, 1L, 'k1')
+        slavePair.doingFetchBigStringId()
+        slavePair.addToFetchBigStringId(22L, 0, 2L, 'k2')
+        oneSlot.metaChunkSegmentIndex.setMasterBinlogFileIndexAndOffset(masterUuid, true, 1, 4096L)
+
+        def errReply = Repl.error(slot, slavePair, 'Repl master handle error: binlog aged out')
+        def rErr = x.handleRepl(mockReplRequest(errReply)) as ReplReply
+
+        then: 'case error resets canRead, isAllCaughtUp, and pending big-string queues before re-hello'
+        rErr.isReplType(ReplType.hello)
+        !oneSlot.isCanRead()
+        !slavePair.isAllCaughtUp()
+        !slavePair.hasPendingBigStringFetches()
+
+        when: 'synced equal-slot slave receives hi with a new masterUuid triggering full flush'
+        oneSlot.setCanRead(true)
+        slavePair.setAllCaughtUp(true)
+        slavePair.addToFetchBigStringId(33L, 0, 3L, 'k3')
+        slavePair.doingFetchBigStringId()
+        slavePair.addToFetchBigStringId(44L, 0, 4L, 'k4')
+
+        def newMasterUuid = masterUuid + 100L
+        def hiContent = new Hi(slavePair.slaveUuid, newMasterUuid,
+                new Binlog.FileIndexAndOffset(0, 100L),
+                new Binlog.FileIndexAndOffset(0, 0L), 0)
+        def hiReply = Repl.reply(slot, slavePair, ReplType.hi, hiContent)
+        def rHi = x.handleRepl(mockReplRequest(hiReply)) as ReplReply
+
+        then: 'hi full-fetch flush resets canRead, isAllCaughtUp, and pending big-string queues'
+        rHi.isReplType(ReplType.exists_dict)
+        !oneSlot.isCanRead()
+        !slavePair.isAllCaughtUp()
+        !slavePair.hasPendingBigStringFetches()
+
+        when: '2N scale-up slave with open read gate receives hi triggering full flush'
+        ConfForGlobal.slotNumber = (short) 2
+        ConfForGlobal.masterSlotNumber = 1
+        localPersist.fixSlotThreadId((short) 1, Thread.currentThread().threadId())
+        oneSlot.setReadonly(true)
+        oneSlot.setCanRead(false)
+        localPersist.oneSlot((short) 1).setReadonly(true)
+        localPersist.oneSlot((short) 1).setCanRead(false)
+        localPersist.resetScaleUpReadGate(1)
+        localPersist.publishStreamReadyAndRefreshGate(slot, true)
+        assert oneSlot.isCanRead()
+        assert localPersist.oneSlot((short) 1).isCanRead()
+        slavePair.setAllCaughtUp(true)
+
+        def hiContent2 = new Hi(slavePair.slaveUuid, newMasterUuid + 1L,
+                new Binlog.FileIndexAndOffset(0, 200L),
+                new Binlog.FileIndexAndOffset(0, 0L), 0)
+        def rHi2 = x.handleRepl(mockReplRequest(Repl.reply(slot, slavePair, ReplType.hi, hiContent2))) as ReplReply
+
+        then: '2N scale-up read gate is closed across all local slots'
+        rHi2.isReplType(ReplType.exists_dict)
+        !oneSlot.isCanRead()
+        !localPersist.oneSlot((short) 1).isCanRead()
+        !slavePair.isAllCaughtUp()
+
+        cleanup:
+        ConfForGlobal.slotNumber = savedSlotNumber
+        ConfForGlobal.masterSlotNumber = savedMasterSlotNumber
+        localPersist.resetScaleUpReadGate(0)
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
 }

@@ -325,6 +325,7 @@ public class XGroup extends BaseCommand {
                 if (replPair != null && !replPair.isAsMaster()) {
                     oneSlot.getMetaChunkSegmentIndex().clearMasterBinlogFileIndexAndOffset();
                     replPair.setMasterUuid(0);
+                    resetSlaveSyncState(slot, oneSlot, replPair);
                     var helloContent = new Hello(replPair.getSlaveUuid(), ConfForGlobal.announcedHostPortString());
                     yield Repl.reply(slot, replPair, hello, helloContent);
                 }
@@ -704,6 +705,7 @@ public class XGroup extends BaseCommand {
         }
 
         // need flush local data
+        resetSlaveSyncState(slot, oneSlot, replPair);
         log.info("Repl slave exists: flush local data before full fetch, slot={}", slot);
         var beginT = System.currentTimeMillis();
         oneSlot.flush();
@@ -736,6 +738,21 @@ public class XGroup extends BaseCommand {
             });
 
             return Repl.reply(slot, replPair, exists_dict, content);
+        }
+    }
+
+    private void resetSlaveSyncState(short slot, OneSlot oneSlot, ReplPair replPair) {
+        replPair.setAllCaughtUp(false);
+        replPair.getToFetchBigStringIdList().clear();
+        replPair.getDoFetchingBigStringIdList().clear();
+        if (localPersist.isAsSlaveScaleUp()) {
+            localPersist.publishStreamReadyAndRefreshGate(slot, false);
+        } else if (oneSlot.isCanRead()) {
+            try {
+                oneSlot.setCanRead(false);
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
         }
     }
 
