@@ -163,7 +163,7 @@ public class SnapshotReader {
             return;
         }
 
-        var cacheKeyByDict = new HashMap<Dict, String>(cacheDict.size());
+        var cacheKeyByDict = HashMap.<Dict, String>newHashMap(cacheDict.size());
         for (var entry : cacheDict.entrySet()) {
             cacheKeyByDict.put(entry.getValue(), entry.getKey());
         }
@@ -276,7 +276,7 @@ public class SnapshotReader {
         if (oneSlot.hasKeyInKeyBuckets(bucketIndex, key, keyHash)) {
             pendingItems.addLast(new KvEntryItem(
                     seq, bucketIndex, keyHash, CompressedValue.EXPIRE_NOW,
-                    CompressedValue.SP_TYPE_SHORT_STRING, key,
+                    CompressedValue.NULL_DICT_SEQ, key,
                     new byte[]{CompressedValue.SP_FLAG_DELETE_TMP}));
         }
     }

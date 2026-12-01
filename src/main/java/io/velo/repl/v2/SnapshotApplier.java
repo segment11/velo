@@ -78,6 +78,10 @@ public class SnapshotApplier {
                 case KvEntryItem kvEntryItem -> applyKvEntry(kvEntryItem);
             }
         }
+        if (batch.done() && staging.hasInFlight()) {
+            staging.purgeAll();
+            throw new IOException("Snapshot completed with incomplete big-string transfer");
+        }
         return batch.done();
     }
 
@@ -111,6 +115,13 @@ public class SnapshotApplier {
         if (cv.getCompressedData() == null) {
             cv.setCompressedData(new byte[0]);
         }
-        oneSlot.putIfSeqBigger(item.key(), item.bucketIndex(), cv, true);
+        boolean applied = oneSlot.putIfSeqBigger(item.key(), item.bucketIndex(), cv, true);
+        if (!applied && cv.isBigString()) {
+            long uuid = cv.getBigStringMetaUuid();
+            var bigStringFiles = oneSlot.getBigStringFiles();
+            if (bigStringFiles != null && !bigStringFiles.containsUuid(uuid)) {
+                bigStringFiles.deleteBigStringFileIfExist(uuid, item.bucketIndex(), item.keyHash());
+            }
+        }
     }
 }

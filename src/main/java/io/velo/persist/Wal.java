@@ -389,7 +389,7 @@ public class Wal implements InMemoryEstimate {
             return List.of();
         }
 
-        var merged = new HashMap<String, V>(delayToKeyBucketShortValues.size() + delayToKeyBucketValues.size());
+        var merged = HashMap.<String, V>newHashMap(delayToKeyBucketShortValues.size() + delayToKeyBucketValues.size());
         merged.putAll(delayToKeyBucketShortValues);
         for (var entry : delayToKeyBucketValues.entrySet()) {
             merged.merge(entry.getKey(), entry.getValue(), (a, b) -> a.seq() >= b.seq() ? a : b);

@@ -1906,28 +1906,39 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         }
 
         var pvm = PersistValueMeta.decode(valueBytes);
-        if (chunk == null || pvm.segmentIndex > chunk.getMaxSegmentIndex()) {
+        if (chunk == null || pvm.segmentIndex < 0 || pvm.segmentIndex > chunk.getMaxSegmentIndex()) {
+            log.warn("Skip bucket entry with invalid segment index: slot={}, key={}, pvm={}", slot, key, pvm);
             return null;
         }
-        var segmentBytes = getSegmentBytesBySegmentIndex(pvm.segmentIndex);
+        var segmentBytes = chunk.readOneSegment(pvm.segmentIndex, false);
         if (segmentBytes == null) {
+            log.warn("Skip bucket entry with missing segment bytes: slot={}, key={}, pvm={}", slot, key, pvm);
             return null;
         }
 
         if (SegmentBatch2.isSegmentBytesTight(segmentBytes, 0)) {
             segmentBytes = SegmentBatch.decompressSegmentBytesFromOneSubBlock(slot, segmentBytes, pvm, chunk);
         }
+        if (pvm.segmentOffset < 0 || pvm.segmentOffset + Short.BYTES > segmentBytes.length) {
+            log.warn("Skip bucket entry with out-of-bounds segment offset: slot={}, key={}, offset={}, segmentLen={}",
+                    slot, key, pvm.segmentOffset, segmentBytes.length);
+            return null;
+        }
         var nettyBuf = Unpooled.wrappedBuffer(segmentBytes);
         nettyBuf.readerIndex(pvm.segmentOffset);
 
         var keyLength = nettyBuf.readShort();
-        if (keyLength > CompressedValue.KEY_MAX_LENGTH || keyLength <= 0) {
+        if (keyLength > CompressedValue.KEY_MAX_LENGTH || keyLength <= 0 || nettyBuf.readableBytes() < keyLength) {
+            log.warn("Skip bucket entry with invalid persisted key length: slot={}, key={}, keyLength={}",
+                    slot, key, keyLength);
             return null;
         }
 
         var keyBytesRead = new byte[keyLength];
         nettyBuf.readBytes(keyBytesRead);
         if (!Arrays.equals(keyBytesRead, keyBytes)) {
+            log.warn("Skip bucket entry with mismatched persisted key: slot={}, key={}, persistedKey={}",
+                    slot, key, Wal.keyString(keyBytesRead));
             return null;
         }
 
@@ -2120,9 +2131,11 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             return false;
         }
 
-        var expireAtAndSeq = keyLoader.getExpireAtAndSeqByKey(bucketIndex, key, keyHash);
-        if (expireAtAndSeq != null && expireAtAndSeq.seq() >= seq) {
-            return false;
+        if (keyLoader != null) {
+            var expireAtAndSeq = keyLoader.getExpireAtAndSeqByKey(bucketIndex, key, keyHash);
+            if (expireAtAndSeq != null && expireAtAndSeq.seq() >= seq) {
+                return false;
+            }
         }
 
         if (bigKeyTopK != null) {

@@ -115,16 +115,31 @@ public sealed interface SnapshotItem
         public static int estimateEncodedSize(@NotNull SnapshotItem item) {
             Objects.requireNonNull(item, "item must not be null");
             return switch (item) {
-                case DictItem d -> {
-                    int prefixLen = d.keyPrefixOrSuffix().getBytes(StandardCharsets.UTF_8).length;
-                    yield 1 + 4 + prefixLen + 4 + 4 + d.dictBytes().length;
-                }
+                case DictItem d -> 1 + 4 + utf8EncodedLength(d.keyPrefixOrSuffix()) + 4 + 4 + d.dictBytes().length;
                 case BigChunkItem b -> 1 + BIG_CHUNK_FIXED_SIZE + b.bytes().length;
-                case KvEntryItem k -> {
-                    int keyLen = k.key().getBytes(StandardCharsets.UTF_8).length;
-                    yield 1 + KV_ENTRY_FIXED_SIZE + 4 + keyLen + 4 + k.cvEncoded().length;
-                }
+                case KvEntryItem k -> 1 + KV_ENTRY_FIXED_SIZE + 4 + utf8EncodedLength(k.key()) + 4 + k.cvEncoded().length;
             };
+        }
+
+        private static int utf8EncodedLength(String s) {
+            int len = 0;
+            int n = s.length();
+            for (int i = 0; i < n; i++) {
+                char c = s.charAt(i);
+                if (c < 0x80) {
+                    len += 1;
+                } else if (c < 0x800) {
+                    len += 2;
+                } else if (Character.isHighSurrogate(c) && i + 1 < n && Character.isLowSurrogate(s.charAt(i + 1))) {
+                    len += 4;
+                    i++;
+                } else if (Character.isSurrogate(c)) {
+                    len += 1;
+                } else {
+                    len += 3;
+                }
+            }
+            return len;
         }
 
         /**

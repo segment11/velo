@@ -96,7 +96,7 @@ class SnapshotRoundTripTest extends Specification {
 
     def 'test SnapshotItem and SnapshotBatch codec round-trip and validation'() {
         given:
-        def dictItem = new SnapshotItem.DictItem('用户:', 12345, 'dict-bytes-payload'.getBytes(StandardCharsets.UTF_8))
+        def dictItem = new SnapshotItem.DictItem('用户:café:😀:', 12345, 'dict-bytes-payload'.getBytes(StandardCharsets.UTF_8))
         def bigChunkItem = new SnapshotItem.BigChunkItem(9001L, 7, 123456789L, 600 * 1024, 256 * 1024, patternBytes(1024))
         def zeroBigChunkItem = new SnapshotItem.BigChunkItem(9002L, 8, 987654321L, 0, 0, new byte[0])
         def kvItem = new SnapshotItem.KvEntryItem(55L, 3, 44444L, CompressedValue.NO_EXPIRE,
@@ -120,7 +120,7 @@ class SnapshotRoundTripTest extends Specification {
 
         and: 'DictItem matches exactly'
         def d0 = decoded.items()[0] as SnapshotItem.DictItem
-        d0.keyPrefixOrSuffix() == '用户:'
+        d0.keyPrefixOrSuffix() == '用户:café:😀:'
         d0.seq() == 12345
         d0.dictBytes() == 'dict-bytes-payload'.getBytes(StandardCharsets.UTF_8)
 
@@ -529,11 +529,29 @@ class SnapshotRoundTripTest extends Specification {
         def recreatedDeletedCv = makeStringCv(deletedKey, Long.MAX_VALUE - 10L, 'recreated'.getBytes(StandardCharsets.UTF_8))
         targetSlot.put(deletedKey, deletedBucketIndex, recreatedDeletedCv, true)
 
+        // (a) Overwrite persistedBigKey with a higher seq & different value so its old big-string UUID is superseded
+        def oldPersistedBigUuid = targetPersistedBigCv.getBigStringMetaUuid()
+        def oldPersistedBigBucket = KeyHash.bucketIndex(targetPersistedBigCv.getKeyHash())
+        def oldPersistedBigFile = new File(targetSlot.getBigStringDir(),
+                "${oldPersistedBigBucket}/${oldPersistedBigUuid}_${targetPersistedBigCv.getKeyHash()}")
+        assert oldPersistedBigFile.exists()
+        targetSlot.put(persistedBigKey, oldPersistedBigBucket,
+                makeStringCv(persistedBigKey, 999_999L, 'replaced-with-short'.getBytes(StandardCharsets.UTF_8)), true)
+        assert targetSlot.getBigStringFiles().deleteBigStringFileIfExist(
+                oldPersistedBigUuid, oldPersistedBigBucket, targetPersistedBigCv.getKeyHash())
+        assert !oldPersistedBigFile.exists()
+
+        // (b) Keep bigWalKey untouched at the same live UUID so re-applying must preserve its file
+        def liveBigWalUuid = targetBigWalCv.getBigStringMetaUuid()
+        def liveBigWalFile = new File(targetSlot.getBigStringDir(),
+                "${targetBigWalBucket}/${liveBigWalUuid}_${targetBigWalCv.getKeyHash()}")
+        assert liveBigWalFile.exists()
+
         for (byte[] encodedBatch : encodedBatches) {
             applier.applyBatch(encodedBatch)
         }
 
-        then: 'newer seq values remain intact on target'
+        then: 'newer seq values remain intact, orphaned old big-string file is deleted, and live big-string file is preserved'
         def afterReapplyShort = readCvFromSlot(targetSlot, shortPersistedKey)
         afterReapplyShort.getSeq() == 999_999L
         afterReapplyShort.getCompressedData() == 'newer-short'.getBytes(StandardCharsets.UTF_8)
@@ -542,6 +560,15 @@ class SnapshotRoundTripTest extends Specification {
         afterReapplyDeleted != null
         afterReapplyDeleted.getSeq() == Long.MAX_VALUE - 10L
         afterReapplyDeleted.getCompressedData() == 'recreated'.getBytes(StandardCharsets.UTF_8)
+
+        def afterReapplyReplacedBig = readCvFromSlot(targetSlot, persistedBigKey)
+        afterReapplyReplacedBig.getSeq() == 999_999L
+        !afterReapplyReplacedBig.isBigString()
+        !oldPersistedBigFile.exists()
+
+        liveBigWalFile.exists()
+        targetSlot.getBigStringFiles().getBigStringBytes(
+                liveBigWalUuid, targetBigWalBucket, targetBigWalCv.getKeyHash()) == big600kPayload
 
         cleanup:
         targetStaging?.cleanUp()
@@ -656,6 +683,17 @@ class SnapshotRoundTripTest extends Specification {
         decodedEmptyFull.getCompressedData() != null
         decodedEmptyFull.getCompressedData().length == 0
         decodedEmptyFull.isShortString()
+
+        when: 'SnapshotApplier encounters done=true while a big-string transfer is still in flight'
+        def partialDoneBatch = new SnapshotItem.SnapshotBatch(true, [
+                new SnapshotItem.BigChunkItem(888L, 0, 5678L, 4096, 0, new byte[512])
+        ])
+        applier.applyBatch(partialDoneBatch.encode())
+
+        then:
+        thrown(IOException)
+        !staging.hasInFlight()
+        !new File(slot.getBigStringDir(), "0/888_5678${BigStringStaging.TMP_SUFFIX}").exists()
 
         when: 'SnapshotApplier encounters invalid chunk offset from BigStringStaging'
         def badChunkBatch = new SnapshotItem.SnapshotBatch(false, [
