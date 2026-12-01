@@ -4395,4 +4395,56 @@ class XGroupTest extends Specification {
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
+
+    def 'test s catch up 13-byte idle reply updates equal-slot canRead (bug 95.4)'() {
+        given:
+        def ctx = setupSlaveContext()
+        def localPersist = ctx.localPersist
+        def oneSlot = ctx.oneSlot
+        def masterUuid = ctx.masterUuid
+        def x = ctx.x
+
+        and: 'equal-slot slave with canRead=false after exists_all_done'
+        ConfForGlobal.masterSlotNumber = 0
+        def slavePair = oneSlot.createReplPairAsSlave('localhost', 6379)
+        slavePair.setRemoteReplProperties(ConfForSlot.global.generateReplProperties())
+        oneSlot.setReadonly(true)
+        oneSlot.setCanRead(false)
+        oneSlot.metaChunkSegmentIndex.setMasterBinlogFileIndexAndOffset(masterUuid, true, 0, 9L)
+
+        def idlePayload = new byte[13]
+        def buf = ByteBuffer.wrap(idlePayload)
+        buf.put((byte) 0)
+        buf.putInt(0)
+        buf.putLong(9L)
+
+        when: 'master sends 13-byte idle s_catch_up while a big-string fetch is still pending'
+        slavePair.addToFetchBigStringId(123L, 0, 1L, 'big-k')
+        def rPending = x.handleRepl(new ReplRequest(slavePair.slaveUuid, slot, ReplType.s_catch_up, idlePayload, idlePayload.length)) as ReplReply
+
+        then: 'allCaughtUp becomes true, but canRead stays false until pending big string finishes'
+        rPending.isEmpty()
+        slavePair.isAllCaughtUp()
+        !oneSlot.isCanRead()
+
+        when: 'pending big string is cleared and master sends 13-byte idle s_catch_up'
+        slavePair.getToFetchBigStringIdList().clear()
+        def rReady = x.handleRepl(new ReplRequest(slavePair.slaveUuid, slot, ReplType.s_catch_up, idlePayload, idlePayload.length)) as ReplReply
+
+        then: 'equal-slot replica becomes readable (canRead == true)'
+        rReady.isEmpty()
+        slavePair.isAllCaughtUp()
+        oneSlot.isCanRead()
+
+        when: 'another 13-byte idle s_catch_up arrives when already canRead == true'
+        def rAlreadyReady = x.handleRepl(new ReplRequest(slavePair.slaveUuid, slot, ReplType.s_catch_up, idlePayload, idlePayload.length)) as ReplReply
+
+        then: 'remains readable without error'
+        rAlreadyReady.isEmpty()
+        oneSlot.isCanRead()
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
 }

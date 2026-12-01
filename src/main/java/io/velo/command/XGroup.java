@@ -1824,10 +1824,17 @@ public class XGroup extends BaseCommand {
                 replPair.setMasterBinlogCurrentFileIndexAndOffset(masterCurrentFo);
                 replPair.setSlaveLastCatchUpBinlogFileIndexAndOffset(masterCurrentFo);
 
-                // 2N scale-up: master has no more binlog, this stream is read-ready
-                // unless big-string files are still being fetched
+                // Master has no more binlog: this stream is read-ready unless big-string files are still being fetched
+                boolean ready = !replPair.hasPendingBigStringFetches();
                 if (localPersist.isAsSlaveScaleUp()) {
-                    localPersist.publishStreamReadyAndRefreshGate(slot, !replPair.hasPendingBigStringFetches());
+                    localPersist.publishStreamReadyAndRefreshGate(slot, ready);
+                } else if (oneSlot.isCanRead() != ready) {
+                    try {
+                        oneSlot.setCanRead(ready);
+                        log.info("Repl slave catch-up: caught up to master latest, set can read={}, slot={}", ready, slot);
+                    } catch (IOException e) {
+                        throw new RuntimeException(e);
+                    }
                 }
             }
 
