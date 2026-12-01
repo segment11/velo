@@ -14,6 +14,11 @@ import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.repl.support.JedisPoolHolder
 import io.velo.test.tools.RedisServer
+import org.apache.curator.CuratorZookeeperClient
+import org.apache.curator.framework.CuratorFramework
+import org.apache.curator.framework.api.GetChildrenBuilder
+import org.apache.curator.framework.api.GetDataBuilder
+import org.apache.curator.retry.RetryOneTime
 import spock.lang.Specification
 
 import java.time.Duration
@@ -1446,5 +1451,64 @@ class LeaderSelectorTest extends Specification {
         ConfForGlobal.netListenAddress = savedListen
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
+    }
+
+    def 'test canBeLeader false discovers master from zookeeper without leaderLatch (bug 95-9)'() {
+        given:
+        def leaderSelector = LeaderSelector.instance
+        def savedCanBeLeader = ConfForGlobal.canBeLeader
+        def savedMockedAddr = leaderSelector.masterAddressLocalMocked
+
+        def clientField = LeaderSelector.getDeclaredField('client')
+        clientField.setAccessible(true)
+        def savedClient = clientField.get(leaderSelector)
+
+        def latchField = LeaderSelector.getDeclaredField('leaderLatch')
+        latchField.setAccessible(true)
+        def savedLatch = latchField.get(leaderSelector)
+
+        def latchPath = ConfForGlobal.zookeeperRootPath + ConfForGlobal.LEADER_LATCH_PATH
+        def zkClient = new CuratorZookeeperClient('127.0.0.1:2181', 1000, 1000, null, new RetryOneTime(10)) {
+            @Override
+            boolean isConnected() {
+                return true
+            }
+        }
+        def childrenBuilder = Mock(GetChildrenBuilder)
+        def dataBuilder = Mock(GetDataBuilder)
+        def mockClient = Mock(CuratorFramework)
+
+        mockClient.getZookeeperClient() >> zkClient
+        mockClient.getChildren() >> childrenBuilder
+        mockClient.getData() >> dataBuilder
+        childrenBuilder.forPath(latchPath) >> ['_c_0002-latch-0000000002', '_c_0001-latch-0000000001']
+        dataBuilder.forPath(latchPath + '/_c_0001-latch-0000000001') >> '10.0.0.1:7379'.bytes
+
+        leaderSelector.masterAddressLocalMocked = null
+        ConfForGlobal.canBeLeader = false
+        clientField.set(leaderSelector, mockClient)
+        latchField.set(leaderSelector, null)
+
+        when: 'non-leader-eligible follower queries master address while leaderLatch is null'
+        def masterAddr = leaderSelector.tryConnectAndGetMasterListenAddress(true)
+
+        then: 'master address is discovered from ZooKeeper children'
+        masterAddr == '10.0.0.1:7379'
+        leaderSelector.getLastGetMasterListenAddressAsSlave() == '10.0.0.1:7379'
+
+        when: 'client is null, getMasterListenAddressAsSlave returns null safely'
+        clientField.set(leaderSelector, null)
+        def m = LeaderSelector.getDeclaredMethod('getMasterListenAddressAsSlave')
+        m.setAccessible(true)
+        def nullAddr = m.invoke(leaderSelector)
+
+        then:
+        nullAddr == null
+
+        cleanup:
+        clientField.set(leaderSelector, savedClient)
+        latchField.set(leaderSelector, savedLatch)
+        ConfForGlobal.canBeLeader = savedCanBeLeader
+        leaderSelector.masterAddressLocalMocked = savedMockedAddr
     }
 }

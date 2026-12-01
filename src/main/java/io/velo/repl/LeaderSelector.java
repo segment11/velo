@@ -215,7 +215,7 @@ public class LeaderSelector implements NeedCleanUp {
     }
 
     private String getMasterListenAddressAsSlave() {
-        if (leaderLatch == null) {
+        if (client == null) {
             return null;
         }
 
