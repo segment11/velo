@@ -18,6 +18,7 @@ import org.apache.curator.CuratorZookeeperClient
 import org.apache.curator.framework.CuratorFramework
 import org.apache.curator.framework.api.GetChildrenBuilder
 import org.apache.curator.framework.api.GetDataBuilder
+import org.apache.curator.framework.recipes.leader.LeaderLatch
 import org.apache.curator.retry.RetryOneTime
 import spock.lang.Specification
 
@@ -1510,5 +1511,45 @@ class LeaderSelectorTest extends Specification {
         latchField.set(leaderSelector, savedLatch)
         ConfForGlobal.canBeLeader = savedCanBeLeader
         leaderSelector.masterAddressLocalMocked = savedMockedAddr
+    }
+
+    def 'test startLeaderLatch publishes announcedHostPortString instead of netListenAddress (bug 95-10)'() {
+        given:
+        def leaderSelector = LeaderSelector.instance
+        def savedListen = ConfForGlobal.netListenAddress
+        def savedAnnounceIp = ConfForGlobal.replicaAnnounceIp
+        def savedAnnouncePort = ConfForGlobal.replicaAnnouncePort
+        def savedZkRootPath = ConfForGlobal.zookeeperRootPath
+
+        def clientField = LeaderSelector.getDeclaredField('client')
+        clientField.setAccessible(true)
+        def savedClient = clientField.get(leaderSelector)
+
+        def latchField = LeaderSelector.getDeclaredField('leaderLatch')
+        latchField.setAccessible(true)
+        def savedLatch = latchField.get(leaderSelector)
+
+        ConfForGlobal.zookeeperRootPath = '/velo'
+        ConfForGlobal.netListenAddress = '0.0.0.0:7379'
+        ConfForGlobal.replicaAnnounceIp = '10.0.0.5'
+        ConfForGlobal.replicaAnnouncePort = 7380
+        clientField.set(leaderSelector, Mock(CuratorFramework))
+        latchField.set(leaderSelector, null)
+
+        when: 'startLeaderLatch creates the Curator LeaderLatch'
+        leaderSelector.startLeaderLatch()
+        def createdLatch = latchField.get(leaderSelector) as LeaderLatch
+
+        then: 'LeaderLatch id is the announced host:port, not the raw bind address'
+        createdLatch != null
+        createdLatch.getId() == '10.0.0.5:7380'
+
+        cleanup:
+        clientField.set(leaderSelector, savedClient)
+        latchField.set(leaderSelector, savedLatch)
+        ConfForGlobal.zookeeperRootPath = savedZkRootPath
+        ConfForGlobal.netListenAddress = savedListen
+        ConfForGlobal.replicaAnnounceIp = savedAnnounceIp
+        ConfForGlobal.replicaAnnouncePort = savedAnnouncePort
     }
 }

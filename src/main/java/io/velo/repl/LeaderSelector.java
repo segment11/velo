@@ -169,7 +169,7 @@ public class LeaderSelector implements NeedCleanUp {
         } else {
             isLeaderLoopCount = 0;
             if (hasLeadershipLastTry) {
-                log.warn("Repl self lost leader, {}", ConfForGlobal.netListenAddress);
+                log.warn("Repl self lost leader, {}", ConfForGlobal.announcedHostPortString());
             }
             hasLeadershipLastTry = false;
 
@@ -277,9 +277,9 @@ public class LeaderSelector implements NeedCleanUp {
         }
 
         // client must not be null
-        // local listen address as id
+        // announced host:port as id so followers read the externally-reachable address from ZK
         leaderLatch = new LeaderLatch(client, ConfForGlobal.zookeeperRootPath + ConfForGlobal.LEADER_LATCH_PATH,
-                ConfForGlobal.netListenAddress);
+                ConfForGlobal.announcedHostPortString());
         try {
             leaderLatch.start();
             log.info("Repl leader latch started and wait 5s");
