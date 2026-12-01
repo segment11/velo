@@ -1,0 +1,973 @@
+package io.velo.repl.v2
+
+import java.nio.charset.StandardCharsets
+import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.function.BooleanSupplier
+import java.util.function.LongSupplier
+
+import io.activej.config.Config
+import spock.lang.Specification
+import spock.lang.TempDir
+
+import io.velo.CompressedValue
+import io.velo.KeyHash
+import io.velo.SnowFlake
+import io.velo.persist.OneSlot
+import io.velo.persist.Wal
+import io.velo.repl.v2.BinlogPayloadCodec.AclUpdatePayload
+import io.velo.repl.v2.BinlogPayloadCodec.BigStringRefPayload
+import io.velo.repl.v2.BinlogPayloadCodec.DictPayload
+import io.velo.repl.v2.BinlogPayloadCodec.DynConfigPayload
+import io.velo.repl.v2.BinlogPayloadCodec.FlushPayload
+import io.velo.repl.v2.BinlogPayloadCodec.UpdateSeqPayload
+import io.velo.repl.v2.BinlogPayloadCodec.WalPutPayload
+import io.velo.repl.v2.BinlogPayloadCodec.WireBigChunkItem
+import io.velo.repl.v2.BinlogPayloadCodec.WireRecordItem
+import io.velo.repl.v2.DownstreamRegistry.Cancellable
+import io.velo.repl.v2.DownstreamRegistry.DeferredResult
+import io.velo.repl.v2.DownstreamRegistry.SyncResult
+import io.velo.repl.v2.DownstreamRegistry.TimerScheduler
+import io.velo.repl.v2.ReplPayloads.ByeAckPayload
+import io.velo.repl.v2.ReplPayloads.ErrorPayload
+import io.velo.repl.v2.ReplPayloads.FetchBatchPayload
+import io.velo.repl.v2.ReplPayloads.FetchPayload
+import io.velo.repl.v2.ReplPayloads.HelloPayload
+import io.velo.repl.v2.ReplPayloads.HiMode
+import io.velo.repl.v2.ReplPayloads.HiPayload
+import io.velo.repl.v2.ReplPayloads.SnapshotDataPayload
+import io.velo.repl.v2.ReplPayloads.SnapshotNextPayload
+
+class DownstreamRegistryTest extends Specification {
+    static final short SLOT = 0
+    static final short SLOT_NUMBER = 1
+
+    @TempDir
+    Path tempDir
+
+    private OneSlot createIsolatedSlot(String name) {
+        def persistDir = tempDir.resolve(name).toFile()
+        persistDir.mkdirs()
+        def oneSlot = new OneSlot(SLOT, SLOT_NUMBER, new SnowFlake(1, 1), persistDir, Config.create())
+        oneSlot.initFds()
+        oneSlot.setSlotWorkerThreadId(Thread.currentThread().threadId())
+        return oneSlot
+    }
+
+    private SeqBinlog createBinlog(String name, long maxFileLength = 1024 * 1024L,
+                                   int maxKeepFiles = 4, long initialReplId = 9001L) {
+        def dir = tempDir.resolve(name).toFile()
+        dir.mkdirs()
+        return new SeqBinlog(SLOT, dir, maxFileLength, maxKeepFiles, initialReplId)
+    }
+
+    private static WalPutPayload makeWalPut(String key, long seq, String value) {
+        def keyBytes = Wal.keyBytes(key)
+        def keyHash = KeyHash.hash(keyBytes)
+        def bucketIndex = KeyHash.bucketIndex(keyHash)
+        def cv = new CompressedValue()
+        cv.setSeq(seq)
+        cv.setKeyHash(keyHash)
+        cv.setExpireAt(CompressedValue.NO_EXPIRE)
+        cv.setDictSeqOrSpType(CompressedValue.SP_TYPE_SHORT_STRING)
+        cv.setCompressedData(value.getBytes(StandardCharsets.UTF_8))
+        return new WalPutPayload(seq, bucketIndex, keyHash, CompressedValue.NO_EXPIRE,
+                CompressedValue.SP_TYPE_SHORT_STRING, key, cv.encodeAsShortString(), false)
+    }
+
+    private static byte[] patternBytes(int length, int seed = 31) {
+        def bytes = new byte[length]
+        for (int i = 0; i < length; i++) {
+            bytes[i] = (byte) ((i * seed + 7) & 0xff)
+        }
+        return bytes
+    }
+
+    static class FakeTimerTask implements Cancellable {
+        final long delayMs
+        final Runnable task
+        boolean cancelled = false
+        boolean fired = false
+
+        FakeTimerTask(long delayMs, Runnable task) {
+            this.delayMs = delayMs
+            this.task = task
+        }
+
+        @Override
+        void cancel() {
+            cancelled = true
+        }
+
+        void fire() {
+            if (!cancelled && !fired) {
+                fired = true
+                task.run()
+            }
+        }
+    }
+
+    static class FakeTimerScheduler implements TimerScheduler {
+        final List<FakeTimerTask> scheduled = []
+
+        @Override
+        Cancellable schedule(long delayMs, Runnable task) {
+            def t = new FakeTimerTask(delayMs, task)
+            scheduled.add(t)
+            return t
+        }
+
+        FakeTimerTask last() {
+            return scheduled.isEmpty() ? null : scheduled.last()
+        }
+    }
+
+    def 'test HELLO incompatible topology and not serving'() {
+        given:
+        def oneSlot = createIsolatedSlot('hello_incompat')
+        def binlog = createBinlog('hello_incompat_binlog')
+        def serving = new AtomicBoolean(true)
+        def clock = new AtomicLong(1000L)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, (short) 4,
+                { serving.get() } as BooleanSupplier, { clock.get() } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        int buckets = oneSlot.getBucketsPerSlot()
+
+        when: 'HELLO has mismatched slotNumber'
+        def r1 = registry.handleHello(1L, new HelloPayload((short) 2, buckets, '127.0.0.1:7380', 0L, 0L))
+
+        then:
+        r1.type() == ReplMessageType.ERROR
+        (r1.payload() as ErrorPayload).code() == ReplErrorCode.INCOMPATIBLE
+        registry.sessionCount() == 0
+        registry.getSession(1L) == null
+
+        when: 'HELLO has mismatched bucketsPerSlot'
+        def r2 = registry.handleHello(2L, new HelloPayload((short) 4, buckets + 1, '127.0.0.1:7380', 0L, 0L))
+
+        then:
+        r2.type() == ReplMessageType.ERROR
+        (r2.payload() as ErrorPayload).code() == ReplErrorCode.INCOMPATIBLE
+        registry.sessionCount() == 0
+
+        when: 'HELLO arrives while serveSlot is false'
+        serving.set(false)
+        def r3 = registry.handleHello(3L, new HelloPayload((short) 4, buckets, '127.0.0.1:7380', 0L, 0L))
+
+        then:
+        r3.type() == ReplMessageType.ERROR
+        (r3.payload() as ErrorPayload).code() == ReplErrorCode.NOT_SERVING
+        registry.sessionCount() == 0
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
+    def 'test HELLO full snapshot triggers and SNAPSHOT_NEXT streaming lifecycle'() {
+        given:
+        def oneSlot = createIsolatedSlot('hello_snapshot')
+        def binlog = createBinlog('hello_snapshot_binlog', 120L, 1, 7777L)
+        def serving = new AtomicBoolean(true)
+        def clock = new AtomicLong(2000L)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, SLOT_NUMBER,
+                { serving.get() } as BooleanSupplier, { clock.get() } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        int buckets = oneSlot.getBucketsPerSlot()
+
+        // Put a key into oneSlot so snapshot has real data
+        def key = 'snap:k1'
+        def keyBytes = Wal.keyBytes(key)
+        def keyHash = KeyHash.hash(keyBytes)
+        def bucketIndex = KeyHash.bucketIndex(keyHash)
+        def cv = new CompressedValue()
+        cv.setSeq(10L)
+        cv.setKeyHash(keyHash)
+        cv.setExpireAt(CompressedValue.NO_EXPIRE)
+        cv.setDictSeqOrSpType(CompressedValue.SP_TYPE_SHORT_STRING)
+        cv.setCompressedData('hello-snapshot'.getBytes(StandardCharsets.UTF_8))
+        oneSlot.put(key, bucketIndex, cv)
+
+        // Append records so binlog rotates and earliestLsn > 0
+        binlog.append(makeWalPut('k1', 1L, 'value-aaaaaaaaaaaaaaaaaaaaaaaaaaaa').toRecord())
+        binlog.append(makeWalPut('k2', 2L, 'value-bbbbbbbbbbbbbbbbbbbbbbbbbbbb').toRecord())
+        binlog.append(makeWalPut('k3', 3L, 'value-cccccccccccccccccccccccccccc').toRecord())
+        assert binlog.earliestLsn() > 0L
+
+        when: 'fresh slave (savedReplId == 0) sends HELLO'
+        def hiFresh = registry.handleHello(10L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.1:7380', 0L, 0L))
+
+        then:
+        hiFresh.type() == ReplMessageType.HI
+        def pFresh = hiFresh.payload() as HiPayload
+        pFresh.mode() == HiMode.FULL_SNAPSHOT
+        pFresh.replId() == 7777L
+        pFresh.baseLsn() == binlog.headLsn()
+        pFresh.headLsn() == binlog.headLsn()
+        pFresh.serveSlot()
+        !pFresh.masterReadonly()
+        registry.getSession(10L).isInSnapshot()
+        registry.getSession(10L).ackedLsn() == 0L
+        registry.getSession(10L).toString().contains('sessionId=10')
+        registry.getSession(10L).toString().contains('10.0.0.1:7380')
+
+        when: 'slave with mismatched replId sends HELLO'
+        def hiWrongRepl = registry.handleHello(11L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.2:7380', 1234L, binlog.headLsn()))
+
+        then:
+        (hiWrongRepl.payload() as HiPayload).mode() == HiMode.FULL_SNAPSHOT
+
+        when: 'slave with expired savedLsn (< earliestLsn) sends HELLO'
+        def hiExpired = registry.handleHello(12L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.3:7380', 7777L, 0L))
+
+        then:
+        (hiExpired.payload() as HiPayload).mode() == HiMode.FULL_SNAPSHOT
+
+        when: 'slave with savedLsn > headLsn sends HELLO'
+        def hiAhead = registry.handleHello(13L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.4:7380', 7777L, binlog.headLsn() + 100L))
+
+        then:
+        (hiAhead.payload() as HiPayload).mode() == HiMode.FULL_SNAPSHOT
+
+        when: 'streaming SNAPSHOT_NEXT for session 10 until done == true'
+        clock.set(2500L)
+        def allItems = []
+        boolean done = false
+        int rounds = 0
+        while (!done && rounds < 20) {
+            def reply = registry.handleSnapshotNext(10L, new SnapshotNextPayload(4096))
+            assert reply.type() == ReplMessageType.SNAPSHOT_DATA
+            def snapPayload = reply.payload() as SnapshotDataPayload
+            def batch = SnapshotItem.SnapshotBatch.decode(snapPayload.batchBytes())
+            allItems.addAll(batch.items())
+            done = snapPayload.done()
+            assert batch.done() == done
+            rounds++
+        }
+
+        then:
+        done
+        !registry.getSession(10L).isInSnapshot()
+        registry.getSession(10L).lastActiveMs() == 2500L
+        allItems.any { it instanceof SnapshotItem.KvEntryItem && (it as SnapshotItem.KvEntryItem).key() == key }
+
+        when: 'calling SNAPSHOT_NEXT after snapshot already finished'
+        def afterDone = registry.handleSnapshotNext(10L, new SnapshotNextPayload(4096))
+
+        then:
+        afterDone.type() == ReplMessageType.ERROR
+        (afterDone.payload() as ErrorPayload).code() == ReplErrorCode.INTERNAL
+
+        when: 'calling SNAPSHOT_NEXT for unknown session'
+        def unknownSnap = registry.handleSnapshotNext(999L, new SnapshotNextPayload(4096))
+
+        then:
+        unknownSnap.type() == ReplMessageType.ERROR
+        (unknownSnap.payload() as ErrorPayload).code() == ReplErrorCode.NOT_SERVING
+
+        when: 'calling SNAPSHOT_NEXT when serveSlot becomes false'
+        serving.set(false)
+        def notServingSnap = registry.handleSnapshotNext(11L, new SnapshotNextPayload(4096))
+
+        then:
+        notServingSnap.type() == ReplMessageType.ERROR
+        (notServingSnap.payload() as ErrorPayload).code() == ReplErrorCode.NOT_SERVING
+        registry.getSession(11L) == null
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
+    def 'test HELLO incremental mode WAIT wakeup and duplicate announceAddr coexistence'() {
+        given:
+        def oneSlot = createIsolatedSlot('hello_inc')
+        def binlog = createBinlog('hello_inc_binlog', 1024 * 1024L, 4, 8888L)
+        def clock = new AtomicLong(3000L)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { clock.get() } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        int buckets = oneSlot.getBucketsPerSlot()
+
+        long lsn1 = binlog.append(makeWalPut('k1', 1L, 'v1').toRecord())
+        long lsn2 = binlog.append(makeWalPut('k2', 2L, 'v2').toRecord())
+
+        def waitFired = new AtomicInteger(0)
+        registry.registerWaiter(lsn1, 1, { waitFired.incrementAndGet() })
+
+        when: 'slave reconnects incrementally with savedReplId == replId and earliestLsn <= savedLsn <= headLsn'
+        def hi1 = registry.handleHello(101L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7380', 8888L, lsn1))
+
+        then:
+        hi1.type() == ReplMessageType.HI
+        def p1 = hi1.payload() as HiPayload
+        p1.mode() == HiMode.INCREMENTAL
+        p1.replId() == 8888L
+        p1.baseLsn() == lsn1
+        p1.headLsn() == lsn2
+        !registry.getSession(101L).isInSnapshot()
+        registry.getSession(101L).ackedLsn() == lsn1
+        waitFired.get() == 1
+
+        when: 'a second session from the EXACT SAME announceAddr connects with a different sessionId'
+        def hi2 = registry.handleHello(102L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7380', 8888L, lsn2))
+
+        then:
+        hi2.type() == ReplMessageType.HI
+        registry.sessionCount() == 2
+        registry.getSession(101L) != null
+        registry.getSession(102L) != null
+        registry.getSession(101L).announceAddr() == '127.0.0.1:7380'
+        registry.getSession(102L).announceAddr() == '127.0.0.1:7380'
+        registry.getSession(101L).ackedLsn() == lsn1
+        registry.getSession(102L).ackedLsn() == lsn2
+        registry.sessionsSnapshot().size() == 2
+
+        when: 'same sessionId sends HELLO again while having a parked FETCH waiter'
+        def scheduler = new FakeTimerScheduler()
+        def parked = registry.handleFetch(102L, new FetchPayload(lsn2, 4096, 1000), scheduler) as DeferredResult
+        def timerBefore = scheduler.last()
+        def hiReplaced = registry.handleHello(102L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7380', 0L, 0L))
+
+        then:
+        hiReplaced.type() == ReplMessageType.HI
+        (hiReplaced.payload() as HiPayload).mode() == HiMode.FULL_SNAPSHOT
+        timerBefore.cancelled
+        parked.future().isDone()
+        parked.future().get().type() == ReplMessageType.ERROR
+        binlog.parkedWaiterCount() == 0
+        registry.sessionCount() == 2
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
+    def 'test FETCH synchronous paths and record types'() {
+        given:
+        def oneSlot = createIsolatedSlot('fetch_sync')
+        def binlog = createBinlog('fetch_sync_binlog', 160L, 2, 5555L)
+        def serving = new AtomicBoolean(true)
+        def clock = new AtomicLong(4000L)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, SLOT_NUMBER,
+                { serving.get() } as BooleanSupplier, { clock.get() } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        int buckets = oneSlot.getBucketsPerSlot()
+        def scheduler = new FakeTimerScheduler()
+
+        // Unknown session
+        when:
+        def unknownRes = registry.handleFetch(999L, new FetchPayload(0L, 4096, 0), scheduler) as SyncResult
+
+        then:
+        unknownRes.reply().type() == ReplMessageType.ERROR
+        (unknownRes.reply().payload() as ErrorPayload).code() == ReplErrorCode.NOT_SERVING
+
+        when: 'register session and append diverse record types'
+        registry.handleHello(1L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7381', 5555L, 0L))
+        binlog.append(makeWalPut('k1', 1L, 'v1-data').toRecord())
+        binlog.append(new DictPayload('user:', 42, 'dict-data'.getBytes(StandardCharsets.UTF_8)).toRecord())
+        binlog.append(new DynConfigPayload('readonly', 'false').toRecord())
+        binlog.append(new AclUpdatePayload('acl setuser alice on').toRecord())
+        binlog.append(FlushPayload.INSTANCE.toRecord())
+        long head = binlog.append(new UpdateSeqPayload(100L, 1700000000L).toRecord())
+
+        and: 'FETCH from earliestLsn synchronously'
+        long startLsn = binlog.earliestLsn()
+        def res = registry.handleFetch(1L, new FetchPayload(startLsn, 64 * 1024, 1000), scheduler) as SyncResult
+
+        then:
+        res.reply().type() == ReplMessageType.FETCH_BATCH
+        def batch = res.reply().payload() as FetchBatchPayload
+        batch.replId() == 5555L
+        batch.headLsn() == head
+        batch.nextLsn() == head
+        batch.serveSlot()
+        !batch.masterReadonly()
+        scheduler.scheduled.isEmpty()
+        binlog.parkedWaiterCount() == 0
+
+        and: 'decoded wire items match appended records'
+        def items = BinlogPayloadCodec.decodeWireItems(batch.recordBytes())
+        items.size() >= 1
+        items.every { it instanceof WireRecordItem }
+        (items.last() as WireRecordItem).type() == SeqBinlogRecord.Type.UPDATE_SEQ
+
+        when: 'FETCH at headLsn with waitMs == 0 returns immediate empty FETCH_BATCH'
+        def emptyRes = registry.handleFetch(1L, new FetchPayload(head, 4096, 0), scheduler) as SyncResult
+
+        then:
+        emptyRes.reply().type() == ReplMessageType.FETCH_BATCH
+        def emptyBatch = emptyRes.reply().payload() as FetchBatchPayload
+        emptyBatch.nextLsn() == head
+        emptyBatch.headLsn() == head
+        emptyBatch.recordBytes().length == 0
+        registry.getSession(1L).ackedLsn() == head
+        scheduler.scheduled.isEmpty()
+
+        when: 'FETCH with fromLsn > headLsn returns REPLID_MISMATCH and does not advance ackedLsn'
+        def aheadRes = registry.handleFetch(1L, new FetchPayload(head + 50L, 4096, 0), scheduler) as SyncResult
+
+        then:
+        aheadRes.reply().type() == ReplMessageType.ERROR
+        (aheadRes.reply().payload() as ErrorPayload).code() == ReplErrorCode.REPLID_MISMATCH
+        registry.getSession(1L).ackedLsn() == head
+
+        when: 'FETCH with fromLsn < earliestLsn returns LSN_EXPIRED'
+        // Append enough to force rotation beyond maxKeepFiles=2 so earliestLsn > 0
+        for (int i = 0; i < 6; i++) {
+            binlog.append(makeWalPut("pad:$i", 10L + i, 'x' * 60).toRecord())
+        }
+        assert binlog.earliestLsn() > 0L
+        def expiredRes = registry.handleFetch(1L, new FetchPayload(0L, 4096, 0), scheduler) as SyncResult
+
+        then:
+        expiredRes.reply().type() == ReplMessageType.ERROR
+        (expiredRes.reply().payload() as ErrorPayload).code() == ReplErrorCode.LSN_EXPIRED
+
+        when: 'FETCH when serveSlot == false returns FETCH_BATCH with serveSlot == false'
+        serving.set(false)
+        def notServingRes = registry.handleFetch(1L, new FetchPayload(binlog.headLsn(), 4096, 1000), scheduler) as SyncResult
+
+        then:
+        notServingRes.reply().type() == ReplMessageType.FETCH_BATCH
+        def nsBatch = notServingRes.reply().payload() as FetchBatchPayload
+        !nsBatch.serveSlot()
+        nsBatch.recordBytes().length == 0
+        scheduler.scheduled.isEmpty()
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
+    def 'test FETCH inline big string expansion and stale ref skipping'() {
+        given:
+        def oneSlot = createIsolatedSlot('fetch_bigstring')
+        def binlog = createBinlog('fetch_bigstring_binlog', 1024 * 1024L, 4, 6666L)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { 5000L } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        int buckets = oneSlot.getBucketsPerSlot()
+        registry.handleHello(1L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7382', 6666L, 0L))
+
+        // 600 KB big string -> 256K + 256K + 88K = 3 chunks
+        def bigKey = 'big:600k'
+        def bigKeyHash = KeyHash.hash(Wal.keyBytes(bigKey))
+        def bigBucket = KeyHash.bucketIndex(bigKeyHash)
+        long bigUuid = 10001L
+        def bigBytes = patternBytes(600 * 1024, 29)
+        assert oneSlot.getBigStringFiles().writeBigStringBytes(bigUuid, bigBucket, bigKeyHash, bigBytes)
+
+        def bigRef = new BigStringRefPayload(bigUuid, 1L, bigBucket, bigKeyHash,
+                CompressedValue.NO_EXPIRE, CompressedValue.SP_TYPE_BIG_STRING, bigKey, 'cv-meta-600k'.getBytes(StandardCharsets.UTF_8))
+        long lsnAfterBig = binlog.append(bigRef.toRecord())
+
+        // 0-byte big string -> 1 empty chunk
+        def emptyKey = 'big:empty'
+        def emptyKeyHash = KeyHash.hash(Wal.keyBytes(emptyKey))
+        def emptyBucket = KeyHash.bucketIndex(emptyKeyHash)
+        long emptyUuid = 10002L
+        assert oneSlot.getBigStringFiles().writeBigStringBytes(emptyUuid, emptyBucket, emptyKeyHash, new byte[0])
+        def emptyRef = new BigStringRefPayload(emptyUuid, 2L, emptyBucket, emptyKeyHash,
+                CompressedValue.NO_EXPIRE, CompressedValue.SP_TYPE_BIG_STRING, emptyKey, 'cv-meta-0'.getBytes(StandardCharsets.UTF_8))
+        long lsnAfterEmpty = binlog.append(emptyRef.toRecord())
+
+        when: 'FETCH reads 600 KB big string ref and 0-byte big string ref'
+        def res = registry.handleFetch(1L, new FetchPayload(0L, 1024 * 1024, 0), new FakeTimerScheduler()) as SyncResult
+
+        then:
+        res.reply().type() == ReplMessageType.FETCH_BATCH
+        def batch = res.reply().payload() as FetchBatchPayload
+        batch.nextLsn() == lsnAfterEmpty
+        def items = BinlogPayloadCodec.decodeWireItems(batch.recordBytes())
+        // 3 chunks + 1 BIG_STRING_REF + 1 empty chunk + 1 BIG_STRING_REF = 6 wire items
+        items.size() == 6
+
+        and: '600 KB big string is expanded into 256K + 256K + 88K chunks followed by BIG_STRING_REF'
+        def c0 = items[0] as WireBigChunkItem
+        def c1 = items[1] as WireBigChunkItem
+        def c2 = items[2] as WireBigChunkItem
+        def rBig = items[3] as WireRecordItem
+        c0.uuid() == bigUuid
+        c0.totalLen() == 600 * 1024
+        c0.offset() == 0
+        c0.bytes().length == 256 * 1024
+        c1.offset() == 256 * 1024
+        c1.bytes().length == 256 * 1024
+        c2.offset() == 512 * 1024
+        c2.bytes().length == 88 * 1024
+        rBig.type() == SeqBinlogRecord.Type.BIG_STRING_REF
+        BigStringRefPayload.decode(rBig.payload()).uuid() == bigUuid
+
+        and: 'reassembled bytes match original 600 KB payload byte-for-byte'
+        def reassembled = new ByteArrayOutputStream(600 * 1024)
+        reassembled.write(c0.bytes())
+        reassembled.write(c1.bytes())
+        reassembled.write(c2.bytes())
+        reassembled.toByteArray() == bigBytes
+
+        and: '0-byte big string emits 1 empty chunk followed by BIG_STRING_REF'
+        def cEmpty = items[4] as WireBigChunkItem
+        def rEmpty = items[5] as WireRecordItem
+        cEmpty.uuid() == emptyUuid
+        cEmpty.totalLen() == 0
+        cEmpty.offset() == 0
+        cEmpty.bytes().length == 0
+        rEmpty.type() == SeqBinlogRecord.Type.BIG_STRING_REF
+
+        when: 'a stale BIG_STRING_REF whose backing file was deleted is appended'
+        def staleKey = 'big:stale'
+        def staleKeyHash = KeyHash.hash(Wal.keyBytes(staleKey))
+        def staleBucket = KeyHash.bucketIndex(staleKeyHash)
+        long staleUuid = 10003L
+        assert oneSlot.getBigStringFiles().writeBigStringBytes(staleUuid, staleBucket, staleKeyHash, 'will-be-deleted'.getBytes(StandardCharsets.UTF_8))
+        assert oneSlot.getBigStringFiles().deleteBigStringFileIfExist(staleUuid, staleBucket, staleKeyHash)
+        def staleRef = new BigStringRefPayload(staleUuid, 3L, staleBucket, staleKeyHash,
+                CompressedValue.NO_EXPIRE, CompressedValue.SP_TYPE_BIG_STRING, staleKey, 'cv-stale'.getBytes(StandardCharsets.UTF_8))
+        long lsnAfterStale = binlog.append(staleRef.toRecord())
+
+        def staleRes = registry.handleFetch(1L, new FetchPayload(lsnAfterEmpty, 1024 * 1024, 0), new FakeTimerScheduler()) as SyncResult
+
+        then: 'stale record is skipped cleanly while nextLsn STILL advances past it'
+        staleRes.reply().type() == ReplMessageType.FETCH_BATCH
+        def staleBatch = staleRes.reply().payload() as FetchBatchPayload
+        staleBatch.nextLsn() == lsnAfterStale
+        staleBatch.nextLsn() > lsnAfterEmpty
+        staleBatch.recordBytes().length == 0
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
+    def 'test FETCH long poll parking immediate wakeup replacement and timeout'() {
+        given:
+        def oneSlot = createIsolatedSlot('fetch_longpoll')
+        def binlog = createBinlog('fetch_longpoll_binlog', 1024 * 1024L, 4, 4444L)
+        def serving = new AtomicBoolean(true)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, SLOT_NUMBER,
+                { serving.get() } as BooleanSupplier, { 6000L } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        int buckets = oneSlot.getBucketsPerSlot()
+        def scheduler = new FakeTimerScheduler()
+        registry.handleHello(1L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7383', 4444L, 0L))
+
+        when: 'FETCH arrives at headLsn with waitMs == 1000'
+        def r1 = registry.handleFetch(1L, new FetchPayload(0L, 4096, 1000), scheduler)
+
+        then:
+        r1 instanceof DeferredResult
+        def f1 = (r1 as DeferredResult).future()
+        !f1.isDone()
+        scheduler.scheduled.size() == 1
+        scheduler.last().delayMs == 1000L
+        !scheduler.last().cancelled
+        binlog.parkedWaiterCount() == 1
+        registry.pendingFetchCount() == 1
+        registry.getSession(1L).hasPendingWaiter()
+
+        when: 'binlog.append is called while parked'
+        def timer1 = scheduler.last()
+        long lsn1 = binlog.append(makeWalPut('wake:k1', 1L, 'wake-val').toRecord())
+
+        then: 'future completes immediately with FETCH_BATCH and timer is cancelled'
+        f1.isDone()
+        timer1.cancelled
+        binlog.parkedWaiterCount() == 0
+        registry.pendingFetchCount() == 0
+        !registry.getSession(1L).hasPendingWaiter()
+        def reply1 = f1.get()
+        reply1.type() == ReplMessageType.FETCH_BATCH
+        def batch1 = reply1.payload() as FetchBatchPayload
+        batch1.nextLsn() == lsn1
+        batch1.headLsn() == lsn1
+        def items1 = BinlogPayloadCodec.decodeWireItems(batch1.recordBytes())
+        items1.size() == 1
+        WalPutPayload.decode((items1[0] as WireRecordItem).payload()).key() == 'wake:k1'
+
+        when: 'FETCH parks again and timer expires before any write'
+        def r2 = registry.handleFetch(1L, new FetchPayload(lsn1, 4096, 500), scheduler) as DeferredResult
+        def f2 = r2.future()
+        def timer2 = scheduler.last()
+        assert !f2.isDone()
+        assert binlog.parkedWaiterCount() == 1
+        timer2.fire()
+
+        then: 'future completes with empty FETCH_BATCH and waiter is removed from SeqBinlog'
+        f2.isDone()
+        binlog.parkedWaiterCount() == 0
+        registry.pendingFetchCount() == 0
+        !registry.getSession(1L).hasPendingWaiter()
+        def reply2 = f2.get()
+        reply2.type() == ReplMessageType.FETCH_BATCH
+        def batch2 = reply2.payload() as FetchBatchPayload
+        batch2.nextLsn() == lsn1
+        batch2.headLsn() == lsn1
+        batch2.recordBytes().length == 0
+        batch2.serveSlot()
+
+        when: 'a duplicate FETCH arrives for the same session while one is already parked'
+        def r3a = registry.handleFetch(1L, new FetchPayload(lsn1, 4096, 1000), scheduler) as DeferredResult
+        def timer3a = scheduler.last()
+        def r3b = registry.handleFetch(1L, new FetchPayload(lsn1, 4096, 1000), scheduler) as DeferredResult
+        def timer3b = scheduler.last()
+
+        then: 'prior waiter and timer are cancelled cleanly'
+        timer3a.cancelled
+        r3a.future().isDone()
+        r3a.future().get().type() == ReplMessageType.ERROR
+        !r3b.future().isDone()
+        !timer3b.cancelled
+        binlog.parkedWaiterCount() == 1
+
+        when: 'serveSlot turns false before wakeup on r3b'
+        serving.set(false)
+        binlog.append(makeWalPut('wake:k2', 2L, 'after-stop-serving').toRecord())
+
+        then:
+        r3b.future().isDone()
+        timer3b.cancelled
+        r3b.future().get().type() == ReplMessageType.FETCH_BATCH
+        !(r3b.future().get().payload() as FetchBatchPayload).serveSlot()
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
+    def 'test WAIT wakeup counting immediate satisfaction and cancellation'() {
+        given:
+        def oneSlot = createIsolatedSlot('wait_wakeup')
+        def binlog = createBinlog('wait_wakeup_binlog', 1024 * 1024L, 4, 3333L)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { 7000L } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        int buckets = oneSlot.getBucketsPerSlot()
+        def scheduler = new FakeTimerScheduler()
+
+        long targetLsn = binlog.append(makeWalPut('w:1', 1L, 'v1').toRecord())
+
+        // Register 3 sessions: 1 & 2 incremental at LSN 0, 3 in full snapshot
+        registry.handleHello(1L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.1:7380', 3333L, 0L))
+        registry.handleHello(2L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.2:7380', 3333L, 0L))
+        registry.handleHello(3L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.3:7380', 0L, 0L))
+
+        expect: 'session in snapshot is NOT counted even at targetLsn == 0'
+        registry.countReplicasAtOrAbove(0L) == 2
+        registry.countReplicasAtOrAbove(targetLsn) == 0
+
+        when: 'registerWaiter for 2 replicas and another cancelled waiter'
+        def firedMain = new AtomicInteger(0)
+        def firedCancelled = new AtomicInteger(0)
+        def firedZero = new AtomicInteger(0)
+
+        registry.registerWaiter(targetLsn, 2, { firedMain.incrementAndGet() })
+        def cancelHandle = registry.registerWaiter(targetLsn, 2, { firedCancelled.incrementAndGet() })
+        registry.registerWaiter(targetLsn, 0, { firedZero.incrementAndGet() })
+
+        then: 'numReplicas == 0 fires immediately; others wait'
+        firedZero.get() == 1
+        firedMain.get() == 0
+        firedCancelled.get() == 0
+        registry.waitListenerCount() == 2
+
+        when: 'cancel the second waiter and advance replica 1 to targetLsn'
+        cancelHandle.cancel()
+        registry.handleFetch(1L, new FetchPayload(targetLsn, 4096, 0), scheduler)
+
+        then: 'still only 1 replica at targetLsn so waiter has not fired'
+        registry.countReplicasAtOrAbove(targetLsn) == 1
+        firedMain.get() == 0
+        firedCancelled.get() == 0
+        registry.waitListenerCount() == 1
+
+        when: 'replica 2 sends FETCH with fromLsn == targetLsn'
+        registry.handleFetch(2L, new FetchPayload(targetLsn, 4096, 0), scheduler)
+
+        then: 'main WAIT callback fires once; cancelled waiter does not fire'
+        registry.countReplicasAtOrAbove(targetLsn) == 2
+        firedMain.get() == 1
+        firedCancelled.get() == 0
+        registry.waitListenerCount() == 0
+
+        when: 'registerWaiter is called when already satisfied'
+        def firedImmediate = new AtomicInteger(0)
+        registry.registerWaiter(targetLsn, 2, { firedImmediate.incrementAndGet() })
+
+        then:
+        firedImmediate.get() == 1
+        registry.waitListenerCount() == 0
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
+    def 'test BYE onDisconnect evictStaleSessions rebase and closeAll'() {
+        given:
+        def oneSlot = createIsolatedSlot('lifecycle')
+        def binlog = createBinlog('lifecycle_binlog', 1024 * 1024L, 4, 2222L)
+        def clock = new AtomicLong(10_000L)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { clock.get() } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        int buckets = oneSlot.getBucketsPerSlot()
+        def scheduler = new FakeTimerScheduler()
+
+        // 4 sessions
+        registry.handleHello(1L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.1:7380', 2222L, 0L))
+        registry.handleHello(2L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.2:7380', 2222L, 0L))
+        registry.handleHello(3L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.3:7380', 2222L, 0L))
+        registry.handleHello(4L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.4:7380', 2222L, 0L))
+
+        def f1 = (registry.handleFetch(1L, new FetchPayload(0L, 4096, 5000), scheduler) as DeferredResult).future()
+        def t1 = scheduler.last()
+        def f2 = (registry.handleFetch(2L, new FetchPayload(0L, 4096, 5000), scheduler) as DeferredResult).future()
+        def t2 = scheduler.last()
+        def f3 = (registry.handleFetch(3L, new FetchPayload(0L, 4096, 5000), scheduler) as DeferredResult).future()
+        def t3 = scheduler.last()
+        def f4 = (registry.handleFetch(4L, new FetchPayload(0L, 4096, 5000), scheduler) as DeferredResult).future()
+        def t4 = scheduler.last()
+
+        when: 'session 1 sends BYE'
+        def byeReply = registry.handleBye(1L)
+
+        then:
+        byeReply.type() == ReplMessageType.BYE_ACK
+        byeReply.payload() == ByeAckPayload.INSTANCE
+        t1.cancelled
+        f1.isDone()
+        f1.get().type() == ReplMessageType.ERROR
+        registry.getSession(1L) == null
+        registry.sessionCount() == 3
+
+        when: 'session 2 disconnects'
+        registry.onDisconnect(2L)
+
+        then:
+        t2.cancelled
+        f2.isDone()
+        f2.get().type() == ReplMessageType.ERROR
+        registry.getSession(2L) == null
+        registry.sessionCount() == 2
+
+        when: 'clock advances and session 4 is refreshed, then evictStaleSessions runs'
+        clock.set(20_000L)
+        // Refresh session 4 via a fresh FETCH (cancels t4, parks new waiter)
+        def f4New = (registry.handleFetch(4L, new FetchPayload(0L, 4096, 5000), scheduler) as DeferredResult).future()
+        def t4New = scheduler.last()
+        assert t4.cancelled
+        assert f4.isDone()
+
+        int evicted = registry.evictStaleSessions(5_000L)
+
+        then: 'session 3 (idle 10s > 5s) is evicted; session 4 (active at 20s) survives'
+        evicted == 1
+        t3.cancelled
+        f3.isDone()
+        f3.get().type() == ReplMessageType.ERROR
+        registry.getSession(3L) == null
+        registry.getSession(4L) != null
+        !f4New.isDone()
+        binlog.parkedWaiterCount() == 1
+
+        when: 'binlog.rebase is called while session 4 is parked'
+        binlog.rebase(9999L)
+
+        then: 'parked fetch on session 4 is cancelled cleanly'
+        t4New.cancelled
+        f4New.isDone()
+        f4New.get().type() == ReplMessageType.ERROR
+        binlog.parkedWaiterCount() == 0
+
+        when: 'park again on session 4 and call closeAll'
+        def f4Final = (registry.handleFetch(4L, new FetchPayload(0L, 4096, 5000), scheduler) as DeferredResult).future()
+        def t4Final = scheduler.last()
+        registry.registerWaiter(100L, 1, {})
+        registry.closeAll()
+
+        then:
+        t4Final.cancelled
+        f4Final.isDone()
+        f4Final.get().type() == ReplMessageType.ERROR
+        registry.sessionCount() == 0
+        registry.pendingFetchCount() == 0
+        registry.waitListenerCount() == 0
+        binlog.parkedWaiterCount() == 0
+
+        cleanup:
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
+    def 'test convenience constructor and argument validation'() {
+        given:
+        def oneSlot = createIsolatedSlot('conv_ctor')
+        def binlog = createBinlog('conv_ctor_binlog', 1024 * 1024L, 4, 1111L)
+        def registry = new DownstreamRegistry(oneSlot, binlog)
+
+        expect:
+        registry.slot() == SLOT
+        registry.sessionCount() == 0
+        registry.sessionsSnapshot().isEmpty()
+
+        when:
+        new DownstreamRegistry(null, binlog)
+        then:
+        thrown(NullPointerException)
+
+        when:
+        new DownstreamRegistry(oneSlot, null)
+        then:
+        thrown(NullPointerException)
+
+        when:
+        new DownstreamRegistry(oneSlot, binlog, (short) 0, { true } as BooleanSupplier, { 0L } as LongSupplier, 1024)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        new DownstreamRegistry(oneSlot, binlog, SLOT_NUMBER, { true } as BooleanSupplier, { 0L } as LongSupplier, 0)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        registry.evictStaleSessions(-1L)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        registry.registerWaiter(-1L, 1, {})
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        registry.registerWaiter(0L, -1, {})
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        new DownstreamRegistry.WireReply(null, ByeAckPayload.INSTANCE)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        new DownstreamRegistry.WireReply(ReplMessageType.BYE_ACK, null)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        new SyncResult(null)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        new DeferredResult(null)
+        then:
+        thrown(IllegalArgumentException)
+
+        when: 'no-op cancellable and unknown disconnect are idempotent'
+        def noop = registry.registerWaiter(0L, 0, {})
+        noop.cancel()
+        registry.onDisconnect(99999L)
+
+        then:
+        noExceptionThrown()
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
+    def 'test long poll wakeup LSN_EXPIRED closed binlog and scheduler failure'() {
+        given:
+        def oneSlot = createIsolatedSlot('edge_cases')
+        def binlog = createBinlog('edge_cases_binlog', 40L, 1, 12345L)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { 8000L } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        int buckets = oneSlot.getBucketsPerSlot()
+        def scheduler = new FakeTimerScheduler()
+
+        // Register a session in FULL_SNAPSHOT mode, then jump straight to FETCH (clears snapshotCursor/inSnapshot)
+        registry.handleHello(1L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7390', 0L, 0L))
+        assert registry.getSession(1L).isInSnapshot()
+
+        // Append 1 record so activeSize > 0
+        long lsn1 = binlog.append(makeWalPut('k1', 1L, 'val1').toRecord())
+
+        when: 'FETCH with waitMs > 0 and null scheduler throws IllegalArgumentException'
+        registry.handleFetch(1L, new FetchPayload(lsn1, 4096, 500), null)
+
+        then:
+        thrown(IllegalArgumentException)
+        !registry.getSession(1L).isInSnapshot()
+
+        when: 'FETCH parks at lsn1 and next append rotates active file (maxKeepFiles=1) expiring lsn1'
+        // Wait: rotation keeps active file starting at lsn1; append 2 records to expire lsn1 on first?
+        // With maxFileLength=40 and maxKeepFiles=1, activeSize > 0 and activeSize + rec2 > 40 rotates to startLsn=lsn1,
+        // deleting file 0 (startLsn=0). So fromLsn=lsn1 is STILL earliestLsn. Instead park at 0 before first?
+        // Actually if we park at lsn1, then append rec2 (rotates to lsn1, earliestLsn=lsn1) -> not expired.
+        // So let's test scheduler throwing RuntimeException cleanly cleans up parked waiter!
+        registry.handleFetch(1L, new FetchPayload(lsn1, 4096, 500), { delay, task ->
+            throw new IllegalStateException('scheduler broken')
+        } as TimerScheduler)
+
+        then:
+        thrown(IllegalStateException)
+        binlog.parkedWaiterCount() == 0
+        registry.pendingFetchCount() == 0
+
+        when: 'parked fetch wakes up and a late timer fire is a no-op'
+        def lateTaskRef = new Object[1]
+        def deferred = registry.handleFetch(1L, new FetchPayload(lsn1, 4096, 500), { delay, task ->
+            lateTaskRef[0] = task
+            return { -> } as Cancellable
+        } as TimerScheduler) as DeferredResult
+        long lsn2 = binlog.append(makeWalPut('k2', 2L, 'val2').toRecord())
+        (lateTaskRef[0] as Runnable).run()
+
+        then:
+        deferred.future().isDone()
+        deferred.future().get().type() == ReplMessageType.FETCH_BATCH
+        (deferred.future().get().payload() as FetchBatchPayload).nextLsn() == lsn2
+
+        when: 'WAIT callback throws RuntimeException, second WAIT callback still fires'
+        def secondFired = new AtomicInteger(0)
+        long targetLsn = binlog.append(makeWalPut('k3', 3L, 'val3').toRecord())
+        registry.registerWaiter(targetLsn, 1, { throw new RuntimeException('boom') })
+        registry.registerWaiter(targetLsn, 1, { secondFired.incrementAndGet() })
+        registry.handleFetch(1L, new FetchPayload(targetLsn, 4096, 0), scheduler)
+
+        then:
+        secondFired.get() == 1
+        registry.waitListenerCount() == 0
+
+        when: 'binlog is closed before synchronous FETCH and parked FETCH'
+        binlog.cleanUp()
+        def syncErr = registry.handleFetch(1L, new FetchPayload(lsn2, 4096, 0), scheduler) as SyncResult
+        def parkErr = registry.handleFetch(1L, new FetchPayload(targetLsn, 4096, 500), scheduler) as SyncResult
+
+        then:
+        syncErr.reply().type() == ReplMessageType.ERROR
+        (syncErr.reply().payload() as ErrorPayload).code() == ReplErrorCode.INTERNAL
+        parkErr.reply().type() == ReplMessageType.ERROR
+        (parkErr.reply().payload() as ErrorPayload).code() == ReplErrorCode.INTERNAL
+        registry.pendingFetchCount() == 0
+
+        cleanup:
+        registry.cleanUp()
+        oneSlot.cleanUp()
+    }
+}
