@@ -528,6 +528,7 @@ public class RoleController implements NeedCleanUp {
         RoleTransitionState.Store transitionStore = null;
         short[] allSlots = null;
         RoleTransitionState loaded = null;
+        short[] slotsToReattach = null;
         boolean immediateDone = false;
         Exception immediateError = null;
 
@@ -564,9 +565,21 @@ public class RoleController implements NeedCleanUp {
                         immediateDone = true;
                     } else if (loaded.phase() == RoleTransitionState.Phase.STABLE) {
                         applyStableRoleState(loaded);
-                        applyWriteFence(slotOps, allSlots, false);
-                        masterFailoverState = NO_FAILOVER;
-                        immediateDone = true;
+                        if (loaded.targetRole() == RoleTransitionState.TargetRole.SLAVE
+                                && loaded.upstreamHost() != null
+                                && !loaded.upstreamHost().isBlank()
+                                && loaded.upstreamPort() > 0) {
+                            slotsToReattach = slotsNotSlaveOf(
+                                    slotOps, allSlots, loaded.upstreamHost(), loaded.upstreamPort());
+                        }
+                        if (slotsToReattach != null && slotsToReattach.length > 0) {
+                            inProgress = true;
+                            applyWriteFence(slotOps, allSlots, true);
+                        } else {
+                            applyWriteFence(slotOps, allSlots, false);
+                            masterFailoverState = NO_FAILOVER;
+                            immediateDone = true;
+                        }
                     } else if (loaded.phase() == RoleTransitionState.Phase.FAILED_FENCED) {
                         applyWriteFence(slotOps, allSlots, true);
                         masterFailoverState = FAILOVER_FAILED_FENCED;
@@ -588,6 +601,11 @@ public class RoleController implements NeedCleanUp {
         }
 
         var loadedState = Objects.requireNonNull(loaded);
+        if (loadedState.phase() == RoleTransitionState.Phase.STABLE) {
+            reattachStableSlaveSlots(slotOps, allSlots, Objects.requireNonNull(slotsToReattach),
+                    loadedState.upstreamHost(), loadedState.upstreamPort(), cb);
+            return;
+        }
         if (loadedState.phase() == RoleTransitionState.Phase.PREPARING) {
             rollbackInterruptedPreparingOnStartup(slotOps, transitionStore, allSlots, loadedState, cb);
             return;
@@ -1013,6 +1031,49 @@ public class RoleController implements NeedCleanUp {
                     }
                     notifyCallback(cb, cause);
                 });
+    }
+
+    private void reattachStableSlaveSlots(@NotNull SlotRoleOperations slotOps,
+                                          short[] allSlots,
+                                          short[] slotsToReattach,
+                                          @NotNull String host,
+                                          int port,
+                                          @Nullable Consumer<Exception> cb) {
+        var reattachError = new AtomicReference<Exception>();
+        dispatchOnSlots(slotOps, slotsToReattach,
+                slot -> slotOps.commitSlotAsSlave(slot, host, port),
+                reattachError,
+                () -> {
+                    var err = reattachError.get();
+                    synchronized (transitionLock) {
+                        if (err != null) {
+                            applyWriteFence(slotOps, allSlots, true);
+                            masterFailoverState = FAILOVER_FAILED_FENCED;
+                        } else {
+                            applyWriteFence(slotOps, allSlots, false);
+                            masterFailoverState = NO_FAILOVER;
+                        }
+                        inProgress = false;
+                    }
+                    notifyCallback(cb, err);
+                });
+    }
+
+    private static short[] slotsNotSlaveOf(@NotNull SlotRoleOperations slotOps,
+                                           short[] allSlots,
+                                           @NotNull String host,
+                                           int port) {
+        var missing = new ArrayList<Short>(allSlots.length);
+        for (short slot : allSlots) {
+            if (!slotOps.isSlaveOf(slot, host, port)) {
+                missing.add(slot);
+            }
+        }
+        var result = new short[missing.size()];
+        for (int i = 0; i < missing.size(); i++) {
+            result[i] = missing.get(i);
+        }
+        return result;
     }
 
     private void rollbackInterruptedPreparingOnStartup(@NotNull SlotRoleOperations slotOps,

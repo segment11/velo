@@ -251,6 +251,7 @@ public class DownstreamRegistry implements NeedCleanUp {
     private final Supplier<SnapshotReader> snapshotReaderFactory;
 
     private final LinkedHashMap<Long, DownstreamSession> sessions = new LinkedHashMap<>();
+    private volatile List<DownstreamSession> sessionsSnapshotCache = List.of();
     private final HashMap<Long, PendingFetch> pendingFetches = new HashMap<>();
     private final LinkedHashMap<Long, WaitListener> waitListeners = new LinkedHashMap<>();
     private long nextWaitListenerId = 1L;
@@ -333,7 +334,6 @@ public class DownstreamRegistry implements NeedCleanUp {
         }
 
         var session = new DownstreamSession(sessionId, req.announceAddr(), clockMs.getAsLong());
-        sessions.put(sessionId, session);
 
         long currentReplId = binlog.replId();
         long earliestLsn = binlog.earliestLsn();
@@ -349,6 +349,8 @@ public class DownstreamRegistry implements NeedCleanUp {
             session.setAckedLsn(req.savedLsn());
             session.setInSnapshot(false);
             session.setSnapshotCursor(null);
+            sessions.put(sessionId, session);
+            refreshSessionsSnapshot();
             notifyWaitListeners();
         } else {
             mode = HiMode.FULL_SNAPSHOT;
@@ -356,6 +358,8 @@ public class DownstreamRegistry implements NeedCleanUp {
             session.setAckedLsn(0L);
             session.setInSnapshot(true);
             session.setSnapshotCursor(snapshotReaderFactory.get());
+            sessions.put(sessionId, session);
+            refreshSessionsSnapshot();
         }
 
         return new WireReply(ReplMessageType.HI,
@@ -535,6 +539,7 @@ public class DownstreamRegistry implements NeedCleanUp {
         if (removed != null) {
             removed.setSnapshotCursor(null);
             removed.setHasPendingWaiter(false);
+            refreshSessionsSnapshot();
         }
     }
 
@@ -605,7 +610,7 @@ public class DownstreamRegistry implements NeedCleanUp {
      * @return active session count
      */
     public int sessionCount() {
-        return sessions.size();
+        return sessionsSnapshotCache.size();
     }
 
     /**
@@ -642,7 +647,11 @@ public class DownstreamRegistry implements NeedCleanUp {
      * @return immutable list of sessions
      */
     public List<DownstreamSession> sessionsSnapshot() {
-        return List.copyOf(sessions.values());
+        return sessionsSnapshotCache;
+    }
+
+    private void refreshSessionsSnapshot() {
+        this.sessionsSnapshotCache = List.copyOf(sessions.values());
     }
 
     /**
@@ -683,6 +692,7 @@ public class DownstreamRegistry implements NeedCleanUp {
             cancelPendingFetch(id);
         }
         sessions.clear();
+        refreshSessionsSnapshot();
         for (var listener : waitListeners.values()) {
             listener.done = true;
         }

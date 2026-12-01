@@ -18,7 +18,10 @@ import spock.lang.Specification
 
 import java.nio.ByteBuffer
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class SGroupTest extends Specification {
     final short slot = 0
@@ -3206,7 +3209,106 @@ sunionstore
             result == OKReply.INSTANCE
         }.result
 
+        when: 'slaveof demote and promote complete on a foreign slot worker thread with a bound socket reactor'
+        def netLoop = Eventloop.builder().withIdleInterval(Duration.ofMillis(20)).build()
+        netLoop.keepAlive(true)
+        def netLoopStarted = new CountDownLatch(1)
+        Thread.start {
+            netLoopStarted.countDown()
+            netLoop.run()
+        }
+        assert netLoopStarted.await(5, TimeUnit.SECONDS)
+        def slotLoop = Eventloop.builder().withIdleInterval(Duration.ofMillis(20)).build()
+        slotLoop.keepAlive(true)
+        def slotLoopStarted = new CountDownLatch(1)
+        Thread.start {
+            slotLoopStarted.countDown()
+            slotLoop.run()
+        }
+        assert slotLoopStarted.await(5, TimeUnit.SECONDS)
+        // Wait until eventloop threads are registered
+        def initLatch = new CountDownLatch(2)
+        netLoop.execute { initLatch.countDown() }
+        slotLoop.execute { initLatch.countDown() }
+        assert initLatch.await(5, TimeUnit.SECONDS)
+
+        oneSlot.slotWorkerEventloop = slotLoop
+        localPersist.fixSlotThreadId(slot, slotLoop.eventloopThread.threadId())
+        def clientSocket = SocketInspectorTest.mockTcpSocket(netLoop)
+
+        def sGroupNet = new SGroup('slaveof', data3, clientSocket)
+        sGroupNet.from(BaseCommand.mockAGroup())
+
+        def demoteThreadId = new AtomicReference<Long>()
+        def demoteReplyRef = new AtomicReference<Reply>()
+        def demoteLatch = new CountDownLatch(1)
+        netLoop.execute {
+            data3[1] = '127.0.0.1'.bytes
+            data3[2] = '6382'.bytes
+            def asyncReply = sGroupNet.slaveof() as AsyncReply
+            asyncReply.settablePromise.whenResult { Reply r ->
+                demoteThreadId.set(Thread.currentThread().threadId())
+                demoteReplyRef.set(r)
+                demoteLatch.countDown()
+            }
+        }
+        assert demoteLatch.await(5, TimeUnit.SECONDS)
+
+        def promoteThreadId = new AtomicReference<Long>()
+        def promoteReplyRef = new AtomicReference<Reply>()
+        def promoteLatch = new CountDownLatch(1)
+        netLoop.execute {
+            data3[1] = 'NO'.bytes
+            data3[2] = 'ONE'.bytes
+            def asyncReply = sGroupNet.slaveof() as AsyncReply
+            asyncReply.settablePromise.whenResult { Reply r ->
+                promoteThreadId.set(Thread.currentThread().threadId())
+                promoteReplyRef.set(r)
+                promoteLatch.countDown()
+            }
+        }
+        assert promoteLatch.await(5, TimeUnit.SECONDS)
+
+        then: 'SettablePromise is marshalled back onto the client socket reactor thread'
+        demoteReplyRef.get() == OKReply.INSTANCE
+        demoteThreadId.get() == netLoop.eventloopThread.threadId()
+        promoteReplyRef.get() == OKReply.INSTANCE
+        promoteThreadId.get() == netLoop.eventloopThread.threadId()
+
+        when: 'slaveof error paths (unconfigured RoleController) also complete promise via socket reactor'
+        RoleController.resetForTest()
+        def promoteErrReplyRef = new AtomicReference<Reply>()
+        def promoteErrLatch = new CountDownLatch(1)
+        def demoteErrReplyRef = new AtomicReference<Reply>()
+        def demoteErrLatch = new CountDownLatch(1)
+        netLoop.execute {
+            data3[1] = 'NO'.bytes
+            data3[2] = 'ONE'.bytes
+            (sGroupNet.slaveof() as AsyncReply).settablePromise.whenResult { Reply r ->
+                promoteErrReplyRef.set(r)
+                promoteErrLatch.countDown()
+            }
+            data3[1] = '127.0.0.1'.bytes
+            data3[2] = '6382'.bytes
+            (sGroupNet.slaveof() as AsyncReply).settablePromise.whenResult { Reply r ->
+                demoteErrReplyRef.set(r)
+                demoteErrLatch.countDown()
+            }
+        }
+        assert promoteErrLatch.await(5, TimeUnit.SECONDS)
+        assert demoteErrLatch.await(5, TimeUnit.SECONDS)
+
+        then:
+        promoteErrReplyRef.get() instanceof ErrorReply
+        demoteErrReplyRef.get() instanceof ErrorReply
+
         cleanup:
+        if (oneSlot != null) {
+            oneSlot.slotWorkerEventloop = null
+        }
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        slotLoop?.breakEventloop()
+        netLoop?.breakEventloop()
         RoleController.resetForTest()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()

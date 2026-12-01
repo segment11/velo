@@ -107,7 +107,7 @@ public class SnapshotApplier {
 
     private void applyKvEntry(KvEntryItem item) {
         if (CompressedValue.isDeleted(item.cvEncoded())) {
-            oneSlot.removeIfSeqBigger(item.key(), item.bucketIndex(), item.keyHash(), item.seq(), true);
+            oneSlot.removeIfSeqBigger(item.key(), item.bucketIndex(), item.keyHash(), item.seq(), true, false);
             return;
         }
 
@@ -115,7 +115,7 @@ public class SnapshotApplier {
         if (cv.getCompressedData() == null) {
             cv.setCompressedData(new byte[0]);
         }
-        boolean applied = oneSlot.putIfSeqBigger(item.key(), item.bucketIndex(), cv, true);
+        boolean applied = oneSlot.putIfSeqBigger(item.key(), item.bucketIndex(), cv, true, false);
         if (!applied && cv.isBigString()) {
             long uuid = cv.getBigStringMetaUuid();
             var bigStringFiles = oneSlot.getBigStringFiles();

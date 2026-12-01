@@ -516,6 +516,12 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
         // relayBinlog is null because OneSlot.put / removeIfSeqBigger / flush / DictMap append directly
         // to seqBinlog whenever dynConfig.isBinlogOn() is true (dual-role migration targets).
+        UpstreamSession[] holder = new UpstreamSession[1];
+        Runnable onClosed = () -> {
+            if (this.upstreamSession == holder[0]) {
+                this.upstreamSession = null;
+            }
+        };
         var session = new UpstreamSession(
                 this,
                 slotNumber,
@@ -524,7 +530,18 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                 ConfForGlobal.announcedHostPortString(),
                 transport,
                 checkpointStore,
-                timerScheduler);
+                timerScheduler,
+                0L,
+                DictMap.getInstance(),
+                null,
+                onClosed,
+                UpstreamSession.DEFAULT_SNAPSHOT_MAX_BYTES,
+                UpstreamSession.DEFAULT_FETCH_MAX_BYTES,
+                UpstreamSession.DEFAULT_FETCH_WAIT_MS,
+                UpstreamSession.DEFAULT_FETCH_TIMEOUT_GRACE_MS,
+                UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES,
+                null);
+        holder[0] = session;
         if (tcpClient != null) {
             tcpClient.setUpstreamSession(session);
         }
@@ -2027,6 +2044,23 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return {@code true} if the tombstone was written, {@code false} if an equal or newer entry already exists
      */
     public boolean removeIfSeqBigger(@NotNull String key, int bucketIndex, long keyHash, long seq, boolean ignoreReadonly) {
+        return removeIfSeqBigger(key, bucketIndex, keyHash, seq, ignoreReadonly, true);
+    }
+
+    /**
+     * Removes a key by writing a tombstone with the given sequence number only when no current
+     * value in WAL or key buckets has an equal or larger sequence number, optionally suppressing binlog append.
+     *
+     * @param key            the key to remove
+     * @param bucketIndex    the bucket index
+     * @param keyHash        the 64-bit key hash
+     * @param seq            the tombstone sequence number
+     * @param ignoreReadonly whether to bypass the readonly check
+     * @param appendToBinlog whether to append the tombstone to this slot's binlog
+     * @return {@code true} if the tombstone was written, {@code false} if an equal or newer entry already exists
+     */
+    public boolean removeIfSeqBigger(@NotNull String key, int bucketIndex, long keyHash, long seq,
+                                     boolean ignoreReadonly, boolean appendToBinlog) {
         checkCurrentThreadId();
 
         if (isReadonly() && !ignoreReadonly) {
@@ -2058,9 +2092,9 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                 CompressedValue.NULL_DICT_SEQ, key, encoded, false);
         var putResult = targetWal.put(true, key, v, lastPersistTimeMs);
 
-        boolean isBinlogAppended = false;
+        boolean isBinlogAppended = !appendToBinlog;
         if (putResult.needPersist()) {
-            if (putResult.needPutV() == null) {
+            if (putResult.needPutV() == null && !isBinlogAppended) {
                 appendBinlogRecord(toWalPutRecord(putResult.v()));
                 isBinlogAppended = true;
             }
@@ -2417,6 +2451,16 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * and key loader, and appends a v2 {@code FLUSH} record to the sequential binlog when enabled.
      */
     public void flush() {
+        flush(true);
+    }
+
+    /**
+     * Flushes the slot: clears all WALs, LRU caches, chunk segments, big-string files,
+     * and key loader, optionally suppressing the v2 {@code FLUSH} binlog record.
+     *
+     * @param appendToBinlog whether to append a {@code FLUSH} record to {@code seqBinlog} when enabled
+     */
+    public void flush(boolean appendToBinlog) {
         checkCurrentThreadId();
 
         log.warn("One slot flush, s={}", slot);
@@ -2481,7 +2525,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             bigKeyTopK = new BigKeyTopK(bigKeyTopK.getK());
         }
 
-        if (this.seqBinlog != null && (this.dynConfig == null || this.dynConfig.isBinlogOn())) {
+        if (appendToBinlog && this.seqBinlog != null && (this.dynConfig == null || this.dynConfig.isBinlogOn())) {
             try {
                 this.seqBinlog.onFlushDb();
             } catch (IOException e) {
@@ -2933,9 +2977,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                 && existing.masterHost().equals(host)
                 && existing.masterPort() == port) {
             return;
-        }
-        if (metaChunkSegmentIndex != null) {
-            metaChunkSegmentIndex.clearUpstreamCheckpoint();
         }
         attachUpstream(host, port);
         log.warn("Repl commit as slave role, host={}, port={}, slot={}", host, port, slot);

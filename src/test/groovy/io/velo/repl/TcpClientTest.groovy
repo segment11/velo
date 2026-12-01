@@ -202,4 +202,145 @@ class TcpClientTest extends Specification {
         cleanup:
         eventloop.breakEventloop()
     }
+
+    def 'test caller initiated close and reconnect do not invoke onDisconnected'() {
+        given:
+        short slot = 0
+        long sessionId = 202L
+
+        def eventloop = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(20))
+                .build()
+        eventloop.keepAlive(true)
+        Thread.start {
+            eventloop.run()
+        }
+
+        def serverLoop = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(20))
+                .build()
+        serverLoop.keepAlive(true)
+        def server = SimpleServer.builder(
+                serverLoop,
+                socket -> {
+                    BinaryChannelSupplier.of(ChannelSuppliers.ofSocket(socket))
+                            .decodeStream(new RequestDecoder())
+                            .mapAsync { pipeline ->
+                                Promise<ByteBuf>[] promiseN = new Promise[pipeline.size()]
+                                for (int i = 0; i < pipeline.size(); i++) {
+                                    def req = pipeline[i].replRequest
+                                    def hi = new ReplPayloads.HiPayload(
+                                            ReplPayloads.HiMode.INCREMENTAL, 88L, 0L, 0L, false, true)
+                                    promiseN[i] = Promise.of(Repl.reply(req.sessionId, req.slot, ReplMessageType.HI, hi).buffer())
+                                }
+                                MultiWorkerServer.allPipelineByteBuf(promiseN)
+                            }.streamTo(ChannelConsumers.ofSocket(socket))
+                })
+                .withListenAddress(new InetSocketAddress('127.0.0.1', 0))
+                .build()
+
+        def listenPortRef = new AtomicReference<Integer>()
+        def serverReady = new CountDownLatch(1)
+        Thread.start {
+            serverLoop.execute {
+                server.listen()
+                listenPortRef.set(server.boundAddresses.first().port)
+                serverReady.countDown()
+            }
+            serverLoop.run()
+        }
+        assert serverReady.await(5, TimeUnit.SECONDS)
+
+        def tcpClient = new TcpClient(slot, eventloop, 2000L)
+        def disconnected1 = new AtomicBoolean(false)
+        def disconnected2 = new AtomicBoolean(false)
+        def connected1 = new CountDownLatch(1)
+        def connected2 = new CountDownLatch(1)
+        def hello = new ReplPayloads.HelloPayload((short) 1, 1024, '127.0.0.1:6380', 0L, 0L)
+
+        when: 'connected first time, then re-connected (replacing active socket)'
+        eventloop.execute {
+            tcpClient.connect('127.0.0.1', listenPortRef.get(), {
+                connected1.countDown()
+            }, { Throwable err ->
+                disconnected1.set(true)
+            })
+        }
+        assert connected1.await(5, TimeUnit.SECONDS)
+
+        eventloop.execute {
+            tcpClient.connect('127.0.0.1', listenPortRef.get(), {
+                connected2.countDown()
+            }, { Throwable err ->
+                disconnected2.set(true)
+            })
+        }
+        assert connected2.await(5, TimeUnit.SECONDS)
+        // Allow any queued close callbacks on eventloop to run
+        def drainLatch1 = new CountDownLatch(1)
+        eventloop.delay(50L, { drainLatch1.countDown() })
+        assert drainLatch1.await(5, TimeUnit.SECONDS)
+
+        then: 're-connect closing previous socket must NOT fire previous onDisconnected'
+        !disconnected1.get()
+        !disconnected2.get()
+        tcpClient.isConnected()
+
+        when: 'sending a frame and immediately calling caller-initiated close()'
+        def closeDone = new CountDownLatch(1)
+        eventloop.execute {
+            tcpClient.send(sessionId, slot, ReplMessageType.HELLO, hello)
+            tcpClient.close()
+            eventloop.delay(50L, { closeDone.countDown() })
+        }
+        assert closeDone.await(5, TimeUnit.SECONDS)
+
+        then: 'caller-initiated close() must NOT invoke onDisconnected'
+        !tcpClient.isConnected()
+        !disconnected1.get()
+        !disconnected2.get()
+
+        when: 'peer closes the connection unexpectedly while client is connected'
+        def peerDisconnectLatch = new CountDownLatch(1)
+        def connected3 = new CountDownLatch(1)
+        def serverSocketRef = new AtomicReference<TcpSocket>()
+        def server2 = SimpleServer.builder(
+                serverLoop,
+                socket -> {
+                    serverSocketRef.set(socket)
+                    // Immediately close from server side to trigger unexpected EOF on client
+                    socket.close()
+                })
+                .withListenAddress(new InetSocketAddress('127.0.0.1', 0))
+                .withAcceptOnce()
+                .build()
+        def port2Ref = new AtomicReference<Integer>()
+        def server2Ready = new CountDownLatch(1)
+        serverLoop.execute {
+            server2.listen()
+            port2Ref.set(server2.boundAddresses.first().port)
+            server2Ready.countDown()
+        }
+        assert server2Ready.await(5, TimeUnit.SECONDS)
+
+        eventloop.execute {
+            tcpClient.connect('127.0.0.1', port2Ref.get(), {
+                connected3.countDown()
+            }, { Throwable err ->
+                peerDisconnectLatch.countDown()
+            })
+        }
+
+        then: 'unexpected peer close STILL invokes onDisconnected'
+        connected3.await(5, TimeUnit.SECONDS)
+        peerDisconnectLatch.await(5, TimeUnit.SECONDS)
+
+        cleanup:
+        serverLoop?.execute {
+            server2?.close()
+            server?.close()
+        }
+        serverLoop?.breakEventloop()
+        eventloop?.breakEventloop()
+    }
 }

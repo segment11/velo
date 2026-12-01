@@ -1883,4 +1883,91 @@ class UpstreamSessionTest extends Specification {
         session.cleanUp()
         slaveSlot.cleanUp()
     }
+
+    def 'test dual-role OneSlot attachUpstream suppresses snapshot binlog rebases seqBinlog and detaches on CLOSED'() {
+        given:
+        def targetSlot = createIsolatedSlot('dual_role_attach_target')
+        targetSlot.getDynConfig().setBinlogOn(true)
+
+        // Pre-populate Target so seqBinlog has a known non-zero headLsn and replId before snapshot
+        def preKey = 'k:pre_existing'
+        def preCv = makeStringCv(preKey, 5L, 'pre-val'.getBytes(StandardCharsets.UTF_8))
+        targetSlot.put(preKey, KeyHash.bucketIndex(preCv.getKeyHash()), preCv)
+        long preAttachHeadLsn = targetSlot.getSeqBinlog().headLsn()
+        long preAttachReplId = targetSlot.getSeqBinlog().replId()
+        assert preAttachHeadLsn > 0L
+
+        def transport = new InMemoryTransport()
+        targetSlot.setUpstreamTransportFactoryForTest { short s, long masterUuid -> transport }
+
+        when: 'attaching upstream on dual-role OneSlot and entering SNAPSHOT via HI(FULL_SNAPSHOT)'
+        def session = targetSlot.attachUpstream('127.0.0.1', 7379)
+        long sid = session.sessionId()
+        assert targetSlot.getUpstreamSession() === session
+        assert targetSlot.isAsSlave()
+        assert targetSlot.hasUpstream()
+        // Consume initial HELLO
+        assert !transport.outbound.isEmpty()
+        assert transport.outbound.poll().type == ReplMessageType.HELLO
+
+        session.onMessage(sid, ReplMessageType.HI,
+                new HiPayload(HiMode.FULL_SNAPSHOT, 7777L, 500L, 500L, false, true).encode())
+
+        then: 'transitionTo(SNAPSHOT) flushes slot WITHOUT appending FLUSH to targetSlot.seqBinlog'
+        session.state() == UpstreamSession.State.SNAPSHOT
+        readCvFromSlot(targetSlot, preKey) == null
+        targetSlot.getSeqBinlog().headLsn() == preAttachHeadLsn
+        targetSlot.getSeqBinlog().replId() == preAttachReplId
+        transport.outbound.poll().type == ReplMessageType.SNAPSHOT_NEXT
+
+        when: 'applying an intermediate SNAPSHOT_DATA(done=false) with a put and a tombstone delete'
+        def k1 = 'k:snap_1'
+        def cv1 = makeStringCv(k1, 10L, 'snap-val-1'.getBytes(StandardCharsets.UTF_8))
+        def kDel = 'k:snap_del'
+        long kDelHash = KeyHash.hash(Wal.keyBytes(kDel))
+        def delItem = new SnapshotItem.KvEntryItem(
+                11L, KeyHash.bucketIndex(kDelHash), kDelHash, CompressedValue.EXPIRE_NOW,
+                CompressedValue.NULL_DICT_SEQ, kDel, [CompressedValue.SP_FLAG_DELETE_TMP] as byte[])
+        def putItem1 = new SnapshotItem.KvEntryItem(
+                10L, KeyHash.bucketIndex(cv1.getKeyHash()), cv1.getKeyHash(), CompressedValue.NO_EXPIRE,
+                CompressedValue.NULL_DICT_SEQ, k1, cv1.encode())
+        def batch1 = new SnapshotItem.SnapshotBatch(false, List.of(putItem1, delItem)).encode()
+        session.onMessage(sid, ReplMessageType.SNAPSHOT_DATA, new SnapshotDataPayload(false, batch1).encode())
+
+        then: 'mid-snapshot entries are applied to slot but NEVER appended to targetSlot.seqBinlog'
+        session.state() == UpstreamSession.State.SNAPSHOT
+        readCvFromSlot(targetSlot, k1)?.getCompressedData() == 'snap-val-1'.getBytes(StandardCharsets.UTF_8)
+        targetSlot.getSeqBinlog().headLsn() == preAttachHeadLsn
+        targetSlot.getSeqBinlog().replId() == preAttachReplId
+        transport.outbound.poll().type == ReplMessageType.SNAPSHOT_NEXT
+
+        when: 'applying final SNAPSHOT_DATA(done=true)'
+        def k2 = 'k:snap_2'
+        def cv2 = makeStringCv(k2, 12L, 'snap-val-2'.getBytes(StandardCharsets.UTF_8))
+        def putItem2 = new SnapshotItem.KvEntryItem(
+                12L, KeyHash.bucketIndex(cv2.getKeyHash()), cv2.getKeyHash(), CompressedValue.NO_EXPIRE,
+                CompressedValue.NULL_DICT_SEQ, k2, cv2.encode())
+        def batch2 = new SnapshotItem.SnapshotBatch(true, List.of(putItem2)).encode()
+        session.onMessage(sid, ReplMessageType.SNAPSHOT_DATA, new SnapshotDataPayload(true, batch2).encode())
+
+        then: 'targetSlot.seqBinlog is rebased to a fresh replId with headLsn=0 and session enters STREAMING'
+        session.state() == UpstreamSession.State.STREAMING
+        readCvFromSlot(targetSlot, k2)?.getCompressedData() == 'snap-val-2'.getBytes(StandardCharsets.UTF_8)
+        targetSlot.getSeqBinlog().replId() != preAttachReplId
+        targetSlot.getSeqBinlog().headLsn() == 0L
+        transport.outbound.poll().type == ReplMessageType.FETCH
+
+        when: 'session receives fatal ERROR(INCOMPATIBLE) and transitions to CLOSED'
+        session.onMessage(sid, ReplMessageType.ERROR,
+                new ErrorPayload(ReplErrorCode.INCOMPATIBLE, 'topology mismatch').encode())
+
+        then: 'CLOSED session is automatically detached from OneSlot'
+        session.state() == UpstreamSession.State.CLOSED
+        targetSlot.getUpstreamSession() == null
+        !targetSlot.isAsSlave()
+        !targetSlot.hasUpstream()
+
+        cleanup:
+        targetSlot.cleanUp()
+    }
 }

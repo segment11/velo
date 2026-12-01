@@ -1138,12 +1138,6 @@ public class MultiWorkerServer extends Launcher {
         localPersist.initSlotRuntimeBindings(slotWorkerEventloopArray, requestHandlerArray, slotWorkerThreadIds);
         localPersist.initSlotTaskRunnables(scheduleRunnableArray);
 
-        RoleController.getInstance().resumePendingRoleTransition(error -> {
-            if (error != null) {
-                logger.error("Resume pending role transition failed; node remains write-fenced", error);
-            }
-        });
-
         localPersist.startIndexHandlerPool();
 
         socketInspector.initByNetWorkerEventloopArray(slotWorkerEventloopArray, netWorkerEventloopArray);
@@ -1153,6 +1147,12 @@ public class MultiWorkerServer extends Launcher {
         if (!isWalLazyReadOk) {
             throw new RuntimeException("Wal lazy read from file failed");
         }
+
+        RoleController.getInstance().resumePendingRoleTransition(error -> {
+            if (error != null) {
+                logger.error("Resume pending role transition failed; node remains write-fenced", error);
+            }
+        });
 
         // metrics
         if (!isJvmCollectorRegistered) {

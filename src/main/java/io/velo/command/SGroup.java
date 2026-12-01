@@ -1,9 +1,11 @@
 package io.velo.command;
 
 import io.activej.net.socket.tcp.ITcpSocket;
+import io.activej.net.socket.tcp.TcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
 import io.activej.promise.SettablePromise;
+import io.activej.reactor.Reactor;
 import io.velo.*;
 import io.velo.dyn.CachedGroovyClassLoader;
 import io.velo.persist.KeyLoader;
@@ -794,11 +796,11 @@ public class SGroup extends BaseCommand {
             roleController.promoteToMaster(true, (e) -> {
                 if (e != null) {
                     log.error("slaveof error={}", e.getMessage());
-                    finalPromise.set(new ErrorReply(e.getMessage()));
+                    completePromiseOnSocketReactor(finalPromise, new ErrorReply(e.getMessage()));
                     return;
                 }
 
-                finalPromise.set(OKReply.INSTANCE);
+                completePromiseOnSocketReactor(finalPromise, OKReply.INSTANCE);
             });
 
             return asyncReply;
@@ -827,14 +829,25 @@ public class SGroup extends BaseCommand {
         roleController.demoteToSlave(arg1, port, (e) -> {
             if (e != null) {
                 log.error("slaveof error={}", e.getMessage());
-                finalPromise.set(new ErrorReply(e.getMessage()));
+                completePromiseOnSocketReactor(finalPromise, new ErrorReply(e.getMessage()));
                 return;
             }
 
-            finalPromise.set(OKReply.INSTANCE);
+            completePromiseOnSocketReactor(finalPromise, OKReply.INSTANCE);
         });
 
         return asyncReply;
+    }
+
+    private void completePromiseOnSocketReactor(SettablePromise<Reply> promise, Reply reply) {
+        if (socket instanceof TcpSocket tcpSocket) {
+            var reactor = tcpSocket.getReactor();
+            if (reactor != null && reactor != Reactor.getCurrentReactorOrNull()) {
+                reactor.execute(() -> promise.set(reply));
+                return;
+            }
+        }
+        promise.set(reply);
     }
 
     Reply set(byte[][] dd) {

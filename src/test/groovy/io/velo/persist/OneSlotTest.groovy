@@ -2250,6 +2250,32 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
+    def 'test commitAsSlaveRole preserves persisted upstream checkpoint for restart incremental resume'() {
+        given:
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
+
+        and: 'persist an upstream checkpoint before simulated replica restart'
+        oneSlot.metaChunkSegmentIndex.setUpstreamCheckpoint(123456L, 7890L)
+
+        when: 'commitAsSlaveRole attaches upstream session'
+        oneSlot.commitAsSlaveRole('127.0.0.1', 6379)
+
+        then: 'checkpoint is preserved so UpstreamSession sends saved (replId, appliedLsn) in HELLO'
+        oneSlot.metaChunkSegmentIndex.getUpstreamReplId() == 123456L
+        oneSlot.metaChunkSegmentIndex.getUpstreamAppliedLsn() == 7890L
+        oneSlot.upstreamSession != null
+        oneSlot.upstreamSession.replId() == 123456L
+        oneSlot.upstreamSession.appliedLsn() == 7890L
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
     private static int reactorScheduledTaskCount(Eventloop eventloop) {
         var field = Eventloop.getDeclaredField('scheduledTasks')
         field.setAccessible(true)

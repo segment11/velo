@@ -504,7 +504,7 @@ public class UpstreamSession implements NeedCleanUp {
                 this.caughtUp = false;
                 setSlotCanRead(false);
                 bigStringStaging.purgeAll();
-                oneSlot.flush();
+                oneSlot.flush(false);
                 clearCheckpoint();
                 this.inFlightRequest = false;
                 sendSnapshotNext();
@@ -693,8 +693,13 @@ public class UpstreamSession implements NeedCleanUp {
                 throw new IOException("Mismatched SNAPSHOT_DATA done flag: payload=" + data.done()
                         + ", batch=" + batchDone);
             }
-            if (data.done() && relayBinlog != null) {
-                relayBinlog.rebase(0L);
+            if (data.done()) {
+                if (relayBinlog != null) {
+                    relayBinlog.rebase(0L);
+                } else if (oneSlot.getDynConfig() != null && oneSlot.getDynConfig().isBinlogOn()
+                        && oneSlot.getSeqBinlog() != null) {
+                    oneSlot.getSeqBinlog().rebase(0L);
+                }
             }
             done = data.done();
         } catch (IOException | RuntimeException e) {

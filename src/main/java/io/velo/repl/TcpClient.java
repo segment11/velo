@@ -75,8 +75,8 @@ public class TcpClient implements UpstreamTransport, NeedCleanUp {
         Objects.requireNonNull(onConnected, "onConnected must not be null");
         Objects.requireNonNull(onDisconnected, "onDisconnected must not be null");
 
-        closeActiveSocketQuietly();
         final long attemptId = ++connectAttemptId;
+        closeActiveSocketQuietly();
         final var disconnectedFired = new AtomicBoolean(false);
         this.activeOnDisconnected = onDisconnected;
         this.activeDisconnectedFired = disconnectedFired;
@@ -118,6 +118,9 @@ public class TcpClient implements UpstreamTransport, NeedCleanUp {
                                 if (!socket.isClosed()) {
                                     socket.close();
                                 }
+                                if (attemptId != connectAttemptId) {
+                                    return;
+                                }
                                 if (disconnectedFired.compareAndSet(false, true)) {
                                     onDisconnected.accept(e);
                                 }
@@ -140,6 +143,7 @@ public class TcpClient implements UpstreamTransport, NeedCleanUp {
             throw new IllegalStateException("Upstream TCP socket is not connected for slot=" + this.slot);
         }
         var buf = Repl.buffer(sessionId, slot, type, payload);
+        final long attemptId = this.connectAttemptId;
         var onDisconnected = this.activeOnDisconnected;
         var disconnectedFired = this.activeDisconnectedFired;
         current.write(buf).whenException(e -> {
@@ -150,6 +154,9 @@ public class TcpClient implements UpstreamTransport, NeedCleanUp {
             if (!current.isClosed()) {
                 current.close();
             }
+            if (attemptId != connectAttemptId) {
+                return;
+            }
             if (onDisconnected != null && disconnectedFired != null && disconnectedFired.compareAndSet(false, true)) {
                 onDisconnected.accept(e);
             }
@@ -159,9 +166,9 @@ public class TcpClient implements UpstreamTransport, NeedCleanUp {
     @Override
     public void close() {
         connectAttemptId++;
+        closeActiveSocketQuietly();
         this.activeOnDisconnected = null;
         this.activeDisconnectedFired = null;
-        closeActiveSocketQuietly();
     }
 
     @Override
@@ -176,6 +183,10 @@ public class TcpClient implements UpstreamTransport, NeedCleanUp {
     }
 
     private void closeActiveSocketQuietly() {
+        var fired = this.activeDisconnectedFired;
+        if (fired != null) {
+            fired.set(true);
+        }
         var current = this.sock;
         this.sock = null;
         if (current != null && !current.isClosed()) {

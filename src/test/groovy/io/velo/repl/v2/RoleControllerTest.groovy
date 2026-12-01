@@ -1460,4 +1460,53 @@ class RoleControllerTest extends Specification {
         !source.contains('ReplPair')
         !source.contains('import io.velo.repl.Binlog')
     }
+
+    def 'test resumePendingRoleTransition reattaches STABLE SLAVE slots on restart and skips already attached slots'() {
+        given:
+        def ops = newOps('resume-stable-slave-reattach')
+        new RoleTransitionState.Store(ops.persistDir()).save(
+                RoleTransitionState.begin(31L, RoleTransitionState.TargetRole.SLAVE, '10.0.0.9', 7379, [:])
+                        .withPhase(RoleTransitionState.Phase.STABLE))
+        def controller = new RoleController(ops)
+        def err1 = new AtomicReference<Exception>(new RuntimeException('not-called'))
+
+        when: 'resumePendingRoleTransition runs on fresh restart where slots are not yet attached'
+        controller.resumePendingRoleTransition({ ex -> err1.set(ex) })
+
+        then: 'all 4 slots are reattached to 10.0.0.9:7379, role is SLAVE, and fence is cleared'
+        err1.get() == null
+        controller.isSlave()
+        controller.masterHost() == '10.0.0.9'
+        controller.masterPort() == 7379
+        !controller.isWriteFenced()
+        !controller.isTransitionInProgress()
+        (0..3).every { int i ->
+            ops.slotState(i).commitSlaveCount == 1 && ops.isSlaveOf((short) i, '10.0.0.9', 7379)
+        }
+
+        when: 'resumePendingRoleTransition runs again when slots are already attached'
+        def err2 = new AtomicReference<Exception>(new RuntimeException('not-called'))
+        controller.resumePendingRoleTransition({ ex -> err2.set(ex) })
+
+        then: 'already-attached slots are skipped idempotently'
+        err2.get() == null
+        (0..3).every { int i -> ops.slotState(i).commitSlaveCount == 1 }
+
+        when: 'reattaching a STABLE SLAVE fails on one slot'
+        def opsFail = newOps('resume-stable-slave-fail')
+        new RoleTransitionState.Store(opsFail.persistDir()).save(
+                RoleTransitionState.begin(32L, RoleTransitionState.TargetRole.SLAVE, '10.0.0.9', 7379, [:])
+                        .withPhase(RoleTransitionState.Phase.STABLE))
+        opsFail.failCommitSlot = (short) 2
+        def controllerFail = new RoleController(opsFail)
+        def errFail = new AtomicReference<Exception>()
+        controllerFail.resumePendingRoleTransition({ ex -> errFail.set(ex) })
+
+        then: 'error is surfaced and node stays write-fenced'
+        errFail.get() != null
+        errFail.get().message.contains('commit slave failed on slot 2')
+        controllerFail.isWriteFenced()
+        controllerFail.masterFailoverState() == RoleController.FAILOVER_FAILED_FENCED
+        !controllerFail.isTransitionInProgress()
+    }
 }

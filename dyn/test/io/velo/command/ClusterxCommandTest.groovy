@@ -1,10 +1,12 @@
 package io.velo.command
 
 import io.activej.config.Config
+import io.activej.eventloop.Eventloop
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
 import io.velo.ConfForSlot
 import io.velo.SnowFlake
+import io.velo.SocketInspectorTest
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
@@ -22,6 +24,11 @@ import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.*
 import org.apache.commons.codec.digest.DigestUtils
 import spock.lang.Specification
+
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class ClusterxCommandTest extends Specification {
     def _ClusterxCommand = new ClusterxCommand()
@@ -2017,6 +2024,154 @@ slots
         ((IntegerReply) reply).integer == 0
 
         cleanup:
+        ConfForGlobal.clusterEnabled = false
+        ConfForGlobal.slotNumber = (short) 1
+        localPersist.cleanUp()
+        localPersist.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test failover replicate reset and setnodes marshal SettablePromise onto socket reactor'() {
+        given:
+        ConfForGlobal.clusterEnabled = true
+        ConfForGlobal.slotNumber = (short) 1
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        def oneSlot = localPersist.oneSlot(slot)
+        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
+
+        def netLoop = Eventloop.builder().withIdleInterval(Duration.ofMillis(20)).build()
+        netLoop.keepAlive(true)
+        def slotLoop = Eventloop.builder().withIdleInterval(Duration.ofMillis(20)).build()
+        slotLoop.keepAlive(true)
+        def loopsStarted = new CountDownLatch(2)
+        Thread.start {
+            loopsStarted.countDown()
+            netLoop.run()
+        }
+        Thread.start {
+            loopsStarted.countDown()
+            slotLoop.run()
+        }
+        assert loopsStarted.await(5, TimeUnit.SECONDS)
+        def loopsReady = new CountDownLatch(2)
+        netLoop.execute { loopsReady.countDown() }
+        slotLoop.execute { loopsReady.countDown() }
+        assert loopsReady.await(5, TimeUnit.SECONDS)
+
+        oneSlot.slotWorkerEventloop = slotLoop
+        localPersist.fixSlotThreadId(slot, slotLoop.eventloopThread.threadId())
+
+        RoleController.resetForTest()
+        RoleController.instance.configure(new LocalPersistSlotRoleOperations(localPersist))
+
+        def clientSocket = SocketInspectorTest.mockTcpSocket(netLoop)
+
+        def multiShard = localPersist.multiShard
+        def shard0 = new Shard()
+        shard0.nodes << new Node(nodeIdFix: 'primary_n1', host: '127.0.0.1', port: 7380, master: true, slaveIndex: 0)
+        shard0.nodes << new Node(nodeIdFix: 'self_n2', host: 'localhost', port: 7379, master: false, slaveIndex: 0,
+                mySelf: true, followNodeId: 'primary_n1')
+        multiShard.shards.clear()
+        multiShard.shards << shard0
+        multiShard.saveMeta()
+
+        when: 'replicate runs asynchronously on slotLoop with a socket bound to netLoop'
+        def repThreadId = new AtomicReference<Long>()
+        def repReply = new AtomicReference<Reply>()
+        def repLatch = new CountDownLatch(1)
+        netLoop.execute {
+            def data = ['clusterx'.bytes, 'replicate'.bytes, 'primary_n1'.bytes] as byte[][]
+            def cGroup = new CGroup('clusterx', data, clientSocket)
+            cGroup.from(BaseCommand.mockAGroup())
+            def cmd = new ClusterxCommand(cGroup)
+            def async = cmd.replicate() as AsyncReply
+            async.settablePromise.whenResult { Reply r ->
+                repThreadId.set(Thread.currentThread().threadId())
+                repReply.set(r)
+                repLatch.countDown()
+            }
+        }
+        assert repLatch.await(5, TimeUnit.SECONDS)
+
+        then: 'replicate completes on netLoop reactor thread'
+        repReply.get() == ClusterxCommand.OK
+        repThreadId.get() == netLoop.eventloopThread.threadId()
+
+        when: 'failover runs asynchronously on slotLoop with a socket bound to netLoop'
+        def failThreadId = new AtomicReference<Long>()
+        def failReply = new AtomicReference<Reply>()
+        def failLatch = new CountDownLatch(1)
+        netLoop.execute {
+            def data = ['clusterx'.bytes, 'failover'.bytes, 'force'.bytes] as byte[][]
+            def cGroup = new CGroup('clusterx', data, clientSocket)
+            cGroup.from(BaseCommand.mockAGroup())
+            def cmd = new ClusterxCommand(cGroup)
+            def async = cmd.failover() as AsyncReply
+            async.settablePromise.whenResult { Reply r ->
+                failThreadId.set(Thread.currentThread().threadId())
+                failReply.set(r)
+                failLatch.countDown()
+            }
+        }
+        assert failLatch.await(5, TimeUnit.SECONDS)
+
+        then: 'failover completes on netLoop reactor thread'
+        failReply.get() == ClusterxCommand.OK
+        failThreadId.get() == netLoop.eventloopThread.threadId()
+
+        when: 'setnodes (demote to slave) and reset (promote + flush) run on slotLoop with socket bound to netLoop'
+        def setNodesThreadId = new AtomicReference<Long>()
+        def setNodesReply = new AtomicReference<Reply>()
+        def setNodesLatch = new CountDownLatch(1)
+        netLoop.execute {
+            def nodesStr = 'primary_n1 127.0.0.1 7380 master - 0 0-16383 \nself_n2 localhost 7379 slave primary_n1\n'
+            def data = ['clusterx'.bytes, 'setnodes'.bytes, nodesStr.bytes, '10'.bytes] as byte[][]
+            def cGroup = new CGroup('clusterx', data, clientSocket)
+            cGroup.from(BaseCommand.mockAGroup())
+            def cmd = new ClusterxCommand(cGroup)
+            def async = cmd.setnodes() as AsyncReply
+            async.settablePromise.whenResult { Reply r ->
+                setNodesThreadId.set(Thread.currentThread().threadId())
+                setNodesReply.set(r)
+                setNodesLatch.countDown()
+            }
+        }
+        assert setNodesLatch.await(5, TimeUnit.SECONDS)
+
+        def resetThreadId = new AtomicReference<Long>()
+        def resetReply = new AtomicReference<Reply>()
+        def resetLatch = new CountDownLatch(1)
+        netLoop.execute {
+            def data = ['clusterx'.bytes, 'reset'.bytes] as byte[][]
+            def cGroup = new CGroup('clusterx', data, clientSocket)
+            cGroup.from(BaseCommand.mockAGroup())
+            def cmd = new ClusterxCommand(cGroup)
+            def async = cmd.reset() as AsyncReply
+            async.settablePromise.whenResult { Reply r ->
+                resetThreadId.set(Thread.currentThread().threadId())
+                resetReply.set(r)
+                resetLatch.countDown()
+            }
+        }
+        assert resetLatch.await(5, TimeUnit.SECONDS)
+
+        then: 'setnodes and reset both complete on netLoop reactor thread'
+        setNodesReply.get() == ClusterxCommand.OK
+        setNodesThreadId.get() == netLoop.eventloopThread.threadId()
+        resetReply.get() == ClusterxCommand.OK
+        resetThreadId.get() == netLoop.eventloopThread.threadId()
+
+        cleanup:
+        if (oneSlot != null) {
+            oneSlot.slotWorkerEventloop = null
+        }
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        slotLoop?.breakEventloop()
+        netLoop?.breakEventloop()
+        RoleController.resetForTest()
         ConfForGlobal.clusterEnabled = false
         ConfForGlobal.slotNumber = (short) 1
         localPersist.cleanUp()

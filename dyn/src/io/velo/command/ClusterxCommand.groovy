@@ -5,7 +5,9 @@ import java.io.IOException
 import groovy.transform.CompileStatic
 import io.activej.common.function.RunnableEx
 import io.activej.common.function.SupplierEx
+import io.activej.net.socket.tcp.TcpSocket
 import io.activej.promise.SettablePromise
+import io.activej.reactor.Reactor
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
 import io.velo.HostAndPort
@@ -317,13 +319,37 @@ migrating_state:ok
         roleController.promoteToMaster(force, (e) -> {
             if (e != null) {
                 log.error('Reset as master failed', e)
-                finalPromise.set(new ErrorReply('error when reset as master: ' + e.message))
+                completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when reset as master: ' + e.message))
             } else {
                 log.warn('Reset as master success')
-                finalPromise.set(OK)
+                completePromiseOnSocketReactor(finalPromise, OK)
             }
         })
         return asyncReply
+    }
+
+    private void completePromiseOnSocketReactor(SettablePromise<Reply> promise, Reply reply) {
+        if (socket instanceof TcpSocket) {
+            def reactor = ((TcpSocket) socket).getReactor()
+            if (reactor != null && reactor != Reactor.getCurrentReactorOrNull()) {
+                reactor.execute { ->
+                    promise.set(reply)
+                }
+                return
+            }
+        }
+        promise.set(reply)
+    }
+
+    private void runOnSocketReactor(Runnable task) {
+        if (socket instanceof TcpSocket) {
+            def reactor = ((TcpSocket) socket).getReactor()
+            if (reactor != null && reactor != Reactor.getCurrentReactorOrNull()) {
+                reactor.execute(task)
+                return
+            }
+        }
+        task.run()
     }
 
     private Reply flushslots() {
@@ -951,10 +977,10 @@ migrating_state:ok
         roleController.demoteToSlave(toMasterNode.host, toMasterNode.port, (e) -> {
             if (e != null) {
                 log.error('Reset as slave failed', e)
-                finalPromise.set(new ErrorReply('error when reset as slave: ' + e.message))
+                completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when reset as slave: ' + e.message))
             } else {
                 log.warn('Reset as slave success')
-                finalPromise.set(OK)
+                completePromiseOnSocketReactor(finalPromise, OK)
             }
         })
         return asyncReply
@@ -985,23 +1011,25 @@ migrating_state:ok
             RoleController.instance.promoteToMaster(true, (e) -> {
                 if (e != null) {
                     log.error('Clusterx reset promote to master failed', e)
-                    finalPromise.set(new ErrorReply('error when reset as master: ' + e.message))
+                    completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when reset as master: ' + e.message))
                     return
                 }
 
-                def flushReply = localPersist.doSthInSlots(oneSlot -> {
-                    oneSlot.flush()
-                    return true
-                }, resultList -> {
-                    OK
-                })
-                flushReply.settablePromise.whenComplete((r, flushEx) -> {
-                    if (flushEx != null) {
-                        finalPromise.set(new ErrorReply('error when flush slots on reset: ' + flushEx.message))
-                    } else {
-                        finalPromise.set(r)
-                    }
-                })
+                runOnSocketReactor { ->
+                    def flushReply = localPersist.doSthInSlots(oneSlot -> {
+                        oneSlot.flush()
+                        return true
+                    }, resultList -> {
+                        OK
+                    })
+                    flushReply.settablePromise.whenComplete((r, flushEx) -> {
+                        if (flushEx != null) {
+                            completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when flush slots on reset: ' + flushEx.message))
+                        } else {
+                            completePromiseOnSocketReactor(finalPromise, r)
+                        }
+                    })
+                }
             })
             return asyncReply
         } else {
@@ -1191,15 +1219,15 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
             roleController.promoteToMaster(true, (e) -> {
                 if (e != null) {
                     log.error('Reset as master failed', e)
-                    finalPromise.set(new ErrorReply('error when reset as master: ' + e.message))
+                    completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when reset as master: ' + e.message))
                 } else {
                     try {
                         multiShard.refreshAllShards(shards, clusterVersion)
                         log.warn('Reset as master success')
-                        finalPromise.set(OK)
+                        completePromiseOnSocketReactor(finalPromise, OK)
                     } catch (Exception ex) {
                         log.error('Refresh clusterx meta after reset as master failed', ex)
-                        finalPromise.set(new ErrorReply('error when refresh clusterx meta: ' + ex.message))
+                        completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when refresh clusterx meta: ' + ex.message))
                     }
                 }
             })
@@ -1216,15 +1244,15 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
             roleController.demoteToSlave(toMasterNode.host, toMasterNode.port, (e) -> {
                 if (e != null) {
                     log.error('Reset as slave failed', e)
-                    finalPromise.set(new ErrorReply('error when reset as slave: ' + e.message))
+                    completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when reset as slave: ' + e.message))
                 } else {
                     try {
                         multiShard.refreshAllShards(shards, clusterVersion)
                         log.warn('Reset as slave success')
-                        finalPromise.set(OK)
+                        completePromiseOnSocketReactor(finalPromise, OK)
                     } catch (Exception ex) {
                         log.error('Refresh clusterx meta after reset as slave failed', ex)
-                        finalPromise.set(new ErrorReply('error when refresh clusterx meta: ' + ex.message))
+                        completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when refresh clusterx meta: ' + ex.message))
                     }
                 }
             })

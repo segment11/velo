@@ -1,10 +1,14 @@
 package io.velo.repl.v2
 
+import java.lang.reflect.Modifier
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.BooleanSupplier
 import java.util.function.LongSupplier
 
@@ -15,6 +19,7 @@ import spock.lang.TempDir
 import io.velo.CompressedValue
 import io.velo.KeyHash
 import io.velo.SnowFlake
+import io.velo.VeloUserDataInSocket
 import io.velo.persist.OneSlot
 import io.velo.persist.Wal
 import io.velo.repl.v2.BinlogPayloadCodec.AclUpdatePayload
@@ -1059,6 +1064,80 @@ class DownstreamRegistryTest extends Specification {
         !(stopReply.payload() as FetchBatchPayload).serveSlot()
         binlog.parkedWaiterCount() == 0
         registry.pendingFetchCount() == 0
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
+    def 'test sessionsSnapshot is thread-safe immutable cache and VeloUserDataInSocket lastSet fields are volatile'() {
+        given:
+        def oneSlot = createIsolatedSlot('snapshot_concurrent')
+        def binlog = createBinlog('snapshot_concurrent_binlog', 1024 * 1024L, 4, 8080L)
+        def clock = new AtomicLong(1000L)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { clock.get() } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        int buckets = oneSlot.getBucketsPerSlot()
+
+        expect: 'VeloUserDataInSocket lastSetLsn and lastSetSlot are volatile for cross-thread WAIT visibility'
+        Modifier.isVolatile(VeloUserDataInSocket.getDeclaredField('lastSetLsn').modifiers)
+        Modifier.isVolatile(VeloUserDataInSocket.getDeclaredField('lastSetSlot').modifiers)
+        registry.sessionsSnapshot().isEmpty()
+
+        when: 'attempting to mutate returned snapshot throws UnsupportedOperationException'
+        registry.handleHello(1L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7380', 8080L, 0L))
+        def snap = registry.sessionsSnapshot()
+        snap.add(snap[0])
+        then:
+        thrown(UnsupportedOperationException)
+
+        when: 'concurrent reader threads call sessionsSnapshot while writer mutates sessions'
+        def stop = new AtomicBoolean(false)
+        def readerError = new AtomicReference<Throwable>()
+        def readerReady = new CountDownLatch(2)
+        def readers = (0..<2).collect {
+            Thread.start {
+                readerReady.countDown()
+                while (!stop.get() && readerError.get() == null) {
+                    try {
+                        def list = registry.sessionsSnapshot()
+                        for (def s : list) {
+                            s.announceAddr()
+                            s.ackedLsn()
+                        }
+                    } catch (Throwable t) {
+                        readerError.compareAndSet(null, t)
+                    }
+                }
+            }
+        }
+        assert readerReady.await(5, TimeUnit.SECONDS)
+
+        for (long i = 10L; i < 600L; i++) {
+            registry.handleHello(i, new HelloPayload(SLOT_NUMBER, buckets, "127.0.0.1:${7000 + (i % 100)}", 8080L, 0L))
+            if (i % 3L == 0L) {
+                registry.onDisconnect(i)
+            } else if (i % 5L == 0L) {
+                registry.handleBye(i)
+            }
+            if (i % 50L == 0L) {
+                clock.addAndGet(10_000L)
+                registry.evictStaleSessions(5_000L)
+            }
+            if (i % 100L == 0L) {
+                registry.closeAll()
+            }
+        }
+        stop.set(true)
+        readers.each { it.join(5000) }
+        registry.closeAll()
+
+        then: 'zero ConcurrentModificationException or visibility failures and final snapshot is empty'
+        readerError.get() == null
+        registry.sessionsSnapshot().isEmpty()
+        registry.sessionCount() == 0
 
         cleanup:
         registry.cleanUp()

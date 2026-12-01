@@ -75,7 +75,7 @@ public class VeloUserDataInSocket {
     /**
      * The last binlog LSN written by the client on {@link #lastSetSlot}, used by {@code WAIT}.
      */
-    long lastSetLsn;
+    volatile long lastSetLsn;
 
     /**
      * Returns the last binlog LSN written by the client.
@@ -89,7 +89,7 @@ public class VeloUserDataInSocket {
     /**
      * The slot index of the last set command execute by the client.
      */
-    short lastSetSlot;
+    volatile short lastSetSlot;
 
     /**
      * Returns the slot index of the last set command execute by the client.
