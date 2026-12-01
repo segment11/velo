@@ -801,7 +801,7 @@ public class RoleController implements NeedCleanUp {
             synchronized (transitionLock) {
                 inProgress = false;
                 if (wasFenced) {
-                    writeFenced = true;
+                    applyWriteFence(slotOps, allSlots, true);
                     masterFailoverState = FAILOVER_FAILED_FENCED;
                 } else {
                     masterFailoverState = prevFailoverState;
@@ -1078,7 +1078,8 @@ public class RoleController implements NeedCleanUp {
             return;
         }
         var remaining = new AtomicInteger(slots.length);
-        for (short slot : slots) {
+        for (int i = 0; i < slots.length; i++) {
+            short slot = slots[i];
             var taskStarted = new AtomicBoolean(false);
             Runnable task = () -> {
                 taskStarted.set(true);
@@ -1098,18 +1099,23 @@ public class RoleController implements NeedCleanUp {
             try {
                 slotOps.runOnSlot(slot, task);
             } catch (Throwable t) {
+                int skipped = slots.length - 1 - i;
                 if (!taskStarted.get()) {
                     Exception wrapped = t instanceof Exception ex
                             ? ex
                             : new IllegalStateException("Unexpected dispatch error on slot=" + slot, t);
                     firstError.compareAndSet(null, wrapped);
-                    if (remaining.decrementAndGet() == 0) {
+                    int delta = t instanceof Exception ? 1 : 1 + skipped;
+                    if (remaining.addAndGet(-delta) == 0) {
                         onAllDone.run();
                     }
                     if (!(t instanceof Exception)) {
                         throw t;
                     }
                 } else {
+                    if (skipped > 0 && remaining.addAndGet(-skipped) == 0) {
+                        onAllDone.run();
+                    }
                     throw t;
                 }
             }

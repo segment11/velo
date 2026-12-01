@@ -60,6 +60,8 @@ class RoleControllerTest extends Specification {
         Short failAttachSlot
         Short failDetachSlot
         Short failDispatchSlot
+        Short errorPrepareSlot
+        Short errorDispatchSlot
         boolean returnZeroReplId
 
         FakeSlotRoleOperations(File dir, int slotCount = 4) {
@@ -124,6 +126,9 @@ class RoleControllerTest extends Specification {
 
         @Override
         void runOnSlot(short slot, Runnable task) {
+            if (errorDispatchSlot != null && errorDispatchSlot == slot) {
+                throw new AssertionError("dispatch error on slot ${slot}")
+            }
             if (failDispatchSlot != null && failDispatchSlot == slot) {
                 throw new IllegalStateException("dispatch failed on slot ${slot}")
             }
@@ -145,6 +150,9 @@ class RoleControllerTest extends Specification {
         @Override
         void prepareSlotForMaster(short slot) {
             events.add("prepareMaster:${slot}".toString())
+            if (errorPrepareSlot != null && errorPrepareSlot == slot) {
+                throw new AssertionError("prepare error on slot ${slot}")
+            }
             if (failPrepareSlot != null && failPrepareSlot == slot) {
                 throw new RuntimeException("prepare master failed on slot ${slot}")
             }
@@ -1305,6 +1313,90 @@ class RoleControllerTest extends Specification {
 
         cleanup:
         executors.each { it.shutdownNow() }
+    }
+
+    def 'test dispatchOnSlots does not wedge inProgress when Error is thrown on non-last slot'() {
+        given: 'an Error thrown inside action on slot 0 of 4'
+        def opsAction = newOps('error-action-slot0')
+        opsAction.markAllAsSlave('10.0.0.10', 7379)
+        opsAction.errorPrepareSlot = (short) 0
+        def controllerAction = new RoleController(opsAction)
+        def actionCbErr = new AtomicReference<Exception>()
+
+        when:
+        controllerAction.promoteToMaster(false, { ex -> actionCbErr.set(ex) })
+
+        then: 'AssertionError propagates AND inProgress is cleanly unwedged via onAllDone'
+        thrown(AssertionError)
+        !controllerAction.isTransitionInProgress()
+        !controllerAction.isWriteFenced()
+        actionCbErr.get() instanceof IllegalStateException
+        controllerAction.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
+
+        when: 'an Error is thrown inside runOnSlot before task starts on slot 0 of 4'
+        def opsDispatch = newOps('error-dispatch-slot0')
+        opsDispatch.markAllAsSlave('10.0.0.10', 7379)
+        opsDispatch.errorDispatchSlot = (short) 0
+        def controllerDispatch = new RoleController(opsDispatch)
+        def dispatchCbErr = new AtomicReference<Exception>()
+        controllerDispatch.promoteToMaster(false, { ex -> dispatchCbErr.set(ex) })
+
+        then: 'AssertionError propagates AND inProgress is cleanly unwedged via onAllDone'
+        thrown(AssertionError)
+        !controllerDispatch.isTransitionInProgress()
+        !controllerDispatch.isWriteFenced()
+        dispatchCbErr.get() instanceof IllegalStateException
+        controllerDispatch.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
+    }
+
+    def 'test executeCommitPhase rejects zero fallback replId when binlogTargets entry is missing'() {
+        given:
+        def ops = newOps('commit-zero-fallback-replid')
+        def store = new RoleTransitionState.Store(ops.persistDir())
+        // Persist COMMITTING state with binlogTargets missing slot 2 while generateNewReplId returns 0
+        def partialTargets = new LinkedHashMap<Short, RoleTransitionState.BinlogTarget>()
+        partialTargets.put((short) 0, new RoleTransitionState.BinlogTarget(0, 8100L))
+        partialTargets.put((short) 1, new RoleTransitionState.BinlogTarget(0, 8101L))
+        partialTargets.put((short) 3, new RoleTransitionState.BinlogTarget(0, 8103L))
+        store.save(RoleTransitionState.begin(60L, RoleTransitionState.TargetRole.MASTER, '', 0, partialTargets)
+                .withPreparedSlot((short) 0).withPreparedSlot((short) 1)
+                .withPreparedSlot((short) 2).withPreparedSlot((short) 3)
+                .withPhase(RoleTransitionState.Phase.COMMITTING))
+        ops.returnZeroReplId = true
+        def controller = new RoleController(ops)
+        def errRef = new AtomicReference<Exception>()
+
+        when:
+        controller.resumePendingRoleTransition({ ex -> errRef.set(ex) })
+
+        then: 'slot 2 zero fallback replId fails commit and fences node'
+        errRef.get() instanceof IllegalStateException
+        errRef.get().message.contains('non-zero')
+        controller.isWriteFenced()
+        !controller.isTransitionInProgress()
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.FAILED_FENCED
+        ops.slotState(2).commitMasterCount == 0
+    }
+
+    def 'test initial save failure when already fenced preserves node and slot write fences'() {
+        given:
+        def ops = newOps('initial-save-fail-fenced')
+        def store = new RoleTransitionState.Store(ops.persistDir())
+        store.save(RoleTransitionState.begin(70L, RoleTransitionState.TargetRole.MASTER, '', 0, [:])
+                .withError(RoleTransitionState.Phase.FAILED_FENCED, 'prior commit failure'))
+        def controller = new RoleController(ops)
+        controller.getTransitionStoreForTest().setFailSavePhaseForTest(RoleTransitionState.Phase.PREPARING)
+        def errRef = new AtomicReference<Exception>()
+
+        when: 'forced demoteToSlave fails on initial save(PREPARING) while persisted state is FAILED_FENCED'
+        controller.demoteToSlave('10.0.0.50', 7390, true, { ex -> errRef.set(ex) })
+
+        then: 'IOException is reported and both node and slot write fences remain active'
+        errRef.get() instanceof IOException
+        controller.isWriteFenced()
+        !controller.isTransitionInProgress()
+        controller.masterFailoverState() == RoleController.FAILOVER_FAILED_FENCED
+        (0..3).every { ops.slotState(it).fenced }
     }
 
     def 'test RoleController has zero ZooKeeper Curator or Jedis imports'() {
