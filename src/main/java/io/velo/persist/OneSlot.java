@@ -400,6 +400,11 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @param replPair the replication pair to close later
      */
     public void addDelayNeedCloseReplPair(@NotNull ReplPair replPair) {
+        for (var existing : delayNeedCloseReplPairs) {
+            if (existing == replPair) {
+                return;
+            }
+        }
         replPair.setPutToDelayListToRemoveTimeMillis(System.currentTimeMillis());
         delayNeedCloseReplPairs.add(replPair);
     }
@@ -1518,7 +1523,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                         var it = replPairs.iterator();
                         while (it.hasNext()) {
                             var replPair = it.next();
-                            if (replPair.equals(needCloseReplPair)) {
+                            if (replPair == needCloseReplPair) {
                                 it.remove();
                                 log.warn("Remove repl pair after bye, to server={}, slot={}", replPair.getHostAndPort(), slot);
                                 break;

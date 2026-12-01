@@ -420,6 +420,7 @@ public class XGroup extends BaseCommand {
                     yield Repl.emptyReply();
                 }
 
+                replPair.bye();
                 oneSlot.addDelayNeedCloseReplPair(replPair);
                 yield Repl.reply(slot, replPair, byeBye, new Pong(ConfForGlobal.announcedHostPortString()));
             }

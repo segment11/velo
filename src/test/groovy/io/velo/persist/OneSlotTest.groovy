@@ -2593,6 +2593,56 @@ class OneSlotTest extends Specification {
         loopThread.join(3000)
     }
 
+    def 'test delayed close deduplicates pair and reaps by identity without removing new live pair (bug 95-8)'() {
+        given:
+        def savedDelaySec = ConfForGlobal.replDelayCloseTimeoutSeconds
+        ConfForGlobal.replDelayCloseTimeoutSeconds = 0
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+        oneSlot.doMockWhenCreateReplPairAsSlave = true
+
+        when: 'slave pair p1 is queued via removeReplPairAsSlave and again via byeBye, then live p2 reconnects to same host:port'
+        def p1 = oneSlot.createReplPairAsSlave('127.0.0.1', 7379)
+        oneSlot.removeReplPairAsSlave()
+        // simulate byeBye calling addDelayNeedCloseReplPair(p1) a second time
+        oneSlot.addDelayNeedCloseReplPair(p1)
+        def p2 = oneSlot.createReplPairAsSlave('127.0.0.1', 7379)
+
+        then: 'duplicate enqueue of p1 is ignored so delay list holds p1 once'
+        oneSlot.delayNeedCloseReplPairs.size() == 1
+        oneSlot.replPairs.size() == 2
+
+        when: 'reaper runs twice after timeout'
+        p1.putToDelayListToRemoveTimeMillis = System.currentTimeMillis() - 10_000L
+        oneSlot.doTask(100)
+        oneSlot.doTask(200)
+
+        then: 'p1 is reaped and live p2 remains intact'
+        oneSlot.delayNeedCloseReplPairs.isEmpty()
+        oneSlot.replPairs.size() == 1
+        oneSlot.replPairs[0].is(p2)
+        oneSlot.isAsSlave()
+
+        when: 'even if a live pair appears before a dying equal pair in replPairs, reaping matches by identity'
+        def pOld = oneSlot.createReplPairAsSlave('127.0.0.1', 7379)
+        pOld.bye()
+        oneSlot.addDelayNeedCloseReplPair(pOld)
+        pOld.putToDelayListToRemoveTimeMillis = System.currentTimeMillis() - 10_000L
+        oneSlot.doTask(300)
+
+        then: 'pOld is removed and earlier live p2 is untouched'
+        oneSlot.delayNeedCloseReplPairs.isEmpty()
+        oneSlot.replPairs.size() == 1
+        oneSlot.replPairs[0].is(p2)
+
+        cleanup:
+        ConfForGlobal.replDelayCloseTimeoutSeconds = savedDelaySec
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
     private static int reactorScheduledTaskCount(Eventloop eventloop) {
         var field = Eventloop.getDeclaredField('scheduledTasks')
         field.setAccessible(true)

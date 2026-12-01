@@ -860,13 +860,11 @@ class XGroupTest extends Specification {
         r = x.handleRepl(replRequest) as ReplReply
         then:
         r.isReplType(ReplType.byeBye)
+        oneSlot.getReplPairAsMaster(slaveUuid) == null
 
         when:
         oneSlot.doTask(0)
         x.replPair = null
-        def replPairAsMaster = oneSlot.firstReplPairAsMaster
-        oneSlot.replPairAsMasterList
-        replPairAsMaster.bye()
         r = x.handleRepl(replRequest) as ReplReply
         then:
         r.isEmpty()
