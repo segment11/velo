@@ -1214,9 +1214,9 @@ public class MultiWorkerServer extends Launcher {
         }
 
         var leaderSelector = LeaderSelector.getInstance();
-        // if failover, wait 20s and then start leader select
+        // after failover stops the leader latch, wait REPL_FAILOVER_SLAVE_WAIT_SECONDS before re-selecting
         if (System.currentTimeMillis() - leaderSelector.getLastStopLeaderLatchTimeMillis()
-                < ConfForGlobal.REPL_FAILOVER_SLAVE_WAIT_SECONDS) {
+                < ConfForGlobal.REPL_FAILOVER_SLAVE_WAIT_SECONDS * 1000L) {
             return;
         }
 

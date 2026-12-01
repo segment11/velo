@@ -292,7 +292,7 @@ public class LeaderSelector implements NeedCleanUp {
         }
     }
 
-    private long lastStopLeaderLatchTimeMillis;
+    private volatile long lastStopLeaderLatchTimeMillis;
 
     /**
      * Returns the timestamp when the leader latch was last stopped.

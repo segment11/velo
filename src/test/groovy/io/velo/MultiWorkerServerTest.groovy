@@ -24,6 +24,7 @@ import io.velo.reply.NilReply
 import io.velo.task.TaskRunnable
 import spock.lang.Specification
 
+import java.lang.reflect.Modifier
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
@@ -2261,6 +2262,51 @@ class MultiWorkerServerTest extends Specification {
         ConfForGlobal.zookeeperConnectString = savedZk
         ConfForGlobal.sentinelMasterName = savedMasterName
         ConfForGlobal.sentinelReplicaPriority = savedPriority
+        ConfForGlobal.replicaAnnounceIp = savedAnnounceIp
+        ConfForGlobal.replicaAnnouncePort = savedAnnouncePort
+    }
+
+    def 'test doReplAfterLeaderSelect honors REPL_FAILOVER_SLAVE_WAIT_SECONDS in milliseconds (bug 95-11)'() {
+        given:
+        def savedSentinel = ConfForGlobal.sentinelModeEnabled
+        def savedListen = ConfForGlobal.netListenAddress
+        def savedAnnounceIp = ConfForGlobal.replicaAnnounceIp
+        def savedAnnouncePort = ConfForGlobal.replicaAnnouncePort
+
+        def leaderSelector = LeaderSelector.instance
+        def savedMockedAddr = leaderSelector.masterAddressLocalMocked
+        def stopField = LeaderSelector.getDeclaredField('lastStopLeaderLatchTimeMillis')
+        stopField.setAccessible(true)
+        def savedStopTime = stopField.getLong(leaderSelector)
+
+        ConfForGlobal.sentinelModeEnabled = false
+        ConfForGlobal.netListenAddress = '127.0.0.1:7379'
+        ConfForGlobal.replicaAnnounceIp = null
+        ConfForGlobal.replicaAnnouncePort = 0
+        // Sentinel value that throws NumberFormatException if doReplAfterLeaderSelect gets past the cooldown guard
+        leaderSelector.masterAddressLocalMocked = '127.0.0.1:notaport'
+
+        when: '100 ms have elapsed since stopLeaderLatch (well inside the 5 s cooldown)'
+        stopField.setLong(leaderSelector, System.currentTimeMillis() - 100L)
+        MultiWorkerServer.doReplAfterLeaderSelect(slot0)
+
+        then: 'cooldown blocks leader re-selection (returns early without parsing master address) and field is volatile'
+        noExceptionThrown()
+        Modifier.isVolatile(stopField.modifiers)
+
+        when: 'more than REPL_FAILOVER_SLAVE_WAIT_SECONDS seconds have elapsed'
+        stopField.setLong(leaderSelector,
+                System.currentTimeMillis() - (ConfForGlobal.REPL_FAILOVER_SLAVE_WAIT_SECONDS * 1000L + 500L))
+        MultiWorkerServer.doReplAfterLeaderSelect(slot0)
+
+        then: 'cooldown has expired so doReplAfterLeaderSelect proceeds past the guard'
+        thrown(NumberFormatException)
+
+        cleanup:
+        stopField.setLong(leaderSelector, savedStopTime)
+        leaderSelector.masterAddressLocalMocked = savedMockedAddr
+        ConfForGlobal.sentinelModeEnabled = savedSentinel
+        ConfForGlobal.netListenAddress = savedListen
         ConfForGlobal.replicaAnnounceIp = savedAnnounceIp
         ConfForGlobal.replicaAnnouncePort = savedAnnouncePort
     }
