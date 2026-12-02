@@ -1,22 +1,22 @@
 package io.velo.command
 
 import io.activej.eventloop.Eventloop
-import io.activej.promise.SettablePromise
 import io.velo.BaseCommand
 import io.velo.SocketInspectorTest
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
+import io.velo.reply.AsyncReply
 import io.velo.reply.BulkReply
 import io.velo.reply.MultiBulkReply
 import io.velo.reply.NilReply
-import io.velo.reply.Reply
 import io.velo.type.RedisZSet
 import spock.lang.Specification
 
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class BlockingZSetTest extends Specification {
     def 'test blocking client count and key count safe from non-slot-worker thread'() {
@@ -45,7 +45,7 @@ class BlockingZSetTest extends Specification {
             try {
                 List<BlockingZSet.PromiseWithMinOrMaxAndCreatedTime> added = []
                 200.times {
-                    def p = new SettablePromise<Reply>()
+                    def p = new AsyncReply()
                     def one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(p, null, true, System.currentTimeMillis(), 0)
                     BlockingZSet.addOne('key_a', one)
                     added << one
@@ -66,7 +66,7 @@ class BlockingZSetTest extends Specification {
             try {
                 List<BlockingZSet.PromiseWithMinOrMaxAndCreatedTime> added = []
                 200.times {
-                    def p = new SettablePromise<Reply>()
+                    def p = new AsyncReply()
                     def one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(p, null, false, System.currentTimeMillis(), 2)
                     BlockingZSet.addOne('key_b', one)
                     added << one
@@ -142,10 +142,10 @@ class BlockingZSetTest extends Specification {
         zGroup.from(BaseCommand.mockAGroup())
 
         when: 'accessors carry the waiter configuration'
-        def settablePromise = new SettablePromise<Reply>()
-        def one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(settablePromise, null, false, 123L, 2)
+        def asyncReply = new AsyncReply()
+        def one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply, null, false, 123L, 2)
         then:
-        one.settablePromise() == settablePromise
+        one.asyncReply() == asyncReply
         one.socket() == null
         !one.isMin()
         one.createdTime() == 123L
@@ -174,11 +174,11 @@ class BlockingZSetTest extends Specification {
         when:
         def socket = SocketInspectorTest.mockTcpSocket()
         def socket2 = SocketInspectorTest.mockTcpSocket(null, 46380)
-        def settablePromise9 = new SettablePromise<Reply>()
-        def settablePromise10 = new SettablePromise<Reply>()
+        def asyncReply9 = new AsyncReply()
+        def asyncReply10 = new AsyncReply()
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
-        def oneWithSocket = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(settablePromise9, socket, true, System.currentTimeMillis(), 0)
-        def oneWithSocket2 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(settablePromise10, socket2, true, System.currentTimeMillis(), 0)
+        def oneWithSocket = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply9, socket, true, System.currentTimeMillis(), 0)
+        def oneWithSocket2 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply10, socket2, true, System.currentTimeMillis(), 0)
         BlockingZSet.addOne('yy', oneWithSocket)
         BlockingZSet.addOne('yy', oneWithSocket2)
         then:
@@ -199,7 +199,7 @@ class BlockingZSetTest extends Specification {
 
         when: 'one waiter registered on two keys counts as one blocked client'
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
-        def oneOnTwoKeys = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(new SettablePromise<Reply>(), null, true,
+        def oneOnTwoKeys = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(new AsyncReply(), null, true,
                 System.currentTimeMillis(), 0)
         BlockingZSet.addOne('two-keys-a', oneOnTwoKeys)
         BlockingZSet.addOne('two-keys-b', oneOnTwoKeys)
@@ -257,8 +257,8 @@ class BlockingZSetTest extends Specification {
         storedA.size() == 2
 
         when: 'a save wakes a single member waiter with the lowest score'
-        def promise1 = new SettablePromise<Reply>()
-        def one1 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(promise1, null, true, System.currentTimeMillis(), 0)
+        def asyncReply1 = new AsyncReply()
+        def one1 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply1, null, true, System.currentTimeMillis(), 0)
         BlockingZSet.addOne('b', one1)
         def slotB = BaseCommand.slot('b', (short) 1)
         def rzB = new RedisZSet()
@@ -266,8 +266,8 @@ class BlockingZSetTest extends Specification {
         rzB.add(9.9, 'high')
         ZGroup.saveRedisZSet(rzB, slotB, zGroup, zGroup.dictMap)
         then:
-        promise1.isComplete()
-        def result1 = promise1.getResult() as MultiBulkReply
+        asyncReply1.isDone()
+        def result1 = asyncReply1.future.getNow(null) as MultiBulkReply
         result1.replies.length == 3
         (result1.replies[0] as BulkReply).asString() == 'b'
         (result1.replies[1] as BulkReply).asString() == 'low'
@@ -280,8 +280,8 @@ class BlockingZSetTest extends Specification {
 
         when: 'a max waiter gets the highest score'
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
-        def promise2 = new SettablePromise<Reply>()
-        def one2 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(promise2, null, false, System.currentTimeMillis(), 0)
+        def asyncReply2 = new AsyncReply()
+        def one2 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply2, null, false, System.currentTimeMillis(), 0)
         BlockingZSet.addOne('c', one2)
         def slotC = BaseCommand.slot('c', (short) 1)
         def rzC = new RedisZSet()
@@ -289,15 +289,15 @@ class BlockingZSetTest extends Specification {
         rzC.add(26.0, 'z')
         ZGroup.saveRedisZSet(rzC, slotC, zGroup, zGroup.dictMap)
         then:
-        promise2.isComplete()
-        ((promise2.getResult() as MultiBulkReply).replies[1] as BulkReply).asString() == 'z'
-        ((promise2.getResult() as MultiBulkReply).replies[2] as BulkReply).asString() == '26'
+        asyncReply2.isDone()
+        ((asyncReply2.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'z'
+        ((asyncReply2.future.getNow(null) as MultiBulkReply).replies[2] as BulkReply).asString() == '26'
         ZGroup.getRedisZSet(slotC, zGroup).size() == 1
 
         when: 'an mpop waiter pops up to mpopCount members and the rest stays stored'
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
-        def promise3 = new SettablePromise<Reply>()
-        def one3 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(promise3, null, true, System.currentTimeMillis(), 2)
+        def asyncReply3 = new AsyncReply()
+        def one3 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply3, null, true, System.currentTimeMillis(), 2)
         BlockingZSet.addOne('d', one3)
         def slotD = BaseCommand.slot('d', (short) 1)
         def rzD = new RedisZSet()
@@ -306,8 +306,8 @@ class BlockingZSetTest extends Specification {
         rzD.add(3.0, 'third')
         ZGroup.saveRedisZSet(rzD, slotD, zGroup, zGroup.dictMap)
         then:
-        promise3.isComplete()
-        def result3 = promise3.getResult() as MultiBulkReply
+        asyncReply3.isDone()
+        def result3 = asyncReply3.future.getNow(null) as MultiBulkReply
         result3.replies.length == 2
         (result3.replies[0] as BulkReply).asString() == 'd'
         def inner3 = result3.replies[1] as MultiBulkReply
@@ -326,10 +326,10 @@ class BlockingZSetTest extends Specification {
 
         when: 'one save with a single member completes only the first waiter'
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
-        def promise4 = new SettablePromise<Reply>()
-        def promise5 = new SettablePromise<Reply>()
-        def one4 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(promise4, null, true, System.currentTimeMillis(), 0)
-        def one5 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(promise5, null, true, System.currentTimeMillis(), 0)
+        def asyncReply4 = new AsyncReply()
+        def asyncReply5 = new AsyncReply()
+        def one4 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply4, null, true, System.currentTimeMillis(), 0)
+        def one5 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply5, null, true, System.currentTimeMillis(), 0)
         BlockingZSet.addOne('e', one4)
         BlockingZSet.addOne('e', one5)
         def slotE = BaseCommand.slot('e', (short) 1)
@@ -337,16 +337,16 @@ class BlockingZSetTest extends Specification {
         rzE.add(7.7, 'only')
         ZGroup.saveRedisZSet(rzE, slotE, zGroup, zGroup.dictMap)
         then:
-        promise4.isComplete()
-        !promise5.isComplete()
-        ((promise4.getResult() as MultiBulkReply).replies[1] as BulkReply).asString() == 'only'
+        asyncReply4.isDone()
+        !asyncReply5.isDone()
+        ((asyncReply4.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'only'
         // the zset was drained by the first waiter
         ZGroup.getRedisZSet(slotE, zGroup) == null
 
         when: 'a stale waiter that already lost the delivery race is skipped and removed'
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
-        def stalePromise = new SettablePromise<Reply>()
-        def staleOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(stalePromise, null, true, System.currentTimeMillis(), 0)
+        def staleAsyncReply = new AsyncReply()
+        def staleOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(staleAsyncReply, null, true, System.currentTimeMillis(), 0)
         staleOne.tryMarkDelivered()
         BlockingZSet.addOne('f', staleOne)
         def slotF = BaseCommand.slot('f', (short) 1)
@@ -354,27 +354,27 @@ class BlockingZSetTest extends Specification {
         rzF.add(1.0, 'keep')
         ZGroup.saveRedisZSet(rzF, slotF, zGroup, zGroup.dictMap)
         then:
-        !stalePromise.isComplete()
+        !staleAsyncReply.isDone()
         BlockingZSet.blockingClientCount() == 0
         // nobody popped, the member stays stored
         ZGroup.getRedisZSet(slotF, zGroup).size() == 1
 
         when: 'saving an empty zset removes the key and never wakes anybody'
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
-        def promise6 = new SettablePromise<Reply>()
-        def one6 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(promise6, null, true, System.currentTimeMillis(), 0)
+        def asyncReply6 = new AsyncReply()
+        def one6 = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply6, null, true, System.currentTimeMillis(), 0)
         BlockingZSet.addOne('g', one6)
         def slotG = BaseCommand.slot('g', (short) 1)
         ZGroup.saveRedisZSet(new RedisZSet(), slotG, zGroup, zGroup.dictMap)
         then:
-        !promise6.isComplete()
+        !asyncReply6.isDone()
         ZGroup.getRedisZSet(slotG, zGroup) == null
 
-        when: 'a waiter whose promise is already complete is dropped as stale'
+        when: 'a waiter whose reply is already done is dropped as stale'
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
-        def donePromise = new SettablePromise<Reply>()
-        donePromise.set(NilReply.INSTANCE)
-        def doneOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(donePromise, null, true, System.currentTimeMillis(), 0)
+        def doneAsyncReply = new AsyncReply()
+        doneAsyncReply.complete(NilReply.INSTANCE)
+        def doneOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(doneAsyncReply, null, true, System.currentTimeMillis(), 0)
         BlockingZSet.addOne('h', doneOne)
         def slotH = BaseCommand.slot('h', (short) 1)
         def rzH = new RedisZSet()
@@ -387,5 +387,50 @@ class BlockingZSetTest extends Specification {
         cleanup:
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
         localPersist.cleanUp()
+    }
+
+    def 'test concurrent multi thread wakeup race completes async reply exactly once'() {
+        given:
+        int threadCount = 8
+        def asyncReply = new AsyncReply()
+        def one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply, null, true, System.currentTimeMillis(), 0)
+        def readyLatch = new CountDownLatch(threadCount)
+        def startLatch = new CountDownLatch(1)
+        def doneLatch = new CountDownLatch(threadCount)
+        def wins = new AtomicInteger(0)
+        def errors = Collections.synchronizedList(new ArrayList<Throwable>())
+        List<Thread> threads = []
+
+        when:
+        threadCount.times { int idx ->
+            threads << Thread.start {
+                try {
+                    readyLatch.countDown()
+                    startLatch.await(5, TimeUnit.SECONDS)
+                    if (one.asyncReply().complete(new BulkReply("winner-${idx}"))) {
+                        wins.incrementAndGet()
+                    }
+                } catch (Throwable t) {
+                    errors << t
+                } finally {
+                    doneLatch.countDown()
+                }
+            }
+        }
+        assert readyLatch.await(5, TimeUnit.SECONDS)
+        startLatch.countDown()
+        assert doneLatch.await(5, TimeUnit.SECONDS)
+
+        then:
+        errors.isEmpty()
+        wins.get() == 1
+        one.asyncReply().isDone()
+        one.asyncReply().future.join() instanceof BulkReply
+
+        cleanup:
+        threads.each { Thread t ->
+            t.interrupt()
+            t.join(1000)
+        }
     }
 }

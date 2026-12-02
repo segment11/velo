@@ -8,7 +8,6 @@ import io.velo.RequestHandler
 import io.velo.decode.Request
 import com.github.luben.zstd.Zstd
 import com.github.luben.zstd.ZstdOutputStream
-import io.activej.promise.SettablePromise
 import io.velo.BaseCommand
 import io.velo.CompressedValue
 import io.velo.mock.InMemoryGetSet
@@ -39,11 +38,7 @@ class BGroupTest extends Specification {
      * Waits until the async reply is settled.
      */
     static Object waitForReply(AsyncReply reply, long timeoutMs = 5000) {
-        def deadline = System.currentTimeMillis() + timeoutMs
-        while (!reply.settablePromise.isComplete() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(5)
-        }
-        return reply.settablePromise.getResult()
+        return reply.future.get(timeoutMs, TimeUnit.MILLISECONDS)
     }
 
     def 'test parse slot - single key'() {
@@ -1297,7 +1292,7 @@ class BGroupTest extends Specification {
         then:
         // timeout 0 = block indefinitely
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
 
         when:
         def cv = Mock.prepareCompressedValueList(1)[0]
@@ -1309,7 +1304,7 @@ class BGroupTest extends Specification {
         then:
         // timeout 0 = block indefinitely (empty list)
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
 
         when:
         rl.addFirst('a'.bytes)
@@ -1332,7 +1327,7 @@ class BGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == NullArrayReply.INSTANCE
+        (reply as AsyncReply).future.getNow(null) == NullArrayReply.INSTANCE
 
         // multi-keys
         when:
@@ -1342,14 +1337,14 @@ class BGroupTest extends Specification {
         then:
         // timeout 0 = block indefinitely, promise stays pending
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
 
         when: 'the recheck delivery releases the waiter from every key it was registered on'
         BlockingList.clearBlockingListPromisesForAllKeys()
-        def recheckPromise = new SettablePromise<Reply>()
+        def recheckAsyncReply = new AsyncReply()
         def recheckSlotA = BaseCommand.slot('recheck-a', (short) 1)
         def recheckSlotB = BaseCommand.slot('recheck-b', (short) 1)
-        def recheckOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(recheckPromise, null, true,
+        def recheckOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(recheckAsyncReply, null, true,
                 System.currentTimeMillis(), null, 0, [recheckSlotA, recheckSlotB])
         BlockingList.addOne('recheck-a', recheckOne)
         BlockingList.addOne('recheck-b', recheckOne)
@@ -1362,7 +1357,7 @@ class BGroupTest extends Specification {
         def recheckCompleted = BGroup.completeIfListNotEmpty(recheckSlotA, 'recheck-a'.bytes, bGroup, bGroup.dictMap, recheckOne, true)
         then:
         recheckCompleted
-        recheckPromise.isComplete()
+        recheckAsyncReply.isDone()
         BlockingList.blockingClientCount() == 0
         BlockingList.blockingKeyCount() == 0
 
@@ -1384,7 +1379,7 @@ class BGroupTest extends Specification {
         reply = bGroup.execute('blpop a b 0')
         then:
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
         inMemoryGetSet.remove(slot, 'b')
 
         when:
@@ -1394,10 +1389,9 @@ class BGroupTest extends Specification {
         reply = bGroup.execute('blpop a b 0')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof MultiBulkReply &&
-                    ((result as MultiBulkReply).replies[1] as BulkReply).asString() == 'b'
-        }.result
+        def multiKeyResult = (reply as AsyncReply).future.getNow(null)
+        multiKeyResult instanceof MultiBulkReply
+        ((multiKeyResult as MultiBulkReply).replies[1] as BulkReply).asString() == 'b'
 
         when:
         inMemoryGetSet.remove(slot, 'a')
@@ -1406,7 +1400,7 @@ class BGroupTest extends Specification {
         then:
         // timeout 0 = block indefinitely, promise stays pending
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
 
         when:
         reply = bGroup.execute('blpop a b 1')
@@ -1414,7 +1408,7 @@ class BGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == NullArrayReply.INSTANCE
+        (reply as AsyncReply).future.getNow(null) == NullArrayReply.INSTANCE
 
         when:
         reply = bGroup.execute('blpop a x')
@@ -1453,13 +1447,13 @@ class BGroupTest extends Specification {
 
         when: 'a push lands between the check and the registration, the re-check completes the reply'
         inMemoryGetSet.remove(slot, 'race')
-        def promiseForRace = new SettablePromise<Reply>()
-        def oneForRace = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(promiseForRace, null, true, System.currentTimeMillis(), null)
+        def asyncForRace = new AsyncReply()
+        def oneForRace = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(asyncForRace, null, true, System.currentTimeMillis(), null)
         BlockingList.addOne('race', oneForRace)
         def completedWhenEmpty = BGroup.completeIfListNotEmpty(BaseCommand.slot('race', 1), 'race'.bytes, bGroup, bGroup.dictMap, oneForRace, true)
         then:
         !completedWhenEmpty
-        !promiseForRace.isComplete()
+        !asyncForRace.isDone()
 
         when:
         def cvRace = Mock.prepareCompressedValueList(1)[0]
@@ -1472,10 +1466,10 @@ class BGroupTest extends Specification {
         def completedWhenNotEmpty = BGroup.completeIfListNotEmpty(BaseCommand.slot('race', 1), 'race'.bytes, bGroup, bGroup.dictMap, oneForRace, true)
         then:
         completedWhenNotEmpty
-        promiseForRace.isComplete()
-        promiseForRace.getResult() instanceof MultiBulkReply
-        (promiseForRace.getResult() as MultiBulkReply).replies[1] instanceof BulkReply
-        ((promiseForRace.getResult() as MultiBulkReply).replies[1] as BulkReply).asString() == 'pushed-in-window'
+        asyncForRace.isDone()
+        asyncForRace.future.getNow(null) instanceof MultiBulkReply
+        (asyncForRace.future.getNow(null) as MultiBulkReply).replies[1] instanceof BulkReply
+        ((asyncForRace.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'pushed-in-window'
 
         when: 'an already completed promise is left alone'
         def completedTwice = BGroup.completeIfListNotEmpty(BaseCommand.slot('race', 1), 'race'.bytes, bGroup, bGroup.dictMap, oneForRace, true)
@@ -1491,8 +1485,8 @@ class BGroupTest extends Specification {
         reply = bGroup.execute('blpop wtypea wtypeb 0')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getException() == null
-        (reply as AsyncReply).settablePromise.getResult() == ErrorReply.WRONG_TYPE
+        !(reply as AsyncReply).future.isCompletedExceptionally()
+        (reply as AsyncReply).future.getNow(null) == ErrorReply.WRONG_TYPE
         new String(encodeAsyncReply(reply as AsyncReply).getResult().asArray()) ==
                 '-WRONGTYPE Operation against a key holding the wrong kind of value\r\n'
 
@@ -1501,8 +1495,8 @@ class BGroupTest extends Specification {
         reply = bGroup.execute('brpop wtypea wtypeb 0')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getException() == null
-        (reply as AsyncReply).settablePromise.getResult() == ErrorReply.WRONG_TYPE
+        !(reply as AsyncReply).future.isCompletedExceptionally()
+        (reply as AsyncReply).future.getNow(null) == ErrorReply.WRONG_TYPE
         new String(encodeAsyncReply(reply as AsyncReply).getResult().asArray()) ==
                 '-WRONGTYPE Operation against a key holding the wrong kind of value\r\n'
         inMemoryGetSet.remove(slot, 'wtypeb')
@@ -1514,7 +1508,7 @@ class BGroupTest extends Specification {
         inMemoryGetSet.put(slot, 'wtypeb', 0, cvCorruptPop)
         for (String popCommand : ['blpop', 'brpop']) {
             def corruptReply = bGroup.execute(popCommand + ' wtypea wtypeb 0') as AsyncReply
-            assert corruptReply.settablePromise.getException() != null
+            assert corruptReply.future.isCompletedExceptionally()
             assert new String(encodeAsyncReply(corruptReply).getResult().asArray()).startsWith('-ERR ')
         }
         inMemoryGetSet.remove(slot, 'wtypeb')
@@ -1522,8 +1516,8 @@ class BGroupTest extends Specification {
         noExceptionThrown()
 
         when: 'the last element is taken when popping from the right'
-        def promiseForRight = new SettablePromise<Reply>()
-        def oneForRight = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(promiseForRight, null, false, System.currentTimeMillis(), null)
+        def asyncForRight = new AsyncReply()
+        def oneForRight = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(asyncForRight, null, false, System.currentTimeMillis(), null)
         BlockingList.addOne('raceright', oneForRight)
         def rlRight = new RedisList()
         rlRight.addFirst('first'.bytes)
@@ -1533,11 +1527,11 @@ class BGroupTest extends Specification {
         def completedFromRight = BGroup.completeIfListNotEmpty(BaseCommand.slot('raceright', 1), 'raceright'.bytes, bGroup, bGroup.dictMap, oneForRight, false)
         then:
         completedFromRight
-        ((promiseForRight.getResult() as MultiBulkReply).replies[1] as BulkReply).asString() == 'last'
+        ((asyncForRight.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'last'
 
         when: 'an existing but empty list does not complete the promise'
-        def promiseForEmpty = new SettablePromise<Reply>()
-        def oneForEmpty = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(promiseForEmpty, null, true, System.currentTimeMillis(), null)
+        def asyncForEmpty = new AsyncReply()
+        def oneForEmpty = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(asyncForEmpty, null, true, System.currentTimeMillis(), null)
         BlockingList.addOne('emptyone', oneForEmpty)
         def rlEmpty = new RedisList()
         cvRace.compressedData = rlEmpty.encode()
@@ -1545,12 +1539,12 @@ class BGroupTest extends Specification {
         def completedWhenEmptyList = BGroup.completeIfListNotEmpty(BaseCommand.slot('emptyone', 1), 'emptyone'.bytes, bGroup, bGroup.dictMap, oneForEmpty, true)
         then:
         !completedWhenEmptyList
-        !promiseForEmpty.isComplete()
+        !asyncForEmpty.isDone()
         BlockingList.removeOne('emptyone', oneForEmpty)
 
         when: 'the delivery arbiter is one-shot'
-        def casPromise = new SettablePromise<Reply>()
-        def casOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(casPromise, null, true, System.currentTimeMillis(), null)
+        def casAsync = new AsyncReply()
+        def casOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(casAsync, null, true, System.currentTimeMillis(), null)
         casOne.tryMarkDelivered()
         then:
         !casOne.tryMarkDelivered()
@@ -1562,30 +1556,30 @@ class BGroupTest extends Specification {
         rlCas.addFirst('must-survive'.bytes)
         cvCas.compressedData = rlCas.encode()
         inMemoryGetSet.put(slot, 'cas', 0, cvCas)
-        def lostPromise = new SettablePromise<Reply>()
-        def lostOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(lostPromise, null, true, System.currentTimeMillis(), null)
+        def lostAsync = new AsyncReply()
+        def lostOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(lostAsync, null, true, System.currentTimeMillis(), null)
         lostOne.tryMarkDelivered()
         def lostCompleted = BGroup.completeIfListNotEmpty(BaseCommand.slot('cas', 1), 'cas'.bytes, bGroup, bGroup.dictMap, lostOne, true)
         then:
         !lostCompleted
-        !lostPromise.isComplete()
+        !lostAsync.isDone()
 
         when: 'a fresh waiter still gets the element the loser never popped'
-        def winPromise = new SettablePromise<Reply>()
-        def winOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(winPromise, null, true, System.currentTimeMillis(), null)
+        def winAsync = new AsyncReply()
+        def winOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(winAsync, null, true, System.currentTimeMillis(), null)
         def winCompleted = BGroup.completeIfListNotEmpty(BaseCommand.slot('cas', 1), 'cas'.bytes, bGroup, bGroup.dictMap, winOne, true)
         then:
         winCompleted
-        winPromise.isComplete()
-        ((winPromise.getResult() as MultiBulkReply).replies[1] as BulkReply).asString() == 'must-survive'
+        winAsync.isDone()
+        ((winAsync.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'must-survive'
 
         when: 'a foreign completion during the re-check does not lose the element'
-        def foreignPromise = new SettablePromise<Reply>()
+        def foreignAsync = new AsyncReply()
         def hookedGetSet = new InMemoryGetSet() {
             @Override
             io.velo.persist.OneSlot.BufOrCompressedValue getBuf(short slot, String key, int bucketIndex, long keyHash) {
-                if (key == 'foreign' && !foreignPromise.isComplete()) {
-                    foreignPromise.set(NilReply.INSTANCE)
+                if (key == 'foreign' && !foreignAsync.isDone()) {
+                    foreignAsync.complete(NilReply.INSTANCE)
                 }
                 return super.getBuf(slot, key, bucketIndex, keyHash)
             }
@@ -1599,28 +1593,28 @@ class BGroupTest extends Specification {
         rlForeign.addFirst('foreign-window'.bytes)
         cvForeign.compressedData = rlForeign.encode()
         hookedGetSet.put(slot, 'foreign', 0, cvForeign)
-        def foreignOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(foreignPromise, null, true, System.currentTimeMillis(), null)
+        def foreignOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(foreignAsync, null, true, System.currentTimeMillis(), null)
         def foreignCompleted = BGroup.completeIfListNotEmpty(BaseCommand.slot('foreign', 1), 'foreign'.bytes, bGroupForeign, bGroupForeign.dictMap, foreignOne, true)
         then:
         !foreignCompleted
-        foreignPromise.isComplete()
-        foreignPromise.getResult() == NilReply.INSTANCE
+        foreignAsync.isDone()
+        foreignAsync.future.getNow(null) == NilReply.INSTANCE
 
         when: 'the element the loser rolled back is still deliverable'
-        def afterForeignPromise = new SettablePromise<Reply>()
-        def afterForeignOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(afterForeignPromise, null, true, System.currentTimeMillis(), null)
+        def afterForeignAsync = new AsyncReply()
+        def afterForeignOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(afterForeignAsync, null, true, System.currentTimeMillis(), null)
         def afterForeignCompleted = BGroup.completeIfListNotEmpty(BaseCommand.slot('foreign', 1), 'foreign'.bytes, bGroupForeign, bGroupForeign.dictMap, afterForeignOne, true)
         then:
         afterForeignCompleted
-        ((afterForeignPromise.getResult() as MultiBulkReply).replies[1] as BulkReply).asString() == 'foreign-window'
+        ((afterForeignAsync.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'foreign-window'
 
         when: 'a foreign completion during the right-pop re-check also rolls the element back'
-        def foreignRightPromise = new SettablePromise<Reply>()
+        def foreignRightAsync = new AsyncReply()
         def hookedRightGetSet = new InMemoryGetSet() {
             @Override
             io.velo.persist.OneSlot.BufOrCompressedValue getBuf(short slot, String key, int bucketIndex, long keyHash) {
-                if (key == 'foreign-right' && !foreignRightPromise.isComplete()) {
-                    foreignRightPromise.set(NilReply.INSTANCE)
+                if (key == 'foreign-right' && !foreignRightAsync.isDone()) {
+                    foreignRightAsync.complete(NilReply.INSTANCE)
                 }
                 return super.getBuf(slot, key, bucketIndex, keyHash)
             }
@@ -1634,19 +1628,19 @@ class BGroupTest extends Specification {
         rlForeignRight.addFirst('foreign-right-val'.bytes)
         cvForeignRight.compressedData = rlForeignRight.encode()
         hookedRightGetSet.put(slot, 'foreign-right', 0, cvForeignRight)
-        def foreignRightOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(foreignRightPromise, null, false, System.currentTimeMillis(), null)
+        def foreignRightOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(foreignRightAsync, null, false, System.currentTimeMillis(), null)
         def foreignRightCompleted = BGroup.completeIfListNotEmpty(BaseCommand.slot('foreign-right', 1), 'foreign-right'.bytes, bGroupForeignRight, bGroupForeignRight.dictMap, foreignRightOne, false)
         then:
         !foreignRightCompleted
-        foreignRightPromise.getResult() == NilReply.INSTANCE
+        foreignRightAsync.future.getNow(null) == NilReply.INSTANCE
 
         when: 'the right-pop loser rolled its element back to the tail'
-        def afterForeignRightPromise = new SettablePromise<Reply>()
-        def afterForeignRightOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(afterForeignRightPromise, null, false, System.currentTimeMillis(), null)
+        def afterForeignRightAsync = new AsyncReply()
+        def afterForeignRightOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(afterForeignRightAsync, null, false, System.currentTimeMillis(), null)
         def afterForeignRightCompleted = BGroup.completeIfListNotEmpty(BaseCommand.slot('foreign-right', 1), 'foreign-right'.bytes, bGroupForeignRight, bGroupForeignRight.dictMap, afterForeignRightOne, false)
         then:
         afterForeignRightCompleted
-        ((afterForeignRightPromise.getResult() as MultiBulkReply).replies[1] as BulkReply).asString() == 'foreign-right-val'
+        ((afterForeignRightAsync.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'foreign-right-val'
 
         when: 'a timeout that fires after a delivery cannot nil the reply'
         inMemoryGetSet.remove(slot, 'timeout-after-delivery')
@@ -1656,12 +1650,12 @@ class BGroupTest extends Specification {
         def earlyConsumed = BlockingList.setReplyLPushIfBlockingListExist('timeout-after-delivery', earlyValues)
         then:
         earlyConsumed != null && earlyConsumed.length == 0
-        asyncTimeout.settablePromise.isComplete()
+        asyncTimeout.isDone()
         when:
         Thread.sleep(400)
         eventloopCurrent.run()
         then:
-        asyncTimeout.settablePromise.getResult() instanceof MultiBulkReply
+        asyncTimeout.future.getNow(null) instanceof MultiBulkReply
 
         when: 'a multi-key timeout that fires after a delivery cannot nil the reply'
         inMemoryGetSet.remove(slot, 'multi-timeout-1')
@@ -1672,12 +1666,12 @@ class BGroupTest extends Specification {
         def multiConsumed = BlockingList.setReplyLPushIfBlockingListExist('multi-timeout-1', multiValues)
         then:
         multiConsumed != null && multiConsumed.length == 0
-        asyncMultiTimeout.settablePromise.isComplete()
+        asyncMultiTimeout.isDone()
         when:
         Thread.sleep(400)
         eventloopCurrent.run()
         then:
-        asyncMultiTimeout.settablePromise.getResult() instanceof MultiBulkReply
+        asyncMultiTimeout.future.getNow(null) instanceof MultiBulkReply
 
         when: 'two slot workers, the waiter must be registered on the worker owning the pushed key'
         localPersist.cleanUp()
@@ -1718,12 +1712,7 @@ class BGroupTest extends Specification {
         })
         pushDone.await(5, TimeUnit.SECONDS)
         and: 'the blocking reply is completed'
-        def crossPromise = (asyncReplyCross[0] as AsyncReply).settablePromise
-        def crossReply = null
-        crossPromise.whenResult { r -> crossReply = r }
-        for (int i = 0; i < 100 && crossReply == null; i++) {
-            Thread.sleep(50)
-        }
+        def crossReply = (asyncReplyCross[0] as AsyncReply).future.get(5, TimeUnit.SECONDS)
         then:
         // empty array means every pushed value was handed to a waiting client
         pushedOnWorker2[0] != null && (pushedOnWorker2[0] as byte[][]).length == 0
@@ -1790,7 +1779,7 @@ class BGroupTest extends Specification {
         then:
         reply instanceof AsyncReply
         // same worker, the promise is already complete when the reply is returned
-        def brpopResult = (reply as AsyncReply).settablePromise.getResult()
+        def brpopResult = (reply as AsyncReply).future.getNow(null)
         brpopResult instanceof MultiBulkReply
         ((brpopResult as MultiBulkReply).replies[0] as BulkReply).asString() == 'b'
         ((brpopResult as MultiBulkReply).replies[1] as BulkReply).asString() == 'last'
@@ -1803,7 +1792,7 @@ class BGroupTest extends Specification {
         reply = bGroup.execute('brpop a b 0')
         then:
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
 
         cleanup:
         localPersist.cleanUp()
@@ -1913,7 +1902,7 @@ class BGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == NullArrayReply.INSTANCE
+        (reply as AsyncReply).future.getNow(null) == NullArrayReply.INSTANCE
 
         when: 'a push completes the reply before the timeout fires, the timeout changes nothing'
         inMemoryGetSet.remove(slot, 'x')
@@ -1925,11 +1914,11 @@ class BGroupTest extends Specification {
         reactorMpop.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.isComplete()
-        ((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[1] instanceof MultiBulkReply
-        (((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[1] as MultiBulkReply)
+        (reply as AsyncReply).isDone()
+        ((reply as AsyncReply).future.getNow(null) as MultiBulkReply).replies[1] instanceof MultiBulkReply
+        (((reply as AsyncReply).future.getNow(null) as MultiBulkReply).replies[1] as MultiBulkReply)
                 .replies[0] instanceof BulkReply
-        ((((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[1] as MultiBulkReply)
+        ((((reply as AsyncReply).future.getNow(null) as MultiBulkReply).replies[1] as MultiBulkReply)
                 .replies[0] as BulkReply).asString() == 'in-time'
 
         when: 'first key empty, second key has data'
@@ -2008,26 +1997,26 @@ class BGroupTest extends Specification {
         inMemoryGetSet.remove(slot, 'b')
 
         when: 'a push lands between the check and the registration, the re-check completes the reply'
-        def mpopPromiseForRace = new SettablePromise<Reply>()
-        def mpopOneForRace = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(mpopPromiseForRace, null, true, System.currentTimeMillis(), null, 2)
+        def mpopAsyncForRace = new AsyncReply()
+        def mpopOneForRace = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(mpopAsyncForRace, null, true, System.currentTimeMillis(), null, 2)
         BlockingList.addOne('mpoprace', mpopOneForRace)
         def notCompletedWhenEmpty = BGroup.completeMpopIfListNotEmpty(BaseCommand.slot('mpoprace', 1), 'mpoprace'.bytes, bGroup, bGroup.dictMap, mpopOneForRace, true, 2)
         then:
         !notCompletedWhenEmpty
-        !mpopPromiseForRace.isComplete()
+        !mpopAsyncForRace.isDone()
 
         when: 'an existing but empty list does not complete the promise'
         def cvMpopEmptyList = Mock.prepareCompressedValueList(1)[0]
         cvMpopEmptyList.dictSeqOrSpType = CompressedValue.SP_TYPE_LIST
         cvMpopEmptyList.compressedData = new RedisList().encode()
         inMemoryGetSet.put(slot, 'mpopempty', 0, cvMpopEmptyList)
-        def mpopPromiseForEmpty = new SettablePromise<Reply>()
-        def mpopOneForEmpty = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(mpopPromiseForEmpty, null, true, System.currentTimeMillis(), null, 2)
+        def mpopAsyncForEmpty = new AsyncReply()
+        def mpopOneForEmpty = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(mpopAsyncForEmpty, null, true, System.currentTimeMillis(), null, 2)
         BlockingList.addOne('mpopempty', mpopOneForEmpty)
         def notCompletedWhenEmptyList = BGroup.completeMpopIfListNotEmpty(BaseCommand.slot('mpopempty', 1), 'mpopempty'.bytes, bGroup, bGroup.dictMap, mpopOneForEmpty, true, 2)
         then:
         !notCompletedWhenEmptyList
-        !mpopPromiseForEmpty.isComplete()
+        !mpopAsyncForEmpty.isDone()
         BlockingList.removeOne('mpopempty', mpopOneForEmpty)
 
         when:
@@ -2043,8 +2032,8 @@ class BGroupTest extends Specification {
         def completedMpop = BGroup.completeMpopIfListNotEmpty(BaseCommand.slot('mpoprace', 1), 'mpoprace'.bytes, bGroup, bGroup.dictMap, mpopOneForRace, true, 2)
         then:
         completedMpop
-        mpopPromiseForRace.isComplete()
-        def mpopRaceReply = mpopPromiseForRace.getResult() as MultiBulkReply
+        mpopAsyncForRace.isDone()
+        def mpopRaceReply = mpopAsyncForRace.future.getNow(null) as MultiBulkReply
         (mpopRaceReply.replies[0] as BulkReply).asString() == 'mpoprace'
         (mpopRaceReply.replies[1] as MultiBulkReply).replies.length == 2
         ((mpopRaceReply.replies[1] as MultiBulkReply).replies[0] as BulkReply).asString() == 'one'
@@ -2063,22 +2052,22 @@ class BGroupTest extends Specification {
         rlMpopCas.addLast('m-two'.bytes)
         cvMpopCas.compressedData = rlMpopCas.encode()
         inMemoryGetSet.put(slot, 'mpopcas', 0, cvMpopCas)
-        def mpopLostPromise = new SettablePromise<Reply>()
-        def mpopLostOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(mpopLostPromise, null, true, System.currentTimeMillis(), null, 2)
+        def mpopLostAsync = new AsyncReply()
+        def mpopLostOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(mpopLostAsync, null, true, System.currentTimeMillis(), null, 2)
         mpopLostOne.tryMarkDelivered()
         def mpopLostCompleted = BGroup.completeMpopIfListNotEmpty(BaseCommand.slot('mpopcas', 1), 'mpopcas'.bytes, bGroup, bGroup.dictMap, mpopLostOne, true, 2)
         then:
         !mpopLostCompleted
-        !mpopLostPromise.isComplete()
+        !mpopLostAsync.isDone()
 
         when: 'a fresh mpop waiter still gets both elements the loser never popped'
-        def mpopWinPromise = new SettablePromise<Reply>()
-        def mpopWinOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(mpopWinPromise, null, true, System.currentTimeMillis(), null, 2)
+        def mpopWinAsync = new AsyncReply()
+        def mpopWinOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(mpopWinAsync, null, true, System.currentTimeMillis(), null, 2)
         def mpopWinCompleted = BGroup.completeMpopIfListNotEmpty(BaseCommand.slot('mpopcas', 1), 'mpopcas'.bytes, bGroup, bGroup.dictMap, mpopWinOne, true, 2)
         then:
         mpopWinCompleted
-        mpopWinPromise.isComplete()
-        def mpopWinReply = mpopWinPromise.getResult() as MultiBulkReply
+        mpopWinAsync.isDone()
+        def mpopWinReply = mpopWinAsync.future.getNow(null) as MultiBulkReply
         (mpopWinReply.replies[1] as MultiBulkReply).replies.length == 2
         ((mpopWinReply.replies[1] as MultiBulkReply).replies[0] as BulkReply).asString() == 'm-one'
         ((mpopWinReply.replies[1] as MultiBulkReply).replies[1] as BulkReply).asString() == 'm-two'
@@ -2119,7 +2108,7 @@ class BGroupTest extends Specification {
         then:
         mpopThrown == null
         mpopReplies[0] instanceof AsyncReply
-        !(mpopReplies[0] as AsyncReply).settablePromise.isComplete()
+        !(mpopReplies[0] as AsyncReply).isDone()
 
         when: 'a push to the key owned by worker-2 wakes the blocked client up'
         def mpopPushed = []
@@ -2132,10 +2121,7 @@ class BGroupTest extends Specification {
         })
         mpopPushDone.await(5, TimeUnit.SECONDS)
         def mpopResultHolder = new Reply[1]
-        (mpopReplies[0] as AsyncReply).settablePromise.whenComplete({ Reply r, Exception e -> mpopResultHolder[0] = r })
-        for (int i = 0; i < 100 && mpopResultHolder[0] == null; i++) {
-            Thread.sleep(50)
-        }
+        mpopResultHolder[0] = (mpopReplies[0] as AsyncReply).future.get(5, TimeUnit.SECONDS)
         then:
         (mpopPushed[0] as byte[][]).length == 0
         mpopResultHolder[0] instanceof MultiBulkReply
@@ -2156,7 +2142,7 @@ class BGroupTest extends Specification {
         mpopLoop1.execute {
             def protocolReply = mpopGroup.execute("blmpop 1 2 ${mpopKey1} ${mpopKey2} left") as AsyncReply
             // Completion must bounce to this reactor after execute returns.
-            assert !protocolReply.settablePromise.isComplete()
+            assert !protocolReply.isDone()
             encodeAsyncReply(protocolReply).whenResult { ByteBuf buf ->
                 protocolReplies.offer(new String(buf.asArray()))
             }
@@ -2283,7 +2269,7 @@ class BGroupTest extends Specification {
         reply = bGroup.execute('bzpopmin a 0')
         then:
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
 
         when: 'an existing but empty zset still blocks'
         def cvEmpty = Mock.prepareCompressedValueList(1)[0]
@@ -2293,7 +2279,7 @@ class BGroupTest extends Specification {
         reply = bGroup.execute('bzpopmin emptyzset 0')
         then:
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
         inMemoryGetSet.remove(slot, 'emptyzset')
 
         when: 'a blocked client is woken by zadd'
@@ -2305,8 +2291,8 @@ class BGroupTest extends Specification {
         zGroupForWake.execute('zadd bzpopmin-wake 5.5 hello')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.isComplete()
-        def wakeup = (reply as AsyncReply).settablePromise.getResult() as MultiBulkReply
+        (reply as AsyncReply).isDone()
+        def wakeup = (reply as AsyncReply).future.getNow(null) as MultiBulkReply
         wakeup.replies.length == 3
         (wakeup.replies[0] as BulkReply).asString() == 'bzpopmin-wake'
         (wakeup.replies[1] as BulkReply).asString() == 'hello'
@@ -2323,9 +2309,9 @@ class BGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == NullArrayReply.INSTANCE
+        (reply as AsyncReply).future.getNow(null) == NullArrayReply.INSTANCE
         // redis answers a timed out blocking command with a null array, not a null bulk
-        (reply as AsyncReply).settablePromise.getResult().buffer().asArray() == '*-1\r\n'.bytes
+        (reply as AsyncReply).future.getNow(null).buffer().asArray() == '*-1\r\n'.bytes
 
         when: 'first key missing, second key has data'
         inMemoryGetSet.remove(slot, 'a')
@@ -2340,12 +2326,11 @@ class BGroupTest extends Specification {
         reply = bGroup.execute('bzpopmin a b 1')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof MultiBulkReply &&
-                    ((result as MultiBulkReply).replies[0] as BulkReply).asString() == 'b' &&
-                    ((result as MultiBulkReply).replies[1] as BulkReply).asString() == 'min-b' &&
-                    ((result as MultiBulkReply).replies[2] as BulkReply).asString() == '1'
-        }.result
+        def bzpopMultiResult = (reply as AsyncReply).future.getNow(null)
+        bzpopMultiResult instanceof MultiBulkReply
+        ((bzpopMultiResult as MultiBulkReply).replies[0] as BulkReply).asString() == 'b'
+        ((bzpopMultiResult as MultiBulkReply).replies[1] as BulkReply).asString() == 'min-b'
+        ((bzpopMultiResult as MultiBulkReply).replies[2] as BulkReply).asString() == '1'
 
         when: 'all keys empty in the multi key form, the timeout replies nil'
         inMemoryGetSet.remove(slot, 'a')
@@ -2355,7 +2340,7 @@ class BGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == NullArrayReply.INSTANCE
+        (reply as AsyncReply).future.getNow(null) == NullArrayReply.INSTANCE
 
         when: 'a later key holds another type, the multi key check fails and the error is forwarded'
         inMemoryGetSet.remove(slot, 'wtypea')
@@ -2366,7 +2351,7 @@ class BGroupTest extends Specification {
         reply = bGroup.execute('bzpopmin wtypea wtypeb 0')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ErrorReply.WRONG_TYPE
+        (reply as AsyncReply).future.getNow(null) == ErrorReply.WRONG_TYPE
         inMemoryGetSet.remove(slot, 'wtypeb')
 
         when: 'a key payload that cannot be decoded is reported as an error reply'
@@ -2377,15 +2362,15 @@ class BGroupTest extends Specification {
         reply = bGroup.execute('bzpopmin wmissing wcorrupt 0')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getException() != null
+        (reply as AsyncReply).future.isCompletedExceptionally()
         inMemoryGetSet.remove(slot, 'wcorrupt')
 
         when: 'the wrong type completion releases the waiter from every key it was registered on'
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
-        def wrongTypePromise = new SettablePromise<Reply>()
+        def wrongTypeAsync = new AsyncReply()
         def wrongTypeSlotA = BaseCommand.slot('wtype-multi-a', (short) 1)
         def wrongTypeSlotB = BaseCommand.slot('wtype-multi-b', (short) 1)
-        def wrongTypeOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(wrongTypePromise, null, true,
+        def wrongTypeOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(wrongTypeAsync, null, true,
                 System.currentTimeMillis(), 0, [wrongTypeSlotA, wrongTypeSlotB])
         BlockingZSet.addOne('wtype-multi-a', wrongTypeOne)
         BlockingZSet.addOne('wtype-multi-b', wrongTypeOne)
@@ -2397,19 +2382,19 @@ class BGroupTest extends Specification {
                 bGroup.dictMap, wrongTypeOne)
         then:
         wrongTypeCompleted
-        wrongTypePromise.getResult() == ErrorReply.WRONG_TYPE
+        wrongTypeAsync.future.getNow(null) == ErrorReply.WRONG_TYPE
         BlockingZSet.blockingClientCount() == 0
         BlockingZSet.blockingKeyCount() == 0
         inMemoryGetSet.remove(slot, 'wtype-multi-a')
 
         when: 'a zadd lands between the check and the registration, the re-check completes the reply'
-        def promiseForRace = new SettablePromise<Reply>()
-        def oneForRace = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(promiseForRace, null, true, System.currentTimeMillis(), 0)
+        def asyncForRace = new AsyncReply()
+        def oneForRace = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncForRace, null, true, System.currentTimeMillis(), 0)
         BlockingZSet.addOne('zrace', oneForRace)
         def completedWhenEmpty = BGroup.completeIfZSetNotEmpty(BaseCommand.slot('zrace', 1), 'zrace'.bytes, bGroup, bGroup.dictMap, oneForRace)
         then:
         !completedWhenEmpty
-        !promiseForRace.isComplete()
+        !asyncForRace.isDone()
 
         when:
         def cvRace = Mock.prepareCompressedValueList(1)[0]
@@ -2422,8 +2407,8 @@ class BGroupTest extends Specification {
         def completedWhenNotEmpty = BGroup.completeIfZSetNotEmpty(BaseCommand.slot('zrace', 1), 'zrace'.bytes, bGroup, bGroup.dictMap, oneForRace)
         then:
         completedWhenNotEmpty
-        promiseForRace.isComplete()
-        def raceResult = promiseForRace.getResult() as MultiBulkReply
+        asyncForRace.isDone()
+        def raceResult = asyncForRace.future.getNow(null) as MultiBulkReply
         (raceResult.replies[1] as BulkReply).asString() == 'pushed-in-window'
         (raceResult.replies[2] as BulkReply).asString() == '1.5'
 
@@ -2439,48 +2424,48 @@ class BGroupTest extends Specification {
         rzCas.add(1.0, 'must-survive')
         cvCas.compressedData = rzCas.encode()
         inMemoryGetSet.put(slot, 'zcas', 0, cvCas)
-        def lostPromise = new SettablePromise<Reply>()
-        def lostOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(lostPromise, null, true, System.currentTimeMillis(), 0)
+        def lostAsync = new AsyncReply()
+        def lostOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(lostAsync, null, true, System.currentTimeMillis(), 0)
         lostOne.tryMarkDelivered()
         def lostCompleted = BGroup.completeIfZSetNotEmpty(BaseCommand.slot('zcas', 1), 'zcas'.bytes, bGroup, bGroup.dictMap, lostOne)
         then:
         !lostCompleted
-        !lostPromise.isComplete()
+        !lostAsync.isDone()
 
         when: 'a fresh waiter still gets the member the loser never popped'
-        def winPromise = new SettablePromise<Reply>()
-        def winOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(winPromise, null, true, System.currentTimeMillis(), 0)
+        def winAsync = new AsyncReply()
+        def winOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(winAsync, null, true, System.currentTimeMillis(), 0)
         def winCompleted = BGroup.completeIfZSetNotEmpty(BaseCommand.slot('zcas', 1), 'zcas'.bytes, bGroup, bGroup.dictMap, winOne)
         then:
         winCompleted
-        winPromise.isComplete()
-        ((winPromise.getResult() as MultiBulkReply).replies[1] as BulkReply).asString() == 'must-survive'
+        winAsync.isDone()
+        ((winAsync.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'must-survive'
 
         when: 'the key changed to another type while waiting, the waiter gets WRONGTYPE'
         def cvWType = Mock.prepareCompressedValueList(1)[0]
         cvWType.dictSeqOrSpType = CompressedValue.SP_TYPE_HASH
         cvWType.compressedData = 'not-a-zset'.bytes
         inMemoryGetSet.put(slot, 'zwtype', 0, cvWType)
-        def promiseForWType = new SettablePromise<Reply>()
-        def oneForWType = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(promiseForWType, null, true, System.currentTimeMillis(), 0)
+        def asyncForWType = new AsyncReply()
+        def oneForWType = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncForWType, null, true, System.currentTimeMillis(), 0)
         BlockingZSet.addOne('zwtype', oneForWType)
         def completedWType = BGroup.completeIfZSetNotEmpty(BaseCommand.slot('zwtype', 1), 'zwtype'.bytes, bGroup, bGroup.dictMap, oneForWType)
         then:
         completedWType
-        promiseForWType.getResult() == ErrorReply.WRONG_TYPE
+        asyncForWType.future.getNow(null) == ErrorReply.WRONG_TYPE
 
         when: 'the delivery arbiter is one-shot'
-        def casOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(new SettablePromise<Reply>(), null, true, System.currentTimeMillis(), 0)
+        def casOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(new AsyncReply(), null, true, System.currentTimeMillis(), 0)
         casOne.tryMarkDelivered()
         then:
         !casOne.tryMarkDelivered()
 
         when: 'a waiter registered on two keys is served by one of them'
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
-        def multiPromise = new SettablePromise<Reply>()
+        def multiAsync = new AsyncReply()
         def multiSlotA = BaseCommand.slot('bzmulti-a', (short) 1)
         def multiSlotB = BaseCommand.slot('bzmulti-b', (short) 1)
-        def multiOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(multiPromise, null, true,
+        def multiOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(multiAsync, null, true,
                 System.currentTimeMillis(), 0, [multiSlotA, multiSlotB])
         BlockingZSet.addOne('bzmulti-a', multiOne)
         BlockingZSet.addOne('bzmulti-b', multiOne)
@@ -2500,7 +2485,7 @@ class BGroupTest extends Specification {
         def multiCompleted = BGroup.completeIfZSetNotEmpty(multiSlotA, 'bzmulti-a'.bytes, bGroup, bGroup.dictMap, multiOne)
         then:
         multiCompleted
-        multiPromise.isComplete()
+        multiAsync.isDone()
         BlockingZSet.blockingClientCount() == 0
         BlockingZSet.blockingKeyCount() == 0
 
@@ -2577,8 +2562,8 @@ class BGroupTest extends Specification {
         zGroupForWakeMax.execute('zadd bzpopmax-wake 3.0 c 9.9 z')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.isComplete()
-        def wakeup = (reply as AsyncReply).settablePromise.getResult() as MultiBulkReply
+        (reply as AsyncReply).isDone()
+        def wakeup = (reply as AsyncReply).future.getNow(null) as MultiBulkReply
         (wakeup.replies[1] as BulkReply).asString() == 'z'
         (wakeup.replies[2] as BulkReply).asString() == '9.9'
 
@@ -2720,7 +2705,7 @@ class BGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == NullArrayReply.INSTANCE
+        (reply as AsyncReply).future.getNow(null) == NullArrayReply.INSTANCE
 
         when: 'all keys empty in the multi key form, the timeout replies nil'
         inMemoryGetSet.remove(slot, 'a')
@@ -2730,7 +2715,7 @@ class BGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == NullArrayReply.INSTANCE
+        (reply as AsyncReply).future.getNow(null) == NullArrayReply.INSTANCE
 
         when: 'a multi key BZMPOP with timeout 0 stays pending'
         inMemoryGetSet.remove(slot, 'a')
@@ -2738,7 +2723,7 @@ class BGroupTest extends Specification {
         reply = bGroup.execute('bzmpop 0 2 a b MAX')
         then:
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
 
         when: 'a blocked BZMPOP is woken by zadd and pops up to COUNT members'
         inMemoryGetSet.remove(slot, 'bzmpop-wake')
@@ -2749,8 +2734,8 @@ class BGroupTest extends Specification {
         zGroupForWakeMpop.execute('zadd bzmpop-wake 1.0 a 2.0 b')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.isComplete()
-        def wakeup = (reply as AsyncReply).settablePromise.getResult() as MultiBulkReply
+        (reply as AsyncReply).isDone()
+        def wakeup = (reply as AsyncReply).future.getNow(null) as MultiBulkReply
         (wakeup.replies[0] as BulkReply).asString() == 'bzmpop-wake'
         memberPairs(wakeup.replies[1]) == [['a', '1'], ['b', '2']]
 
@@ -2811,13 +2796,13 @@ class BGroupTest extends Specification {
         inMemoryGetSet.remove(slot, 'b')
 
         when: 'a push lands between the check and the registration, the re-check completes the BZMPOP reply'
-        def mpopPromiseForRace = new SettablePromise<Reply>()
-        def mpopOneForRace = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(mpopPromiseForRace, null, true, System.currentTimeMillis(), 2)
+        def mpopAsyncForRace = new AsyncReply()
+        def mpopOneForRace = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(mpopAsyncForRace, null, true, System.currentTimeMillis(), 2)
         BlockingZSet.addOne('zmpoprace', mpopOneForRace)
         def mpopNotCompletedWhenEmpty = BGroup.completeIfZSetNotEmpty(BaseCommand.slot('zmpoprace', 1), 'zmpoprace'.bytes, bGroup, bGroup.dictMap, mpopOneForRace)
         then:
         !mpopNotCompletedWhenEmpty
-        !mpopPromiseForRace.isComplete()
+        !mpopAsyncForRace.isDone()
 
         when:
         def cvMpopRace = Mock.prepareCompressedValueList(1)[0]
@@ -2832,8 +2817,8 @@ class BGroupTest extends Specification {
         def mpopCompletedWhenNotEmpty = BGroup.completeIfZSetNotEmpty(BaseCommand.slot('zmpoprace', 1), 'zmpoprace'.bytes, bGroup, bGroup.dictMap, mpopOneForRace)
         then:
         mpopCompletedWhenNotEmpty
-        mpopPromiseForRace.isComplete()
-        def mpopRaceResult = mpopPromiseForRace.getResult() as MultiBulkReply
+        mpopAsyncForRace.isDone()
+        def mpopRaceResult = mpopAsyncForRace.future.getNow(null) as MultiBulkReply
         (mpopRaceResult.replies[0] as BulkReply).asString() == 'zmpoprace'
         memberPairs(mpopRaceResult.replies[1]) == [['first', '1'], ['second', '2']]
 

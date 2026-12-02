@@ -2,10 +2,10 @@ package io.velo.command;
 
 import io.activej.eventloop.Eventloop;
 import io.activej.net.socket.tcp.ITcpSocket;
-import io.activej.promise.SettablePromise;
 import io.velo.BaseCommand;
 import io.velo.ThreadNeedLocal;
 import io.velo.persist.LocalPersist;
+import io.velo.reply.AsyncReply;
 import io.velo.reply.BulkReply;
 import io.velo.reply.MultiBulkReply;
 import io.velo.reply.Reply;
@@ -51,7 +51,7 @@ public class BlockingList {
      * Instances are immutable except for the delivery arbiter.
      */
     public static final class PromiseWithLeftOrRightAndCreatedTime {
-        private final SettablePromise<Reply> settablePromise;
+        private final AsyncReply asyncReply;
         private final ITcpSocket socket;
         private final boolean isLeft;
         private final long createdTime;
@@ -63,40 +63,40 @@ public class BlockingList {
         private final AtomicInteger registrations = new AtomicInteger();
 
         /**
-         * @param settablePromise promise
-         * @param socket          the client socket
-         * @param isLeft          is left or right
-         * @param createdTime     created time for timeout
-         * @param xx              parameter when do move
-         * @param mpopCount       number of elements to pop for BLMPOP, 0 means BLPOP/BRPOP (single-element reply)
+         * @param asyncReply  asynchronous reply
+         * @param socket      the client socket
+         * @param isLeft      is left or right
+         * @param createdTime created time for timeout
+         * @param xx          parameter when do move
+         * @param mpopCount   number of elements to pop for BLMPOP, 0 means BLPOP/BRPOP (single-element reply)
          */
-        public PromiseWithLeftOrRightAndCreatedTime(SettablePromise<Reply> settablePromise,
+        public PromiseWithLeftOrRightAndCreatedTime(AsyncReply asyncReply,
                                                     ITcpSocket socket,
                                                     boolean isLeft,
                                                     long createdTime,
                                                     DstKeyAndDstLeftWhenMove xx,
                                                     int mpopCount) {
-            this(settablePromise, socket, isLeft, createdTime, xx, mpopCount, List.of());
+            this(asyncReply, socket, isLeft, createdTime, xx, mpopCount, List.of());
         }
 
         /**
-         * @param settablePromise  promise
-         * @param socket           the client socket
-         * @param isLeft           is left or right
-         * @param createdTime      created time for timeout
-         * @param xx               parameter when do move
-         * @param mpopCount        number of elements to pop for BLMPOP, 0 means BLPOP/BRPOP (single-element reply)
-         * @param registeredSlots  the keys this waiter is registered on, a multi key block registers the
-         *                          same waiter on every key and serving one key must release all of them
+         * @param asyncReply      asynchronous reply
+         * @param socket          the client socket
+         * @param isLeft          is left or right
+         * @param createdTime     created time for timeout
+         * @param xx              parameter when do move
+         * @param mpopCount       number of elements to pop for BLMPOP, 0 means BLPOP/BRPOP (single-element reply)
+         * @param registeredSlots the keys this waiter is registered on, a multi key block registers the
+         *                        same waiter on every key and serving one key must release all of them
          */
-        public PromiseWithLeftOrRightAndCreatedTime(SettablePromise<Reply> settablePromise,
+        public PromiseWithLeftOrRightAndCreatedTime(AsyncReply asyncReply,
                                                     ITcpSocket socket,
                                                     boolean isLeft,
                                                     long createdTime,
                                                     DstKeyAndDstLeftWhenMove xx,
                                                     int mpopCount,
                                                     List<BaseCommand.SlotWithKeyHash> registeredSlots) {
-            this.settablePromise = settablePromise;
+            this.asyncReply = asyncReply;
             this.socket = socket;
             this.isLeft = isLeft;
             this.createdTime = createdTime;
@@ -108,25 +108,25 @@ public class BlockingList {
         /**
          * Convenience constructor without a pop count, defaults {@code mpopCount} to 0 (single-element reply).
          *
-         * @param settablePromise promise
-         * @param socket          the client socket
-         * @param isLeft          is left or right
-         * @param createdTime     created time for timeout
-         * @param xx              parameter when do move
+         * @param asyncReply  asynchronous reply
+         * @param socket      the client socket
+         * @param isLeft      is left or right
+         * @param createdTime created time for timeout
+         * @param xx          parameter when do move
          */
-        public PromiseWithLeftOrRightAndCreatedTime(SettablePromise<Reply> settablePromise,
+        public PromiseWithLeftOrRightAndCreatedTime(AsyncReply asyncReply,
                                                     ITcpSocket socket,
                                                     boolean isLeft,
                                                     long createdTime,
                                                     DstKeyAndDstLeftWhenMove xx) {
-            this(settablePromise, socket, isLeft, createdTime, xx, 0);
+            this(asyncReply, socket, isLeft, createdTime, xx, 0);
         }
 
         /**
-         * @return the promise to complete when a value is delivered
+         * @return the asynchronous reply to complete when a value is delivered
          */
-        public SettablePromise<Reply> settablePromise() {
-            return settablePromise;
+        public AsyncReply asyncReply() {
+            return asyncReply;
         }
 
         /**
@@ -418,7 +418,7 @@ public class BlockingList {
         int rightI = 0;
         while (it.hasNext()) {
             var promise = it.next();
-            if (promise.settablePromise.isComplete()) {
+            if (promise.asyncReply.isDone()) {
                 it.remove();
                 removedCount++;
                 inner.releaseRegistration(promise);
@@ -455,7 +455,7 @@ public class BlockingList {
 
                     var rGroup = new RGroup(null, baseCommand.getData(), baseCommand.getSocket());
                     rGroup.from(baseCommand);
-                    dstOneSlot.asyncExecute(() -> rGroup.moveDstCallback(xx.dstSlotWithKeyHash, xx.dstLeft, leftValueBytes, promise.settablePromise::set));
+                    dstOneSlot.asyncExecute(() -> rGroup.moveDstCallback(xx.dstSlotWithKeyHash, xx.dstLeft, leftValueBytes, promise.asyncReply::complete));
                 } else if (promise.mpopCount > 0) {
                     // BLMPOP wake-up: collect up to mpopCount values
                     var valueReplies = new ArrayList<Reply>();
@@ -472,12 +472,12 @@ public class BlockingList {
                     var outer = new Reply[2];
                     outer[0] = new BulkReply(key);
                     outer[1] = new MultiBulkReply(valueReplies.toArray(new Reply[0]));
-                    promise.settablePromise.set(new MultiBulkReply(outer));
+                    promise.asyncReply.complete(new MultiBulkReply(outer));
                 } else {
                     var replies = new Reply[2];
                     replies[0] = new BulkReply(key);
                     replies[1] = new BulkReply(leftValueBytes);
-                    promise.settablePromise.set(new MultiBulkReply(replies));
+                    promise.asyncReply.complete(new MultiBulkReply(replies));
                 }
                 it.remove();
                 removedCount++;
@@ -508,7 +508,7 @@ public class BlockingList {
 
                     var rGroup = new RGroup(null, baseCommand.getData(), baseCommand.getSocket());
                     rGroup.from(baseCommand);
-                    dstOneSlot.asyncExecute(() -> rGroup.moveDstCallback(xx.dstSlotWithKeyHash, xx.dstLeft, rightValueBytes, promise.settablePromise::set));
+                    dstOneSlot.asyncExecute(() -> rGroup.moveDstCallback(xx.dstSlotWithKeyHash, xx.dstLeft, rightValueBytes, promise.asyncReply::complete));
                 } else if (promise.mpopCount > 0) {
                     var valueReplies = new ArrayList<Reply>();
                     valueReplies.add(new BulkReply(rightValueBytes));
@@ -526,12 +526,12 @@ public class BlockingList {
                     var outer = new Reply[2];
                     outer[0] = new BulkReply(key);
                     outer[1] = new MultiBulkReply(valueReplies.toArray(new Reply[0]));
-                    promise.settablePromise.set(new MultiBulkReply(outer));
+                    promise.asyncReply.complete(new MultiBulkReply(outer));
                 } else {
                     var replies = new Reply[2];
                     replies[0] = new BulkReply(key);
                     replies[1] = new BulkReply(rightValueBytes);
-                    promise.settablePromise.set(new MultiBulkReply(replies));
+                    promise.asyncReply.complete(new MultiBulkReply(replies));
                 }
                 it.remove();
                 removedCount++;
@@ -575,23 +575,23 @@ public class BlockingList {
     }
 
     @TestOnly
-    static PromiseWithLeftOrRightAndCreatedTime addBlockingListPromiseByKey(String key, SettablePromise<Reply> promise, ITcpSocket socket, boolean isLeft) {
-        return addBlockingListPromiseByKey(key, promise, socket, isLeft, null);
+    static PromiseWithLeftOrRightAndCreatedTime addBlockingListPromiseByKey(String key, AsyncReply asyncReply, ITcpSocket socket, boolean isLeft) {
+        return addBlockingListPromiseByKey(key, asyncReply, socket, isLeft, null);
     }
 
     /**
      * Add blocking list promise by key
      *
-     * @param key     target key
-     * @param promise blocking promise
-     * @param socket  the client socket
-     * @param isLeft  is left or right
-     * @param xx      parameter for move
+     * @param key        target key
+     * @param asyncReply blocking asynchronous reply
+     * @param socket     the client socket
+     * @param isLeft     is left or right
+     * @param xx         parameter for move
      * @return promise with left or right and created time
      */
-    static PromiseWithLeftOrRightAndCreatedTime addBlockingListPromiseByKey(String key, SettablePromise<Reply> promise, ITcpSocket socket,
+    static PromiseWithLeftOrRightAndCreatedTime addBlockingListPromiseByKey(String key, AsyncReply asyncReply, ITcpSocket socket,
                                                                             boolean isLeft, DstKeyAndDstLeftWhenMove xx) {
-        var one = new PromiseWithLeftOrRightAndCreatedTime(promise, socket, isLeft, System.currentTimeMillis(), xx);
+        var one = new PromiseWithLeftOrRightAndCreatedTime(asyncReply, socket, isLeft, System.currentTimeMillis(), xx);
         var inner = getInner();
         var list = inner.blockingListPromisesByKey.computeIfAbsent(key, k -> new LinkedList<>());
         if (list.isEmpty()) {

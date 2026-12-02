@@ -253,8 +253,25 @@ class LocalPersistTest extends Specification {
             return new IntegerReply(sum)
         })
         then:
-        reply.settablePromise.getResult() instanceof IntegerReply
-        (reply.settablePromise.getResult() as IntegerReply).integer == 1L
+        reply.future.getNow(null) instanceof IntegerReply
+        (reply.future.getNow(null) as IntegerReply).integer == 1L
+
+        when: 'doSthInSlots propagates slot worker failure exceptionally'
+        def failedReply = localPersist.doSthInSlots(oneSlot -> {
+            throw new IllegalStateException('slot boom')
+        }, (ArrayList<Long> resultList) -> {
+            return new IntegerReply(0L)
+        })
+        Throwable caught = null
+        try {
+            failedReply.future.join()
+        } catch (Throwable t) {
+            caught = t.cause ?: t
+        }
+        then:
+        failedReply.future.isCompletedExceptionally()
+        caught != null
+        caught.message.contains('slot boom')
 
         cleanup:
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
@@ -529,8 +546,8 @@ class LocalPersistTest extends Specification {
             new IntegerReply(resultList.sum() as long)
         })
         then:
-        reply.settablePromise.getResult() instanceof IntegerReply
-        (reply.settablePromise.getResult() as IntegerReply).integer == 1L
+        reply.future.getNow(null) instanceof IntegerReply
+        (reply.future.getNow(null) as IntegerReply).integer == 1L
 
         cleanup:
         ConfForGlobal.clusterEnabled = false

@@ -5,7 +5,6 @@ import com.google.common.annotations.VisibleForTesting;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
-import io.activej.promise.SettablePromise;
 import io.activej.reactor.Reactor;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
@@ -24,6 +23,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
@@ -716,13 +716,12 @@ public class BGroup extends BaseCommand {
             promises.add(p);
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("bitop error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("bitop", e));
+                asyncReply.completeExceptionally(Utils.wrapException("bitop", e));
                 return;
             }
 
@@ -733,7 +732,7 @@ public class BGroup extends BaseCommand {
                     var reads = p.getResult();
                     if (reads == null) {
                         // one of the source keys holds a value of another type, redis answers WRONGTYPE
-                        finalPromise.set(ErrorReply.WRONG_TYPE);
+                        asyncReply.complete(ErrorReply.WRONG_TYPE);
                         return;
                     }
                     for (var read : reads) {
@@ -747,14 +746,14 @@ public class BGroup extends BaseCommand {
                 dstOneSlot.asyncCall(() -> storeBitopResult(dstS, computeBitop(isAnd, isOr, isXor, isNot, srcValues)))
                         .whenComplete((r1, e1) -> {
                             if (e1 != null) {
-                                finalPromise.setException(Utils.wrapException("bitop", e1));
+                                asyncReply.completeExceptionally(Utils.wrapException("bitop", e1));
                                 return;
                             }
-                            finalPromise.set(r1);
+                            asyncReply.complete(r1);
                         });
             } catch (Exception e1) {
                 log.error("bitop error={}", e1.getMessage());
-                finalPromise.setException(Utils.wrapException("bitop", e1));
+                asyncReply.completeExceptionally(Utils.wrapException("bitop", e1));
             }
         });
 
@@ -1304,10 +1303,9 @@ public class BGroup extends BaseCommand {
         if (rl == null || rl.isEmpty()) {
             // performance bad, get all other values
             if (keys.size() > 1) {
-                SettablePromise<Reply> finalPromise = new SettablePromise<>();
-                var asyncReply = new AsyncReply(finalPromise);
+                var asyncReply = new AsyncReply();
 
-                var one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(finalPromise, socket, isLeft,
+                var one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(asyncReply, socket, isLeft,
                         System.currentTimeMillis(), null, 0, distinctSlots(slotWithKeyHashListParsed));
 
                 // each key is checked on the worker owning it, never blocking the current worker
@@ -1317,15 +1315,15 @@ public class BGroup extends BaseCommand {
                     if (e != null) {
                         log.error("{} error={}", isLeft ? "blpop" : "brpop", e.getMessage());
                         if (e instanceof TypeMismatchException) {
-                            finalPromise.set(ErrorReply.WRONG_TYPE);
+                            asyncReply.complete(ErrorReply.WRONG_TYPE);
                         } else {
-                            finalPromise.setException(Utils.wrapException(isLeft ? "blpop" : "brpop", e));
+                            asyncReply.completeExceptionally(Utils.wrapException(isLeft ? "blpop" : "brpop", e));
                         }
                         return;
                     }
 
                     if (r != null) {
-                        finalPromise.set(r);
+                        asyncReply.complete(r);
                         return;
                     }
 
@@ -1340,7 +1338,7 @@ public class BGroup extends BaseCommand {
                         reactor.delay(timeoutMillis, () -> {
                             // one-shot delivery arbiter: a timeout that lost to a delivery must not touch the promise
                             if (one.tryMarkDelivered()) {
-                                finalPromise.set(NullArrayReply.INSTANCE);
+                                asyncReply.complete(NullArrayReply.INSTANCE);
                                 removeBlockingWaiter(keys, one);
                             }
                         });
@@ -1351,11 +1349,10 @@ public class BGroup extends BaseCommand {
             }
 
             // only one key
-            SettablePromise<Reply> finalPromise = new SettablePromise<>();
-            var asyncReply = new AsyncReply(finalPromise);
+            var asyncReply = new AsyncReply();
 
             var firstKey = keys.getFirst();
-            var one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(finalPromise, socket, isLeft,
+            var one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(asyncReply, socket, isLeft,
                     System.currentTimeMillis(), null, 0, distinctSlots(slotWithKeyHashListParsed));
             BlockingList.addOne(firstKey, one);
 
@@ -1365,7 +1362,7 @@ public class BGroup extends BaseCommand {
                 reactor.delay(timeoutMillis, () -> {
                     // one-shot delivery arbiter: a timeout that lost to a delivery must not touch the promise
                     if (one.tryMarkDelivered()) {
-                        finalPromise.set(NullArrayReply.INSTANCE);
+                        asyncReply.complete(NullArrayReply.INSTANCE);
                         BlockingList.removeOne(firstKey, one);
                     }
                 });
@@ -1500,7 +1497,7 @@ public class BGroup extends BaseCommand {
     static boolean completeIfListNotEmpty(BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
                                           BaseCommand baseCommand, DictMap dictMap,
                                           BlockingList.PromiseWithLeftOrRightAndCreatedTime one, boolean isLeft) {
-        if (one.settablePromise().isComplete()) {
+        if (one.asyncReply().isDone()) {
             return false;
         }
 
@@ -1522,7 +1519,7 @@ public class BGroup extends BaseCommand {
         var replies = new Reply[2];
         replies[0] = new BulkReply(keyBytes);
         replies[1] = new BulkReply(valueBytes);
-        var won = one.settablePromise().trySet(new MultiBulkReply(replies));
+        var won = one.asyncReply().complete(new MultiBulkReply(replies));
         if (!won) {
             // unreachable while every completer honours the arbiter; safety net for a foreign setter
             if (isLeft) {
@@ -1617,26 +1614,25 @@ public class BGroup extends BaseCommand {
         final boolean isBlockIndefinitely = timeoutSeconds == 0.0;
         final int popCount = count;
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         // the remaining keys are checked on the worker owning them, without blocking this one
         popOtherKeyMpopAsync(1, keys, isLeft, popCount).whenComplete((r, e) -> {
             if (e != null) {
                 if (e instanceof TypeMismatchException) {
-                    finalPromise.set(ErrorReply.WRONG_TYPE);
+                    asyncReply.complete(ErrorReply.WRONG_TYPE);
                 } else {
-                    finalPromise.setException(Utils.wrapException("blmpop", e));
+                    asyncReply.completeExceptionally(Utils.wrapException("blmpop", e));
                 }
                 return;
             }
 
             if (r != null) {
-                finalPromise.set(r);
+                asyncReply.complete(r);
                 return;
             }
 
-            var one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(finalPromise, socket, isLeft,
+            var one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(asyncReply, socket, isLeft,
                     System.currentTimeMillis(), null, popCount, distinctSlots(slotWithKeyHashListParsed));
             var waiter = one;
             // register the waiter on every key owning worker, so a push to any of them can wake it up
@@ -1650,21 +1646,22 @@ public class BGroup extends BaseCommand {
                 reactor.delay(timeoutMillis, () -> {
                     // one-shot delivery arbiter: a timeout that lost to a delivery must not touch the promise
                     if (one.tryMarkDelivered()) {
-                        finalPromise.set(NullArrayReply.INSTANCE);
+                        asyncReply.complete(NullArrayReply.INSTANCE);
                         removeBlockingWaiter(keys, one);
                     }
                 });
             }
         });
 
-        if (finalPromise.isComplete()) {
-            var exception = finalPromise.getException();
-            if (exception != null) {
-                return exception instanceof TypeMismatchException ? ErrorReply.WRONG_TYPE :
-                        new ErrorReply(exception.getMessage());
+        if (asyncReply.isDone()) {
+            try {
+                // all the keys are owned by this worker, the reply is already known
+                return asyncReply.getFuture().join();
+            } catch (CompletionException ex) {
+                var cause = ex.getCause() != null ? ex.getCause() : ex;
+                return cause instanceof TypeMismatchException ? ErrorReply.WRONG_TYPE :
+                        new ErrorReply(cause.getMessage());
             }
-            // all the keys are owned by this worker, the reply is already known
-            return finalPromise.getResult();
         }
 
         return asyncReply;
@@ -1764,7 +1761,7 @@ public class BGroup extends BaseCommand {
                                               BaseCommand baseCommand, DictMap dictMap,
                                               BlockingList.PromiseWithLeftOrRightAndCreatedTime one,
                                               boolean isLeft, int count) {
-        if (one.settablePromise().isComplete()) {
+        if (one.asyncReply().isDone()) {
             return false;
         }
 
@@ -1781,8 +1778,7 @@ public class BGroup extends BaseCommand {
         BlockingList.removeOne(Wal.keyString(keyBytes), one);
         // a multi key block registers the waiter on every key, release all of them
         BlockingList.removeEverywhere(one);
-        one.settablePromise().set(popMpopReply(baseCommand, dictMap, slotWithKeyHash, keyBytes, rl, isLeft, count));
-        return true;
+        return one.asyncReply().complete(popMpopReply(baseCommand, dictMap, slotWithKeyHash, keyBytes, rl, isLeft, count));
     }
 
     /**
@@ -1841,10 +1837,9 @@ public class BGroup extends BaseCommand {
 
         if (keys.size() > 1) {
             // performance bad, get all other values
-            SettablePromise<Reply> finalPromise = new SettablePromise<>();
-            var asyncReply = new AsyncReply(finalPromise);
+            var asyncReply = new AsyncReply();
 
-            var one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(finalPromise, socket, isMin,
+            var one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply, socket, isMin,
                     System.currentTimeMillis(), 0, distinctSlots(slotWithKeyHashListParsed));
 
             // each key is checked on the worker owning it, never blocking the current worker
@@ -1855,15 +1850,15 @@ public class BGroup extends BaseCommand {
                     log.error("{} error={}", isMin ? "bzpopmin" : "bzpopmax", e.getMessage());
                     if (e instanceof TypeMismatchException) {
                         // the key holds another type, answer the redis wrong type error
-                        finalPromise.set(ErrorReply.WRONG_TYPE);
+                        asyncReply.complete(ErrorReply.WRONG_TYPE);
                     } else {
-                        finalPromise.setException(Utils.wrapException(isMin ? "bzpopmin" : "bzpopmax", e));
+                        asyncReply.completeExceptionally(Utils.wrapException(isMin ? "bzpopmin" : "bzpopmax", e));
                     }
                     return;
                 }
 
                 if (r != null) {
-                    finalPromise.set(r);
+                    asyncReply.complete(r);
                     return;
                 }
 
@@ -1878,7 +1873,7 @@ public class BGroup extends BaseCommand {
                     reactor.delay(timeoutMillis, () -> {
                         // one-shot delivery arbiter: a timeout that lost to a delivery must not touch the promise
                         if (one.tryMarkDelivered()) {
-                            finalPromise.set(NullArrayReply.INSTANCE);
+                            asyncReply.complete(NullArrayReply.INSTANCE);
                             BlockingZSet.removeEverywhere(one);
                         }
                     });
@@ -1889,11 +1884,10 @@ public class BGroup extends BaseCommand {
         }
 
         // only one key
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         var firstKey = keys.getFirst();
-        var one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(finalPromise, socket, isMin,
+        var one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply, socket, isMin,
                 System.currentTimeMillis(), 0, slotWithKeyHashListParsed);
         BlockingZSet.addOne(firstKey, one);
 
@@ -1903,7 +1897,7 @@ public class BGroup extends BaseCommand {
             reactor.delay(timeoutMillis, () -> {
                 // one-shot delivery arbiter: a timeout that lost to a delivery must not touch the promise
                 if (one.tryMarkDelivered()) {
-                    finalPromise.set(NullArrayReply.INSTANCE);
+                    asyncReply.complete(NullArrayReply.INSTANCE);
                     BlockingZSet.removeEverywhere(one);
                 }
             });
@@ -2001,27 +1995,26 @@ public class BGroup extends BaseCommand {
         final boolean isBlockIndefinitely = timeoutSeconds == 0.0;
         final int popCount = count;
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         // the remaining keys are checked on the worker owning them, without blocking this one
         popOtherKeyZMpopAsync(1, keys, isMin, popCount).whenComplete((r, e) -> {
             if (e != null) {
                 if (e instanceof TypeMismatchException) {
                     // the key holds another type, answer the redis wrong type error
-                    finalPromise.set(ErrorReply.WRONG_TYPE);
+                    asyncReply.complete(ErrorReply.WRONG_TYPE);
                 } else {
-                    finalPromise.setException(Utils.wrapException("bzmpop", e));
+                    asyncReply.completeExceptionally(Utils.wrapException("bzmpop", e));
                 }
                 return;
             }
 
             if (r != null) {
-                finalPromise.set(r);
+                asyncReply.complete(r);
                 return;
             }
 
-            var one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(finalPromise, socket, isMin,
+            var one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply, socket, isMin,
                     System.currentTimeMillis(), popCount, distinctSlots(slotWithKeyHashListParsed));
             var waiter = one;
             // register the waiter on every key owning worker, so a member added to any of them can wake it up
@@ -2035,21 +2028,22 @@ public class BGroup extends BaseCommand {
                 reactor.delay(timeoutMillis, () -> {
                     // one-shot delivery arbiter: a timeout that lost to a delivery must not touch the promise
                     if (one.tryMarkDelivered()) {
-                        finalPromise.set(NullArrayReply.INSTANCE);
+                        asyncReply.complete(NullArrayReply.INSTANCE);
                         BlockingZSet.removeEverywhere(one);
                     }
                 });
             }
         });
 
-        if (finalPromise.isComplete()) {
-            var exception = finalPromise.getException();
-            if (exception != null) {
-                return exception instanceof TypeMismatchException ? ErrorReply.WRONG_TYPE :
-                        new ErrorReply(exception.getMessage());
+        if (asyncReply.isDone()) {
+            try {
+                // all the keys are owned by this worker, the reply is already known
+                return asyncReply.getFuture().join();
+            } catch (CompletionException ex) {
+                var cause = ex.getCause() != null ? ex.getCause() : ex;
+                return cause instanceof TypeMismatchException ? ErrorReply.WRONG_TYPE :
+                        new ErrorReply(cause.getMessage());
             }
-            // all the keys are owned by this worker, the reply is already known
-            return finalPromise.getResult();
         }
 
         return asyncReply;
@@ -2214,7 +2208,7 @@ public class BGroup extends BaseCommand {
     static boolean completeIfZSetNotEmpty(BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
                                            BaseCommand baseCommand, DictMap dictMap,
                                            BlockingZSet.PromiseWithMinOrMaxAndCreatedTime one) {
-        if (one.settablePromise().isComplete()) {
+        if (one.asyncReply().isDone()) {
             return false;
         }
 
@@ -2229,8 +2223,7 @@ public class BGroup extends BaseCommand {
             BlockingZSet.removeOne(Wal.keyString(keyBytes), one);
             // a multi key block registers the waiter on every key, release all of them
             BlockingZSet.removeEverywhere(one);
-            one.settablePromise().set(ErrorReply.WRONG_TYPE);
-            return true;
+            return one.asyncReply().complete(ErrorReply.WRONG_TYPE);
         }
         if (rz == null || rz.isEmpty()) {
             return false;
@@ -2247,10 +2240,9 @@ public class BGroup extends BaseCommand {
         // a multi key block registers the waiter on every key, release all of them
         BlockingZSet.removeEverywhere(one);
         if (one.mpopCount() > 0) {
-            one.settablePromise().set(popZSetValuesReply(baseCommand, dictMap, slotWithKeyHash, keyBytes, rz, one.isMin(), one.mpopCount()));
+            return one.asyncReply().complete(popZSetValuesReply(baseCommand, dictMap, slotWithKeyHash, keyBytes, rz, one.isMin(), one.mpopCount()));
         } else {
-            one.settablePromise().set(popZSetOneReply(baseCommand, dictMap, slotWithKeyHash, keyBytes, rz, one.isMin()));
+            return one.asyncReply().complete(popZSetOneReply(baseCommand, dictMap, slotWithKeyHash, keyBytes, rz, one.isMin()));
         }
-        return true;
     }
 }

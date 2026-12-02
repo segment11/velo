@@ -1,6 +1,5 @@
 package io.velo.command
 
-import io.activej.promise.SettablePromise
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
 import io.velo.ConfForSlot
@@ -138,7 +137,7 @@ class InfoCommandTest extends Specification {
 
         when: 'a blocked sorted set client is counted'
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
-        def zsetWaiter = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(new SettablePromise<Reply>(), null, true,
+        def zsetWaiter = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(new AsyncReply(), null, true,
                 System.currentTimeMillis(), 0)
         BlockingZSet.addOne('info-blocked-zset', zsetWaiter)
         def zsetReply = infoCommand.execute('info clients')
@@ -369,10 +368,9 @@ class InfoCommandTest extends Specification {
         def reply = infoCommand.execute('info keyspace')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof BulkReply
-                    && (result as BulkReply).asString().contains('keys:0')
-        }.result
+        def keyspaceResult = (reply as AsyncReply).future.getNow(null)
+        keyspaceResult instanceof BulkReply
+        (keyspaceResult as BulkReply).asString().contains('keys=0')
 
         cleanup:
         localPersist.cleanUp()

@@ -88,11 +88,7 @@ class RGroupTest extends Specification {
      * @return the settled reply result
      */
     private static Reply awaitReply(AsyncReply asyncReply, long timeoutMillis = 5000) {
-        long deadline = System.currentTimeMillis() + timeoutMillis
-        while (!asyncReply.settablePromise.isComplete() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20)
-        }
-        return asyncReply.settablePromise.getResult()
+        return asyncReply.future.get(timeoutMillis, TimeUnit.MILLISECONDS)
     }
 
     /**
@@ -462,15 +458,15 @@ class RGroupTest extends Specification {
             done85.countDown()
         })
         done85.await(5, TimeUnit.SECONDS)
-        def renamePromise85 = (asyncRename85[0] as AsyncReply).settablePromise
-        for (int i = 0; i < 100 && !renamePromise85.isComplete(); i++) {
+        def renameFuture85 = (asyncRename85[0] as AsyncReply).future
+        for (int i = 0; i < 100 && !renameFuture85.isDone(); i++) {
             Thread.sleep(20)
         }
 
-        then: 'the reply promise is settled instead of hanging forever'
-        renamePromise85.isComplete()
-        renamePromise85.isResult()
-        renamePromise85.getResult() == ErrorReply.READONLY
+        then: 'the reply future is settled instead of hanging forever'
+        renameFuture85.isDone()
+        !renameFuture85.isCompletedExceptionally()
+        renameFuture85.getNow(null) == ErrorReply.READONLY
 
         when: 'bug 85.15: a destination failure without a message still answers a readable error'
         LocalPersist.instance.oneSlot(1 as short).setReadonly(false)
@@ -483,14 +479,20 @@ class RGroupTest extends Specification {
             doneUnreadable.countDown()
         })
         doneUnreadable.await(5, TimeUnit.SECONDS)
-        def unreadablePromise = (unreadableReply[0] as AsyncReply).settablePromise
-        for (int i = 0; i < 100 && !unreadablePromise.isComplete(); i++) {
+        def unreadableFuture = (unreadableReply[0] as AsyncReply).future
+        for (int i = 0; i < 100 && !unreadableFuture.isDone(); i++) {
             Thread.sleep(20)
         }
+        Throwable unreadableCause = null
+        try {
+            unreadableFuture.join()
+        } catch (Throwable t) {
+            unreadableCause = t.cause ?: t
+        }
         then: 'the error reply has a readable message'
-        unreadablePromise.isComplete()
-        unreadablePromise.isException()
-        unreadablePromise.getException().getMessage() != null
+        unreadableFuture.isDone()
+        unreadableFuture.isCompletedExceptionally()
+        unreadableCause?.getMessage() != null
         LocalPersist.instance.oneSlot(1 as short).setCanRead(true)
 
         when: 'bug 85.3: a cross worker rename whose destination write fails with an unexpected error answers the client too'
@@ -509,15 +511,21 @@ class RGroupTest extends Specification {
             doneFail85.countDown()
         })
         doneFail85.await(5, TimeUnit.SECONDS)
-        def failPromise85 = (asyncFail85[0] as AsyncReply).settablePromise
-        for (int i = 0; i < 100 && !failPromise85.isComplete(); i++) {
+        def failFuture85 = (asyncFail85[0] as AsyncReply).future
+        for (int i = 0; i < 100 && !failFuture85.isDone(); i++) {
             Thread.sleep(20)
+        }
+        Throwable failCause85 = null
+        try {
+            failFuture85.join()
+        } catch (Throwable t) {
+            failCause85 = t.cause ?: t
         }
 
         then: 'the failure is reported to the client and the source key is kept'
-        failPromise85.isComplete()
-        failPromise85.isException()
-        failPromise85.getException().getMessage() == 'mock write failure'
+        failFuture85.isDone()
+        failFuture85.isCompletedExceptionally()
+        failCause85?.getMessage() == 'mock write failure'
         failMock85.getBuf(0 as short, srcKey85, BaseCommand.slot(srcKey85, 2).bucketIndex(), 0L) != null
 
         cleanup:
@@ -1087,21 +1095,21 @@ class RGroupTest extends Specification {
             doneMove.countDown()
         })
         doneMove.await(5, TimeUnit.SECONDS)
-        def movePromise = asyncMove[0] instanceof AsyncReply ? (asyncMove[0] as AsyncReply).settablePromise : null
-        if (movePromise != null) {
-            for (int i = 0; i < 100 && !movePromise.isComplete(); i++) {
+        def moveFuture = asyncMove[0] instanceof AsyncReply ? (asyncMove[0] as AsyncReply).future : null
+        if (moveFuture != null) {
+            for (int i = 0; i < 100 && !moveFuture.isDone(); i++) {
                 Thread.sleep(20)
             }
         }
 
         then: 'the cross worker move does not throw'
         asyncMove[0] != null
-        movePromise != null
+        moveFuture != null
 
         and: 'the element is moved and answered to the client'
-        movePromise.isComplete()
-        movePromise.getResult() instanceof BulkReply
-        (movePromise.getResult() as BulkReply).asString() == 'b'
+        moveFuture.isDone()
+        moveFuture.getNow(null) instanceof BulkReply
+        (moveFuture.getNow(null) as BulkReply).asString() == 'b'
 
         and: 'the destination list on worker 2 holds the moved element'
         def dstList = new AtomicReference<Object>()
@@ -1143,14 +1151,14 @@ class RGroupTest extends Specification {
             doneWrongType.countDown()
         })
         doneWrongType.await(5, TimeUnit.SECONDS)
-        def wrongTypePromise = (asyncWrongType[0] as AsyncReply).settablePromise
-        for (int i = 0; i < 100 && !wrongTypePromise.isComplete(); i++) {
+        def wrongTypeFuture = (asyncWrongType[0] as AsyncReply).future
+        for (int i = 0; i < 100 && !wrongTypeFuture.isDone(); i++) {
             Thread.sleep(20)
         }
 
         then: 'the destination type is checked on the destination worker'
-        wrongTypePromise.isComplete()
-        wrongTypePromise.getResult() == ErrorReply.WRONG_TYPE
+        wrongTypeFuture.isDone()
+        wrongTypeFuture.getNow(null) == ErrorReply.WRONG_TYPE
 
         and: 'the source list is not modified by the wrong type destination'
         def srcListAfterWrongType = new AtomicReference<Object>()
@@ -1183,15 +1191,15 @@ class RGroupTest extends Specification {
             doneBlmove.countDown()
         })
         doneBlmove.await(5, TimeUnit.SECONDS)
-        def blmovePromise = (asyncBlmove[0] as AsyncReply).settablePromise
-        for (int i = 0; i < 100 && !blmovePromise.isComplete(); i++) {
+        def blmoveFuture = (asyncBlmove[0] as AsyncReply).future
+        for (int i = 0; i < 100 && !blmoveFuture.isDone(); i++) {
             Thread.sleep(20)
         }
 
         then: 'the element is moved and answered to the client'
-        blmovePromise.isComplete()
-        blmovePromise.getResult() instanceof BulkReply
-        (blmovePromise.getResult() as BulkReply).asString() == 'x'
+        blmoveFuture.isDone()
+        blmoveFuture.getNow(null) instanceof BulkReply
+        (blmoveFuture.getNow(null) as BulkReply).asString() == 'x'
 
         when: 'bug 85.14: a cross worker rpoplpush whose destination write fails answers the client'
         def failSrcKey = (1..500).collect { 'failsrc_' + it }.find { BaseCommand.slot(it, 2).slot() == 0 }
@@ -1215,18 +1223,18 @@ class RGroupTest extends Specification {
             doneFailMove.countDown()
         })
         doneFailMove.await(5, TimeUnit.SECONDS)
-        def failMovePromise = asyncFailMove[0] instanceof AsyncReply ? (asyncFailMove[0] as AsyncReply).settablePromise : null
-        if (failMovePromise != null) {
-            for (int i = 0; i < 100 && !failMovePromise.isComplete(); i++) {
+        def failMoveFuture = asyncFailMove[0] instanceof AsyncReply ? (asyncFailMove[0] as AsyncReply).future : null
+        if (failMoveFuture != null) {
+            for (int i = 0; i < 100 && !failMoveFuture.isDone(); i++) {
                 Thread.sleep(20)
             }
         }
 
         then: 'the client gets an answer instead of hanging forever'
-        failMovePromise != null
-        failMovePromise.isComplete()
-        failMovePromise.isResult()
-        failMovePromise.getResult() == ErrorReply.READONLY
+        failMoveFuture != null
+        failMoveFuture.isDone()
+        !failMoveFuture.isCompletedExceptionally()
+        failMoveFuture.getNow(null) == ErrorReply.READONLY
 
         when: 'local move reads dst only once for distinct keys and src only once for same key'
         def moveReads = new HashMap<String, AtomicInteger>()
@@ -1358,7 +1366,7 @@ class RGroupTest extends Specification {
         then:
         // timeout 0 = block indefinitely
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
 
         when:
         def eventloopCurrent = Eventloop.builder()
@@ -1388,7 +1396,7 @@ class RGroupTest extends Specification {
         then:
         // timeout 0 = block indefinitely (empty list)
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
 
         when:
         reply = rGroup.moveBlock(
@@ -1488,15 +1496,15 @@ class RGroupTest extends Specification {
         def pushReply = lGroup.handle()
         then:
         pushReply == IntegerReply.REPLY_1
-        asyncMoveTimeout.settablePromise.isComplete()
-        asyncMoveTimeout.settablePromise.getResult() instanceof BulkReply
-        (asyncMoveTimeout.settablePromise.getResult() as BulkReply).asString() == 'moved'
+        asyncMoveTimeout.isDone()
+        asyncMoveTimeout.future.getNow(null) instanceof BulkReply
+        (asyncMoveTimeout.future.getNow(null) as BulkReply).asString() == 'moved'
         when:
         Thread.sleep(400)
         eventloopCurrent.run()
         then:
-        asyncMoveTimeout.settablePromise.getResult() instanceof BulkReply
-        (asyncMoveTimeout.settablePromise.getResult() as BulkReply).asString() == 'moved'
+        asyncMoveTimeout.future.getNow(null) instanceof BulkReply
+        (asyncMoveTimeout.future.getNow(null) as BulkReply).asString() == 'moved'
 
         when:
         localPersist.cleanUp()
@@ -1525,7 +1533,49 @@ class RGroupTest extends Specification {
         awaitReply(reply as AsyncReply) instanceof BulkReply &&
                 (awaitReply(reply as AsyncReply) as BulkReply).asString() == '1'
 
+        when: 'cross-worker moveBlock falls back to blocking when source is drained before step 2'
+        def srcKeyDrain = (1..500).collect { 'drain_src_' + it }.find { BaseCommand.slot(it, 2).slot() == 0 }
+        def dstKeyDrain = (1..500).collect { 'drain_dst_' + it }.find { BaseCommand.slot(it, 2).slot() == 1 }
+        def sDrainSrc = BaseCommand.slot(srcKeyDrain, 2)
+        def sDrainDst = BaseCommand.slot(dstKeyDrain, 2)
+        localPersist.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
+        localPersist.oneSlot((short) 0).slotWorkerEventloop = eventloopCurrent
+        localPersist.fixSlotThreadId((short) 1, eventloop.eventloopThread.threadId())
+        localPersist.oneSlot((short) 1).slotWorkerEventloop = eventloop
+        BlockingList.initBySlotWorkerEventloopArray([eventloopCurrent, eventloop] as Eventloop[])
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        def drainedStore = new InMemoryGetSet() {
+            @Override
+            OneSlot.BufOrCompressedValue getBuf(short s, String key, int bucketIndex, long keyHash) {
+                if (key == dstKeyDrain) {
+                    remove((short) 0, srcKeyDrain)
+                }
+                return super.getBuf(s, key, bucketIndex, keyHash)
+            }
+        }
+        def rlDrain = new RedisList()
+        rlDrain.addFirst('v'.bytes)
+        def cvDrain = Mock.prepareCompressedValueList(1)[0]
+        cvDrain.dictSeqOrSpType = CompressedValue.SP_TYPE_LIST
+        cvDrain.compressedData = rlDrain.encode()
+        drainedStore.put((short) 0, srcKeyDrain, sDrainSrc.bucketIndex(), cvDrain)
+        def drainGroup = new RGroup('', data3, null)
+        drainGroup.byPassGetSet = drainedStore
+        drainGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 1, (short) 2))
+        drainGroup.crossRequestWorker = true
+        def drainReply = drainGroup.moveBlock(sDrainSrc, sDrainDst, true, true, 0.1) as AsyncReply
+        long drainDeadline = System.currentTimeMillis() + 3000
+        while (!drainReply.isDone() && System.currentTimeMillis() < drainDeadline) {
+            eventloopCurrent.run()
+            Thread.sleep(30)
+        }
+        then:
+        drainReply.isDone()
+        drainReply.future.getNow(null) == NilReply.INSTANCE
+
         cleanup:
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        BlockingList.initBySlotWorkerEventloopArray([Eventloop.builder().withCurrentThread().build()] as Eventloop[])
         eventloop.breakEventloop()
         localPersist.cleanUp()
     }

@@ -1,7 +1,6 @@
 package io.velo.command;
 
 import io.activej.net.socket.tcp.ITcpSocket;
-import io.activej.promise.SettablePromise;
 import io.activej.reactor.Reactor;
 import io.netty.buffer.Unpooled;
 import io.velo.*;
@@ -22,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CompletionException;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -412,32 +412,31 @@ public class RGroup extends BaseCommand {
         // dispatched to the dst slot eventloop. The src removeDelay in the whenComplete below
         // relies on the Promise.ofFuture bounce: on the reactor path the dst promise completion
         // comes back to this (src) worker, so it also runs on the src slot worker thread.
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         dstOneSlot.asyncCall(() -> {
             try {
                 if (isNx) {
                     var isExist = exists(dstS);
                     if (isExist) {
-                        finalPromise.set(IntegerReply.REPLY_0);
+                        asyncReply.complete(IntegerReply.REPLY_0);
                         return false;
                     }
                 }
 
                 setCv(srcCv, dstS);
-                finalPromise.set(isNx ? IntegerReply.REPLY_1 : OKReply.INSTANCE);
+                asyncReply.complete(isNx ? IntegerReply.REPLY_1 : OKReply.INSTANCE);
                 return true;
             } catch (ReadonlyException e) {
                 // the destination slot rejected the write, the client must get an answer
-                finalPromise.set(ErrorReply.READONLY);
+                asyncReply.complete(ErrorReply.READONLY);
                 return false;
             } catch (Exception e) {
                 log.error("Rename to destination slot={} failed", dstSlot, e);
                 // the promise must always complete or the client connection hangs;
                 // transferAsyncReply builds the error reply from getMessage(), so the
                 // exception must carry a readable message
-                finalPromise.setException(Utils.wrapException("rename", e));
+                asyncReply.completeExceptionally(Utils.wrapException("rename", e));
                 return false;
             }
         }).whenComplete((r, e) -> {
@@ -782,8 +781,7 @@ public class RGroup extends BaseCommand {
      */
     private CommandResult moveCrossWorker(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
                                           boolean srcLeft, boolean dstLeft) {
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
         var srcOneSlot = localPersist.oneSlot(srcSlotWithKeyHash.slot());
         var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
 
@@ -793,11 +791,11 @@ public class RGroup extends BaseCommand {
             try {
                 dstTypeOk = checkDstTypeOnDstWorker(dstSlotWithKeyHash);
             } catch (Exception e) {
-                finalPromise.setException(e);
+                asyncReply.completeExceptionally(e);
                 return;
             }
             if (!dstTypeOk) {
-                finalPromise.set(ErrorReply.WRONG_TYPE);
+                asyncReply.complete(ErrorReply.WRONG_TYPE);
                 return;
             }
 
@@ -807,16 +805,16 @@ public class RGroup extends BaseCommand {
                 try {
                     memberValueBytes = popFromSource(srcSlotWithKeyHash, srcLeft);
                 } catch (Exception e) {
-                    finalPromise.setException(e);
+                    asyncReply.completeExceptionally(e);
                     return;
                 }
                 if (memberValueBytes == null) {
-                    finalPromise.set(NilReply.INSTANCE);
+                    asyncReply.complete(NilReply.INSTANCE);
                     return;
                 }
                 // step 3: the destination worker pushes the element
                 dstOneSlot.asyncExecute(() ->
-                        pushToDestination(dstSlotWithKeyHash, dstLeft, memberValueBytes, finalPromise));
+                        pushToDestination(dstSlotWithKeyHash, dstLeft, memberValueBytes, asyncReply));
             });
         });
 
@@ -922,10 +920,9 @@ public class RGroup extends BaseCommand {
                                        SlotWithKeyHash dstSlotWithKeyHash, boolean dstLeft) {
         var xx = new BlockingList.DstKeyAndDstLeftWhenMove(dstSlotWithKeyHash, dstLeft);
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
-        var one = BlockingList.addBlockingListPromiseByKey(srcKey, finalPromise, socket, srcLeft, xx);
+        var one = BlockingList.addBlockingListPromiseByKey(srcKey, asyncReply, socket, srcLeft, xx);
 
         if (timeoutSeconds > 0) {
             long timeoutMillis = (long) (timeoutSeconds * 1000);
@@ -933,7 +930,7 @@ public class RGroup extends BaseCommand {
             reactor.delay(timeoutMillis, () -> {
                 // one-shot delivery arbiter: a timeout that lost to a delivery must not touch the promise
                 if (one.tryMarkDelivered()) {
-                    finalPromise.set(NilReply.INSTANCE);
+                    asyncReply.complete(NilReply.INSTANCE);
                     BlockingList.removeBlockingListPromiseByKey(srcKey, one);
                 }
             });
@@ -982,8 +979,7 @@ public class RGroup extends BaseCommand {
      */
     private CommandResult moveBlockCrossWorker(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
                                                boolean srcLeft, boolean dstLeft, double timeoutSeconds) {
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
         var srcOneSlot = localPersist.oneSlot(srcSlotWithKeyHash.slot());
         var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
 
@@ -993,11 +989,11 @@ public class RGroup extends BaseCommand {
             try {
                 dstTypeOk = checkDstTypeOnDstWorker(dstSlotWithKeyHash);
             } catch (Exception e) {
-                finalPromise.setException(e);
+                asyncReply.completeExceptionally(e);
                 return;
             }
             if (!dstTypeOk) {
-                finalPromise.set(ErrorReply.WRONG_TYPE);
+                asyncReply.complete(ErrorReply.WRONG_TYPE);
                 return;
             }
 
@@ -1007,25 +1003,26 @@ public class RGroup extends BaseCommand {
                 try {
                     memberValueBytes = popFromSource(srcSlotWithKeyHash, srcLeft);
                 } catch (Exception e) {
-                    finalPromise.setException(e);
+                    asyncReply.completeExceptionally(e);
                     return;
                 }
                 if (memberValueBytes == null) {
                     // the source list is empty, wait for an element to arrive
                     var blockingReply = doBlockWhenMove(srcSlotWithKeyHash.rawKey(), srcLeft, timeoutSeconds,
                             dstSlotWithKeyHash, dstLeft);
-                    blockingReply.getSettablePromise().whenComplete((r, e2) -> {
+                    blockingReply.getFuture().whenComplete((r, e2) -> {
                         if (e2 != null) {
-                            finalPromise.setException(e2);
+                            var cause = e2 instanceof CompletionException ce && ce.getCause() != null ? ce.getCause() : e2;
+                            asyncReply.completeExceptionally(cause);
                             return;
                         }
-                        finalPromise.set(r);
+                        asyncReply.complete(r);
                     });
                     return;
                 }
                 // step 3: the destination worker pushes the element
                 dstOneSlot.asyncExecute(() ->
-                        pushToDestination(dstSlotWithKeyHash, dstLeft, memberValueBytes, finalPromise));
+                        pushToDestination(dstSlotWithKeyHash, dstLeft, memberValueBytes, asyncReply));
             });
         });
 
@@ -1039,21 +1036,21 @@ public class RGroup extends BaseCommand {
      * @param dstSlotWithKeyHash the destination key
      * @param dstLeft            true to push the element to the head of the destination list
      * @param memberValueBytes   the moved element bytes
-     * @param finalPromise       the promise that carries the reply
+     * @param asyncReply         the asynchronous reply that carries the reply
      */
     private void pushToDestination(SlotWithKeyHash dstSlotWithKeyHash, boolean dstLeft, byte[] memberValueBytes,
-                                   SettablePromise<Reply> finalPromise) {
+                                   AsyncReply asyncReply) {
         try {
-            moveDstCallback(dstSlotWithKeyHash, dstLeft, memberValueBytes, finalPromise::set);
+            moveDstCallback(dstSlotWithKeyHash, dstLeft, memberValueBytes, asyncReply::complete);
         } catch (ReadonlyException e) {
             // the destination slot rejected the write, the client must get an answer
-            finalPromise.set(ErrorReply.READONLY);
+            asyncReply.complete(ErrorReply.READONLY);
         } catch (Exception e) {
             log.error("Move to destination slot={} failed", dstSlotWithKeyHash.slot(), e);
             // the promise must always complete or the client connection hangs;
             // transferAsyncReply builds the error reply from getMessage(), so the
             // exception must carry a readable message
-            finalPromise.setException(Utils.wrapException("move", e));
+            asyncReply.completeExceptionally(Utils.wrapException("move", e));
         }
     }
 

@@ -2,13 +2,12 @@ package io.velo.command;
 
 import io.activej.eventloop.Eventloop;
 import io.activej.net.socket.tcp.ITcpSocket;
-import io.activej.promise.SettablePromise;
 import io.velo.BaseCommand;
 import io.velo.DictMap;
 import io.velo.ThreadNeedLocal;
 import io.velo.persist.LocalPersist;
 import io.velo.persist.Wal;
-import io.velo.reply.Reply;
+import io.velo.reply.AsyncReply;
 import org.jetbrains.annotations.TestOnly;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,7 +42,7 @@ public class BlockingZSet {
      * Instances are immutable except for the delivery arbiter.
      */
     public static final class PromiseWithMinOrMaxAndCreatedTime {
-        private final SettablePromise<Reply> settablePromise;
+        private final AsyncReply asyncReply;
         private final ITcpSocket socket;
         private final boolean isMin;
         private final long createdTime;
@@ -54,36 +53,36 @@ public class BlockingZSet {
         private final AtomicInteger registrations = new AtomicInteger();
 
         /**
-         * @param settablePromise promise
-         * @param socket          the client socket
-         * @param isMin           pop the lowest scored member when true, the highest one otherwise
-         * @param createdTime     created time for timeout
-         * @param mpopCount       number of members to pop for BZMPOP, 0 means BZPOPMIN/BZPOPMAX (single triple reply)
+         * @param asyncReply  asynchronous reply
+         * @param socket      the client socket
+         * @param isMin       pop the lowest scored member when true, the highest one otherwise
+         * @param createdTime created time for timeout
+         * @param mpopCount   number of members to pop for BZMPOP, 0 means BZPOPMIN/BZPOPMAX (single triple reply)
          */
-        public PromiseWithMinOrMaxAndCreatedTime(SettablePromise<Reply> settablePromise,
+        public PromiseWithMinOrMaxAndCreatedTime(AsyncReply asyncReply,
                                                  ITcpSocket socket,
                                                  boolean isMin,
                                                  long createdTime,
                                                  int mpopCount) {
-            this(settablePromise, socket, isMin, createdTime, mpopCount, List.of());
+            this(asyncReply, socket, isMin, createdTime, mpopCount, List.of());
         }
 
         /**
-         * @param settablePromise  promise
-         * @param socket           the client socket
-         * @param isMin            pop the lowest scored member when true, the highest one otherwise
-         * @param createdTime      created time for timeout
-         * @param mpopCount        number of members to pop for BZMPOP, 0 means BZPOPMIN/BZPOPMAX (single triple reply)
-         * @param registeredSlots  the keys this waiter is registered on, a multi key block registers the
-         *                          same waiter on every key and serving one key must release all of them
+         * @param asyncReply      asynchronous reply
+         * @param socket          the client socket
+         * @param isMin           pop the lowest scored member when true, the highest one otherwise
+         * @param createdTime     created time for timeout
+         * @param mpopCount       number of members to pop for BZMPOP, 0 means BZPOPMIN/BZPOPMAX (single triple reply)
+         * @param registeredSlots the keys this waiter is registered on, a multi key block registers the
+         *                        same waiter on every key and serving one key must release all of them
          */
-        public PromiseWithMinOrMaxAndCreatedTime(SettablePromise<Reply> settablePromise,
+        public PromiseWithMinOrMaxAndCreatedTime(AsyncReply asyncReply,
                                                  ITcpSocket socket,
                                                  boolean isMin,
                                                  long createdTime,
                                                  int mpopCount,
                                                  List<BaseCommand.SlotWithKeyHash> registeredSlots) {
-            this.settablePromise = settablePromise;
+            this.asyncReply = asyncReply;
             this.socket = socket;
             this.isMin = isMin;
             this.createdTime = createdTime;
@@ -115,10 +114,10 @@ public class BlockingZSet {
         }
 
         /**
-         * @return the promise to complete when members are delivered
+         * @return the asynchronous reply to complete when members are delivered
          */
-        public SettablePromise<Reply> settablePromise() {
-            return settablePromise;
+        public AsyncReply asyncReply() {
+            return asyncReply;
         }
 
         /**
@@ -354,7 +353,7 @@ public class BlockingZSet {
         // snapshot: an inline completion pops and saves again, re-entering this method and mutating the list
         var snapshot = list.toArray(new PromiseWithMinOrMaxAndCreatedTime[0]);
         for (var one : snapshot) {
-            if (one.settablePromise().isComplete()) {
+            if (one.asyncReply().isDone()) {
                 // already completed elsewhere, timeout or a foreign setter, drop it as stale
                 inner.removeOne(key, one);
                 continue;

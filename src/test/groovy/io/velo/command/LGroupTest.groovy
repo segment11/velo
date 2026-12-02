@@ -1,7 +1,6 @@
 package io.velo.command
 
 import io.activej.eventloop.Eventloop
-import io.activej.promise.SettablePromise
 import io.velo.BaseCommand
 import io.velo.CompressedValue
 import io.velo.ConfForGlobal
@@ -438,7 +437,7 @@ class LGroupTest extends Specification {
         then:
         // timeout 0 = block indefinitely
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
 
         when:
         lGroup.data[5] = 'a'.bytes
@@ -814,62 +813,62 @@ class LGroupTest extends Specification {
 
         when:
         BlockingList.clearBlockingListPromisesForAllKeys()
-        SettablePromise<Reply> finalPromise = new SettablePromise<>()
-        BlockingList.addBlockingListPromiseByKey('a', finalPromise, null, true)
+        AsyncReply finalReply = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('a', finalReply, null, true)
         reply = lGroup.execute('lpush a a')
         then:
         reply instanceof IntegerReply
         (reply as IntegerReply).integer == 3
-        finalPromise.isComplete()
+        finalReply.isDone()
 
         when:
         BlockingList.clearBlockingListPromisesForAllKeys()
-        SettablePromise<Reply> finalPromise2 = new SettablePromise<>()
-        BlockingList.addBlockingListPromiseByKey('a', finalPromise2, null, true)
+        AsyncReply finalReply2 = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('a', finalReply2, null, true)
         reply = rGroup.execute('rpush a a')
         then:
         reply instanceof IntegerReply
         (reply as IntegerReply).integer == 3
-        finalPromise2.isComplete()
+        finalReply2.isDone()
 
         when:
         BlockingList.clearBlockingListPromisesForAllKeys()
-        SettablePromise<Reply> finalPromise3 = new SettablePromise<Reply>()
-        BlockingList.addBlockingListPromiseByKey('a', finalPromise3, null, true)
+        AsyncReply finalReply3 = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('a', finalReply3, null, true)
         inMemoryGetSet.remove(slot, 'a')
         reply = lGroup.execute('lpush a a')
         then:
         reply == IntegerReply.REPLY_1
-        finalPromise3.isComplete()
+        finalReply3.isDone()
 
         when: 'a blocking client waits on a key that does not exist, lpushx must not create it'
         BlockingList.clearBlockingListPromisesForAllKeys()
-        SettablePromise<Reply> lpushxPromise = new SettablePromise<Reply>()
-        BlockingList.addBlockingListPromiseByKey('missingKey', lpushxPromise, null, true)
+        AsyncReply lpushxReply = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('missingKey', lpushxReply, null, true)
         inMemoryGetSet.remove(slot, 'missingKey')
         reply = lGroup.execute('lpushx missingKey a')
         then:
         reply == IntegerReply.REPLY_0
         // the key must not be created and the waiting client must not be woken
         inMemoryGetSet.getBuf(slot, 'missingKey', 0, 0L) == null
-        !lpushxPromise.isComplete()
+        !lpushxReply.isDone()
 
         when: 'the same for rpushx'
         BlockingList.clearBlockingListPromisesForAllKeys()
-        SettablePromise<Reply> rpushxPromise = new SettablePromise<Reply>()
-        BlockingList.addBlockingListPromiseByKey('missingKey2', rpushxPromise, null, true)
+        AsyncReply rpushxReply = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('missingKey2', rpushxReply, null, true)
         inMemoryGetSet.remove(slot, 'missingKey2')
         reply = rGroup.execute('rpushx missingKey2 a')
         then:
         reply == IntegerReply.REPLY_0
         // the key must not be created and the waiting client must not be woken
         inMemoryGetSet.getBuf(slot, 'missingKey2', 0, 0L) == null
-        !rpushxPromise.isComplete()
+        !rpushxReply.isDone()
 
         when: 'the key does exist, lpushx pushes and wakes the waiting client'
         BlockingList.clearBlockingListPromisesForAllKeys()
-        SettablePromise<Reply> lpushxExistingPromise = new SettablePromise<Reply>()
-        BlockingList.addBlockingListPromiseByKey('existingKey', lpushxExistingPromise, null, true)
+        AsyncReply lpushxExistingReply = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('existingKey', lpushxExistingReply, null, true)
         def existingCv = Mock.prepareCompressedValueList(1)[0]
         existingCv.dictSeqOrSpType = CompressedValue.SP_TYPE_LIST
         def existingRl = new RedisList()
@@ -880,31 +879,31 @@ class LGroupTest extends Specification {
         then:
         reply instanceof IntegerReply
         (reply as IntegerReply).integer == 2
-        lpushxExistingPromise.isComplete()
+        lpushxExistingReply.isDone()
 
         when:
         BlockingList.clearBlockingListPromisesForAllKeys()
-        SettablePromise<Reply> finalPromise4 = new SettablePromise<>()
-        BlockingList.addBlockingListPromiseByKey('a', finalPromise4, null, false)
+        AsyncReply finalReply4 = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('a', finalReply4, null, false)
         reply = lGroup.execute('lpush a a b c')
         then:
         reply instanceof IntegerReply
         (reply as IntegerReply).integer == 3
-        finalPromise4.isComplete()
-        finalPromise4.getResult() instanceof MultiBulkReply
-        ((finalPromise4.getResult() as MultiBulkReply).replies[1] as BulkReply).asString() == 'a'
+        finalReply4.isDone()
+        finalReply4.future.getNow(null) instanceof MultiBulkReply
+        ((finalReply4.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'a'
 
         when:
         BlockingList.clearBlockingListPromisesForAllKeys()
-        SettablePromise<Reply> finalPromise5 = new SettablePromise<>()
-        BlockingList.addBlockingListPromiseByKey('a', finalPromise5, null, true)
+        AsyncReply finalReply5 = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('a', finalReply5, null, true)
         reply = rGroup.execute('rpush a a b c')
         then:
         reply instanceof IntegerReply
         (reply as IntegerReply).integer == 3 - 1 + 3
-        finalPromise5.isComplete()
-        finalPromise5.getResult() instanceof MultiBulkReply
-        ((finalPromise5.getResult() as MultiBulkReply).replies[1] as BulkReply).asString() == 'a'
+        finalReply5.isDone()
+        finalReply5.future.getNow(null) instanceof MultiBulkReply
+        ((finalReply5.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'a'
 
         when:
         def cv = Mock.prepareCompressedValueList(1)[0]
@@ -953,15 +952,15 @@ class LGroupTest extends Specification {
         def replyNoWaiter = lpushxGroup.execute('lpushx single-lpushx v1')
         int readsNoWaiter = lpushxReads.get()
         lpushxReads.set(0)
-        def partialPromise = new SettablePromise<Reply>()
-        BlockingList.addBlockingListPromiseByKey('single-lpushx', partialPromise, null, false)
+        def partialReply = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('single-lpushx', partialReply, null, false)
         def replyWithWaiter = lpushxGroup.execute('lpushx single-lpushx v2 v3')
         int readsWithWaiter = lpushxReads.get()
         then:
         replyNoWaiter instanceof IntegerReply
         (replyNoWaiter as IntegerReply).integer == 2
         readsNoWaiter == 1
-        partialPromise.isComplete()
+        partialReply.isDone()
         replyWithWaiter instanceof IntegerReply
         (replyWithWaiter as IntegerReply).integer == 4
         readsWithWaiter == 1

@@ -286,13 +286,12 @@ public class LocalPersist implements NeedCleanUp {
             promises[i] = oneSlot.asyncCall(() -> fnApplyOneSlot.apply(oneSlot));
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("async all error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("do sth in slots", e));
+                asyncReply.completeExceptionally(Utils.wrapException("do sth in slots", e));
                 return;
             }
 
@@ -301,7 +300,7 @@ public class LocalPersist implements NeedCleanUp {
                 resultList.add(p.getResult());
             }
 
-            finalPromise.set(fn.apply(resultList));
+            asyncReply.complete(fn.apply(resultList));
         });
 
         return asyncReply;
