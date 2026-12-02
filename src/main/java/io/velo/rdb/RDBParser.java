@@ -152,11 +152,16 @@ public class RDBParser {
         }
     }
 
+    private static final long MAX_RDB_STRING_LENGTH = 512L * 1024 * 1024;
+
     // Utility: decode RDB string (length-prefixed, integer, or LZF-compressed)
     private byte[] decodeRdbString(ByteBuf nettyBuf) {
         int[] lenType = new int[1];
         long len = decodeLength(nettyBuf, lenType);
         if (lenType[0] == 0) { // plain string
+            if (len < 0 || len > MAX_RDB_STRING_LENGTH || len > nettyBuf.readableBytes()) {
+                throw new IllegalArgumentException("Invalid RDB string length: " + len);
+            }
             var out = new byte[(int) len];
             nettyBuf.readBytes(out);
             return out;
@@ -175,6 +180,9 @@ public class RDBParser {
         } else if (lenType[0] == 2) { // LZF compressed
             long clen = decodeLength(nettyBuf, new int[1]);
             long ulen = decodeLength(nettyBuf, new int[1]);
+            if (clen < 0 || clen > nettyBuf.readableBytes() || ulen < 0 || ulen > MAX_RDB_STRING_LENGTH) {
+                throw new IllegalArgumentException("Invalid LZF RDB string lengths: clen=" + clen + ", ulen=" + ulen);
+            }
             var cdata = new byte[(int) clen];
             nettyBuf.readBytes(cdata);
             var outByteArray = Lzf.decode(new ByteArray(cdata), ulen);
@@ -213,7 +221,10 @@ public class RDBParser {
             return ((first & 0x3F) << 8) | second;
         } else if (type == 2) { // 32 bit
             lenType[0] = 0;
-            return nettyBuf.readInt();
+            if (nettyBuf.readableBytes() < 4) {
+                throw new IllegalArgumentException("Truncated 32-bit RDB length");
+            }
+            return nettyBuf.readUnsignedInt();
         } else { // special encoding
             int enc = first & 0x3F;
             if (enc == 0) { // 8 bit int
@@ -374,28 +385,65 @@ public class RDBParser {
         };
     }
 
+    private static int readZipMapLen(ByteBuf hashBuf, boolean allowEnd) {
+        if (!hashBuf.isReadable()) {
+            throw new IllegalArgumentException("Truncated zipmap length");
+        }
+        int first = hashBuf.readUnsignedByte();
+        if (first == 0xFF) {
+            if (allowEnd) {
+                return -1;
+            }
+            throw new IllegalArgumentException("Unexpected zipmap end marker");
+        }
+        if (first == 0xFE) {
+            if (hashBuf.readableBytes() < 4) {
+                throw new IllegalArgumentException("Truncated 32-bit zipmap length");
+            }
+            long len = hashBuf.readUnsignedIntLE();
+            if (len > hashBuf.readableBytes()) {
+                throw new IllegalArgumentException("Invalid zipmap length: " + len);
+            }
+            return (int) len;
+        }
+        return first;
+    }
+
     private void decodeHashZipMap(ByteBuf nettyBuf, RedisHH hash) {
         var hashBuf = Unpooled.wrappedBuffer(decodeRdbString(nettyBuf));
-
-        int size = hashBuf.readUnsignedByte();
-        if (size == 0xFF) {
-            size = hashBuf.readIntLE();
+        if (!hashBuf.isReadable()) {
+            throw new IllegalArgumentException("Truncated zipmap header");
         }
 
-        for (int i = 0; i < size; i++) {
-            int fieldLen = hashBuf.readUnsignedByte();
-            if (fieldLen == 0xFF) break;
+        // zmlen < 254 gives exact entry count; >= 254 means scan until 0xFF end marker
+        int zmlen = hashBuf.readUnsignedByte();
+        int limit = zmlen < 254 ? zmlen : Integer.MAX_VALUE;
 
+        for (int i = 0; i < limit && hashBuf.isReadable(); i++) {
+            int fieldLen = readZipMapLen(hashBuf, true);
+            if (fieldLen == -1) {
+                break;
+            }
+            if (fieldLen > hashBuf.readableBytes()) {
+                throw new IllegalArgumentException("Invalid zipmap field length: " + fieldLen);
+            }
             var field = new byte[fieldLen];
             hashBuf.readBytes(field);
 
-            int valueLen = hashBuf.readUnsignedByte();
-            if (valueLen == 0xFF) {
-                valueLen = hashBuf.readIntLE();
+            int valueLen = readZipMapLen(hashBuf, false);
+            if (!hashBuf.isReadable()) {
+                throw new IllegalArgumentException("Truncated zipmap free byte");
+            }
+            int free = hashBuf.readUnsignedByte();
+            if ((long) valueLen + free > hashBuf.readableBytes()) {
+                throw new IllegalArgumentException("Invalid zipmap value length: " + valueLen + ", free=" + free);
             }
 
             var value = new byte[valueLen];
             hashBuf.readBytes(value);
+            if (free > 0) {
+                hashBuf.skipBytes(free);
+            }
 
             hash.put(new String(field), value);
         }

@@ -28,6 +28,9 @@ public class ZipList {
      * @param consumer  callback for each entry (bytes, index)
      */
     public static void decode(ByteBuf nettyBuf, BiConsumer<byte[], Integer> consumer) {
+        if (nettyBuf.readableBytes() < ZIP_LIST_HEADER_SIZE) {
+            throw new IllegalArgumentException("Truncated ziplist header: " + nettyBuf.readableBytes());
+        }
         nettyBuf.skipBytes(8);
 
         // 0xFFFF means the count is unknown — scan to the 0xFF end marker

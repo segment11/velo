@@ -141,6 +141,14 @@ class ZipListTest extends Specification {
         results[0] == payloadBytes
     }
 
+    def 'test decode rejects truncated ziplist header'() {
+        when:
+        ZipList.decode(Unpooled.wrappedBuffer(new byte[5]), { b, i -> })
+
+        then:
+        thrown(IllegalArgumentException)
+    }
+
     static byte[] buildZipListWithCount(int headerCount, int entryCount) {
         // minimal entries: prevlen 0x00 + encoding 0x00 (6-bit string, length 0) = 2 bytes each
         def ziplistSize = 10 + entryCount * 2 + 1

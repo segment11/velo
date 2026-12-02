@@ -361,4 +361,70 @@ class RDBParserTest extends Specification {
         callback.result instanceof RedisZSet
         (callback.result as RedisZSet).set.size() == 2
     }
+
+    def 'test readEntry rejects truncated or negative RDB lengths and parses zipmap with free byte'() {
+        given:
+        def parser = new RDBParser()
+        def callback = new RDBCallbackImpl()
+
+        when: 'plain string declares length 50 with only 3 bytes remaining'
+        parser.readEntry(Unpooled.wrappedBuffer([0, 50, (byte) 'a', (byte) 'b', (byte) 'c'] as byte[]), callback)
+        then:
+        thrown(IllegalArgumentException)
+
+        when: '32-bit length with MSB set (0x80 FF FF FF FF) must not become negative array size'
+        parser.readEntry(Unpooled.wrappedBuffer([0, (byte) 0x80, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF] as byte[]), callback)
+        then:
+        thrown(IllegalArgumentException)
+
+        when: 'valid Redis zipmap hash with free padding byte between entries'
+        // zipmap payload:
+        // zmlen=2,
+        // entry 1: keyLen=2 "k1", valLen=2, free=1, "v1", 0x00(pad),
+        // entry 2: keyLen=2 "k2", valLen=3, free=0, "val",
+        // end=0xFF
+        def zipmapPayload = [
+                2,
+                2, (byte) 'k', (byte) '1', 2, 1, (byte) 'v', (byte) '1', 0,
+                2, (byte) 'k', (byte) '2', 3, 0, (byte) 'v', (byte) 'a', (byte) 'l',
+                (byte) 0xFF
+        ] as byte[]
+        def rdbZipMap = new byte[2 + zipmapPayload.length]
+        rdbZipMap[0] = 9 // RDB_TYPE_HASH_ZIP_MAP
+        rdbZipMap[1] = (byte) zipmapPayload.length
+        System.arraycopy(zipmapPayload, 0, rdbZipMap, 2, zipmapPayload.length)
+        parser.readEntry(Unpooled.wrappedBuffer(rdbZipMap), callback)
+
+        then:
+        callback.result instanceof RedisHH
+        def hh = callback.result as RedisHH
+        hh.map.size() == 2
+        new String(hh.get('k1')) == 'v1'
+        new String(hh.get('k2')) == 'val'
+
+        when: 'zipmap with zmlen=254 (unknown count, scan to 0xFF) and 0xFE 4-byte value length'
+        def bigVal = ('x' * 260).bytes
+        def baos = new ByteArrayOutputStream()
+        baos.write(254) // unknown zmlen -> scan to 0xFF
+        baos.write(1)
+        baos.write((byte) 'f')
+        baos.write(0xFE) // 4-byte LE value length
+        baos.write(bigVal.length & 0xFF)
+        baos.write((bigVal.length >> 8) & 0xFF)
+        baos.write((bigVal.length >> 16) & 0xFF)
+        baos.write((bigVal.length >> 24) & 0xFF)
+        baos.write(0) // free=0
+        baos.write(bigVal)
+        baos.write(0xFF) // end marker
+        def zmBytes = baos.toByteArray()
+        def rdbZm2 = new byte[1 + 2 + zmBytes.length]
+        rdbZm2[0] = 9 // RDB_TYPE_HASH_ZIP_MAP
+        rdbZm2[1] = (byte) (0x40 | ((zmBytes.length >> 8) & 0x3F))
+        rdbZm2[2] = (byte) (zmBytes.length & 0xFF)
+        System.arraycopy(zmBytes, 0, rdbZm2, 3, zmBytes.length)
+        parser.readEntry(Unpooled.wrappedBuffer(rdbZm2), callback)
+        then:
+        callback.result instanceof RedisHH
+        (callback.result as RedisHH).get('f') == bigVal
+    }
 }

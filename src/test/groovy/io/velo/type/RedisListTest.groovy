@@ -265,4 +265,17 @@ class RedisListTest extends Specification {
         emptyAfterRemove
         rl.size() == 0
     }
+
+    def 'test encode rejects element length exceeding short max'() {
+        given:
+        def rl = new RedisList()
+        rl.addLast(new byte[Short.MAX_VALUE + 1])
+
+        when:
+        rl.encode()
+
+        then:
+        def e = thrown(IllegalStateException)
+        e.message.contains('exceeds Short.MAX_VALUE')
+    }
 }

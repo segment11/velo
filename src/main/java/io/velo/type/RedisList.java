@@ -134,6 +134,9 @@ public class RedisList {
     public byte[] encode(Dict dict) {
         int bodyBytesLength = 0;
         for (var e : list) {
+            if (e.length > Short.MAX_VALUE) {
+                throw new IllegalStateException("List element length " + e.length + " exceeds Short.MAX_VALUE");
+            }
             bodyBytesLength += 2 + e.length;
         }
 
