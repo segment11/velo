@@ -1193,16 +1193,20 @@ public class LGroup extends BaseCommand {
         }
 
         var r = new RedisRdbReplicator(file, Configuration.defaultSetting());
-        r.setRdbVisitor(new ValueIterableRdbVisitor(r));
+        try {
+            r.setRdbVisitor(new ValueIterableRdbVisitor(r));
 
-        // as big as need, todo, because batch is append not replace
-        final int batchSize = 10_000;
-        var eventListener = new MyRDBVisitorEventListener(this);
-        r.addEventListener(new ValueIterableEventListener(batchSize, eventListener));
-        r.open();
+            // as big as need, todo, because batch is append not replace
+            final int batchSize = 10_000;
+            var eventListener = new MyRDBVisitorEventListener(this);
+            r.addEventListener(new ValueIterableEventListener(batchSize, eventListener));
+            r.open();
 
-        log.warn("Load rdb {}, skip key count={}, update key count={}", filePath,
-                eventListener.skipKeyCount, eventListener.updateKeyCount);
-        return new IntegerReply(eventListener.updateKeyCount);
+            log.warn("Load rdb {}, skip key count={}, update key count={}", filePath,
+                    eventListener.skipKeyCount, eventListener.updateKeyCount);
+            return new IntegerReply(eventListener.updateKeyCount);
+        } finally {
+            r.close();
+        }
     }
 }

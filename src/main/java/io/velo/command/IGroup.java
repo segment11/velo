@@ -30,6 +30,7 @@ import java.nio.file.PathMatcher;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Handles Redis commands starting with letter 'I'.
@@ -536,77 +537,84 @@ public class IGroup extends BaseCommand {
             return new ErrorReply("open rocks db error, dir: " + dirPath);
         }
 
-        // try to iterate first 10000 keys
-        final int batchSize = 10000;
-        log.info("try to do iterate, only iterate first {} keys.", batchSize);
-
-        try (var iterator = db.newIterator()) {
-            iterator.seekToFirst();
-            int count = 0;
-            while (iterator.isValid() && count < batchSize) {
-                var keyBytes = iterator.key();
-                var valueBytes = iterator.value();
-                iterator.next();
-                count++;
-
-                if (count % 100 == 0) {
-                    log.info("key={}, value bytes size={}", Wal.keyString(keyBytes), valueBytes.length);
-                }
+        var dbClosed = new AtomicBoolean(false);
+        Runnable closeDbOnce = () -> {
+            if (dbClosed.compareAndSet(false, true)) {
+                db.close();
+                log.info("close rocks db, dir={}", dirPath);
             }
-        }
+        };
 
-        log.warn("Ingest sst start, set bulk load to true");
+        try {
+            // try to iterate first 10000 keys
+            final int batchSize = 10000;
+            log.info("try to do iterate, only iterate first {} keys.", batchSize);
 
-        var replyFromSlots = localPersist.doSthInSlots(oneSlot -> {
-            oneSlot.setBulkLoad(true);
+            try (var iterator = db.newIterator()) {
+                iterator.seekToFirst();
+                int count = 0;
+                while (iterator.isValid() && count < batchSize) {
+                    var keyBytes = iterator.key();
+                    var valueBytes = iterator.value();
+                    iterator.next();
+                    count++;
 
-            // put number + skip number
-            int[] r = new int[2];
-            try {
-                try (var it = db.newIterator()) {
-                    it.seekToFirst();
-                    while (it.isValid()) {
-                        var keyBytes = it.key();
-                        var valueBytes = it.value();
-
-                        var slotWithKeyHash = slot(keyBytes, slotNumber);
-                        if (slotWithKeyHash.slot() != oneSlot.slot()) {
-                            r[1]++;
-                        } else {
-                            set(valueBytes, slotWithKeyHash);
-                            r[0]++;
-                        }
-
-                        it.next();
+                    if (count % 100 == 0) {
+                        log.info("key={}, value bytes size={}", Wal.keyString(keyBytes), valueBytes.length);
                     }
                 }
-             } finally {
-                 oneSlot.resetWritePositionAfterBulkLoad();
-             }
-             return r;
-         }, resultList -> {
-            db.close();
-            log.info("close rocks db, dir={}", dirPath);
-
-            var replies = new Reply[resultList.size()];
-            for (int i = 0; i < resultList.size(); i++) {
-                var r = resultList.get(i);
-                var str = "slot: " + i + " put: " + r[0] + " skip: " + r[1];
-                replies[i] = new BulkReply(str);
             }
 
-            log.warn("Ingest sst end, bulk load flags reset by each slot");
+            log.warn("Ingest sst start, set bulk load to true");
 
-            return new MultiBulkReply(replies);
-        });
+            var replyFromSlots = localPersist.doSthInSlots(oneSlot -> {
+                oneSlot.setBulkLoad(true);
 
-        // a failing slot worker skips the aggregate function above, close the db on that path too (bug 79.7)
-        var asyncReply = (AsyncReply) replyFromSlots;
-        return new AsyncReply(asyncReply.getFuture().whenComplete((r, e) -> {
-            if (e != null) {
-                db.close();
-                log.info("close rocks db after error, dir={}", dirPath);
-            }
-        }));
+                // put number + skip number
+                int[] r = new int[2];
+                try {
+                    try (var it = db.newIterator()) {
+                        it.seekToFirst();
+                        while (it.isValid()) {
+                            var keyBytes = it.key();
+                            var valueBytes = it.value();
+
+                            var slotWithKeyHash = slot(keyBytes, slotNumber);
+                            if (slotWithKeyHash.slot() != oneSlot.slot()) {
+                                r[1]++;
+                            } else {
+                                set(valueBytes, slotWithKeyHash);
+                                r[0]++;
+                            }
+
+                            it.next();
+                        }
+                    }
+                } finally {
+                    oneSlot.resetWritePositionAfterBulkLoad();
+                }
+                return r;
+            }, resultList -> {
+                closeDbOnce.run();
+
+                var replies = new Reply[resultList.size()];
+                for (int i = 0; i < resultList.size(); i++) {
+                    var r = resultList.get(i);
+                    var str = "slot: " + i + " put: " + r[0] + " skip: " + r[1];
+                    replies[i] = new BulkReply(str);
+                }
+
+                log.warn("Ingest sst end, bulk load flags reset by each slot");
+
+                return new MultiBulkReply(replies);
+            });
+
+            // ensure the db is always closed once even if a slot worker or aggregate callback fails
+            var asyncReply = (AsyncReply) replyFromSlots;
+            return new AsyncReply(asyncReply.getFuture().whenComplete((r, e) -> closeDbOnce.run()));
+        } catch (Throwable t) {
+            closeDbOnce.run();
+            throw t;
+        }
     }
 }

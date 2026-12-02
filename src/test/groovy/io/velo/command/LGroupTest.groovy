@@ -18,6 +18,7 @@ import io.velo.type.RedisList
 import redis.clients.jedis.Jedis
 import spock.lang.Specification
 
+import java.nio.file.Files
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -1365,7 +1366,29 @@ port ${tmpPort}
         reply instanceof IntegerReply
         (reply as IntegerReply).integer == mockDataNum * 5
 
+        when: 'P1 regression: load-rdb closes RedisRdbReplicator file handle even on corrupt RDB failure'
+        def corruptRdb = File.createTempFile('velo-corrupt-', '.rdb')
+        corruptRdb.bytes = 'NOT_A_VALID_RDB_FILE'.bytes
+        def corruptReply = lGroup.execute('load-rdb ' + corruptRdb.absolutePath)
+        int leakedFds = 0
+        def procFdDir = new File('/proc/self/fd')
+        if (procFdDir.isDirectory()) {
+            def targetPath = corruptRdb.canonicalPath
+            procFdDir.listFiles()?.each { fdFile ->
+                try {
+                    if (Files.readSymbolicLink(fdFile.toPath()).toString() == targetPath) {
+                        leakedFds++
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        then:
+        corruptReply instanceof ErrorReply
+        leakedFds == 0
+
         cleanup:
+        corruptRdb?.delete()
         if (process != null) {
             process.destroy()
         }
