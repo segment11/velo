@@ -104,6 +104,14 @@ class RESPReplyTest extends Specification {
         BulkReply.numToBytes(100, false) == "100".bytes
         BulkReply.numToBytes(257, false) == "257".bytes
         BulkReply.numToBytes(-1, false) == "-1".bytes
+        // P0 data-corruption regression: Long.MIN_VALUE & large 64-bit longs near powers of 10
+        BulkReply.numToBytes(Long.MIN_VALUE, true) == "${Long.MIN_VALUE}\r\n".bytes
+        BulkReply.numToBytes(Long.MIN_VALUE, false) == "${Long.MIN_VALUE}".bytes
+        BulkReply.numToBytes(Long.MAX_VALUE, true) == "${Long.MAX_VALUE}\r\n".bytes
+        BulkReply.numToBytes(999_999_999_999_999_999L, true) == "999999999999999999\r\n".bytes
+        BulkReply.numToBytes(-999_999_999_999_999_999L, false) == "-999999999999999999".bytes
+        new IntegerReply(Long.MIN_VALUE).buffer().asArray() == ":${Long.MIN_VALUE}\r\n".bytes
+        new IntegerReply(999_999_999_999_999_999L).buffer().asArray() == ":999999999999999999\r\n".bytes
 
         new BulkReply('bulk').asString() == 'bulk'
         new BulkReply('bulk'.bytes).asString() == 'bulk'

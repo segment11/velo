@@ -112,21 +112,16 @@ public class BulkReply implements Reply {
      * @return the byte array representing the bulk reply
      */
     private static byte[] convert(long value, boolean withCRLF) {
-        boolean negative = value < 0;
-        long abs = Math.abs(value);
-        int index = (value == 0 ? 0 : (int) Math.log10(abs)) + (negative ? 2 : 1);
-        var bytes = new byte[withCRLF ? index + 2 : index];
+        var str = Long.toString(value);
+        int len = str.length();
+        var bytes = new byte[withCRLF ? len + 2 : len];
+        for (int i = 0; i < len; i++) {
+            bytes[i] = (byte) str.charAt(i);
+        }
         if (withCRLF) {
-            bytes[index] = CR;
-            bytes[index + 1] = LF;
+            bytes[len] = CR;
+            bytes[len + 1] = LF;
         }
-        if (negative) bytes[0] = '-';
-        long next = abs;
-        while ((next /= 10) > 0) {
-            bytes[--index] = (byte) ('0' + (abs % 10));
-            abs = next;
-        }
-        bytes[--index] = (byte) ('0' + abs);
         return bytes;
     }
 
