@@ -805,6 +805,32 @@ class MGroupTest extends Specification {
         then:
         unreachableReply instanceof ErrorReply
 
+        when: 'P1 regression: failed AUTH or SELECT in migrate must close the Jedis connection'
+        def authClientsBefore = authJedis.clientList().readLines().findAll { !it.isBlank() }.size()
+        def authFailReplies = (1..5).collect {
+            mGroup.execute('migrate 127.0.0.1 ' + authRedisServer.port + ' "" 0 1000 AUTH wrongpass KEYS a')
+        }
+        def selectClientsBefore = jedis.clientList().readLines().findAll { !it.isBlank() }.size()
+        def selectFailReplies = (1..5).collect {
+            mGroup.execute('migrate 127.0.0.1 ' + redisServer.port + ' "" 999999 1000 KEYS a')
+        }
+        int authClientsAfter = -1
+        int selectClientsAfter = -1
+        long waitDeadline = System.currentTimeMillis() + 3000L
+        while (System.currentTimeMillis() < waitDeadline) {
+            authClientsAfter = authJedis.clientList().readLines().findAll { !it.isBlank() }.size()
+            selectClientsAfter = jedis.clientList().readLines().findAll { !it.isBlank() }.size()
+            if (authClientsAfter == authClientsBefore && selectClientsAfter == selectClientsBefore) {
+                break
+            }
+            Thread.sleep(20)
+        }
+        then:
+        authFailReplies.every { it instanceof ErrorReply }
+        selectFailReplies.every { it instanceof ErrorReply }
+        authClientsAfter == authClientsBefore
+        selectClientsAfter == selectClientsBefore
+
         cleanup:
         jedis.close()
         redisServer.stop()

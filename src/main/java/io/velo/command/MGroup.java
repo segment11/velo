@@ -582,19 +582,27 @@ public class MGroup extends BaseCommand {
 
         // perf bad
         var jedisClientConfig = DefaultJedisClientConfig.builder().timeoutMillis(timeoutMs).build();
-        Jedis jedisTo;
+        Jedis jedisInit = null;
         try {
-            jedisTo = new Jedis(host, port, jedisClientConfig);
+            jedisInit = new Jedis(host, port, jedisClientConfig);
             // redis authenticates before selecting the destination db
             if (authUsername != null) {
-                jedisTo.auth(authUsername, authPassword);
+                jedisInit.auth(authUsername, authPassword);
             } else if (authPassword != null) {
-                jedisTo.auth(authPassword);
+                jedisInit.auth(authPassword);
             }
-            jedisTo.select(destinationDb);
+            jedisInit.select(destinationDb);
         } catch (Exception e) {
+            if (jedisInit != null) {
+                try {
+                    jedisInit.close();
+                } catch (Exception closeEx) {
+                    log.warn("Close jedis on connect/auth/select error failed, host={}, port={}", host, port, closeEx);
+                }
+            }
             return new ErrorReply(e.getMessage());
         }
+        final Jedis jedisTo = jedisInit;
         log.info("Connect to {}:{}", host, port);
 
         var restoreParams = new RestoreParams();
