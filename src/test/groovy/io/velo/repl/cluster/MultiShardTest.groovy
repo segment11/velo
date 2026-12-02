@@ -6,6 +6,12 @@ import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import spock.lang.Specification
 
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
 class MultiShardTest extends Specification {
     def 'test shard lookup by slot'() {
         given:
@@ -182,6 +188,86 @@ class MultiShardTest extends Specification {
         multiShard.shards[0].nodes[0].port == 9999
 
         cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test reset persists zero epochs, saveMeta failure does not bump epoch, and concurrent reads are safe'() {
+        given:
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def tmpDir = Files.createTempDirectory('multishard-p1-').toFile()
+        def multiShard = new MultiShard(tmpDir)
+        multiShard.updateClusterVersion(5)
+
+        when: 'reset(true) persists zeroed epochs to nodes.json'
+        multiShard.reset(true)
+        def reloadedAfterReset = new MultiShard(tmpDir)
+        then:
+        multiShard.clusterMyEpoch == 0
+        multiShard.clusterCurrentEpoch == 0
+        reloadedAfterReset.clusterMyEpoch == 0
+        reloadedAfterReset.clusterCurrentEpoch == 0
+
+        when: 'saveMeta fails due to IO error: clusterMyEpoch and previous nodes.json are preserved'
+        def validBefore = new File(tmpDir, MultiShard.metaFileName).text
+        def myEpochBefore = multiShard.clusterMyEpoch
+        def currentEpochBefore = multiShard.clusterCurrentEpoch
+        def tmpBlocker = new File(tmpDir, MultiShard.metaFileName + '.tmp')
+        assert tmpBlocker.mkdir()
+        boolean saveThrew = false
+        try {
+            multiShard.updateClusterVersion(9)
+        } catch (IOException ignored) {
+            saveThrew = true
+        } finally {
+            tmpBlocker.deleteDir()
+        }
+        then:
+        saveThrew
+        multiShard.clusterMyEpoch == myEpochBefore
+        multiShard.clusterCurrentEpoch == currentEpochBefore
+        new File(tmpDir, MultiShard.metaFileName).text == validBefore
+
+        when: 'concurrent refreshAllShards/reset and slot lookup readers never throw'
+        def stop = new AtomicBoolean(false)
+        def failure = new AtomicReference<Throwable>()
+        def ready = new CountDownLatch(2)
+
+        def reader = Thread.start {
+            ready.countDown()
+            try {
+                while (!stop.get() && failure.get() == null) {
+                    multiShard.getShardBySlot(0)
+                    multiShard.mySelfShard()
+                    multiShard.firstToClientSlot()
+                    multiShard.lastToClientSlot()
+                    multiShard.nextToClientSlot(0)
+                }
+            } catch (Throwable t) {
+                failure.compareAndSet(null, t)
+            }
+        }
+
+        ready.countDown()
+        ready.await(5, TimeUnit.SECONDS)
+        for (int i = 1; i <= 30 && failure.get() == null; i++) {
+            def s1 = new Shard(nodes: [new Node(master: true, mySelf: true, host: 'localhost', port: 7379)])
+            s1.multiSlotRange.addSingle(0, 8191)
+            def s2 = new Shard(nodes: [new Node(master: true, host: 'localhost', port: 7380)])
+            s2.multiSlotRange.addSingle(8192, 16383)
+            multiShard.refreshAllShards([s1, s2] as ArrayList<Shard>, i)
+        }
+        stop.set(true)
+        reader.join(5000)
+
+        then:
+        failure.get() == null
+        multiShard.clusterCurrentEpoch == 30
+
+        cleanup:
+        tmpDir?.deleteDir()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }

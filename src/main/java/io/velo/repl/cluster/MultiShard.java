@@ -12,7 +12,13 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 
 /**
@@ -70,7 +76,7 @@ vars currentEpoch 0 lastVoteEpoch 0
      * @param toClientSlot the client slot
      * @return the owning shard, or null if none
      */
-    public @Nullable Shard getShardBySlot(int toClientSlot) {
+    public synchronized @Nullable Shard getShardBySlot(int toClientSlot) {
         for (var shard : shards) {
             if (shard.contains(toClientSlot)) {
                 return shard;
@@ -81,6 +87,7 @@ vars currentEpoch 0 lastVoteEpoch 0
     }
 
     private static final Logger log = LoggerFactory.getLogger(MultiShard.class);
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     /**
      * Constructs a MultiShard, loading persisted metadata and adding the local node if needed.
@@ -91,7 +98,7 @@ vars currentEpoch 0 lastVoteEpoch 0
     public MultiShard(@NotNull File persistDir) throws IOException {
         this.persistDir = persistDir;
         loadMeta();
-        addMySelfIfNeed();
+        addMySelfIfNeed(true);
     }
 
     /**
@@ -100,17 +107,27 @@ vars currentEpoch 0 lastVoteEpoch 0
      * @param isResetEpoch whether to reset the cluster epochs to zero
      * @throws IOException if saving metadata fails
      */
-    public void reset(boolean isResetEpoch) throws IOException {
-        shards.clear();
-        addMySelfIfNeed();
-
-        if (isResetEpoch) {
-            clusterMyEpoch = 0;
-            clusterCurrentEpoch = 0;
+    public synchronized void reset(boolean isResetEpoch) throws IOException {
+        var prevShards = new ArrayList<>(shards);
+        int prevMyEpoch = clusterMyEpoch;
+        int prevCurrentEpoch = clusterCurrentEpoch;
+        try {
+            if (isResetEpoch) {
+                clusterMyEpoch = 0;
+                clusterCurrentEpoch = 0;
+            }
+            shards.clear();
+            addMySelfIfNeed(!isResetEpoch);
+        } catch (IOException e) {
+            shards.clear();
+            shards.addAll(prevShards);
+            clusterMyEpoch = prevMyEpoch;
+            clusterCurrentEpoch = prevCurrentEpoch;
+            throw e;
         }
     }
 
-    private void addMySelfIfNeed() throws IOException {
+    private void addMySelfIfNeed(boolean bumpMyEpoch) throws IOException {
         if (shards.isEmpty()) {
             var shard = new Shard();
             shards.add(shard);
@@ -128,7 +145,7 @@ vars currentEpoch 0 lastVoteEpoch 0
 
             shard.getNodes().add(node);
 
-            saveMeta();
+            saveMeta(bumpMyEpoch);
         }
     }
 
@@ -137,7 +154,7 @@ vars currentEpoch 0 lastVoteEpoch 0
      *
      * @return the local node's shard, or null if none
      */
-    public @Nullable Shard mySelfShard() {
+    public synchronized @Nullable Shard mySelfShard() {
         for (var shard : shards) {
             for (var node : shard.getNodes()) {
                 if (node.isMySelf()) {
@@ -158,8 +175,7 @@ vars currentEpoch 0 lastVoteEpoch 0
 
         var metaJson = FileUtils.readFileToString(metaFile, StandardCharsets.UTF_8);
 
-        var objectMapper = new ObjectMapper();
-        var tmp = objectMapper.readValue(metaJson, TmpForJson.class);
+        var tmp = OBJECT_MAPPER.readValue(metaJson, TmpForJson.class);
         shards.clear();
         shards.addAll(tmp.getShards());
         clusterMyEpoch = tmp.getClusterMyEpoch();
@@ -185,10 +201,19 @@ vars currentEpoch 0 lastVoteEpoch 0
             return false;
         }
 
+        var prevShards = new ArrayList<>(shards);
+        int prevCurrentEpoch = clusterCurrentEpoch;
         shards.clear();
         shards.addAll(shardsNew);
         clusterCurrentEpoch = clusterVersion;
-        saveMeta();
+        try {
+            saveMeta();
+        } catch (IOException e) {
+            shards.clear();
+            shards.addAll(prevShards);
+            clusterCurrentEpoch = prevCurrentEpoch;
+            throw e;
+        }
         return true;
     }
 
@@ -201,6 +226,7 @@ vars currentEpoch 0 lastVoteEpoch 0
      * @throws IOException if saving metadata fails
      */
     public synchronized void updateClusterVersion(int clusterVersion) throws IOException {
+        int prevCurrentEpoch = clusterCurrentEpoch;
         if (clusterVersion != 0) {
             if (clusterVersion < clusterCurrentEpoch) {
                 log.warn("Repl clusterx ignore stale setslot cluster version={}, current epoch={}", clusterVersion, clusterCurrentEpoch);
@@ -209,7 +235,12 @@ vars currentEpoch 0 lastVoteEpoch 0
             clusterCurrentEpoch = clusterVersion;
         }
 
-        saveMeta();
+        try {
+            saveMeta();
+        } catch (IOException e) {
+            clusterCurrentEpoch = prevCurrentEpoch;
+            throw e;
+        }
     }
 
     /**
@@ -230,9 +261,9 @@ vars currentEpoch 0 lastVoteEpoch 0
         return clusterCurrentEpoch;
     }
 
-    private int clusterMyEpoch;
+    private volatile int clusterMyEpoch;
 
-    private int clusterCurrentEpoch;
+    private volatile int clusterCurrentEpoch;
 
     /**
      * Persists the current cluster metadata to disk and re-initializes slots.
@@ -240,22 +271,48 @@ vars currentEpoch 0 lastVoteEpoch 0
      * @throws IOException if writing metadata fails
      */
     public synchronized void saveMeta() throws IOException {
-        clusterMyEpoch++;
+        saveMeta(true);
+    }
+
+    private void saveMeta(boolean bumpMyEpoch) throws IOException {
+        int nextMyEpoch = bumpMyEpoch ? clusterMyEpoch + 1 : clusterMyEpoch;
 
         var tmp = new TmpForJson();
         tmp.setShards(shards);
-        tmp.setClusterMyEpoch(clusterMyEpoch);
+        tmp.setClusterMyEpoch(nextMyEpoch);
         tmp.setClusterCurrentEpoch(clusterCurrentEpoch);
 
-        var objectMapper = new ObjectMapper();
-        var metaJson = objectMapper.writeValueAsString(tmp);
-
+        var metaBytes = OBJECT_MAPPER.writeValueAsBytes(tmp);
         var metaFile = new File(persistDir, metaFileName);
-        FileUtils.writeStringToFile(metaFile, metaJson, StandardCharsets.UTF_8);
+        writeAtomically(metaFile, metaBytes);
+        clusterMyEpoch = nextMyEpoch;
         log.warn("Repl clusterx meta saved, shards size={}", shards.size());
 
         var localPersist = LocalPersist.getInstance();
         localPersist.initSlotsAgainAfterMultiShardLoadedOrChanged();
+    }
+
+    private static void writeAtomically(File targetFile, byte[] bytes) throws IOException {
+        var parentDir = targetFile.getParentFile();
+        if (parentDir != null && !parentDir.exists()) {
+            Files.createDirectories(parentDir.toPath());
+        }
+        var tmpFile = new File(parentDir, targetFile.getName() + ".tmp");
+        var tmpPath = tmpFile.toPath();
+        var targetPath = targetFile.toPath();
+        try (var ch = FileChannel.open(tmpPath,
+                StandardOpenOption.WRITE, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
+            var buf = ByteBuffer.wrap(bytes);
+            while (buf.hasRemaining()) {
+                ch.write(buf);
+            }
+            ch.force(true);
+        }
+        try {
+            Files.move(tmpPath, targetPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(tmpPath, targetPath, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     /**
@@ -263,7 +320,7 @@ vars currentEpoch 0 lastVoteEpoch 0
      *
      * @return the first client slot, or null if none
      */
-    public @Nullable Integer firstToClientSlot() {
+    public synchronized @Nullable Integer firstToClientSlot() {
         Integer min = null;
         for (var shard : shards) {
             var list = shard.getMultiSlotRange().getList();
@@ -284,7 +341,7 @@ vars currentEpoch 0 lastVoteEpoch 0
      *
      * @return the last client slot, or null if none
      */
-    public @Nullable Integer lastToClientSlot() {
+    public synchronized @Nullable Integer lastToClientSlot() {
         Integer max = null;
         for (var shard : shards) {
             var list = shard.getMultiSlotRange().getList();
@@ -306,7 +363,7 @@ vars currentEpoch 0 lastVoteEpoch 0
      * @param toClientSlot the reference client slot
      * @return the next client slot, or null if none
      */
-    public @Nullable Integer nextToClientSlot(int toClientSlot) {
+    public synchronized @Nullable Integer nextToClientSlot(int toClientSlot) {
         Integer min = null;
         for (var shard : shards) {
             var list = shard.getMultiSlotRange().getList();
