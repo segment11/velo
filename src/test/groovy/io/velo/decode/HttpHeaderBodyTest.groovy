@@ -201,5 +201,40 @@ class HttpHeaderBodyTest extends Specification {
         }
         then:
         execption
+
+        when:
+        // P0 regression: HTTP body > 4096 bytes with small header must succeed
+        def body5000 = ('a' * 5000).bytes
+        def postHeader5000 = "POST / HTTP/1.1\r\nContent-Length: 5000\r\n\r\n".bytes
+        def full5000 = new byte[postHeader5000.length + body5000.length]
+        System.arraycopy(postHeader5000, 0, full5000, 0, postHeader5000.length)
+        System.arraycopy(body5000, 0, full5000, postHeader5000.length, body5000.length)
+        def hLargeBody = new HttpHeaderBody()
+        hLargeBody.feed(full5000)
+        then:
+        hLargeBody.fullyRead
+        hLargeBody.contentLength() == 5000
+        hLargeBody.body() == body5000
+
+        when:
+        // P0 regression: fragmented header exceeding 4096 bytes must throw IllegalArgumentException (not AIOOBE)
+        def hFragOverflow = new HttpHeaderBody()
+        hFragOverflow.feed(('X' * 3000).bytes)
+        hFragOverflow.feed(('Y' * 2000).bytes)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        // P0 regression: oversized Content-Length (and 32-bit overflow) must be rejected
+        def hOverflowLen = new HttpHeaderBody()
+        hOverflowLen.feed("POST / HTTP/1.1\r\nContent-Length: 67108865\r\n\r\n".bytes)
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        def hMaxIntLen = new HttpHeaderBody()
+        hMaxIntLen.feed("POST / HTTP/1.1\r\nContent-Length: 2147483647\r\n\r\n".bytes)
+        then:
+        thrown(IllegalArgumentException)
     }
 }

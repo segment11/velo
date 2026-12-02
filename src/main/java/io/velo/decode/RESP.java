@@ -22,6 +22,12 @@ public class RESP {
     // Maximum length of a positive int in characters
     private static final int POSITIVE_INT_MAX_LENGTH = 10; // length of Integer.MAX_VALUE
 
+    /** Maximum allowed RESP array element count to prevent unbounded allocation DoS. */
+    public static final int MAX_ARRAY_SIZE = 1024 * 1024;
+
+    /** Maximum allowed RESP bulk string length (512 MiB, matching Redis proto-max-bulk-len). */
+    public static final int MAX_BULK_SIZE = 512 * 1024 * 1024;
+
     /** ByteProcessor that accumulates numeric values from ByteBuf. */
     private static final class NumberProcessor implements ByteProcessor {
         private long result;
@@ -141,7 +147,7 @@ public class RESP {
                         break;
                     }
                     int number = parseRedisNumber(lineBuf);
-                    if (number < 0) {
+                    if (number < 0 || number > MAX_ARRAY_SIZE) {
                         throw new IllegalArgumentException("Invalid array size: " + number);
                     }
                     bytes = new byte[number][];
@@ -163,10 +169,10 @@ public class RESP {
                             break outerLoop;
                         }
                         int size = parseRedisNumber(lineBuf);
-                        if (size < 0) {
+                        if (size < 0 || size > MAX_BULK_SIZE) {
                             throw new IllegalArgumentException("Invalid bulk size: " + size);
                         }
-                        if (bb.readableBytes() < size + 2) {
+                        if ((long) bb.readableBytes() < (long) size + 2L) {
                             bb.readerIndex(readerIndex);
                             break outerLoop;
                         }

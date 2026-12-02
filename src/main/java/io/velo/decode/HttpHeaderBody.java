@@ -17,6 +17,8 @@ public class HttpHeaderBody {
     static final byte[] DELETE = "DELETE".getBytes();
 
     private static final int HEADER_BUFFER_LENGTH = 4096;
+    /** Maximum allowed HTTP Content-Length (64 MiB) to prevent unbounded allocation DoS. */
+    public static final int MAX_CONTENT_LENGTH = 64 * 1024 * 1024;
     private static final String HEADER_CONTENT_LENGTH = "Content-Length";
 
     /** HTTP 200 OK response header prefix. */
@@ -123,6 +125,9 @@ public class HttpHeaderBody {
                     if (contentLengthCache < 0) {
                         throw new IllegalArgumentException("Http content length should be non-negative");
                     }
+                    if (contentLengthCache > MAX_CONTENT_LENGTH) {
+                        throw new IllegalArgumentException("Http content length exceeds max: " + contentLengthCache);
+                    }
                 } catch (NumberFormatException e) {
                     throw new IllegalArgumentException("Http content length is invalid", e);
                 }
@@ -160,12 +165,11 @@ public class HttpHeaderBody {
      * @param offset   the offset in the ByteBuf to start feeding from
      */
     public void feed(ByteBuf nettyBuf, int count, int offset) {
-        if (count > HEADER_BUFFER_LENGTH) {
-            throw new IllegalArgumentException("Http header too long");
-        }
-
         var bf = headerBuffer;
         while (count > 0) {
+            if (headerLength >= HEADER_BUFFER_LENGTH) {
+                throw new IllegalArgumentException("Http header too long");
+            }
             bf[headerLength] = nettyBuf.getByte(offset);
 
             headerLength++;
@@ -191,7 +195,7 @@ public class HttpHeaderBody {
                 } else {
                     if (headerLength >= 4 && bf[headerLength - 3] == n && bf[headerLength - 4] == r) {
                         var contentLength = contentLength();
-                        var totalLength = headerLength + contentLength;
+                        long totalLength = (long) headerLength + (long) contentLength;
                         if (totalLength <= nettyBuf.readableBytes()) {
                             isFullyRead = true;
                             nettyBuf.readerIndex(nettyBuf.readerIndex() + headerLength);

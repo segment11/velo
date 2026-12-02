@@ -233,6 +233,9 @@ public class Request {
         if (cmd != null) {
             return cmd;
         }
+        if (data == null || data.length == 0 || data[0] == null) {
+            return "";
+        }
         cmd = new String(data[0]).toLowerCase(Locale.ROOT);
         return cmd;
     }
@@ -241,7 +244,7 @@ public class Request {
     public String toString() {
         return "Request{" +
                 "cmd=" + cmd() +
-                ", data.length=" + data.length +
+                ", data.length=" + (data != null ? data.length : 0) +
                 ", isHttp=" + isHttp +
                 ", isRepl=" + isRepl +
                 '}';

@@ -306,4 +306,28 @@ class RESPTest extends Specification {
         then:
         thrown(IllegalArgumentException)
     }
+
+    def 'test decode oversized array and bulk length bounds'() {
+        given:
+        def resp = new RESP()
+
+        when:
+        resp.decode(Unpooled.wrappedBuffer('*1048577\r\n'.bytes))
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        resp.decode(Unpooled.wrappedBuffer('*1\r\n$2147483647\r\n'.bytes))
+        then:
+        thrown(IllegalArgumentException)
+
+        when:
+        resp.decode(Unpooled.wrappedBuffer('*1\r\n$536870913\r\n'.bytes))
+        then:
+        thrown(IllegalArgumentException)
+
+        expect:
+        new Request(new byte[0][0], false, false).cmd() == ''
+        new Request(null, false, true).toString().contains('data.length=0')
+    }
 }
