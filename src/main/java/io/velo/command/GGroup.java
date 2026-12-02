@@ -386,7 +386,7 @@ public class GGroup extends BaseCommand {
         }
 
         if (expireAt != expireAtOld) {
-            cv.setSeq(snowFlake.nextId());
+            cv.setSeq(snowFlakeForSlot(slotWithKeyHash.slot()).nextId());
             cv.setKeyHash(slotWithKeyHash.keyHash());
             cv.setExpireAt(expireAt);
 

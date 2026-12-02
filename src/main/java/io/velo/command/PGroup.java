@@ -356,7 +356,7 @@ public class PGroup extends BaseCommand {
 
         // a new sequence number is needed, the replication compares the sequences to know
         // which value is the newer one, the expire time change is a new write
-        cv.setSeq(snowFlake.nextId());
+        cv.setSeq(snowFlakeForSlot(slotWithKeyHash.slot()).nextId());
         cv.setExpireAt(CompressedValue.NO_EXPIRE);
         putToOneSlot(slotWithKeyHash.slot(), slotWithKeyHash, cv);
         return IntegerReply.REPLY_1;
@@ -378,7 +378,7 @@ public class PGroup extends BaseCommand {
         var costT = (System.nanoTime() - beginT) / 1000;
 
         var cv = new CompressedValue();
-        cv.setSeq(snowFlake.nextId());
+        cv.setSeq(snowFlakeForSlot(s.slot()).nextId());
         cv.setDictSeqOrSpType(CompressedValue.SP_TYPE_HLL);
         cv.setKeyHash(s.keyHash());
         cv.setExpireAt(expireAt);
@@ -386,10 +386,11 @@ public class PGroup extends BaseCommand {
         putToOneSlot(s.slot(), s, cv);
 
         // stats
-        compressStats.totalInputLength += encoded.length;
-        compressStats.compressedCount++;
-        compressStats.compressedTotalLength += compressed.length;
-        compressStats.compressedCostTimeTotalUs += costT;
+        var stats = compressStatsForSlot(s.slot());
+        stats.totalInputLength += encoded.length;
+        stats.compressedCount++;
+        stats.compressedTotalLength += compressed.length;
+        stats.compressedCostTimeTotalUs += costT;
     }
 
     /**
@@ -417,8 +418,9 @@ public class PGroup extends BaseCommand {
         var costT = System.nanoTime() - beginT;
 
         // stats
-        compressStats.decompressedCount++;
-        compressStats.decompressedCostTimeTotalNs += costT;
+        var stats = compressStatsForSlot(s.slot());
+        stats.decompressedCount++;
+        stats.decompressedCostTimeTotalNs += costT;
 
         var is = new ByteArrayInputStream(decompressed);
         try {

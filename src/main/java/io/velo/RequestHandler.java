@@ -59,6 +59,16 @@ public class RequestHandler {
 
     final CompressStats compressStats;
 
+    /**
+     * Returns this slot worker's compression statistics collector.
+     *
+     * @return the compression stats instance
+     */
+    @VisibleForTesting
+    public CompressStats getCompressStats() {
+        return compressStats;
+    }
+
     private Runnable metricsUnregister;
 
     final TrainSampleJob trainSampleJob;

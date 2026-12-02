@@ -1,15 +1,20 @@
 package io.velo.command
 
+import io.activej.config.Config
 import io.activej.eventloop.Eventloop
 import io.velo.BaseCommand
 import io.velo.CompressedValue
+import io.velo.RequestHandler
+import io.velo.SnowFlake
 import io.velo.SocketInspector
 import io.velo.SocketInspectorTest
 import io.velo.acl.AclUsers
 import io.velo.acl.RPubSub
 import io.velo.mock.ByPassGetSet
 import io.velo.mock.InMemoryGetSet
+import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
+import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
 import io.velo.persist.OneSlot
 import io.velo.reply.*
@@ -615,7 +620,48 @@ class PGroupTest extends Specification {
         localStore.map['local_dst'].expireAt == localExpireAt
         localStore.readCount['local_dst'].get() == 1
 
+        when: 'HLL write and read on slot 1 use slot 1 worker services rather than worker 0'
+        def lp = LocalPersist.instance
+        LocalPersistTest.prepareLocalPersist((byte) 2, (short) 2)
+        def tid = Thread.currentThread().threadId()
+        lp.fixSlotThreadId((short) 0, tid)
+        lp.fixSlotThreadId((short) 1, tid)
+        def sf0 = new SnowFlake(0, 0)
+        def sf1 = new SnowFlake(0, 1)
+        def h0 = new RequestHandler((byte) 0, (byte) 2, (short) 2, sf0, Config.create())
+        def h1 = new RequestHandler((byte) 1, (byte) 2, (short) 2, sf1, Config.create())
+        lp.oneSlot((short) 0).setRequestHandler(h0)
+        lp.oneSlot((short) 1).setRequestHandler(h1)
+
+        def slot1PGroup = new PGroup('pfadd', null, null)
+        slot1PGroup.init(h0)
+        String hllSlot1Key = null
+        for (int i = 0; i < 100; i++) {
+            def cand = "hll_slot1_$i"
+            if (BaseCommand.slot(cand.bytes, 2).slot() == (short) 1) {
+                hllSlot1Key = cand
+                break
+            }
+        }
+        assert hllSlot1Key != null
+        def addReply = slot1PGroup.execute("pfadd $hllSlot1Key e1 e2")
+        def countReply = slot1PGroup.execute("pfcount $hllSlot1Key")
+        then:
+        addReply == IntegerReply.REPLY_1
+        countReply instanceof IntegerReply
+        (countReply as IntegerReply).integer == 2
+        sf1.lastNextId > 0
+        sf0.lastNextId == 0
+        h1.getCompressStats().compressedCount == 1
+        h1.getCompressStats().decompressedCount == 1
+        h0.getCompressStats().compressedCount == 0
+        h0.getCompressStats().decompressedCount == 0
+
         cleanup:
+        h0?.stop()
+        h1?.stop()
+        LocalPersist.instance.cleanUp()
+        Consts.persistDir.deleteDir()
         eventloop?.breakEventloop()
         eventloopDst?.breakEventloop()
         eventloopSrc?.breakEventloop()

@@ -854,7 +854,7 @@ public class HGroup extends BaseCommand {
 
             if (isPersist) {
                 // remove expiration
-                fieldCv.setSeq(snowFlake.nextId());
+                fieldCv.setSeq(snowFlakeForSlot(fieldSlotWithKeyHash.slot()).nextId());
                 fieldCv.setExpireAt(CompressedValue.NO_EXPIRE);
                 setCv(fieldCv, fieldSlotWithKeyHash);
                 rhk.putCachedExpireAt(field, CompressedValue.NO_EXPIRE);
@@ -1065,7 +1065,7 @@ public class HGroup extends BaseCommand {
             }
 
             // set expiration
-            fieldCv.setSeq(snowFlake.nextId());
+            fieldCv.setSeq(snowFlakeForSlot(fieldSlotWithKeyHash.slot()).nextId());
             fieldCv.setExpireAt(expireAt);
             setCv(fieldCv, fieldSlotWithKeyHash);
             rhk.putCachedExpireAt(field, expireAt);
@@ -1489,7 +1489,7 @@ public class HGroup extends BaseCommand {
             }
 
             if (hasExpireOption && fieldCv != null) {
-                fieldCv.setSeq(snowFlake.nextId());
+                fieldCv.setSeq(snowFlakeForSlot(sFieldKey.slot()).nextId());
                 fieldCv.setExpireAt(expireAt);
                 setCv(fieldCv, sFieldKey);
                 rhk.putCachedExpireAt(field, expireAt);

@@ -319,7 +319,7 @@ public class EGroup extends BaseCommand {
             return IntegerReply.REPLY_1;
         }
 
-        cv.setSeq(snowFlake.nextId());
+        cv.setSeq(snowFlakeForSlot(slotWithKeyHash.slot()).nextId());
         cv.setKeyHash(slotWithKeyHash.keyHash());
         cv.setExpireAt(expireAt);
 
