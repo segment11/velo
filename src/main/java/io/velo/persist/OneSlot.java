@@ -1239,7 +1239,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         ).toRecord();
     }
 
-    private BigKeyTopK bigKeyTopK;
+    private volatile BigKeyTopK bigKeyTopK;
 
     /**
      * Returns the big-key top-k monitor for this slot.
@@ -3231,8 +3231,9 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             map.put("binlog_file_count", (double) seqBinlog.fileCount());
         }
 
-        if (bigKeyTopK != null) {
-            map.put("big_key_count", (double) bigKeyTopK.sizeIfBiggerThan(ConfForGlobal.bigKeyLengthCheckMinSize));
+        var topK = bigKeyTopK;
+        if (topK != null) {
+            map.put("big_key_count", (double) topK.sizeIfBiggerThan(ConfForGlobal.bigKeyLengthCheckMinSize));
         }
 
         var hitMissTotal = kvLRUHitTotal + kvLRUMissTotal;

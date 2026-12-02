@@ -2,6 +2,11 @@ package io.velo.monitor
 
 import spock.lang.Specification
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
 class BigKeyTopKTest extends Specification {
     def 'test top k'() {
         given:
@@ -100,5 +105,68 @@ class BigKeyTopKTest extends Specification {
         snapshot[0].key() == 'b'
         snapshot[1].key() == 'c'
         snapshot[2].key() == 'a'
+    }
+
+    def 'concurrent add remove and monitoring reads never throw or corrupt state'() {
+        given:
+        def topK = new BigKeyTopK(16)
+        def stop = new AtomicBoolean(false)
+        def failure = new AtomicReference<Throwable>()
+        def ready = new CountDownLatch(3)
+
+        def writer = Thread.start {
+            ready.countDown()
+            try {
+                for (int i = 0; i < 20_000 && failure.get() == null; i++) {
+                    String k = 'k:' + (i % 64)
+                    topK.add(k, 1000 + (i % 5000))
+                    if ((i & 3) == 0) {
+                        topK.remove('k:' + ((i + 7) % 64))
+                    }
+                }
+            } catch (Throwable t) {
+                failure.compareAndSet(null, t)
+            } finally {
+                stop.set(true)
+            }
+        }
+
+        def reader1 = Thread.start {
+            ready.countDown()
+            try {
+                while (!stop.get() && failure.get() == null) {
+                    int count = topK.sizeIfBiggerThan(2000)
+                    assert count >= 0 && count <= topK.k
+                    def snap = topK.snapshotDescending()
+                    assert snap.size() <= topK.k
+                }
+            } catch (Throwable t) {
+                failure.compareAndSet(null, t)
+            }
+        }
+
+        def reader2 = Thread.start {
+            ready.countDown()
+            try {
+                while (!stop.get() && failure.get() == null) {
+                    for (var entry : topK.queue) {
+                        assert entry != null && entry.key() != null
+                    }
+                }
+            } catch (Throwable t) {
+                failure.compareAndSet(null, t)
+            }
+        }
+
+        when:
+        ready.await(5, TimeUnit.SECONDS)
+        writer.join(10_000)
+        stop.set(true)
+        reader1.join(5_000)
+        reader2.join(5_000)
+
+        then:
+        failure.get() == null
+        topK.size() <= 16
     }
 }

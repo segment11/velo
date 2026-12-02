@@ -51,13 +51,13 @@ public class BigKeyTopK {
     /** The priority queue ordered by byte length. */
     private final PriorityQueue<BigKey> queue;
 
-    /** Returns the priority queue holding the keys. */
-    public PriorityQueue<BigKey> getQueue() {
-        return queue;
+    /** Returns a snapshot copy of the priority queue holding the keys. */
+    public synchronized PriorityQueue<BigKey> getQueue() {
+        return new PriorityQueue<>(queue);
     }
 
     /** Returns the number of keys currently held. */
-    public int size() {
+    public synchronized int size() {
         return queue.size();
     }
 
@@ -65,16 +65,23 @@ public class BigKeyTopK {
      * @param checkLength the minimum length threshold
      * @return the number of keys with length >= checkLength
      */
-    public int sizeIfBiggerThan(int checkLength) {
-        return (int) queue.stream()
-                .filter(one -> one.length >= checkLength)
-                .count();
+    public synchronized int sizeIfBiggerThan(int checkLength) {
+        int count = 0;
+        for (BigKey one : queue) {
+            if (one.length >= checkLength) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**
      * @param k the number of top keys to track
      */
     public BigKeyTopK(int k) {
+        if (k <= 0) {
+            throw new IllegalArgumentException("k must be positive, got: " + k);
+        }
         this.k = k;
         this.queue = new PriorityQueue<>(k, Comparator.comparingInt(a -> a.length));
     }
@@ -83,7 +90,7 @@ public class BigKeyTopK {
      * @param key    the key to add
      * @param length the byte length of the key
      */
-    public void add(String key, int length) {
+    public synchronized void add(String key, int length) {
         BigKey added = new BigKey(key, length);
         boolean isRemoved = queue.removeIf(one -> one.equals(added));
         if (isRemoved) {
@@ -91,10 +98,9 @@ public class BigKeyTopK {
             return;
         }
 
-        assert k > 0;
         if (queue.size() == k) {
             BigKey peek = queue.peek();
-            if (peek.length < length) {
+            if (peek != null && peek.length < length) {
                 queue.poll();
                 queue.add(added);
             }
@@ -106,14 +112,14 @@ public class BigKeyTopK {
     /**
      * @param key the key to remove from tracking
      */
-    public void remove(String key) {
+    public synchronized void remove(String key) {
         queue.removeIf(one -> one.key().equals(key));
     }
 
     /**
      * @return a snapshot of tracked keys sorted by length descending
      */
-    public List<BigKey> snapshotDescending() {
+    public synchronized List<BigKey> snapshotDescending() {
         return queue.stream()
                 .sorted(Comparator.comparingInt(BigKey::length).reversed())
                 .toList();
