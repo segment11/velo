@@ -623,6 +623,15 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         this.requestHandler = requestHandler;
     }
 
+    /**
+     * Returns the request handler bound to this slot worker, or {@code null} when unbound (e.g. in unit tests).
+     *
+     * @return the owning worker's request handler, or {@code null}
+     */
+    public @Nullable RequestHandler getRequestHandler() {
+        return requestHandler;
+    }
+
     private volatile RequestHandler requestHandler;
 
     /**

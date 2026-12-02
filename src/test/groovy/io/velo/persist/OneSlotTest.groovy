@@ -33,6 +33,23 @@ class OneSlotTest extends Specification {
         Modifier.isVolatile(OneSlot.getDeclaredField('threadIdProtectedForSafe').modifiers)
     }
 
+    def 'test getRequestHandler'() {
+        given:
+        def oneSlot = new OneSlot(slot)
+        def handler = new RequestHandler((byte) 0, (byte) 1, (short) 1, new SnowFlake(1, 1), Config.create())
+
+        expect:
+        oneSlot.getRequestHandler() == null
+
+        when:
+        oneSlot.setRequestHandler(handler)
+        then:
+        oneSlot.getRequestHandler().is(handler)
+
+        cleanup:
+        handler.stop()
+    }
+
     def 'test mock'() {
         given:
         def oneSlot = new OneSlot(slot, Consts.slotDir, null, null)

@@ -398,6 +398,7 @@ public abstract class BaseCommand {
      */
     public BaseCommand init(RequestHandler requestHandler) {
         this.requestHandler = requestHandler;
+        this.workerId = requestHandler.workerId;
         this.slotWorkers = requestHandler.slotWorkers;
         this.slotNumber = requestHandler.slotNumber;
         this.compressStats = requestHandler.compressStats;
@@ -406,6 +407,43 @@ public abstract class BaseCommand {
         this.trainSampleJob = requestHandler.trainSampleJob;
         this.sampleToTrainList = requestHandler.sampleToTrainList;
         return this;
+    }
+
+    /**
+     * Resolves the {@link RequestHandler} bound to the owning worker of {@code slot}, or {@code null}
+     * when running with {@code byPassGetSet} or on an unbound/uninitialized slot (unit tests).
+     *
+     * @param slot the target slot index
+     * @return the owning worker's request handler, or {@code null}
+     */
+    protected @Nullable RequestHandler workerHandlerForSlot(short slot) {
+        if (byPassGetSet != null || !localPersist.isOneSlotInitialized(slot)) {
+            return null;
+        }
+        var oneSlot = localPersist.oneSlot(slot);
+        return oneSlot != null ? oneSlot.getRequestHandler() : null;
+    }
+
+    /**
+     * Returns the {@link SnowFlake} owned by the worker for {@code slot}, falling back to this command's instance.
+     *
+     * @param slot the target slot index
+     * @return the thread-confined snowflake generator for the target slot
+     */
+    protected SnowFlake snowFlakeForSlot(short slot) {
+        var rh = workerHandlerForSlot(slot);
+        return rh != null && rh.snowFlake != null ? rh.snowFlake : snowFlake;
+    }
+
+    /**
+     * Returns the {@link CompressStats} owned by the worker for {@code slot}, falling back to this command's instance.
+     *
+     * @param slot the target slot index
+     * @return the thread-confined compression stats for the target slot
+     */
+    protected CompressStats compressStatsForSlot(short slot) {
+        var rh = workerHandlerForSlot(slot);
+        return rh != null && rh.compressStats != null ? rh.compressStats : compressStats;
     }
 
     /**
@@ -927,8 +965,9 @@ public abstract class BaseCommand {
             var costT = System.nanoTime() - beginT;
 
             // stats
-            compressStats.decompressedCount++;
-            compressStats.decompressedCostTimeTotalNs += costT;
+            var activeCompressStats = slotWithKeyHash != null ? compressStatsForSlot(slotWithKeyHash.slot()) : compressStats;
+            activeCompressStats.decompressedCount++;
+            activeCompressStats.decompressedCostTimeTotalNs += costT;
 
             if (slotWithKeyHash != null && byPassGetSet == null) {
                 localPersist.oneSlot(slotWithKeyHash.slot).monitorBigKeyByValueLength(slotWithKeyHash.rawKey, decompressed.length);
@@ -1067,7 +1106,7 @@ public abstract class BaseCommand {
             setNumber(cv.numberValue(), slotWithKeyHash, cv.getExpireAt());
         } else {
             // update to new seq
-            cv.setSeq(snowFlake.nextId());
+            cv.setSeq(snowFlakeForSlot(slotWithKeyHash.slot()).nextId());
             // update key hash
             cv.setKeyHash(slotWithKeyHash.keyHash());
 
@@ -1141,10 +1180,18 @@ public abstract class BaseCommand {
      */
     public void set(byte[] valueBytes, @NotNull SlotWithKeyHash slotWithKeyHash, int spType, long expireAt, boolean ignoreReadonly) {
         var key = slotWithKeyHash.rawKey;
+        var slot = slotWithKeyHash.slot;
+        var workerHandler = workerHandlerForSlot(slot);
+        var activeSnowFlake = workerHandler != null && workerHandler.snowFlake != null ? workerHandler.snowFlake : snowFlake;
+        var activeCompressStats = workerHandler != null && workerHandler.compressStats != null ? workerHandler.compressStats : compressStats;
+        var activeTrainSampleJob = workerHandler != null && workerHandler.trainSampleJob != null ? workerHandler.trainSampleJob : trainSampleJob;
+        var activeSampleToTrainList = workerHandler != null ? workerHandler.sampleToTrainList : sampleToTrainList;
+        var activeTrainSampleListMaxSize = workerHandler != null ? workerHandler.trainSampleListMaxSize : trainSampleListMaxSize;
+
         if (bigStringNoMemoryCopy != null) {
-            var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot);
-            var seq = snowFlake.nextId();
-            var bigStringUuid = snowFlake.nextId();
+            var oneSlot = localPersist.oneSlot(slot);
+            var seq = activeSnowFlake.nextId();
+            var bigStringUuid = activeSnowFlake.nextId();
 
             var cvAsBigString = new CompressedValue();
             cvAsBigString.setSeq(seq);
@@ -1154,15 +1201,15 @@ public abstract class BaseCommand {
 
             if (bigStringNoMemoryCopy.length <= ConfForGlobal.bigStringNoCompressMinSize) {
                 // can do compress
-                compressStats.totalInputLength += bigStringNoMemoryCopy.length;
+                activeCompressStats.totalInputLength += bigStringNoMemoryCopy.length;
                 var beginT = System.nanoTime();
                 var cr = CompressedValue.compress(valueBytes, bigStringNoMemoryCopy.offset, bigStringNoMemoryCopy.length, Dict.SELF_ZSTD_DICT);
                 var costT = (System.nanoTime() - beginT) / 1000;
 
                 // stats
-                compressStats.compressedCount++;
-                compressStats.compressedTotalLength += cr.data().length;
-                compressStats.compressedCostTimeTotalUs += costT;
+                activeCompressStats.compressedCount++;
+                activeCompressStats.compressedTotalLength += cr.data().length;
+                activeCompressStats.compressedCostTimeTotalUs += costT;
 
                 var isWriteOk = oneSlot.getBigStringFiles().writeBigStringBytes(bigStringUuid, slotWithKeyHash.bucketIndex, slotWithKeyHash.keyHash, cr.data());
                 if (!isWriteOk) {
@@ -1172,8 +1219,8 @@ public abstract class BaseCommand {
                 cvAsBigString.setCompressedDataAsBigString(bigStringUuid, cr.isCompressed() ? Dict.SELF_ZSTD_DICT_SEQ : CompressedValue.NULL_DICT_SEQ);
             } else {
                 // do not compress
-                compressStats.totalInputLength += bigStringNoMemoryCopy.length;
-                compressStats.rawCount++;
+                activeCompressStats.totalInputLength += bigStringNoMemoryCopy.length;
+                activeCompressStats.rawCount++;
                 var isWriteOk = oneSlot.getBigStringFiles().writeBigStringBytes(bigStringUuid, slotWithKeyHash.bucketIndex, slotWithKeyHash.keyHash,
                         valueBytes, bigStringNoMemoryCopy.offset, bigStringNoMemoryCopy.length);
                 if (!isWriteOk) {
@@ -1185,8 +1232,8 @@ public abstract class BaseCommand {
 
             // Big-string file is already written above; OneSlot.put detects cv.isBigString() and appends BIG_STRING_REF.
             oneSlot.put(key, slotWithKeyHash.bucketIndex, cvAsBigString);
-            SocketInspector.updateLastSetSeq(socket, cvAsBigString.getSeq(), slotWithKeyHash.slot);
-            updateLastSetLsnIfPresent(oneSlot, slotWithKeyHash.slot);
+            SocketInspector.updateLastSetSeq(socket, cvAsBigString.getSeq(), slot);
+            updateLastSetLsnIfPresent(oneSlot, slot);
 
             if (byPassGetSet == null) {
                 oneSlot.monitorBigKeyByValueLength(slotWithKeyHash.rawKey, bigStringNoMemoryCopy.length);
@@ -1218,7 +1265,7 @@ public abstract class BaseCommand {
             }
         }
 
-        compressStats.totalInputLength += valueBytes.length;
+        activeCompressStats.totalInputLength += valueBytes.length;
 
         var preferDoCompress = valueBytes.length >= DictMap.TO_COMPRESS_MIN_DATA_LENGTH && valueBytes.length <= ConfForGlobal.bigStringNoCompressMinSize;
         var preferDoCompressUseSelfDict = valueBytes.length >= DictMap.TO_COMPRESS_USE_SELF_DICT_MIN_DATA_LENGTH;
@@ -1236,8 +1283,7 @@ public abstract class BaseCommand {
             }
         }
 
-        var slot = slotWithKeyHash.slot;
-        var seq = snowFlake.nextId();
+        var seq = activeSnowFlake.nextId();
         if (ConfForGlobal.isValueSetUseCompression && preferDoCompress && dict != null) {
             var beginT = System.nanoTime();
             // dict may be null
@@ -1254,20 +1300,20 @@ public abstract class BaseCommand {
             putToOneSlot(slot, slotWithKeyHash, cv, ignoreReadonly);
 
             // stats
-            compressStats.compressedCount++;
-            compressStats.compressedTotalLength += cv.getCompressedLength();
-            compressStats.compressedCostTimeTotalUs += costT;
+            activeCompressStats.compressedCount++;
+            activeCompressStats.compressedTotalLength += cv.getCompressedLength();
+            activeCompressStats.compressedCostTimeTotalUs += costT;
 
             if (ConfForGlobal.isOnDynTrainDictForCompression) {
                 if (dict == Dict.SELF_ZSTD_DICT) {
                     // add to the train sample list
-                    if (sampleToTrainList.size() < trainSampleListMaxSize) {
+                    if (activeSampleToTrainList.size() < activeTrainSampleListMaxSize) {
                         var kv = new TrainSampleJob.TrainSampleKV(key, null, cv.getSeq(), valueBytes);
-                        sampleToTrainList.add(kv);
+                        activeSampleToTrainList.add(kv);
                     } else {
                         // no async train, latency sensitive
-                        trainSampleJob.resetSampleToTrainList(sampleToTrainList);
-                        handleTrainSampleResult(trainSampleJob.train());
+                        activeTrainSampleJob.resetSampleToTrainList(activeSampleToTrainList);
+                        handleTrainSampleResult(activeTrainSampleJob.train(), activeSampleToTrainList);
                     }
                 }
             }
@@ -1283,20 +1329,20 @@ public abstract class BaseCommand {
 
             if (ConfForGlobal.isValueSetUseCompression && ConfForGlobal.isOnDynTrainDictForCompression) {
                 // add to the train sample list
-                if (sampleToTrainList.size() < trainSampleListMaxSize) {
+                if (activeSampleToTrainList.size() < activeTrainSampleListMaxSize) {
                     if (preferDoCompress) {
                         var kv = new TrainSampleJob.TrainSampleKV(key, null, cvRaw.getSeq(), valueBytes);
-                        sampleToTrainList.add(kv);
+                        activeSampleToTrainList.add(kv);
                     }
                 } else {
                     // no async train, latency sensitive
-                    trainSampleJob.resetSampleToTrainList(sampleToTrainList);
-                    handleTrainSampleResult(trainSampleJob.train());
+                    activeTrainSampleJob.resetSampleToTrainList(activeSampleToTrainList);
+                    handleTrainSampleResult(activeTrainSampleJob.train(), activeSampleToTrainList);
                 }
             }
 
             // stats — tracked unconditionally, not gated behind the training flag
-            compressStats.rawCount++;
+            activeCompressStats.rawCount++;
         }
 
         var indexHandlerPool = localPersist.getIndexHandlerPool();
@@ -1409,6 +1455,11 @@ public abstract class BaseCommand {
 
     @VisibleForTesting
     void handleTrainSampleResult(TrainSampleJob.TrainSampleResult trainSampleResult) {
+        handleTrainSampleResult(trainSampleResult, sampleToTrainList);
+    }
+
+    private void handleTrainSampleResult(TrainSampleJob.TrainSampleResult trainSampleResult,
+                                         List<TrainSampleJob.TrainSampleKV> targetSampleToTrainList) {
         if (trainSampleResult == null) {
             return;
         }
@@ -1420,19 +1471,13 @@ public abstract class BaseCommand {
                 var keyPrefix = entry.getKey();
                 var dict = entry.getValue();
                 dictMap.putDict(keyPrefix, dict);
-//                var oldDict = dictMap.putDict(keyPrefixOrSuffix, dict);
-//                if (oldDict != null) {
-//                    // keep old dict, because may be used by another worker
-//                    // when start server, early dict will be overwritten by new dict with the same key prefix, need not persist again?
-//                    dictMap.putDict(keyPrefixOrSuffix + "_" + new Random().nextInt(10000), oldDict);
-//                }
             }
         }
 
         var removedSampleKVSeqList = trainSampleResult.removedSampleKVSeqList();
         if (!removedSampleKVSeqList.isEmpty()) {
             // remove sample already trained
-            sampleToTrainList.removeIf(kv -> removedSampleKVSeqList.contains(kv.seq()));
+            targetSampleToTrainList.removeIf(kv -> removedSampleKVSeqList.contains(kv.seq()));
         }
     }
 

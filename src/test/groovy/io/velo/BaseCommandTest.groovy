@@ -1387,4 +1387,81 @@ class BaseCommandTest extends Specification {
         loopThread?.join(2_000)
     }
 
+    def 'test target slot worker services isolation'() {
+        given:
+        def localPersist = LocalPersist.instance
+        LocalPersistTest.prepareLocalPersist((byte) 2, (short) 2)
+        def currentThreadId = Thread.currentThread().threadId()
+        localPersist.fixSlotThreadId((short) 0, currentThreadId)
+        localPersist.fixSlotThreadId((short) 1, currentThreadId)
+
+        def snowFlake0 = new SnowFlake(0, 0)
+        def snowFlake1 = new SnowFlake(0, 1)
+        def handler0 = new RequestHandler((byte) 0, (byte) 2, (short) 2, snowFlake0, Config.create())
+        def handler1 = new RequestHandler((byte) 1, (byte) 2, (short) 2, snowFlake1, Config.create())
+
+        def oneSlot0 = localPersist.oneSlot((short) 0)
+        def oneSlot1 = localPersist.oneSlot((short) 1)
+        oneSlot0.setRequestHandler(handler0)
+        oneSlot1.setRequestHandler(handler1)
+
+        def c = new SubCommand('set', null, null)
+        c.init(handler0)
+
+        // pick a key hashing to slot 1
+        String keyInSlot1 = null
+        BaseCommand.SlotWithKeyHash sSlot1 = null
+        for (int i = 0; i < 100; i++) {
+            def candidate = 'slot1_key_' + i
+            def s = BaseCommand.slot(candidate.bytes, 2)
+            if (s.slot() == (short) 1) {
+                keyInSlot1 = candidate
+                sSlot1 = s
+                break
+            }
+        }
+        assert keyInSlot1 != null
+
+        // value large enough to trigger self-zstd compression
+        def compressibleBytes = ('velo_compressible_payload_' * 30).bytes
+        def oldCompress = ConfForGlobal.isValueSetUseCompression
+        ConfForGlobal.isValueSetUseCompression = true
+
+        when: 'a command initialized on worker 0 writes and reads a key on slot 1'
+        c.set(compressibleBytes, sSlot1)
+        def cvRead = c.getCv(sSlot1)
+        def bytesRead = c.getValueBytesByCv(cvRead, sSlot1)
+        then: 'slot 1 worker services are used, worker 0 services stay untouched'
+        bytesRead == compressibleBytes
+        snowFlake1.lastNextId > 0
+        snowFlake0.lastNextId == 0
+        handler1.compressStats.totalInputLength >= compressibleBytes.length
+        handler1.compressStats.compressedCount == 1
+        handler1.compressStats.decompressedCount == 1
+        handler0.compressStats.totalInputLength == 0
+        handler0.compressStats.compressedCount == 0
+        handler0.compressStats.decompressedCount == 0
+
+        when: 'setCv writes an already-compressed value to slot 1'
+        def prevSeq1 = snowFlake1.lastNextId
+        c.setCv(cvRead, sSlot1)
+        then: 'slot 1 snowFlake advances while worker 0 snowFlake stays untouched'
+        snowFlake1.lastNextId > prevSeq1
+        snowFlake0.lastNextId == 0
+
+        when: 'byPassGetSet is active (mock test mode)'
+        c.byPassGetSet = new InMemoryGetSet()
+        c.set(compressibleBytes, sSlot1)
+        then: 'falls back to origin command snowFlake and compressStats'
+        snowFlake0.lastNextId > 0
+        handler0.compressStats.totalInputLength >= compressibleBytes.length
+
+        cleanup:
+        ConfForGlobal.isValueSetUseCompression = oldCompress
+        handler0.stop()
+        handler1.stop()
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
 }
