@@ -2,6 +2,7 @@ package io.velo.extend;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.NoSuchElementException;
 
 /**
  * Compressed array of longs using delta encoding.
@@ -13,6 +14,13 @@ public class ZippedLongArray {
 
     /** Number of shards added when expansion is needed. */
     private static final int SHARD_EXPAND_COUNT = 128;
+
+    /**
+     * Maximum supported absolute value ({@code 2^59 - 1}), so both raw values and
+     * per-shard deltas ({@code |value - base| < 2^60}) always fit within 8 encoded bytes
+     * (60 magnitude bits + 1 sign bit + 3 length bits encoding lengths 1..8 as 0..7).
+     */
+    public static final long MAX_ABS_VALUE = (1L << 59) - 1L;
 
     /** Current number of shards allocated. */
     int shardCount = SHARD_EXPAND_COUNT;
@@ -33,6 +41,9 @@ public class ZippedLongArray {
      * @param count expected number of long values to store
      */
     public ZippedLongArray(int count) {
+        if (count < 0) {
+            throw new IllegalArgumentException("count must be non-negative: " + count);
+        }
         shardCount = count / SHARD_SIZE + 1;
         shards = new byte[shardCount][];
     }
@@ -42,14 +53,18 @@ public class ZippedLongArray {
         shards = new byte[shardCount][];
     }
 
+    private static int decodeLen(byte header) {
+        return (Byte.toUnsignedInt(header) >>> 5) + 1;
+    }
+
     /**
      * @param value the long value to add
-     * @throws IllegalArgumentException if value exceeds maximum supported
+     * @throws IllegalArgumentException if value exceeds maximum supported magnitude
      */
     public void add(long value) {
-        if (Math.abs(value) >= 0xf0L << 55) {
+        if (value < -MAX_ABS_VALUE || value > MAX_ABS_VALUE) {
             throw new IllegalArgumentException(
-                "Number too large, do not support bigger(equal) than 0xf0L << 55");
+                "Number out of supported range [-" + MAX_ABS_VALUE + ", " + MAX_ABS_VALUE + "]: " + value);
         }
 
         if (shards[shardCursor] == null) {
@@ -59,12 +74,7 @@ public class ZippedLongArray {
         var buf = ByteBuffer.wrap(shards[shardCursor]);
         buf.position(lastNumPos);
 
-        var zipped = deflate(value);
-
-        if (lastNumPos > 0) {
-            zipped = deflate(value - get(shardCursor * SHARD_SIZE));
-        }
-
+        byte[] zipped;
         if (size - shardCursor * SHARD_SIZE + 1 > SHARD_SIZE) {
             var zippedArray = new byte[buf.position()];
             System.arraycopy(buf.array(), 0, zippedArray, 0, zippedArray.length);
@@ -79,6 +89,10 @@ public class ZippedLongArray {
 
             lastNumPos = 0;
             zipped = deflate(value);
+        } else if (lastNumPos > 0) {
+            zipped = deflate(value - get(shardCursor * SHARD_SIZE));
+        } else {
+            zipped = deflate(value);
         }
 
         buf.put(zipped);
@@ -90,29 +104,32 @@ public class ZippedLongArray {
     /**
      * @param ix the index of the value to retrieve
      * @return the long value at the specified index
-     * @throws ArrayIndexOutOfBoundsException if index is out of bounds
+     * @throws IndexOutOfBoundsException if index is out of bounds
      */
     public long get(int ix) {
+        if (ix < 0 || ix >= size) {
+            throw new IndexOutOfBoundsException("index=" + ix + ", size=" + size);
+        }
         int i = ix / SHARD_SIZE;
         ix %= SHARD_SIZE;
 
         var shard = shards[i];
         long offset = 0;
         if (ix > 0) {
-            int len = (Byte.toUnsignedInt(shard[0]) >>> 5);
-            offset = inflate(shards[i], 0, len);
+            int len = decodeLen(shard[0]);
+            offset = inflate(shard, 0, len);
         }
 
         int numPos = 0;
         while (ix > 0) {
-            int len = (Byte.toUnsignedInt(shard[numPos]) >>> 5);
+            int len = decodeLen(shard[numPos]);
 
             numPos += len;
             ix -= 1;
         }
 
-        int len = (Byte.toUnsignedInt(shard[numPos]) >>> 5);
-        return offset + inflate(shards[i], numPos, len);
+        int len = decodeLen(shard[numPos]);
+        return offset + inflate(shard, numPos, len);
     }
 
     private void expandShards() {
@@ -130,10 +147,10 @@ public class ZippedLongArray {
         int n = 0;
         do {
             tp[n++] = (byte) num;
-        } while (((num & ~0x0f) | (num >>= 8)) > 0);
+        } while (((num & ~0x0fL) | (num >>>= 8)) != 0);
 
-        tp[n - 1] = (byte) (tp[n - 1] | (n) << 5);
-        tp[n - 1] = (byte) (tp[n - 1] | negative << 4);
+        tp[n - 1] = (byte) (tp[n - 1] | ((n - 1) << 5));
+        tp[n - 1] = (byte) (tp[n - 1] | (negative << 4));
 
         var zipped = new byte[n];
         for (int i = n; i > 0; i--) {
@@ -142,20 +159,16 @@ public class ZippedLongArray {
         return zipped;
     }
 
-    private static long inflate(byte[] bag) {
-        return inflate(bag, 0, bag.length);
-    }
-
     private static long inflate(byte[] shard, int numPos, int len) {
         long data = 0;
 
         for (int i = 0; i < len; i++) {
-            data |= (long) (0xff & shard[numPos + i]) << (len - i - 1) * 8;
+            data |= (long) (0xff & shard[numPos + i]) << ((len - i - 1) * 8);
         }
 
-        long negative = data & (0x10L << (len - 1) * 8);
-        data &= ~(0xf0L << (len - 1) * 8);
-        return negative > 0 ? -data : data;
+        long negative = data & (0x10L << ((len - 1) * 8));
+        data &= ~(0xf0L << ((len - 1) * 8));
+        return negative != 0 ? -data : data;
     }
 
     /**
@@ -193,43 +206,49 @@ public class ZippedLongArray {
          * @throws IndexOutOfBoundsException if subset is out of bounds
          */
         private ZippedIterator(int ix, int count) {
-            if (ix + count > size) {
+            if (ix < 0 || count < 0 || (long) ix + count > size) {
                 throw new IndexOutOfBoundsException(
-                    "end index overflow:" + (ix + count) + " of " + size);
+                    "invalid range: ix=" + ix + ", count=" + count + ", size=" + size);
+            }
+            this.count = count;
+            if (count == 0) {
+                return;
             }
 
             shardIndex = ix / SHARD_SIZE;
             ix %= SHARD_SIZE;
 
             var shard = shards[shardIndex];
-            curOffset = inflate(shard, 0, (0xff & shard[0]) >>> 5);
+            curOffset = inflate(shard, 0, decodeLen(shard[0]));
 
             while (ix > 0) {
-                int len = (0xff & shard[numPos]) >>> 5;
+                int len = decodeLen(shard[numPos]);
                 numPos += len;
                 ix -= 1;
             }
-            this.count = count;
         }
 
         /** @return the next long value in the subset */
         public long nextLong() {
+            if (count <= 0) {
+                throw new NoSuchElementException();
+            }
             var shard = shards[shardIndex];
-            int len = (0xff & shard[numPos]) >>> 5;
+            int len = decodeLen(shard[numPos]);
 
             long data = numPos > 0 ? curOffset + inflate(shard, numPos, len)
                 : inflate(shard, numPos, len);
 
             numPos += len;
+            count--;
 
-            if (numPos >= shard.length) {
+            if (count > 0 && numPos >= shard.length) {
                 shardIndex++;
                 numPos = 0;
 
                 shard = shards[shardIndex];
-                curOffset = inflate(shard, 0, (0xff & shard[0]) >>> 5);
+                curOffset = inflate(shard, 0, decodeLen(shard[0]));
             }
-            count--;
 
             return data;
         }
