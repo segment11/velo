@@ -2,19 +2,39 @@
 
 ## Overview
 
-Response encoding is centered on the
+Command handlers return the sealed
+[`CommandResult`](/home/kerry/ws/velo/src/main/java/io/velo/reply/CommandResult.java) interface
+(`permits Reply, AsyncReply`). Response encoding itself is centered on the
 [`Reply`](/home/kerry/ws/velo/src/main/java/io/velo/reply/Reply.java) interface and its concrete implementations
 under [`io/velo/reply`](/home/kerry/ws/velo/src/main/java/io/velo/reply).
 
-The interface exposes three output forms:
+The `Reply` interface exposes three output forms:
 
-- `buffer()` for the default RESP representation
+- `buffer()` for the default RESP2 representation
 - `bufferAsResp3()` for RESP3-aware replies
 - `bufferAsHttp()` for replies that can be rendered directly as HTTP bodies
 
+## CommandResult And AsyncReply
+
+[`AsyncReply`](/home/kerry/ws/velo/src/main/java/io/velo/reply/AsyncReply.java) is **not** a `Reply` subtype and
+cannot be encoded directly to wire bytes. It implements `CommandResult` alongside `Reply` and wraps a thread-safe
+`CompletableFuture<Reply>` so slot workers (or blocking/replication continuations) can complete a reply from any
+worker thread safely.
+
+[`MultiWorkerServer`](/home/kerry/ws/velo/src/main/java/io/velo/MultiWorkerServer.java) pattern-matches on
+`CommandResult` (`MultiWorkerServer.java:607-611, 668-672`):
+
+- On the multi-worker path, `asyncReply.pipeTo(cb)` settles the cross-eventloop future directly so completion is
+  marshaled back to the owning `net-worker` reactor in a single hop.
+- On the single-worker inline path (`isReuseNetWorkerEventloop`), `transferAsyncReply` bridges the `CompletableFuture`
+  onto the current reactor via `reply.toPromiseOnCurrentReactor()`.
+
+Once settled, both paths encode the resulting concrete `Reply` (or exception) on the `net-worker` thread through
+`serializeReply` / `serializeError`.
+
 ## Reply Hierarchy
 
-Important reply types include:
+Important concrete `Reply` types include:
 
 - [`OKReply`](/home/kerry/ws/velo/src/main/java/io/velo/reply/OKReply.java)
 - [`ErrorReply`](/home/kerry/ws/velo/src/main/java/io/velo/reply/ErrorReply.java)
@@ -22,7 +42,8 @@ Important reply types include:
 - [`BulkReply`](/home/kerry/ws/velo/src/main/java/io/velo/reply/BulkReply.java)
 - [`MultiBulkReply`](/home/kerry/ws/velo/src/main/java/io/velo/reply/MultiBulkReply.java)
 - [`NilReply`](/home/kerry/ws/velo/src/main/java/io/velo/reply/NilReply.java)
-- [`AsyncReply`](/home/kerry/ws/velo/src/main/java/io/velo/reply/AsyncReply.java)
+- [`NullArrayReply`](/home/kerry/ws/velo/src/main/java/io/velo/reply/NullArrayReply.java)
+- [`MultiFrameReply`](/home/kerry/ws/velo/src/main/java/io/velo/reply/MultiFrameReply.java)
 
 ## RESP2 And RESP3
 
@@ -58,6 +79,7 @@ uniformly.
 
 - The current file should not claim a complete standalone RESP3 encoder layer. RESP3 is exposed via optional overrides on reply objects.
 - HTTP encoding appears only once in the design. Earlier duplicated section headings were documentation drift.
+- `AsyncReply` is a sibling of `Reply` under the sealed `CommandResult` interface (backed by `CompletableFuture<Reply>`), not a `Reply` subtype. Earlier versions listed `AsyncReply` as a `Reply` implementation.
 
 ## Related Documents
 

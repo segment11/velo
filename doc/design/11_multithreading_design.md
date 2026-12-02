@@ -23,6 +23,30 @@ The net/slot boundary is worth stating plainly, because it is a common source of
 | Net worker | `net-worker-<id>` | decode, slot parsing, auth/ACL/gates, cross-worker detection, reply encoding, socket write |
 | Slot worker | `slot-worker-<i>` | command dispatch, `OneSlot` access, compression samples, binlog work |
 
+## Why Split Net Workers And Slot Workers (vs. Unified Thread-Per-Core)
+
+Other shared-nothing KV stores such as Dragonfly and ScyllaDB (Seastar) use a **unified thread-per-core** model where
+each core owns both client sockets and one data shard: a request whose key hashes to the connection's own thread takes
+**0 hops**, and remote keys take **1 hop**.
+
+Velo deliberately keeps **dedicated `net-worker` and `slot-worker` pools** instead:
+
+1. **Stall and tail-latency isolation:** Unlike purely in-memory engines, Velo's slot workers perform disk I/O (WAL
+   appends/flushes, key-bucket and chunk segment reads, `BigStringFiles` spill I/O), Zstd compression/decompression, and
+   synchronous dictionary training (`TrainSampleJob.train()`). Keeping TCP sockets on separate `net-worker` eventloops
+   ensures a slow disk flush, big-string read, or dictionary training spike on one slot worker does not stall TCP
+   reads, `PING`/`ECHO` fast paths, health checks, or connections targeting other slots.
+2. **Independent scaling of I/O and storage:** `netWorkers` can be tuned for connection count and RESP/HTTP parsing
+   independently from `slotWorkers`, which scales with slot count and storage/compression throughput.
+3. **Clean protocol vs. storage separation:** Socket ownership, auth/ACL/cluster `MOVED` gates, pipeline barriers, and
+   RESP2/RESP3/HTTP reply encoding stay confined to `net-worker` threads; command handlers remain protocol-agnostic and
+   only return a `CommandResult` (`Reply` or `AsyncReply`).
+4. **Accepted trade-off:** Whenever `slotWorkers > 1` or `netWorkers > 1`, every command pays two cross-thread eventloop
+   hops (`net-worker -> slot-worker -> net-worker`) plus promise/callback scheduling overhead. For disk-backed and
+   compressed workloads this latency isolation is worth the extra hop; for single-worker deployments
+   (`slotWorkers == 1 && netWorkers == 1`), `isReuseNetWorkerEventloop` collapses both stages onto one reactor with
+   zero hops.
+
 ## Worker Domains
 
 ### Primary Reactor
@@ -67,26 +91,31 @@ not drift.
 ### Slot Workers
 
 Slot workers execute command logic (thread name `slot-worker-<i>`). `RequestHandler` instances are created one per
-slot worker (`MultiWorkerServer.java:1711-1713`) and are marked with `@ThreadNeedLocal` because they reuse mutable
-command-group instances and request-local helper state.
+slot worker (`MultiWorkerServer.java:1711-1713`) and are marked with `@ThreadNeedLocal` because each owns
+unsynchronized per-worker services (`SnowFlake`, `CompressStats`, `TrainSampleJob`) and dedicated private synchronous
+fast-path instances (`reuseGGroup` for single-key `GET`, `reuseSGroup` for 3-arg `SET`).
 
 This is the main execution domain for:
 
-- command dispatch into the reused A-Z group instances
+- per-request A–Z command dispatch (`RequestHandler.createCommandGroup(...)`), plus the zero-allocation synchronous
+  `GET` and 3-arg `SET` shortcuts on private `reuseGGroup`/`reuseSGroup`
 - persistence access through `OneSlot`
-- request-local compression sample collection
+- worker-local compression sample collection and dictionary training
 - slot-owned replication/binlog work
 
-Note what is *not* on this list: **slot parsing happens on the net worker**, not here. It is a pure hashing step
-completed before the handoff.
+Note what is *not* on this list: **slot parsing happens on the net worker**, not here. `RequestHandler.commandGroups[26]`
+is strictly a read-only parser table (never mutated by `handle()`), and `parseSlots` is pure computation completed
+before the handoff.
 
 When `slotWorkers == 1 && netWorkers == 1`, `MultiWorkerServer` sets `isReuseNetWorkerEventloop = true`
 (`MultiWorkerServer.java:1041-1052`) and the slot worker eventloop *is* the net worker eventloop, so
 `RequestHandler.handle` runs inline on the net worker thread instead of being submitted.
 
-`OneSlot` protects slot-owned state with `threadIdProtectedForSafe`. Direct calls into `OneSlot` must happen on the
-owning slot worker. Cross-slot command paths use `OneSlot.asyncCall()`, `OneSlot.asyncRun()`, or
-`OneSlot.asyncExecute()` to schedule work onto the target slot eventloop.
+`OneSlot` protects slot-owned state with `threadIdProtectedForSafe`, and exposes `OneSlot.getRequestHandler()` so any
+cross-slot command closure running on a target slot worker resolves the **target slot worker's** own `SnowFlake`,
+`CompressStats`, `TrainSampleJob`, and `sampleToTrainList` rather than mutating the origin worker's services. Direct
+calls into `OneSlot` must happen on the owning slot worker; cross-slot command paths use `OneSlot.asyncCall()`,
+`OneSlot.asyncRun()`, or `OneSlot.asyncExecute()` to schedule work onto the target slot eventloop.
 
 ### Index Workers
 
@@ -96,17 +125,24 @@ an owner-thread guard and should be accessed through the index worker eventloop 
 
 ## Thread-Local And Shared-State Rules
 
-Classes marked with `@ThreadNeedLocal`, such as `RequestHandler` and `BaseCommand`, rely on per-worker instances rather
-than coarse-grained locks. Mutable command-group fields should be treated as worker-local unless explicitly documented
-otherwise.
+`RequestHandler` is marked `@ThreadNeedLocal`: its `SnowFlake`, `CompressStats`, and `TrainSampleJob` are unsynchronized
+and must only be mutated by the owning slot worker thread. Storage read/write helpers on `BaseCommand` (`set`, `setCv`,
+`getValueBytesByCv`, `handleTrainSampleResult`) and direct callers in command groups look up the owning worker's
+`RequestHandler` via `OneSlot.getRequestHandler()` for the target `slot`, keeping every worker's services lock-free
+even during cross-slot fan-outs (`MSET`, `INGEST`, `RENAME`, `BLMOVE`, etc.).
+
+For request state isolation, `RequestHandler.handle()` allocates a fresh `BaseCommand` per A–Z request (and never
+mutates `commandGroups[26]`). Only the strictly synchronous `GET` and 3-arg `SET` shortcuts reuse private
+`reuseGGroup`/`reuseSGroup` instances, and async/blocking command methods also snapshot request counts,
+`SlotWithKeyHash` lists, and `ITcpSocket` locally before suspending.
 
 Not all shared runtime state is thread-local:
 
 - `AclUsers` is a singleton backed by an `AtomicReference<Map<String, U>>` immutable snapshot.
 - `TrainSampleJob` prefix/suffix groups are published as immutable `List` snapshots through an `AtomicReference`.
 - `SocketInspector` uses concurrent maps and atomic counters for cross-worker socket accounting.
-- `BlockingList` is global state and must use its own synchronization/concurrent discipline when coordinating blocking
-  list replies.
+- `BlockingList` and `BlockingZSet` are global state coordinated across slot workers via slot-worker eventloop handoffs
+  and thread-safe completion (`AsyncReply`).
 
 When adding new shared state, prefer one of these explicit patterns:
 
@@ -127,25 +163,50 @@ operation according to the old rule, but it keeps ACL reads lock-free and simple
 
 ## Cross-Thread Coordination
 
-The net-to-slot handoff is a plain eventloop submit:
+The net-to-slot handoff submits a callback-based computation to the owning slot eventloop and bridges both synchronous
+`Reply` and deferred `AsyncReply` (`CompletableFuture`-backed) results back to the net-worker reactor in a single hop:
 
 ```java
-// MultiWorkerServer.java:630
-var p = Promise.ofFuture(targetEventloop.submit(AsyncComputation.of(() -> targetHandler.handle(request, socket))));
+// MultiWorkerServer.java:666-676
+var p = Promise.ofFuture(targetEventloop.<Reply>submit(cb -> {
+    try {
+        switch (targetHandler.handle(request, socket)) {
+            case null -> cb.accept(null, null);
+            case Reply reply -> cb.accept(reply, null);
+            case AsyncReply asyncReply -> asyncReply.pipeTo(cb);
+        }
+    } catch (Throwable t) {
+        cb.accept(null, t instanceof Exception ex ? ex : new RuntimeException(t));
+    }
+}));
 ```
 
 The target worker is `slot % slotWorkerCount`, chosen from `request.getSingleSlot()`. Commands with no slot
 (`Request.SLOT_CAN_HANDLE_BY_ANY_WORKER == -1`: `ping`, `echo`, `hello`, `auth`, and anything else with an empty slot
 list) get a random worker, because they touch no slot state.
 
-Cross-slot or cross-worker operations are handled with asynchronous dispatch and reply aggregation rather than by
-sharing slot internals directly between threads. This pattern appears in command groups such as `MGroup`, `PGroup`,
-`SGroup`, `ZGroup`, and replication-related `XGroup` paths. Such commands return an `AsyncReply`, which the net worker
-resolves in `transferAsyncReply` using the same HTTP/RESP3/RESP2 rules as a synchronous reply.
+Command handlers return the sealed `CommandResult` (`permits Reply, AsyncReply`). Cross-slot, cross-worker, blocking,
+and long-poll operations (such as `MGroup`, `PGroup`, `SGroup`, `ZGroup`, `BGroup`, `WGroup`, and replication `XGroup`
+`FETCH`) return an `AsyncReply`. On the multi-worker path `asyncReply.pipeTo(cb)` settles the submitted future directly
+so `Promise.ofFuture(...)` marshals completion straight back onto the owning `net-worker` reactor; on the single-worker
+inline path (`isReuseNetWorkerEventloop`), `transferAsyncReply` uses `reply.toPromiseOnCurrentReactor()` with the same
+HTTP/RESP3/RESP2 serialization rules.
 
 `LocalPersist.doSthInSlots()` dispatches one function to each slot and aggregates the results. Code running inside that
 function is on the owning slot worker and may access the matching `OneSlot` directly. Code outside that function should
 not assume it owns slot state.
+
+### Atomicity Contract: Strict Single-Slot, Best-Effort Cross-Slot
+
+Velo intentionally trades cross-slot linearizability for lock-free throughput:
+
+- **Strict single-slot atomicity:** Every single-slot command (and every multi-key command whose keys co-locate onto
+  one slot via Redis `{hash_tag}` tags) executes run-to-completion on that slot's owning `slot-worker` eventloop.
+- **Best-effort cross-slot execution:** Multi-key commands spanning multiple slots (`MGET`, `MSET`, `MSETNX`, `DEL`,
+  `RENAME`, `COPY`, `SMOVE`, `SDIFF*`, `PFCOUNT`/`PFMERGE`, `BITOP`, `ZDIFF`/`ZINTERCARD`/`ZMPOP`, blocking multi-key
+  pops/moves) scatter independent tasks to each target `OneSlot` eventloop without cross-slot locks or distributed
+  transactions. Cross-slot reads do not form an atomic global snapshot, and cross-slot writes may expose intermediate
+  states or partial writes across slots.
 
 ### Pipeline Barriers
 

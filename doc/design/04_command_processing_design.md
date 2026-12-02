@@ -64,14 +64,17 @@ performed in `RequestHandler.handle`; it happens here through `request.isAclChec
 ## Thread Handoff
 
 ```java
-// MultiWorkerServer.java:597-608
-var firstSlot = request.getSingleSlot();
+// MultiWorkerServer.java:614-625
+RequestHandler targetHandler;
+int i;
 if (firstSlot == Request.SLOT_CAN_HANDLE_BY_ANY_WORKER) {   // -1: ping, echo, hello, auth, ...
     i = new Random().nextInt(requestHandlerArray.length);
+    targetHandler = requestHandlerArray[i];
 } else {
     i = firstSlot % requestHandlerArray.length;
+    targetHandler = requestHandlerArray[i];
 }
-var targetHandler = requestHandlerArray[i];
+
 var otherNetWorkerEventloop = slotWorkerEventloopArray[i];
 return getByteBufPromiseByOtherEventloop(request, socket, targetHandler, otherNetWorkerEventloop);
 ```
@@ -79,15 +82,27 @@ return getByteBufPromiseByOtherEventloop(request, socket, targetHandler, otherNe
 `Request.getSingleSlot()` (`Request.java:208`) returns `-1` (`SLOT_CAN_HANDLE_BY_ANY_WORKER`) when the slot list is
 null or empty, in which case any slot worker is eligible. Otherwise the worker is chosen as `slot % workerCount`.
 
-The actual submit is `MultiWorkerServer.java:630`:
+The actual submit (`MultiWorkerServer.java:666-676`) bridges both synchronous `Reply` and deferred `AsyncReply`
+results directly back to the net-worker reactor in a single hop:
 
 ```java
-var p = Promise.ofFuture(targetEventloop.submit(AsyncComputation.of(() -> targetHandler.handle(request, socket))));
+var p = Promise.ofFuture(targetEventloop.<Reply>submit(cb -> {
+    try {
+        switch (targetHandler.handle(request, socket)) {
+            case null -> cb.accept(null, null);
+            case Reply reply -> cb.accept(reply, null);
+            case AsyncReply asyncReply -> asyncReply.pipeTo(cb);
+        }
+    } catch (Throwable t) {
+        cb.accept(null, t instanceof Exception ex ? ex : new RuntimeException(t));
+    }
+}));
 ```
 
 **Special case:** when `slotWorkers == 1 && netWorkers == 1`, the slot worker reuses the net worker eventloop
 (`isReuseNetWorkerEventloop = true`, set at `MultiWorkerServer.java:1041-1052`). In that configuration
-`RequestHandler.handle` is called inline on the net worker at `MultiWorkerServer.java:576-595`.
+`RequestHandler.handle` is called inline on the net worker at `MultiWorkerServer.java:595-612`, routing `Reply`
+through `serializeReply` and `AsyncReply` through `transferAsyncReply`.
 
 Replication requests use the same handoff, keyed on `replRequest.getSlot()` (`MultiWorkerServer.java:488-496`).
 
@@ -102,15 +117,15 @@ for (int i = 0; i < slotWorkers; i++) {
 
 ## Slot Parsing
 
-`RequestHandler.parseSlots(Request)` (`RequestHandler.java:190`) is called from the net worker, on the command-group
-instances owned by `requestHandlerArray[0]`. It:
+`RequestHandler.parseSlots(Request)` (`RequestHandler.java:234`) is called from the net worker, using the
+read-only `commandGroups` parser table on `requestHandlerArray[0]`. It:
 
 - returns a synthetic single-slot entry for replication requests
-- returns an **empty** slot list for `echo`, `ping`, `quit`, `hello`, `auth` (`RequestHandler.java:200-207`), which is
-  what makes those commands eligible for any worker
+- returns a fresh **empty** `ArrayList<>(0)` for `echo`, `ping`, `quit`, `hello`, `auth` (`RequestHandler.java:244-251`),
+  which is what makes those commands eligible for any worker
 - lowercases the first command byte; returns early if it is outside `a-z`
 - has a special case: if the group is `GGroup` and the first argument starts with the `x_repl` dispatch prefix, it
-  re-parses through `XGroup`'s slot logic instead (`RequestHandler.java:222-233`)
+  re-parses through `XGroup`'s slot logic instead (`RequestHandler.java:267-278`)
 - otherwise delegates to `commandGroup.parseSlots(cmd, data, slotNumber)`
 
 Commands describe their key positions explicitly in `parseSlots(...)`. Common patterns:
@@ -123,43 +138,54 @@ The result is stored on the request as `Request.slotWithKeyHashList`.
 
 ## Dispatch Model
 
-`commandGroups` is a plain array field, not a map:
+`RequestHandler` separates slot-parsing, synchronous fast-path execution, and general A–Z command execution into
+three distinct roles (`RequestHandler.java:136-215`):
 
-```java
-// RequestHandler.java:126
-private final BaseCommand[] commandGroups = new BaseCommand[26];
-```
+1. **Read-only parser table (`commandGroups[26]`):**
+   ```java
+   // RequestHandler.java:136, 223-225
+   private final BaseCommand[] commandGroups = new BaseCommand[26];
+   public BaseCommand getA_ZGroupCommand(byte firstByte) {
+       return commandGroups[firstByte - 'a'];
+   }
+   ```
+   `initCommandGroups()` (`RequestHandler.java:144-182`) populates one instance per letter `a`–`z` strictly for
+   stateless `parseSlots(...)` lookups (used by net workers and `CommandCommand.groovy`). `handle()` never calls
+   `resetContext(...)` on `commandGroups[]`.
+2. **Dedicated synchronous `GET` / 3-arg `SET` shortcuts (`reuseGGroup`, `reuseSGroup`):**
+   Allocated as private instances separate from `commandGroups[]` (`RequestHandler.java:178-181`). Because single-key
+   `GET` and 3-arg `SET` run completely synchronously on the owning slot worker and never return `AsyncReply`, reusing
+   these two private instances avoids per-request allocation on the hottest path while remaining isolated from all
+   async commands. The `SET` shortcut clears `reuseSGroup.bigStringNoMemoryCopy = null` in `finally`
+   (`RequestHandler.java:586`).
+3. **Per-request `BaseCommand` allocation for all A–Z commands (`createCommandGroup(...)`):**
+   ```java
+   // RequestHandler.java:593-603
+   var firstByte = data[0][0];
+   if (firstByte >= 'A' && firstByte <= 'Z') { firstByte += 32; }
+   if (firstByte < 'a' || firstByte > 'z') { return ErrorReply.FORMAT; }
+   var commandGroup = createCommandGroup(firstByte, cmd, data, socket, request);
+   var reply = commandGroup.handle();
+   ```
+   `createCommandGroup(...)` (`RequestHandler.java:184-215`) instantiates a fresh `AGroup`–`ZGroup` object per
+   request and initializes it via `commandGroup.init(this, request)`. Because each request owns its own `BaseCommand`
+   instance, subsequent requests on the same slot worker cannot overwrite `data`, `socket`, `slotWithKeyHashListParsed`,
+   or `bigStringNoMemoryCopy` while an `AsyncReply` is suspended.
 
-`initCommandGroups()` (`RequestHandler.java:135-170`) creates one instance of each group, injects the snowflake and
-`this` handler, and also keeps two aliases used by the fast paths: `reuseGGroup` (`GGroup`) and `reuseSGroup`
-(`SGroup`).
-
-Lookup is by first byte, via `getA_ZGroupCommand(byte firstByte)` → `commandGroups[firstByte - 'a']`
-(`RequestHandler.java:178`). The normalization is:
-
-```java
-// RequestHandler.java:570-579
-var firstByte = data[0][0];
-if (firstByte >= 'A' && firstByte <= 'Z') { firstByte += 32; }
-if (firstByte < 'a' || firstByte > 'z') { return ErrorReply.FORMAT; }
-var commandGroup = commandGroups[firstByte - 'a'];
-commandGroup.resetContext(cmd, data, socket, request);
-```
-
-`RequestHandler` is annotated `@ThreadNeedLocal` (`RequestHandler.java:35`). Group instances are reused across
-requests through `resetContext(...)` (`BaseCommand.java:150-157`) rather than allocated per request. This is why many
-command classes keep mutable fields and rely on thread affinity.
-
-Note that the same `commandGroups` array is used for parsing on the net worker thread. This is safe only because
-`parseSlots` is pure computation.
+`RequestHandler` itself remains annotated `@ThreadNeedLocal` (`RequestHandler.java:35`) because it owns unsynchronized
+per-worker services (`SnowFlake`, `CompressStats`, `TrainSampleJob`).
 
 ## BaseCommand Contract
 
 [`BaseCommand`](/home/kerry/ws/velo/src/main/java/io/velo/BaseCommand.java) defines the shared contract:
 
 - `parseSlots(String cmd, byte[][] data, int slotNumber)`
-- `handle()`
-- `resetContext(...)`
+- `handle()` (returning `CommandResult`: either a concrete `Reply` or an `AsyncReply`)
+- `init(RequestHandler, Request)` for per-request initialization (and `resetContext(...)` for the private synchronous
+  `GET`/`SET` fast paths and unit tests)
+- target-slot worker service helpers (`workerHandlerForSlot`, `snowFlakeForSlot`, `compressStatsForSlot`) that look up
+  the owning slot worker's `RequestHandler` via `OneSlot.getRequestHandler()`, falling back to `this.*` when
+  `byPassGetSet != null` or when a slot has no bound handler in unit tests
 - shared helpers for slot hashing, auth lookup, type checks, common get/set helpers, and mock helpers for tests
 
 The slot resolution helper implements Redis-style hash-tag handling and uses `JedisClusterCRC16` for the
@@ -198,12 +224,14 @@ public record SlotWithKeyHash(short slot, short toClientSlot, int bucketIndex,
    `SocketInspector.setAuthUser`
 7. **`AUTH` command** (`:462-494`) — handled inline, not dispatched to a group; checks user existence, `isOn()`, and
    password, logging each failure via `AclUsers.recordAclLog`; returns `OKReply.INSTANCE`
-8. **`GET` shortcut** (`:497-538`) — exactly `GET <key>`; also routes `x_repl`-prefixed keys to a freshly allocated
-   `XGroup` via `transferDataForXGroup` (`RequestHandler.java:251`)
-9. **`SET` shortcut** (`:542-567`) — exactly `SET <key> <value>`; validates `KEY_MAX_LENGTH` / `VALUE_MAX_LENGTH`,
-   then calls `reuseSGroup.set(...)` directly, bypassing `SGroup`'s full option parsing
-10. **group dispatch** (`:570-581`) — see [Dispatch Model](#dispatch-model)
-11. **exception mapping** (`:582-602`) — `CannotReadException` → `CANNOT_READ`, `ReadonlyException` → `READONLY`,
+8. **`GET` shortcut** (`:518-559`) — exactly `GET <key>`, executed synchronously on private `reuseGGroup`; also routes
+   `x_repl`-prefixed keys to a freshly allocated `XGroup` via `transferDataForXGroup` (`RequestHandler.java:296`)
+9. **`SET` shortcut** (`:563-590`) — exactly `SET <key> <value>`; validates `KEY_MAX_LENGTH` / `VALUE_MAX_LENGTH`,
+   calls private `reuseSGroup.set(...)` directly (bypassing `SGroup`'s full option parsing), and clears
+   `reuseSGroup.bigStringNoMemoryCopy = null` in `finally`
+10. **group dispatch** (`:593-607`) — allocates a per-request `BaseCommand` via `createCommandGroup(...)`; see
+    [Dispatch Model](#dispatch-model)
+11. **exception mapping** (`:608-624`) — `CannotReadException` → `CANNOT_READ`, `ReadonlyException` → `READONLY`,
     `TypeMismatchException` → `WRONG_TYPE`, anything else → generic `ErrorReply`; `errorReplyCountTotal++` on every
     error reply
 
@@ -221,32 +249,61 @@ Cross-slot operations are supported in selected commands. The typical implementa
 
 - group input keys by `slotWithKeyHash.slot()`
 - submit work to the owning slot worker via `OneSlot.asyncCall(...)` / `asyncRun(...)` / `asyncExecute(...)`
-- aggregate replies into one `Reply`, usually by returning an `AsyncReply` that resolves when the sub-results settle
+- inside the target slot worker closure, storage helpers (`set`, `setCv`, `getValueBytesByCv`, `handleTrainSampleResult`)
+  resolve `SnowFlake`, `CompressStats`, `TrainSampleJob`, and `sampleToTrainList` from `targetOneSlot.getRequestHandler()`,
+  keeping worker-owned services strictly thread-confined and lock-free
+- aggregate replies into one `Reply`, returning an `AsyncReply` (`CommandResult`) that settles when the sub-results complete
+
+### Atomicity Contract: Strict Single-Slot, Best-Effort Cross-Slot
+
+Velo intentionally provides **strict single-slot atomicity** and **best-effort cross-slot** execution:
+
+- **Single-slot commands** (including multi-key commands whose keys all hash to the same slot, e.g. via Redis `{tag}`
+  hash tags) execute sequentially to completion on that slot's owning `slot-worker` eventloop with no interleaving.
+- **Cross-slot commands** (`MGET`, `MSET`, `MSETNX`, `DEL`, `RENAME`, `COPY`, `SMOVE`, `SDIFF`/`SDIFFSTORE`, `PFCOUNT`/
+  `PFMERGE`, `BITOP`, `ZDIFF`/`ZINTERCARD`/`ZMPOP`, `BLPOP`/`BLMPOP`/`BZPOP*`/`BLMOVE`, etc.) use lock-free async
+  scatter-gather across slot eventloops without distributed two-phase locks or global barriers. Consequently:
+  - cross-slot reads are not an atomic point-in-time snapshot across slots;
+  - cross-slot writes (`MSET`, `MSETNX`, `RENAME`, `SMOVE`, `*STORE`) execute per-slot steps independently and can
+    expose intermediate states or partial updates if concurrent commands touch those slots or one slot fails.
+- Callers that require strict multi-key atomicity should co-locate related keys in the same slot using `{hash_tag}` keys.
 
 Examples:
 
-- [`MGroup`](/home/kerry/ws/velo/src/main/java/io/velo/command/MGroup.java) for `mget`/`mset` variants
+- [`MGroup`](/home/kerry/ws/velo/src/main/java/io/velo/command/MGroup.java) for `mget`/`mset`/`msetnx` variants
 - [`PGroup`](/home/kerry/ws/velo/src/main/java/io/velo/command/PGroup.java) for `pfcount` and `pfmerge`
 - [`SGroup`](/home/kerry/ws/velo/src/main/java/io/velo/command/SGroup.java) for set operations
   (e.g. `SGroup.java:1261-1270`)
 
-Commands also consult `request.isCrossRequestWorker` (copied in by `resetContext`) to decide whether extra
+Commands also consult `request.isCrossRequestWorker` (copied in by `init`/`resetContext`) to decide whether extra
 coordination is needed — see `SGroup.java:1240`, `GGroup.java:908`, `MGroup.java:181`.
 
 ## Reply Encoding
 
-Reply encoding happens on the **net worker**, after `RequestHandler.handle` returns, not inside the command code:
+Reply encoding happens on the **net worker**, after `RequestHandler.handle` returns a `CommandResult` (either a
+concrete `Reply` or a pending `AsyncReply`), not inside command code. Both the inline path (`MultiWorkerServer.java:607-611`)
+and the cross-eventloop path (`MultiWorkerServer.java:666-693`) converge on `serializeReply` and `serializeError`:
 
 ```java
-// MultiWorkerServer.java:652-656
-return Promise.of(
-        request.isHttp() ?
-                wrapHttpResponse(reply) :
-                (isResp3 ? reply.bufferAsResp3() : reply.buffer())
-);
-```
+// MultiWorkerServer.java:634-650
+private ByteBuf serializeReply(Request request, Reply reply, boolean isResp3) {
+    if (reply == null) {
+        return null;
+    }
+    if (reply == ErrorReply.FORMAT) {
+        reply = ErrorReply.WRONG_NUMBER(request.cmd());
+    }
+    return request.isHttp() ?
+            wrapHttpResponse(reply) :
+            (isResp3 ? reply.bufferAsResp3() : reply.buffer());
+}
 
-The same ternary is duplicated at `:591-593` (same-eventloop fast path) and `:679-681` (`transferAsyncReply`).
+private ByteBuf serializeError(Request request, Exception e) {
+    var msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+    var errorReply = new ErrorReply(msg);
+    return request.isHttp() ? wrapHttpResponse(errorReply) : errorReply.buffer();
+}
+```
 
 Decision rules:
 
@@ -262,11 +319,12 @@ Decision rules:
 `buffer()` (`Reply.java:23`) and is overridden in `BulkReply`, `NilReply`, `BoolReply`, `DoubleReply`, and
 `MultiBulkReply`.
 
-Two rewrites happen immediately before encoding:
+Two handling rules apply before encoding:
 
-- `ErrorReply.FORMAT` becomes `ErrorReply.WRONG_NUMBER(cmd)` (`:587-589`, `:648-650`, `:675-677`)
-- an `AsyncReply` is routed to `transferAsyncReply` (`:667-683`), which applies the same HTTP/RESP3/RESP2 rules once
-  the promise settles
+- `ErrorReply.FORMAT` is rewritten to `ErrorReply.WRONG_NUMBER(cmd)` inside `serializeReply` (`MultiWorkerServer.java:638-640`)
+- an `AsyncReply` is bridged back onto the net-worker reactor before `serializeReply` / `serializeError` runs: via
+  `asyncReply.pipeTo(cb)` on the multi-worker path (`:671`) or `transferAsyncReply` (`:703-711`, using
+  `reply.toPromiseOnCurrentReactor()`) on the single-worker inline path
 
 Socket state lives on `VeloUserDataInSocket` and is reached through `SocketInspector`. Because a pipeline is not an
 atomic snapshot, `isResp3` and `replyMode` may change mid-pipeline, and replies already in flight use the older value.
