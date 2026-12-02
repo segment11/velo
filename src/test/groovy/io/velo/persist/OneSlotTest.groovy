@@ -2081,6 +2081,45 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
+    def 'test doTask visits odd WAL groups for expired big string cleanup'() {
+        given:
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+
+        def bucketIndex = ConfForSlot.global.confWal.oneChargeBucketNumber // belongs to WAL group 1 (odd)
+        def key = Mock.prepareTargetBucketIndexKeyList(1, bucketIndex)[0]
+        def keyHash = KeyHash.hash(key.bytes)
+        def bigStringUuid = 123456789L
+        assert oneSlot.bigStringFiles.writeBigStringBytes(bigStringUuid, bucketIndex, keyHash, ('b' * 5000).bytes)
+
+        def cv = new CompressedValue()
+        cv.seq = oneSlot.snowFlake.nextId()
+        cv.keyHash = keyHash
+        cv.dictSeqOrSpType = CompressedValue.SP_TYPE_BIG_STRING
+        cv.setCompressedDataAsBigString(bigStringUuid, CompressedValue.NULL_DICT_SEQ)
+        def expiredV = new Wal.V(cv.seq, bucketIndex, keyHash,
+                System.currentTimeMillis() - 60_000L,
+                CompressedValue.SP_TYPE_BIG_STRING,
+                key, cv.encode(), false)
+        def walGroup1 = oneSlot.getWalByGroupIndex(1)
+        walGroup1.delayToKeyBucketShortValues.put(key, expiredV)
+        oneSlot.bigStringFiles.bigStringUuidByKey.put(key, bigStringUuid)
+        oneSlot.bigStringFiles.bigStringKeyByUuid.put(bigStringUuid, key)
+
+        when: 'second 100ms tick (loopCount=10) must clean WAL group 1 (loopCount / 10 == 1)'
+        oneSlot.doTask(10)
+
+        then:
+        oneSlot.bigStringFiles.getBigStringBytes(bigStringUuid, bucketIndex, keyHash) == null
+
+        cleanup:
+        oneSlot.bigStringFiles.deleteBigStringFileIfExist(bigStringUuid, bucketIndex, keyHash)
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
     def 'test get short type'() {
         given:
         LocalPersistTest.prepareLocalPersist()

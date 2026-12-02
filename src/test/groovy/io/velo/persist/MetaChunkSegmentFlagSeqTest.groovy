@@ -674,4 +674,38 @@ class MetaChunkSegmentFlagSeqTest extends Specification {
         cleanup:
         ConfForSlot.global = originalGlobal
     }
+
+    def 'test reloadMarkPersistedSegmentIndex preserves adjacent WAL groups without dropping boundary segment'() {
+        given:
+        final File slotDirTmp = new File(Consts.persistDir, 'test-slot-reload-adjacent')
+        slotDirTmp.deleteDir()
+        slotDirTmp.mkdirs()
+
+        def originalGlobal = ConfForSlot.global
+        ConfForSlot.global = ConfForSlot.debugMode
+        def one = new MetaChunkSegmentFlagSeq(slot, slotDirTmp)
+
+        when: 'adjacent non-reusable segments belong to different WAL groups (1 -> 2,2 -> 3)'
+        one.setSegmentMergeFlag(0, Chunk.SEGMENT_FLAG_HAS_DATA, 1L, 1)
+        one.setSegmentMergeFlag(1, Chunk.SEGMENT_FLAG_HAS_DATA, 2L, 2)
+        one.setSegmentMergeFlag(2, Chunk.SEGMENT_FLAG_HAS_DATA, 3L, 2)
+        one.setSegmentMergeFlag(3, Chunk.SEGMENT_FLAG_HAS_DATA, 4L, 3)
+
+        def reloaded = new MetaChunkSegmentFlagSeq(slot, slotDirTmp)
+        reloaded.isOverHalfSegmentNumberForFirstReuseLoop = true
+        def g1 = reloaded.findThoseNeedToMerge(1)
+        def g2 = reloaded.findThoseNeedToMerge(2)
+        def g3 = reloaded.findThoseNeedToMerge(3)
+
+        then: 'no boundary segment or single-segment WAL group is dropped on reload'
+        g1[0] == 0 && g1[1] == 1
+        g2[0] == 1 && g2[1] == 2
+        g3[0] == 3 && g3[1] == 1
+
+        cleanup:
+        one.cleanUp()
+        reloaded.cleanUp()
+        slotDirTmp.deleteDir()
+        ConfForSlot.global = originalGlobal
+    }
 }

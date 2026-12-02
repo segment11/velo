@@ -343,11 +343,7 @@ public class MetaChunkSegmentFlagSeq implements InMemoryEstimate, NeedCleanUp, I
             var segmentSeq = inMemoryCachedByteBuffer.getLong(offset + 1);
             var walGroupIndex = inMemoryCachedByteBuffer.getInt(offset + 1 + 8);
 
-            if (currentWalGroupIndex == INIT_WAL_GROUP_INDEX && walGroupIndex != INIT_WAL_GROUP_INDEX) {
-                currentWalGroupIndex = walGroupIndex;
-            }
-
-            if (Chunk.isSegmentReusable(flagByte) || currentWalGroupIndex != walGroupIndex) {
+            if (Chunk.isSegmentReusable(flagByte) || walGroupIndex == INIT_WAL_GROUP_INDEX) {
                 if (tmpBeginSegmentIndex != -1) {
                     markPersistedSegmentIndexToTargetWalGroup(currentWalGroupIndex, tmpBeginSegmentIndex, (short) continueUsedSegmentCount);
                     markedCount++;
@@ -357,8 +353,17 @@ public class MetaChunkSegmentFlagSeq implements InMemoryEstimate, NeedCleanUp, I
                 currentWalGroupIndex = INIT_WAL_GROUP_INDEX;
                 tmpBeginSegmentIndex = -1;
                 continueUsedSegmentCount = 0;
+            } else if (tmpBeginSegmentIndex != -1 && currentWalGroupIndex != walGroupIndex) {
+                markPersistedSegmentIndexToTargetWalGroup(currentWalGroupIndex, tmpBeginSegmentIndex, (short) continueUsedSegmentCount);
+                markedCount++;
+
+                // start the next WAL group's run at this boundary segment instead of dropping it
+                currentWalGroupIndex = walGroupIndex;
+                tmpBeginSegmentIndex = segmentIndex;
+                continueUsedSegmentCount = 1;
             } else {
                 if (tmpBeginSegmentIndex == -1) {
+                    currentWalGroupIndex = walGroupIndex;
                     tmpBeginSegmentIndex = segmentIndex;
                 }
                 continueUsedSegmentCount++;
