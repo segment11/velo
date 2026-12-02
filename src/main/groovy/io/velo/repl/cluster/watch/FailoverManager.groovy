@@ -32,14 +32,18 @@ class FailoverManager {
     /**
      * A map that stores the status of cluster endpoints, grouped by cluster name.
      */
-    private final Map<String, Map<HostAndPort, OneEndpointStatus>> oneEndpointStatusMapByClusterName = [:]
+    private final ConcurrentHashMap<String, ConcurrentHashMap<HostAndPort, OneEndpointStatus>> oneEndpointStatusMapByClusterName = new ConcurrentHashMap<>()
 
     /**
-     * Returns a copy of the map that stores the status of cluster endpoints, grouped by cluster name.
-     * @return A copy of the map of cluster endpoint statuses.
+     * Returns a deep-copied snapshot of the map that stores the status of cluster endpoints, grouped by cluster name.
+     * @return A snapshot copy of the map of cluster endpoint statuses.
      */
-    synchronized Map<String, Map<HostAndPort, OneEndpointStatus>> getOneEndpointStatusMapByClusterName() {
-        return new HashMap<String, Map<HostAndPort, OneEndpointStatus>>(oneEndpointStatusMapByClusterName)
+    Map<String, Map<HostAndPort, OneEndpointStatus>> getOneEndpointStatusMapByClusterName() {
+        Map<String, Map<HostAndPort, OneEndpointStatus>> snapshot = new HashMap<>()
+        for (entry in oneEndpointStatusMapByClusterName.entrySet()) {
+            snapshot[entry.key] = new HashMap<HostAndPort, OneEndpointStatus>(entry.value)
+        }
+        return snapshot
     }
 
     /**
@@ -59,8 +63,17 @@ class FailoverManager {
     @TestOnly
     Long slavePostedStatusMaxAgeMillisForTest
 
-    private final ConcurrentHashMap<String, Map<String, Map<HostAndPort, OneEndpointStatus>>> oneEndpointStatusMapByClusterNamePostBySlave = new ConcurrentHashMap<>()
-    private final ConcurrentHashMap<String, Long> slavePostedStatusReceivedAtMillisByListenAddress = new ConcurrentHashMap<>()
+    private static final class SlavePostedStatus {
+        final Map<String, Map<HostAndPort, OneEndpointStatus>> statusByCluster
+        final long receivedAtMillis
+
+        SlavePostedStatus(Map<String, Map<HostAndPort, OneEndpointStatus>> statusByCluster, long receivedAtMillis) {
+            this.statusByCluster = statusByCluster
+            this.receivedAtMillis = receivedAtMillis
+        }
+    }
+
+    private final ConcurrentHashMap<String, SlavePostedStatus> oneEndpointStatusMapByClusterNamePostBySlave = new ConcurrentHashMap<>()
 
     /**
      * Adds the status of cluster endpoints posted by a slave to the map.
@@ -68,8 +81,8 @@ class FailoverManager {
      * @param oneEndpointStatusMapByClusterName The map of cluster endpoint statuses posted by the slave.
      */
     void addOneEndpointStatusMapByClusterNamePostBySlave(String slaveListenAddress, Map<String, Map<HostAndPort, OneEndpointStatus>> oneEndpointStatusMapByClusterName) {
-        oneEndpointStatusMapByClusterNamePostBySlave[slaveListenAddress] = oneEndpointStatusMapByClusterName
-        slavePostedStatusReceivedAtMillisByListenAddress[slaveListenAddress] = System.currentTimeMillis()
+        oneEndpointStatusMapByClusterNamePostBySlave[slaveListenAddress] =
+                new SlavePostedStatus(oneEndpointStatusMapByClusterName, System.currentTimeMillis())
     }
 
     /**
@@ -79,7 +92,6 @@ class FailoverManager {
     @TestOnly
     void clearOneEndpointStatusMapByClusterNamePostBySlave() {
         oneEndpointStatusMapByClusterNamePostBySlave.clear()
-        slavePostedStatusReceivedAtMillisByListenAddress.clear()
     }
 
     /**
@@ -118,8 +130,8 @@ class FailoverManager {
      * @param masterHostAndPortList The list of host and port pairs for the master nodes.
      */
     @TestOnly
-    synchronized void addOneMeta(String oneClusterName, List<HostAndPort> masterHostAndPortList) {
-        Map<HostAndPort, OneEndpointStatus> newOneEndpointStatusMap = [:]
+    void addOneMeta(String oneClusterName, List<HostAndPort> masterHostAndPortList) {
+        def newOneEndpointStatusMap = new ConcurrentHashMap<HostAndPort, OneEndpointStatus>()
         masterHostAndPortList.each { hostAndPort ->
             newOneEndpointStatusMap[hostAndPort] = new OneEndpointStatus()
         }
@@ -127,11 +139,9 @@ class FailoverManager {
     }
 
     @TestOnly
-    synchronized void setOneEndpointStatus(String oneClusterName, HostAndPort hostAndPort, OneEndpointStatus oneEndpointStatus) {
-        def oneEndpointStatusMap = oneEndpointStatusMapByClusterName[oneClusterName]
-        if (oneEndpointStatusMap == null) {
-            oneEndpointStatusMap = new HashMap<HostAndPort, OneEndpointStatus>()
-            oneEndpointStatusMapByClusterName[oneClusterName] = oneEndpointStatusMap
+    void setOneEndpointStatus(String oneClusterName, HostAndPort hostAndPort, OneEndpointStatus oneEndpointStatus) {
+        def oneEndpointStatusMap = oneEndpointStatusMapByClusterName.computeIfAbsent(oneClusterName) {
+            new ConcurrentHashMap<HostAndPort, OneEndpointStatus>()
         }
         oneEndpointStatusMap[hostAndPort] = oneEndpointStatus
     }
@@ -159,7 +169,7 @@ class FailoverManager {
      * @param masterHostAndPortList The list of host and port pairs for the master nodes.
      */
     synchronized void addOneMetaToZookeeper(String oneClusterName, List<HostAndPort> masterHostAndPortList) {
-        Map<HostAndPort, OneEndpointStatus> newOneEndpointStatusMap = [:]
+        def newOneEndpointStatusMap = new ConcurrentHashMap<HostAndPort, OneEndpointStatus>()
         masterHostAndPortList.each { hostAndPort ->
             newOneEndpointStatusMap[hostAndPort] = new OneEndpointStatus()
         }
@@ -396,10 +406,8 @@ class FailoverManager {
                 continue
             }
 
-            Map<HostAndPort, OneEndpointStatus> oneEndpointStatusMap = oneEndpointStatusMapByClusterName[oneClusterName]
-            if (oneEndpointStatusMap == null) {
-                oneEndpointStatusMap = [:]
-                oneEndpointStatusMapByClusterName[oneClusterName] = oneEndpointStatusMap
+            def oneEndpointStatusMap = oneEndpointStatusMapByClusterName.computeIfAbsent(oneClusterName) {
+                new ConcurrentHashMap<HostAndPort, OneEndpointStatus>()
             }
 
             def data = client.getData().forPath(zookeeperVeloMetaBasePath + '/' + oneClusterName)
@@ -407,10 +415,8 @@ class FailoverManager {
             def oneClusterMeta = objectMapper.readValue(data, OneClusterMeta.class)
             if (oneClusterMeta.masterHostAndPortList) {
                 for (hostAndPort in oneClusterMeta.masterHostAndPortList) {
-                    def oneEndpointStatus = oneEndpointStatusMap[hostAndPort]
-                    if (oneEndpointStatus == null) {
-                        oneEndpointStatus = new OneEndpointStatus()
-                        oneEndpointStatusMap[hostAndPort] = oneEndpointStatus
+                    def oneEndpointStatus = oneEndpointStatusMap.computeIfAbsent(hostAndPort) {
+                        new OneEndpointStatus()
                     }
 
                     try {
@@ -457,7 +463,7 @@ class FailoverManager {
             return
         }
 
-        def tmp = new TmpEndpointsStatus(ConfForGlobal.announcedHostPortString(), oneEndpointStatusMapByClusterName)
+        def tmp = new TmpEndpointsStatus(ConfForGlobal.announcedHostPortString(), getOneEndpointStatusMapByClusterName())
         def req = HttpRequest.post('http://' + leaderListenAddress + '/velo/failover_manager/endpoints_status/slave_post')
                 .connectTimeout(1000)
                 .readTimeout(1000)
@@ -510,14 +516,13 @@ class FailoverManager {
         var maxAgeMillis = slavePostedStatusMaxAgeMillisForTest != null ? slavePostedStatusMaxAgeMillisForTest : SLAVE_POSTED_STATUS_MAX_AGE_MILLIS
         for (entry in oneEndpointStatusMapByClusterNamePostBySlave.entrySet()) {
             var slaveListenAddress = entry.key
-            var receivedAtMillis = slavePostedStatusReceivedAtMillisByListenAddress[slaveListenAddress]
-            if (receivedAtMillis == null || now - receivedAtMillis > maxAgeMillis) {
-                oneEndpointStatusMapByClusterNamePostBySlave.remove(slaveListenAddress)
-                slavePostedStatusReceivedAtMillisByListenAddress.remove(slaveListenAddress)
+            var posted = entry.value
+            if (posted == null || now - posted.receivedAtMillis > maxAgeMillis) {
+                oneEndpointStatusMapByClusterNamePostBySlave.remove(slaveListenAddress, posted)
                 continue
             }
 
-            var oneEndpointStatusMapByClusterNameFromSlave = entry.value[oneClusterName]
+            var oneEndpointStatusMapByClusterNameFromSlave = posted.statusByCluster[oneClusterName]
             if (oneEndpointStatusMapByClusterNameFromSlave == null) {
                 continue
             }
@@ -540,6 +545,9 @@ class FailoverManager {
         log.warn 'failover manager do failover, cluster name={}, fail host and port={}:{}', oneClusterName, failHostAndPort.host, failHostAndPort.port
 
         def oneEndpointStatusMap = oneEndpointStatusMapByClusterName[oneClusterName]
+        if (oneEndpointStatusMap == null) {
+            return
+        }
         for (entry in oneEndpointStatusMap.entrySet()) {
             def hostAndPort = entry.key
             def oneEndpointStatus = entry.value

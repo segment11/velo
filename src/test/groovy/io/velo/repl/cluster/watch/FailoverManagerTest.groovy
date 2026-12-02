@@ -8,6 +8,11 @@ import io.velo.repl.cluster.Shard
 import io.velo.repl.support.JedisPoolHolder
 import spock.lang.Specification
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
 class FailoverManagerTest extends Specification {
     def setupSpec() {
         Consts.downloadAndStartZookeeper()
@@ -479,5 +484,84 @@ yyy localhost 17380 slave bbb
 
         cleanup:
         fm.nodeClusterEpochProviderForTest = null
+    }
+
+    def 'concurrent endpoint status updates and slave-posted status freshness checks are thread-safe'() {
+        given:
+        def fm = FailoverManager.instance
+        fm.clearOneEndpointStatusMapByClusterName()
+        fm.clearOneEndpointStatusMapByClusterNamePostBySlave()
+        def hp1 = new HostAndPort('localhost', 17391)
+        def hp2 = new HostAndPort('localhost', 17392)
+        def stop = new AtomicBoolean(false)
+        def failure = new AtomicReference<Throwable>()
+        def ready = new CountDownLatch(3)
+
+        when: 'concurrent writers mutate cluster endpoint maps while readers snapshot and run doFailoverIfNeed'
+        def writer = Thread.start {
+            ready.countDown()
+            try {
+                for (int i = 0; i < 2000 && failure.get() == null; i++) {
+                    String cname = 'c-' + (i % 8)
+                    fm.addOneMeta(cname, [hp1, hp2])
+                    fm.setOneEndpointStatus(cname, hp1, new OneEndpointStatus())
+                    def postedStatus = new OneEndpointStatus()
+                    postedStatus.addStatus(OneEndpointStatus.Status.PING_OK)
+                    fm.addOneEndpointStatusMapByClusterNamePostBySlave('slave-' + (i % 4), [
+                            (cname): [(hp1): postedStatus]
+                    ])
+                    if ((i & 31) == 0) {
+                        fm.clearOneEndpointStatusMapByClusterName()
+                    }
+                }
+            } catch (Throwable t) {
+                failure.compareAndSet(null, t)
+            } finally {
+                stop.set(true)
+            }
+        }
+
+        def reader1 = Thread.start {
+            ready.countDown()
+            try {
+                while (!stop.get() && failure.get() == null) {
+                    def snap = fm.getOneEndpointStatusMapByClusterName()
+                    for (entry in snap.entrySet()) {
+                        for (inner in entry.value.entrySet()) {
+                            inner.value.isPingOk()
+                        }
+                    }
+                    fm.doFailoverIfNeed()
+                }
+            } catch (Throwable t) {
+                failure.compareAndSet(null, t)
+            }
+        }
+
+        def reader2 = Thread.start {
+            ready.countDown()
+            try {
+                while (!stop.get() && failure.get() == null) {
+                    fm.isPingOkPostBySlaveFresh('c-0', hp1)
+                }
+            } catch (Throwable t) {
+                failure.compareAndSet(null, t)
+            }
+        }
+
+        ready.await(5, TimeUnit.SECONDS)
+        writer.join(10_000)
+        stop.set(true)
+        reader1.join(5_000)
+        reader2.join(5_000)
+
+        then:
+        failure.get() == null
+        // Verify split-map TOCTOU is eliminated (no separate timestamp map)
+        FailoverManager.declaredFields.every { it.name != 'slavePostedStatusReceivedAtMillisByListenAddress' }
+
+        cleanup:
+        fm.clearOneEndpointStatusMapByClusterName()
+        fm.clearOneEndpointStatusMapByClusterNamePostBySlave()
     }
 }

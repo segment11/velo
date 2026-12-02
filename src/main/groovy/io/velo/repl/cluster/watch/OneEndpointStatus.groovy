@@ -54,7 +54,7 @@ class OneEndpointStatus {
      *
      * @return String of concatenated status records separated by commas.
      */
-    String toString() {
+    synchronized String toString() {
         statusRecordArray.join(',')
     }
 
@@ -63,7 +63,7 @@ class OneEndpointStatus {
      *
      * @param status The new status to add.
      */
-    void addStatus(Status status) {
+    synchronized void addStatus(Status status) {
         for (int i = 1; i < statusRecordArray.length; i++) {
             statusRecordArray[i - 1] = statusRecordArray[i]
         }
@@ -75,7 +75,7 @@ class OneEndpointStatus {
      *
      * @return true if at least one status is PING_OK, false otherwise.
      */
-    boolean isPingOk() {
+    synchronized boolean isPingOk() {
         // any one is ok
         for (statusRecord in statusRecordArray) {
             if (statusRecord.status() == Status.PING_OK) {
