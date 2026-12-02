@@ -36,7 +36,7 @@ public class U {
 
     /** Enum representing the encoding type of a password. */
     private enum PasswordEncodedType {
-        plain, sha256Hex;
+        plain, sha256Hex, noPass;
     }
 
     /**
@@ -47,14 +47,21 @@ public class U {
         public static final String NO_PASS = "nopass";
 
         /** Sentinel Password instance representing no password. */
-        public static final Password NO_PASSWORD = new Password(NO_PASS, PasswordEncodedType.plain);
+        public static final Password NO_PASSWORD = new Password(NO_PASS, PasswordEncodedType.noPass);
 
         /**
-         * @return true if password is 'nopass'
+         * @return true if this password is the {@code nopass} sentinel
          */
         @VisibleForTesting
         public boolean isNoPass() {
-            return NO_PASS.equals(this.passwordEncoded);
+            return encodeType == PasswordEncodedType.noPass;
+        }
+
+        /**
+         * @return the SHA-256 hex digest of this credential (never plaintext)
+         */
+        String sha256HexString() {
+            return encodeType == PasswordEncodedType.sha256Hex ? passwordEncoded : DigestUtils.sha256Hex(passwordEncoded);
         }
 
         /**
@@ -128,6 +135,9 @@ public class U {
             }
             if (other == null || getClass() != other.getClass()) {
                 return false;
+            }
+            if (this.encodeType == PasswordEncodedType.noPass || other.encodeType == PasswordEncodedType.noPass) {
+                return this.encodeType == other.encodeType;
             }
             if (this.encodeType == other.encodeType) {
                 return this.passwordEncoded.equals(other.passwordEncoded);
@@ -280,10 +290,8 @@ public class U {
         for (var pwd : passwords) {
             if (pwd.isNoPass()) {
                 sb.append(Password.NO_PASS).append(" ");
-            } else if (pwd.encodeType == PasswordEncodedType.sha256Hex) {
-                sb.append(ADD_HASH_PASSWORD_PREFIX).append(pwd.passwordEncoded).append(" ");
             } else {
-                sb.append(ADD_HASH_PASSWORD_PREFIX).append(DigestUtils.sha256Hex(pwd.passwordEncoded)).append(" ");
+                sb.append(ADD_HASH_PASSWORD_PREFIX).append(pwd.sha256HexString()).append(" ");
             }
         }
 
@@ -340,7 +348,7 @@ public class U {
         } else {
             var passwordsReplies = new Reply[passwords.size()];
             for (int i = 0; i < passwords.size(); i++) {
-                passwordsReplies[i] = new BulkReply(passwords.get(i).passwordEncoded);
+                passwordsReplies[i] = new BulkReply(passwords.get(i).sha256HexString());
             }
             replies[3] = new MultiBulkReply(passwordsReplies);
         }

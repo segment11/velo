@@ -323,6 +323,37 @@ class UTest extends Specification {
         then:
         replies.length == 10
 
+        when:
+        // P0 security regressions:
+        // 1) plain password "nopass" must NOT act as NO_PASSWORD sentinel
+        // 2) toReplies() must emit SHA-256 hex digests, never plaintext passwords
+        def uLiteralNopass = new U('literal-nopass')
+        uLiteralNopass.on = true
+        uLiteralNopass.addPassword(U.Password.plain('existing'))
+        uLiteralNopass.addPassword(U.Password.plain('nopass'))
+        uLiteralNopass.addPassword(U.Password.sha256Hex('hashed'))
+        def literalNopassReplies = uLiteralNopass.toReplies()
+        def flagsReply = (literalNopassReplies[1] as MultiBulkReply).replies.collect { new String(it.buffer().asArray()) }
+        def passwordsReply = (literalNopassReplies[3] as MultiBulkReply).replies.collect { new String(it.buffer().asArray()) }
+        then:
+        !U.Password.plain('nopass').isNoPass()
+        U.Password.NO_PASSWORD.isNoPass()
+        !U.Password.plain('nopass').semanticallyEquals(U.Password.NO_PASSWORD)
+        !U.Password.NO_PASSWORD.semanticallyEquals(U.Password.plain('nopass'))
+        U.Password.NO_PASSWORD.semanticallyEquals(U.Password.NO_PASSWORD)
+        uLiteralNopass.checkPassword('existing')
+        uLiteralNopass.checkPassword('nopass')
+        uLiteralNopass.checkPassword('hashed')
+        !uLiteralNopass.checkPassword('wrong-password')
+        !flagsReply.any { it.contains('nopass') }
+        passwordsReply.size() == 3
+        passwordsReply.any { it.contains(DigestUtils.sha256Hex('existing')) }
+        passwordsReply.any { it.contains(DigestUtils.sha256Hex('nopass')) }
+        passwordsReply.any { it.contains(DigestUtils.sha256Hex('hashed')) }
+        !passwordsReply.any { it.contains('existing') || it.contains('nopass') || it.contains('hashed') }
+        uLiteralNopass.literal().contains('#' + DigestUtils.sha256Hex('nopass'))
+        !uLiteralNopass.literal().contains(' nopass')
+
         cleanup:
         println sb.toString()
     }
