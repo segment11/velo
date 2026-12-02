@@ -2,6 +2,7 @@ package io.velo.repl.support;
 
 import io.velo.ConfForGlobal;
 import io.velo.NeedCleanUp;
+import org.jetbrains.annotations.TestOnly;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import redis.clients.jedis.Jedis;
@@ -51,7 +52,7 @@ public class JedisPoolHolder implements NeedCleanUp {
     public synchronized JedisPool createIfNotCached(String host, int port) {
         var key = host + ":" + port;
         var client = cached.get(key);
-        if (client != null) {
+        if (client != null && !client.isClosed()) {
             return client;
         }
 
@@ -71,18 +72,30 @@ public class JedisPoolHolder implements NeedCleanUp {
         return one;
     }
 
+    @TestOnly
+    synchronized void putForTest(String key, JedisPool pool) {
+        cached.put(key, pool);
+    }
+
     /**
      * Cleans up all cached Jedis pools by closing them and clearing the cache.
      *
      * @since 1.0.0
      */
     @Override
-    public void cleanUp() {
-        for (var pool : cached.values()) {
-            pool.close();
-            log.info("Close jedis pool");
+    public synchronized void cleanUp() {
+        try {
+            for (var entry : cached.entrySet()) {
+                try {
+                    entry.getValue().close();
+                    log.info("Close jedis pool for {}", entry.getKey());
+                } catch (Exception e) {
+                    log.warn("Close jedis pool failed for {}", entry.getKey(), e);
+                }
+            }
+        } finally {
+            cached.clear();
         }
-        cached.clear();
     }
 
     /**
