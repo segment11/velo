@@ -597,7 +597,9 @@ public class MultiWorkerServer extends Launcher {
                 // CLIENT REPLY OFF/SKIP: this command's reply is discarded, never written, so a
                 // pending CLIENT KILL self-close (Redis CLOSE_AFTER_REPLY) has nothing left to
                 // wait for — onWrite would never see it. Redis closes on a discarded reply too.
-                socketInspector.closeIfReplySuppressed((TcpSocket) socket);
+                if (socketInspector != null && socket instanceof TcpSocket tcpSocket) {
+                    socketInspector.closeIfReplySuppressed(tcpSocket);
+                }
                 return Promise.of(ByteBuf.empty());
             }
 
@@ -632,12 +634,21 @@ public class MultiWorkerServer extends Launcher {
     boolean isMockHandle = false;
 
     private ByteBuf serializeReply(Request request, Reply reply, boolean isResp3) {
+        if (reply == null) {
+            return null;
+        }
         if (reply == ErrorReply.FORMAT) {
             reply = ErrorReply.WRONG_NUMBER(request.cmd());
         }
         return request.isHttp() ?
                 wrapHttpResponse(reply) :
                 (isResp3 ? reply.bufferAsResp3() : reply.buffer());
+    }
+
+    private ByteBuf serializeError(Request request, Exception e) {
+        var msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+        var errorReply = new ErrorReply(msg);
+        return request.isHttp() ? wrapHttpResponse(errorReply) : errorReply.buffer();
     }
 
     /**
@@ -655,11 +666,15 @@ public class MultiWorkerServer extends Launcher {
         }
 
         var p = Promise.ofFuture(targetEventloop.<Reply>submit(cb -> {
-            var result = targetHandler.handle(request, socket);
-            if (result instanceof AsyncReply asyncReply) {
-                asyncReply.pipeTo(cb::accept);
-            } else {
-                cb.accept((Reply) result, null);
+            try {
+                var result = targetHandler.handle(request, socket);
+                if (result instanceof AsyncReply asyncReply) {
+                    asyncReply.pipeTo(cb::accept);
+                } else {
+                    cb.accept((Reply) result, null);
+                }
+            } catch (Throwable t) {
+                cb.accept(null, t instanceof Exception ex ? ex : new RuntimeException(t));
             }
         }));
 
@@ -667,17 +682,14 @@ public class MultiWorkerServer extends Launcher {
             var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
             if (veloUserData.replyMode != VeloUserDataInSocket.ReplyMode.on) {
                 // CLIENT REPLY OFF/SKIP — see the note on the matching branch above
-                socketInspector.closeIfReplySuppressed((TcpSocket) socket);
+                if (socketInspector != null && socket instanceof TcpSocket tcpSocket) {
+                    socketInspector.closeIfReplySuppressed(tcpSocket);
+                }
                 return ByteBuf.empty();
             }
 
             if (e != null) {
-                var errorReply = new ErrorReply(e.getMessage());
-                return request.isHttp() ? wrapHttpResponse(errorReply) : errorReply.buffer();
-            }
-
-            if (reply == null) {
-                return null;
+                return serializeError(request, e);
             }
 
             return serializeReply(request, reply, veloUserData.isResp3);
@@ -694,8 +706,7 @@ public class MultiWorkerServer extends Launcher {
     public Promise<ByteBuf> transferAsyncReply(Request request, AsyncReply reply, boolean isResp3) {
         return reply.toPromiseOnCurrentReactor().map((r, e) -> {
             if (e != null) {
-                var errorReply = new ErrorReply(e.getMessage());
-                return request.isHttp() ? wrapHttpResponse(errorReply) : errorReply.buffer();
+                return serializeError(request, e);
             }
 
             return serializeReply(request, r, isResp3);

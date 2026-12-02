@@ -12,7 +12,6 @@ import io.velo.repl.v2.UpstreamSession
 import io.velo.reply.AsyncReply
 import io.velo.reply.BulkReply
 import io.velo.reply.CommandResult
-import io.velo.reply.Reply
 import org.apache.lucene.util.RamUsageEstimator
 import oshi.SystemInfo
 
