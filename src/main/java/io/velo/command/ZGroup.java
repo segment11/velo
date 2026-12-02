@@ -1251,10 +1251,9 @@ public class ZGroup extends BaseCommand {
      * @param rz                 the zset to store
      * @param dstSlotWithKeyHash the destination slot and key hash
      * @param count              the number of members to report to the client
-     * @return the reply, completed when the destination write succeeded
+     * @param asyncReply         the asynchronous reply to settle when the destination write finishes
      */
-    private AsyncReply saveRedisZSetToDst(RedisZSet rz, SlotWithKeyHash dstSlotWithKeyHash, int count) {
-        var asyncReply = new AsyncReply();
+    private void saveRedisZSetToDst(RedisZSet rz, SlotWithKeyHash dstSlotWithKeyHash, int count, AsyncReply asyncReply) {
         localPersist.oneSlot(dstSlotWithKeyHash.slot())
                 .asyncRun(() -> saveRedisZSet(rz, dstSlotWithKeyHash))
                 .whenComplete((v, t) -> {
@@ -1265,7 +1264,6 @@ public class ZGroup extends BaseCommand {
                         asyncReply.complete(new IntegerReply(count));
                     }
                 });
-        return asyncReply;
     }
 
     @VisibleForTesting
@@ -1435,7 +1433,9 @@ public class ZGroup extends BaseCommand {
                     return new IntegerReply(rz.size());
                 }
                 // the destination is on another worker, write it there and settle the reply after
-                return saveRedisZSetToDst(rz, dstSlotWithKeyHash, rz.size());
+                var dstAsyncReply = new AsyncReply();
+                saveRedisZSetToDst(rz, dstSlotWithKeyHash, rz.size(), dstAsyncReply);
+                return dstAsyncReply;
             } else {
                 var replies = new Reply[rz.size() * (withScores ? 2 : 1)];
                 int i = 0;
@@ -1496,15 +1496,7 @@ public class ZGroup extends BaseCommand {
                 // be dispatched: on the reactor path this callback runs on the first source's
                 // worker (Promise.ofFuture bounce), on the non-reactor fallback path on the last
                 // source's worker — neither is guaranteed to own the dst slot — see bug 84.1.
-                saveRedisZSetToDst(finalRz, dstSlotWithKeyHash, finalRz.size())
-                        .getFuture()
-                        .whenComplete((dstReply, dstError) -> {
-                            if (dstError != null) {
-                                asyncReply.completeExceptionally(dstError);
-                            } else {
-                                asyncReply.complete(dstReply);
-                            }
-                        });
+                saveRedisZSetToDst(finalRz, dstSlotWithKeyHash, finalRz.size(), asyncReply);
             } else {
                 var replies = new Reply[finalRz.size() * (finalWithScores ? 2 : 1)];
                 int i = 0;

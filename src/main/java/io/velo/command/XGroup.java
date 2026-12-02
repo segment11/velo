@@ -3,6 +3,7 @@ package io.velo.command;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.concurrent.CompletionException;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -236,9 +237,14 @@ public class XGroup extends BaseCommand {
             case DownstreamRegistry.DeferredResult(var future) -> {
                 var asyncReply = new AsyncReply();
                 future.whenComplete((wireReply, err) -> {
-                    Reply finalReply = err != null
-                            ? Repl.error(sessionId, slot, ReplErrorCode.INTERNAL, err.getMessage())
-                            : toReplReply(sessionId, slot, wireReply);
+                    Reply finalReply;
+                    if (err != null) {
+                        Throwable cause = err instanceof CompletionException ce && ce.getCause() != null ? ce.getCause() : err;
+                        String msg = cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName();
+                        finalReply = Repl.error(sessionId, slot, ReplErrorCode.INTERNAL, msg);
+                    } else {
+                        finalReply = toReplReply(sessionId, slot, wireReply);
+                    }
                     asyncReply.complete(finalReply);
                 });
                 yield asyncReply;

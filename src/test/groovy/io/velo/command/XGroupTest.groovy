@@ -11,6 +11,7 @@ import io.velo.persist.LocalPersistTest
 import io.velo.repl.Repl
 import io.velo.repl.ReplRequest
 import io.velo.repl.v2.BinlogPayloadCodec
+import io.velo.repl.v2.DownstreamRegistry
 import io.velo.repl.v2.ReplErrorCode
 import io.velo.repl.v2.ReplMessageType
 import io.velo.repl.v2.ReplPayloads
@@ -21,6 +22,8 @@ import io.velo.reply.NilReply
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -230,6 +233,34 @@ class XGroupTest extends Specification {
         ud.downstreamSessionId == 0L
         ud.downstreamSlot == (short) -1
         oneSlot.downstreamRegistry.sessionCount() == 0
+
+        when: 'deferred FETCH error unwraps CompletionException and falls back to simple class name on null message'
+        def origRegistry = oneSlot.downstreamRegistry
+        def failedFutureHolder = new CompletableFuture<DownstreamRegistry.WireReply>[1]
+        oneSlot.setDownstreamRegistry(new DownstreamRegistry(oneSlot, oneSlot.seqBinlog) {
+            @Override
+            DownstreamRegistry.HandleResult handleFetch(long sid, ReplPayloads.FetchPayload req,
+                                                        DownstreamRegistry.TimerScheduler scheduler) {
+                return new DownstreamRegistry.DeferredResult(failedFutureHolder[0])
+            }
+        })
+        def errFetchBytes = new ReplPayloads.FetchPayload(0L, 1024, 50).encode()
+        failedFutureHolder[0] = CompletableFuture.failedFuture(new CompletionException(new IllegalStateException('fetch boom')))
+        def wrappedErrReply = (xGroup.handleReplRequest(
+                new ReplRequest(sessionId, slot, ReplMessageType.FETCH, errFetchBytes, errFetchBytes.length)) as AsyncReply)
+                .future.get(2, TimeUnit.SECONDS) as Repl.ReplReply
+        failedFutureHolder[0] = CompletableFuture.failedFuture(new IllegalStateException())
+        def nullMsgErrReply = (xGroup.handleReplRequest(
+                new ReplRequest(sessionId, slot, ReplMessageType.FETCH, errFetchBytes, errFetchBytes.length)) as AsyncReply)
+                .future.get(2, TimeUnit.SECONDS) as Repl.ReplReply
+        oneSlot.setDownstreamRegistry(origRegistry)
+        then:
+        wrappedErrReply.isMessageType(ReplMessageType.ERROR)
+        (wrappedErrReply.content() as ReplPayloads.ErrorPayload).code() == ReplErrorCode.INTERNAL
+        (wrappedErrReply.content() as ReplPayloads.ErrorPayload).message() == 'fetch boom'
+        nullMsgErrReply.isMessageType(ReplMessageType.ERROR)
+        (nullMsgErrReply.content() as ReplPayloads.ErrorPayload).code() == ReplErrorCode.INTERNAL
+        (nullMsgErrReply.content() as ReplPayloads.ErrorPayload).message() == 'IllegalStateException'
 
         cleanup:
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())

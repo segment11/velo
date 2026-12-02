@@ -602,12 +602,11 @@ public class IGroup extends BaseCommand {
 
         // a failing slot worker skips the aggregate function above, close the db on that path too (bug 79.7)
         var asyncReply = (AsyncReply) replyFromSlots;
-        asyncReply.getFuture().whenComplete((r, e) -> {
+        return new AsyncReply(asyncReply.getFuture().whenComplete((r, e) -> {
             if (e != null) {
                 db.close();
                 log.info("close rocks db after error, dir={}", dirPath);
             }
-        });
-        return asyncReply;
+        }));
     }
 }

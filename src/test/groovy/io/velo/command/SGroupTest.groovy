@@ -22,6 +22,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import java.util.function.Consumer
 
 class SGroupTest extends Specification {
     final short slot = 0
@@ -3268,6 +3269,35 @@ sunionstore
         then:
         promoteErrReplyRef.get() instanceof ErrorReply
         demoteErrReplyRef.get() instanceof ErrorReply
+
+        when: 'slaveof falls back to exception simple class name when RoleController fails with null message'
+        def nullMsgOps = Stub(RoleController.SlotRoleOperations) {
+            persistDir() >> Consts.persistDir
+            initializedSlots() >> ([] as short[])
+        }
+        def nullMsgController = new RoleController(nullMsgOps) {
+            @Override
+            void promoteToMaster(boolean force, Consumer<Exception> cb) {
+                cb.accept(new IllegalStateException())
+            }
+
+            @Override
+            void demoteToSlave(String host, int port, Consumer<Exception> cb) {
+                cb.accept(new IllegalStateException())
+            }
+        }
+        RoleController.setInstanceForTest(nullMsgController)
+        data3[1] = 'NO'.bytes
+        data3[2] = 'ONE'.bytes
+        def promoteNullMsgReply = (sGroup.slaveof() as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        data3[1] = '127.0.0.1'.bytes
+        data3[2] = '6382'.bytes
+        def demoteNullMsgReply = (sGroup.slaveof() as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        then:
+        promoteNullMsgReply instanceof ErrorReply
+        (promoteNullMsgReply as ErrorReply).message == 'IllegalStateException'
+        demoteNullMsgReply instanceof ErrorReply
+        (demoteNullMsgReply as ErrorReply).message == 'IllegalStateException'
 
         cleanup:
         if (oneSlot != null) {

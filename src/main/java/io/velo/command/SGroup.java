@@ -791,8 +791,9 @@ public class SGroup extends BaseCommand {
 
             roleController.promoteToMaster(true, (e) -> {
                 if (e != null) {
-                    log.error("slaveof error={}", e.getMessage());
-                    asyncReply.complete(new ErrorReply(e.getMessage()));
+                    var msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                    log.error("slaveof error={}", msg);
+                    asyncReply.complete(new ErrorReply(msg));
                     return;
                 }
 
@@ -823,8 +824,9 @@ public class SGroup extends BaseCommand {
 
         roleController.demoteToSlave(arg1, port, (e) -> {
             if (e != null) {
-                log.error("slaveof error={}", e.getMessage());
-                asyncReply.complete(new ErrorReply(e.getMessage()));
+                var msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                log.error("slaveof error={}", msg);
+                asyncReply.complete(new ErrorReply(msg));
                 return;
             }
 

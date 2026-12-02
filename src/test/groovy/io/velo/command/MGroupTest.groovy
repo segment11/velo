@@ -375,7 +375,7 @@ class MGroupTest extends Specification {
             Thread.sleep(10)
         }
         then:
-        raceFuture.get() == IntegerReply.REPLY_0
+        raceFuture.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_0
         concurrentStore.map.get('race') == concurrentCv
 
         when: 'a key that is too long is rejected'
