@@ -53,7 +53,7 @@ public class TaskRunnable implements Runnable {
             if (oneSlot.slot() % slotWorkers == slotWorkerId) {
                 oneSlot.setSlotWorkerEventloop(slotWorkerEventloop);
                 oneSlot.setRequestHandler(requestHandler);
-                this.oneSlots.add(oneSlot);
+                this.oneSlots.addIfAbsent(oneSlot);
             }
         }
     }
@@ -70,7 +70,7 @@ public class TaskRunnable implements Runnable {
         }
         oneSlot.setSlotWorkerEventloop(slotWorkerEventloop);
         oneSlot.setRequestHandler(requestHandler);
-        oneSlots.add(oneSlot);
+        oneSlots.addIfAbsent(oneSlot);
     }
 
     /**

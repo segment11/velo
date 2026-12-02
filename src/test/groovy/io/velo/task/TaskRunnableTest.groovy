@@ -9,6 +9,8 @@ import spock.lang.Specification
 
 import java.lang.reflect.Modifier
 import java.time.Duration
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -427,5 +429,29 @@ class TaskRunnableTest extends Specification {
         lazyPublishedBeforeHandler.get() == false
         taskRunnable.oneSlots.contains(slot0)
         taskRunnable.oneSlots.contains(slot1)
+    }
+
+    def 'test addOneSlotIfCharged prevents duplicate registration under concurrency'() {
+        given:
+        def taskRunnable = new TaskRunnable((byte) 0, (byte) 1)
+        def barrier = new CyclicBarrier(2)
+        def slot0 = new OneSlot((short) 0) {
+            @Override
+            void setSlotWorkerEventloop(Eventloop loop) {
+                // Hold both callers after the contains() check and before list insertion
+                barrier.await(2, TimeUnit.SECONDS)
+                super.setSlotWorkerEventloop(loop)
+            }
+        }
+
+        when:
+        def t1 = Thread.start { taskRunnable.addOneSlotIfCharged(slot0) }
+        def t2 = Thread.start { taskRunnable.addOneSlotIfCharged(slot0) }
+        t1.join(5000)
+        t2.join(5000)
+
+        then:
+        taskRunnable.oneSlots.size() == 1
+        taskRunnable.oneSlots.contains(slot0)
     }
 }
