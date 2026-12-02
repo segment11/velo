@@ -3,6 +3,7 @@ package io.velo.decode
 import io.activej.bytebuf.ByteBuf
 import io.activej.bytebuf.ByteBufs
 import io.activej.common.exception.MalformedDataException
+import io.velo.ConfForGlobal
 import io.velo.repl.Repl
 import io.velo.repl.v2.ReplMessageType
 import io.velo.repl.v2.ReplPayloads
@@ -557,5 +558,34 @@ class RequestDecoderTest extends Specification {
 
         then:
         thrown(MalformedDataException)
+    }
+
+    def 'test decode big string isolates recycled ByteBuf and preserves non-zero head offset'() {
+        given:
+        def oldThreshold = ConfForGlobal.bigStringNoMemoryCopySize
+        ConfForGlobal.bigStringNoMemoryCopySize = 10
+        def decoder = new RequestDecoder()
+
+        when:
+        // Pipelined PING + big-string SET in a single ActiveJ ByteBuf:
+        // SET starts at head > 0, and bufs.skip() recycles the backing byte[].
+        def bigVal = 'payload_0123456789_abcdef'
+        def raw = ("*1\r\n\$4\r\nPING\r\n*3\r\n\$3\r\nSET\r\n\$5\r\nmykey\r\n\$${bigVal.length()}\r\n${bigVal}\r\n").bytes
+        def backing = Arrays.copyOf(raw, raw.length)
+        def activeBuf = ByteBuf.wrapForReading(backing)
+        def bufs = new ByteBufs(1)
+        bufs.add(activeBuf)
+        def requests = decoder.tryDecode(bufs)
+        // Simulate ActiveJ ByteBufPool recycling and overwriting backing[] on net-worker
+        Arrays.fill(backing, (byte) 'Z')
+
+        then:
+        requests.size() == 2
+        requests[1].bigStringNoMemoryCopy != null
+        requests[1].bigStringNoMemoryCopy.length == bigVal.length()
+        new String(requests[1].data[2], requests[1].bigStringNoMemoryCopy.offset, requests[1].bigStringNoMemoryCopy.length) == bigVal
+
+        cleanup:
+        ConfForGlobal.bigStringNoMemoryCopySize = oldThreshold
     }
 }

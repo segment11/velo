@@ -187,6 +187,19 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
             }
         }
 
+        // Detach any big-string payload slice from the pooled ActiveJ ByteBuf backing array
+        // before bufs.skip(consumedN) recycles the buffer back to ByteBufPool.
+        BigStringNoMemoryCopy bigStringCopy = null;
+        if (!isHttp && !isRepl && resp.bigStringNoMemoryCopy.length != 0) {
+            int idx = resp.bigStringNoMemoryCopy.readBufferInDataIndex;
+            int off = resp.bigStringNoMemoryCopy.offset;
+            int len = resp.bigStringNoMemoryCopy.length;
+            data[idx] = Arrays.copyOfRange(data[idx], off, off + len);
+            bigStringCopy = resp.bigStringNoMemoryCopy.copy();
+            bigStringCopy.offset = 0;
+            resp.bigStringNoMemoryCopy.reset();
+        }
+
         // Skip the bytes those were consumed during decoding
         int consumedN = buf.readerIndex();
         bufs.skip(consumedN);
@@ -199,11 +212,7 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
 
         var r = new Request(data, isHttp, isRepl);
         r.setHttpHeaders(httpHeaders);
-
-        if (resp.bigStringNoMemoryCopy.length != 0) {
-            r.bigStringNoMemoryCopy = resp.bigStringNoMemoryCopy.copy();
-            resp.bigStringNoMemoryCopy.reset();
-        }
+        r.bigStringNoMemoryCopy = bigStringCopy;
 
         return r;
     }

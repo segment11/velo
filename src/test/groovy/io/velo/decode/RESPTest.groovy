@@ -259,6 +259,32 @@ class RESPTest extends Specification {
         resp.bigStringNoMemoryCopy.length == 0
         data2[2] == 'myvalue'.bytes
 
+        when:
+        // P0 regression: non-zero arrayOffset() must be included in bigStringNoMemoryCopy.offset
+        def prefix = 'IGNORED_PREFIX_BYTES'.bytes
+        def setVal = 'big_value_payload_12345'
+        def setWithPrefixCmd = "*3\r\n\$3\r\nSET\r\n\$5\r\nmykey\r\n\$${setVal.length()}\r\n${setVal}\r\n".bytes
+        def backing = new byte[prefix.length + setWithPrefixCmd.length]
+        System.arraycopy(prefix, 0, backing, 0, prefix.length)
+        System.arraycopy(setWithPrefixCmd, 0, backing, prefix.length, setWithPrefixCmd.length)
+        def slicedBb = Unpooled.wrappedBuffer(backing, prefix.length, setWithPrefixCmd.length)
+        def cbbOffset = Unpooled.compositeBuffer()
+        cbbOffset.addComponent(true, slicedBb)
+        def dataOffset = resp.decode(cbbOffset)
+        then:
+        resp.bigStringNoMemoryCopy.length == setVal.length()
+        new String(dataOffset[2], resp.bigStringNoMemoryCopy.offset, resp.bigStringNoMemoryCopy.length) == setVal
+
+        when:
+        // P0 regression: incomplete decode after big-string arg must reset bigStringNoMemoryCopy
+        def partialSetEx = "*5\r\n\$3\r\nSET\r\n\$5\r\nmykey\r\n\$${setVal.length()}\r\n${setVal}\r\n\$2\r\nEX\r\n".bytes
+        def partialCbb = Unpooled.compositeBuffer()
+        partialCbb.addComponent(true, Unpooled.wrappedBuffer(partialSetEx))
+        def partialData = resp.decode(partialCbb)
+        then:
+        partialData[4] == null
+        resp.bigStringNoMemoryCopy.length == 0
+
         cleanup:
         ConfForGlobal.bigStringNoMemoryCopySize = 1024 * 256
     }

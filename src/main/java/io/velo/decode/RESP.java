@@ -128,8 +128,8 @@ public class RESP {
      * @return the 2D byte array representing the parsed RESP message
      */
     public byte[][] decode(ByteBuf bb) {
+        bigStringNoMemoryCopy.reset();
         String cmd = null;
-        int beforeReadReaderIndex = bb.readerIndex();
 
         byte[][] bytes = null;
         outerLoop:
@@ -179,7 +179,10 @@ public class RESP {
                         requireBulkStringCrlf(bb, size);
 
                         // for no memory copy
-                        if (size >= ConfForGlobal.bigStringNoMemoryCopySize && bb instanceof CompositeByteBuf cbb && cbb.numComponents() == 1) {
+                        if (size >= ConfForGlobal.bigStringNoMemoryCopySize
+                                && bb instanceof CompositeByteBuf cbb
+                                && cbb.numComponents() == 1
+                                && cbb.hasArray()) {
                             boolean isSetBigString = false;
                             if (cmd != null) {
                                 var isSet = cmd.equals("set");
@@ -197,7 +200,7 @@ public class RESP {
                             }
 
                             if (isSetBigString) {
-                                bigStringNoMemoryCopy.offset = cbb.readerIndex() - beforeReadReaderIndex;
+                                bigStringNoMemoryCopy.offset = cbb.arrayOffset() + cbb.readerIndex();
                                 bigStringNoMemoryCopy.length = size;
                                 cbb.skipBytes(size + 2);
                             } else {
@@ -221,6 +224,14 @@ public class RESP {
                     }
                 }
                 break;
+            }
+        }
+        if (bytes != null && bigStringNoMemoryCopy.length != 0) {
+            for (var arg : bytes) {
+                if (arg == null) {
+                    bigStringNoMemoryCopy.reset();
+                    break;
+                }
             }
         }
         return bytes;
