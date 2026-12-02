@@ -26,6 +26,7 @@ import org.apache.commons.codec.digest.DigestUtils
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.CompletionException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -135,11 +136,11 @@ slots
         reply == ErrorReply.SYNTAX
     }
 
-    static List<String> infoToLines(Reply reply) {
+    static List<String> infoToLines(CommandResult reply) {
         if (reply instanceof BulkReply) {
             return (reply as BulkReply).asString().split('\n')
         } else if (reply instanceof AsyncReply) {
-            return (reply.settablePromise.getResult() as BulkReply).asString().split('\n')
+            return (reply.future.get(5, TimeUnit.SECONDS) as BulkReply).asString().split('\n')
         } else {
             throw new RuntimeException("reply type error: ${reply.getClass()}")
         }
@@ -299,9 +300,7 @@ slots
         reply = clusterx.execute('cluster getkeysinslot 0 10')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == MultiBulkReply.EMPTY
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == MultiBulkReply.EMPTY
 
         when:
         def toClientSlot0Keys = Mock.prepareToClientSlotKeyList((short) 1, (short) 0)
@@ -312,10 +311,9 @@ slots
         reply = clusterx.execute('cluster getkeysinslot 0 10')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof MultiBulkReply
-            (result as MultiBulkReply).replies.length == 1
-        }.result
+        def keysReply = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        keysReply instanceof MultiBulkReply
+        (keysReply as MultiBulkReply).replies.length == 1
 
         when:
         reply = clusterx.execute('cluster getkeysinslot a 10')
@@ -584,7 +582,7 @@ slots
         reply = clusterx.migrate()
         then: 'cancel restores writability so the still-owned slot is not stuck readonly'
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         shards[0].exportMigratingSlot == Shard.NO_MIGRATING_SLOT
         !localPersist.oneSlot(slot).readonly
 
@@ -825,12 +823,12 @@ slots
 
         when:
         println sb.toString()
+        RoleController.resetForTest()
+        RoleController.instance.configure(new LocalPersistSlotRoleOperations(localPersist))
         def reply5 = clusterx.reset()
         then:
         reply5 instanceof AsyncReply
-        (reply5 as AsyncReply).settablePromise.whenResult { result ->
-            result == ClusterxCommand.OK
-        }.result
+        (reply5 as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
 
         when:
         def data3 = new byte[3][]
@@ -847,6 +845,7 @@ slots
         reply5 == ClusterxCommand.OK
 
         cleanup:
+        RoleController.resetForTest()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
@@ -914,7 +913,7 @@ slots
         reply = clusterx.setnodes()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         shards[0].nodes.size() == 2
         shards[0].multiSlotRange.list.size() == 2
 
@@ -924,7 +923,7 @@ slots
         reply = clusterx.setnodes()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
 
         when:
         // slave to master again
@@ -932,7 +931,7 @@ slots
         reply = clusterx.setnodes()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
 
         when:
         // delete from cluster, reset as master
@@ -940,7 +939,7 @@ slots
         reply = clusterx.setnodes()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
 
         when:
         // setnodes error path: my self is slave, reset as slave fails (RoleController unconfigured)
@@ -953,7 +952,7 @@ slots
         }
         then:
         reply instanceof AsyncReply
-        def errResult = (reply as AsyncReply).settablePromise.getResult()
+        def errResult = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
         errResult instanceof ErrorReply
         (errResult as ErrorReply).message.contains('reset as slave')
         !(errResult as ErrorReply).message.contains('reset as master')
@@ -966,7 +965,7 @@ slots
         reply = clusterx.setnodes()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
 
         when:
         // failover
@@ -990,7 +989,7 @@ slots
         reply = clusterx.failover()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
 
         when:
         clusterx.data = data4
@@ -1043,7 +1042,7 @@ slots
         println shard1
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
 
         when:
         // replicate to shard0
@@ -1053,7 +1052,7 @@ slots
         println shard1
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
 
         when:
         // replicate error path: reset as slave fails (RoleController unconfigured)
@@ -1065,7 +1064,7 @@ slots
         }
         then:
         reply instanceof AsyncReply
-        def errReply = (reply as AsyncReply).settablePromise.getResult()
+        def errReply = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
         errReply instanceof ErrorReply
         (errReply as ErrorReply).message.contains('reset as slave')
         !(errReply as ErrorReply).message.contains('reset as master')
@@ -1078,7 +1077,7 @@ slots
         reply = clusterx.replicate()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         shard1.nodes.last().slaveIndex == 0
 
         when:
@@ -1218,7 +1217,7 @@ slots
         reply = clusterx.setslot()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
 
         when:
         // set slot not myself, ignore
@@ -1232,7 +1231,7 @@ slots
         reply = clusterx.setslot()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         oldUpstream.state() == UpstreamSession.State.CLOSED
         oneSlot.upstreamSession == null
         !oneSlot.isHasDownstreamReplicas()
@@ -1245,7 +1244,7 @@ slots
         reply = clusterx.setslot()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         shard0.multiSlotRange.contains(0)
         !shard1.multiSlotRange.contains(0)
 
@@ -1255,7 +1254,7 @@ slots
         reply = clusterx.setslot()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
 
         when:
         // not margin
@@ -1304,7 +1303,7 @@ slots
 
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         localPersist.isOneSlotInitialized((short) 1)
 
         cleanup:
@@ -1407,7 +1406,7 @@ slots
 
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         oldUpstream.state() == UpstreamSession.State.CLOSED
         oneSlot.upstreamSession != null
         !oneSlot.upstreamSession.is(oldUpstream)
@@ -1464,7 +1463,7 @@ slots
 
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         and: 'old upstream session is closed and NOT replaced — promoted to master, not re-slaved'
         oldUpstream.state() == UpstreamSession.State.CLOSED
         oneSlot.upstreamSession == null
@@ -1515,7 +1514,7 @@ slots
         when: 'a configured replica has not subscribed/synced yet — cutover defers (retryable) and does not mutate'
         def reply = clusterx.setslot()
         then:
-        (reply as AsyncReply).settablePromise.getResult() instanceof ErrorReply
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) instanceof ErrorReply
         !targetShard.multiSlotRange.contains(0)
 
         when: 'a caught-up downstream replica session now exists'
@@ -1534,7 +1533,7 @@ slots
                         oneSlot.seqBinlog.replId(), oneSlot.seqBinlog.headLsn()))
         reply = clusterx.setslot()
         then: 'cutover proceeds'
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         targetShard.multiSlotRange.contains(0)
 
         cleanup:
@@ -1583,7 +1582,7 @@ slots
         def reply = clusterx.setslot()
 
         then: 'the command errors and the ownership/topology is NOT committed (routing never runs ahead of state)'
-        (reply as AsyncReply).settablePromise.getResult() instanceof ErrorReply
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) instanceof ErrorReply
         !shards[1].multiSlotRange.contains(0)
 
         cleanup:
@@ -1636,7 +1635,7 @@ slots
         def reply = clusterx.setslot()
 
         then: 'the stale ownership change is dropped (routing never rolls back) and the epoch stays at 20'
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         !shards[1].multiSlotRange.contains(0)
         multiShard.clusterCurrentEpoch == 20
 
@@ -1698,7 +1697,7 @@ slots
         def reply = clusterx.setslot()
 
         then: 'the stale request never promotes the local slot (no dropUpstream) and never commits ownership'
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         !droppedUpstream[0]
         !selfShard.multiSlotRange.contains(0)
         multiShard.clusterCurrentEpoch == 20
@@ -1750,7 +1749,7 @@ slots
 
         then: 'the failure surfaces as a clean error on the promise instead of escaping the callback'
         noExceptionThrown()
-        (reply as AsyncReply).settablePromise.getResult() instanceof ErrorReply
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) instanceof ErrorReply
 
         cleanup:
         ConfForGlobal.clusterEnabled = savedClusterEnabled
@@ -1806,7 +1805,7 @@ slots
         def reply = clusterx.setslot()
 
         then: 'a clean error is surfaced'
-        (reply as AsyncReply).settablePromise.getResult() instanceof ErrorReply
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) instanceof ErrorReply
         and: 'the local cutover did run (irreversible), and the in-memory ranges match it: the slot moved to the'
         and: 'target shard, NOT rolled back to this node — so routing and local state stay mutually consistent'
         flushed[0]
@@ -1818,7 +1817,7 @@ slots
         def replyRetry = clusterx.setslot()
 
         then: 'the retry converges idempotently to OK and the topology is unchanged'
-        (replyRetry as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (replyRetry as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         shards[1].multiSlotRange.contains(0)
         !shards[0].multiSlotRange.contains(0)
         multiShard.clusterCurrentEpoch == 9
@@ -1876,7 +1875,7 @@ slots
 
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         and: 'both replication sessions are closed (before the flush) so no stray Flush reaches the new owner'
         oldUpstream.state() == UpstreamSession.State.CLOSED
         oneSlot.upstreamSession == null
@@ -2031,7 +2030,7 @@ slots
         Consts.persistDir.deleteDir()
     }
 
-    def 'test failover replicate reset and setnodes marshal SettablePromise onto socket reactor'() {
+    def 'test failover replicate reset and setnodes marshal AsyncReply onto socket reactor'() {
         given:
         ConfForGlobal.clusterEnabled = true
         ConfForGlobal.slotNumber = (short) 1
@@ -2081,6 +2080,7 @@ slots
         when: 'replicate runs asynchronously on slotLoop with a socket bound to netLoop'
         def repThreadId = new AtomicReference<Long>()
         def repReply = new AtomicReference<Reply>()
+        def repEx = new AtomicReference<Exception>()
         def repLatch = new CountDownLatch(1)
         netLoop.execute {
             def data = ['clusterx'.bytes, 'replicate'.bytes, 'primary_n1'.bytes] as byte[][]
@@ -2088,21 +2088,24 @@ slots
             cGroup.from(BaseCommand.mockAGroup())
             def cmd = new ClusterxCommand(cGroup)
             def async = cmd.replicate() as AsyncReply
-            async.settablePromise.whenResult { Reply r ->
+            async.toPromiseOnCurrentReactor().whenComplete { Reply r, Exception ex ->
                 repThreadId.set(Thread.currentThread().threadId())
                 repReply.set(r)
+                repEx.set(ex)
                 repLatch.countDown()
             }
         }
         assert repLatch.await(5, TimeUnit.SECONDS)
 
         then: 'replicate completes on netLoop reactor thread'
+        repEx.get() == null
         repReply.get() == ClusterxCommand.OK
         repThreadId.get() == netLoop.eventloopThread.threadId()
 
         when: 'failover runs asynchronously on slotLoop with a socket bound to netLoop'
         def failThreadId = new AtomicReference<Long>()
         def failReply = new AtomicReference<Reply>()
+        def failEx = new AtomicReference<Exception>()
         def failLatch = new CountDownLatch(1)
         netLoop.execute {
             def data = ['clusterx'.bytes, 'failover'.bytes, 'force'.bytes] as byte[][]
@@ -2110,21 +2113,24 @@ slots
             cGroup.from(BaseCommand.mockAGroup())
             def cmd = new ClusterxCommand(cGroup)
             def async = cmd.failover() as AsyncReply
-            async.settablePromise.whenResult { Reply r ->
+            async.toPromiseOnCurrentReactor().whenComplete { Reply r, Exception ex ->
                 failThreadId.set(Thread.currentThread().threadId())
                 failReply.set(r)
+                failEx.set(ex)
                 failLatch.countDown()
             }
         }
         assert failLatch.await(5, TimeUnit.SECONDS)
 
         then: 'failover completes on netLoop reactor thread'
+        failEx.get() == null
         failReply.get() == ClusterxCommand.OK
         failThreadId.get() == netLoop.eventloopThread.threadId()
 
         when: 'setnodes (demote to slave) and reset (promote + flush) run on slotLoop with socket bound to netLoop'
         def setNodesThreadId = new AtomicReference<Long>()
         def setNodesReply = new AtomicReference<Reply>()
+        def setNodesEx = new AtomicReference<Exception>()
         def setNodesLatch = new CountDownLatch(1)
         netLoop.execute {
             def nodesStr = 'primary_n1 127.0.0.1 7380 master - 0 0-16383 \nself_n2 localhost 7379 slave primary_n1\n'
@@ -2133,9 +2139,10 @@ slots
             cGroup.from(BaseCommand.mockAGroup())
             def cmd = new ClusterxCommand(cGroup)
             def async = cmd.setnodes() as AsyncReply
-            async.settablePromise.whenResult { Reply r ->
+            async.toPromiseOnCurrentReactor().whenComplete { Reply r, Exception ex ->
                 setNodesThreadId.set(Thread.currentThread().threadId())
                 setNodesReply.set(r)
+                setNodesEx.set(ex)
                 setNodesLatch.countDown()
             }
         }
@@ -2143,6 +2150,7 @@ slots
 
         def resetThreadId = new AtomicReference<Long>()
         def resetReply = new AtomicReference<Reply>()
+        def resetEx = new AtomicReference<Exception>()
         def resetLatch = new CountDownLatch(1)
         netLoop.execute {
             def data = ['clusterx'.bytes, 'reset'.bytes] as byte[][]
@@ -2150,17 +2158,20 @@ slots
             cGroup.from(BaseCommand.mockAGroup())
             def cmd = new ClusterxCommand(cGroup)
             def async = cmd.reset() as AsyncReply
-            async.settablePromise.whenResult { Reply r ->
+            async.toPromiseOnCurrentReactor().whenComplete { Reply r, Exception ex ->
                 resetThreadId.set(Thread.currentThread().threadId())
                 resetReply.set(r)
+                resetEx.set(ex)
                 resetLatch.countDown()
             }
         }
         assert resetLatch.await(5, TimeUnit.SECONDS)
 
         then: 'setnodes and reset both complete on netLoop reactor thread'
+        setNodesEx.get() == null
         setNodesReply.get() == ClusterxCommand.OK
         setNodesThreadId.get() == netLoop.eventloopThread.threadId()
+        resetEx.get() == null
         resetReply.get() == ClusterxCommand.OK
         resetThreadId.get() == netLoop.eventloopThread.threadId()
 
@@ -2169,13 +2180,97 @@ slots
             oneSlot.slotWorkerEventloop = null
         }
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        slotLoop?.keepAlive(false)
         slotLoop?.breakEventloop()
+        netLoop?.keepAlive(false)
         netLoop?.breakEventloop()
         RoleController.resetForTest()
         ConfForGlobal.clusterEnabled = false
         ConfForGlobal.slotNumber = (short) 1
         localPersist.cleanUp()
         localPersist.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test reset surfaces promote and flush errors cleanly'() {
+        given:
+        def savedClusterEnabled = ConfForGlobal.clusterEnabled
+        ConfForGlobal.clusterEnabled = false
+
+        def data2 = ['clusterx'.bytes, 'reset'.bytes] as byte[][]
+        def cGroup = new CGroup('clusterx', data2, null)
+        cGroup.from(BaseCommand.mockAGroup())
+        def clusterx = new ClusterxCommand(cGroup)
+
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        def flushFailure = new AtomicReference<RuntimeException>()
+        def throwingSlot = new OneSlot(slot, Consts.slotDir, null, null) {
+            @Override
+            boolean isReadonly() { false }
+
+            @Override
+            boolean isCanRead() { true }
+
+            @Override
+            void flush() {
+                def ex = flushFailure.get()
+                if (ex != null) {
+                    throw ex
+                }
+            }
+        }
+        localPersist.oneSlots()[slot] = throwingSlot
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        ConfForGlobal.clusterEnabled = true
+
+        when: 'promoteToMaster fails when RoleController is unconfigured'
+        localPersist.multiShard.shards[0].nodes[0].master = false
+        RoleController.resetForTest()
+        def reply = clusterx.reset()
+        then:
+        reply instanceof AsyncReply
+        def promoteErr = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        promoteErr instanceof ErrorReply
+        (promoteErr as ErrorReply).message.contains('error when reset as master:')
+
+        when: 'flush fails with a message after promoteToMaster succeeds'
+        RoleController.instance.configure(new LocalPersistSlotRoleOperations(localPersist))
+        localPersist.multiShard.shards[0].nodes[0].master = false
+        flushFailure.set(new RuntimeException('boom flush'))
+        reply = clusterx.reset()
+        then:
+        reply instanceof AsyncReply
+        def flushErr = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        flushErr instanceof ErrorReply
+        (flushErr as ErrorReply).message.contains('error when flush slots on reset: boom flush')
+
+        when: 'flush fails with a CompletionException wrapping a cause'
+        localPersist.multiShard.shards[0].nodes[0].master = false
+        flushFailure.set(new CompletionException(new IllegalArgumentException('wrapped cause')))
+        reply = clusterx.reset()
+        then:
+        reply instanceof AsyncReply
+        def wrappedErr = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        wrappedErr instanceof ErrorReply
+        (wrappedErr as ErrorReply).message.contains('error when flush slots on reset: wrapped cause')
+
+        when: 'flush fails with a CompletionException wrapping an exception with null message'
+        localPersist.multiShard.shards[0].nodes[0].master = false
+        flushFailure.set(new CompletionException(new IllegalStateException()))
+        reply = clusterx.reset()
+        then:
+        reply instanceof AsyncReply
+        def nullMsgErr = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        nullMsgErr instanceof ErrorReply
+        (nullMsgErr as ErrorReply).message.contains('error when flush slots on reset: IllegalStateException')
+
+        cleanup:
+        RoleController.resetForTest()
+        ConfForGlobal.clusterEnabled = savedClusterEnabled
+        localPersist.oneSlots()[slot] = null
+        localPersist?.cleanUp()
+        localPersist?.resetForTest()
         Consts.persistDir.deleteDir()
     }
 }

@@ -3,7 +3,6 @@ package io.velo;
 import com.github.luben.zstd.Zstd;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.net.socket.tcp.TcpSocket;
-import io.activej.promise.SettablePromise;
 import io.activej.reactor.Reactor;
 import io.velo.acl.AclUsers;
 import io.velo.acl.U;
@@ -1452,25 +1451,5 @@ public abstract class BaseCommand {
             }
         }
         action.run();
-    }
-
-    /**
-     * Completes {@code promise} with {@code reply} on the client socket's ActiveJ reactor.
-     *
-     * @param promise promise to complete
-     * @param reply   reply to deliver
-     */
-    protected void completePromiseOnSocketReactor(@NotNull SettablePromise<Reply> promise, @NotNull Reply reply) {
-        runOnSocketReactor(() -> promise.set(reply));
-    }
-
-    /**
-     * Fails {@code promise} with {@code e} on the client socket's ActiveJ reactor.
-     *
-     * @param promise promise to fail
-     * @param e       exception to deliver
-     */
-    protected void failPromiseOnSocketReactor(@NotNull SettablePromise<Reply> promise, @NotNull Exception e) {
-        runOnSocketReactor(() -> promise.setException(e));
     }
 }

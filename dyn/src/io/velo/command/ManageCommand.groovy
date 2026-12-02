@@ -6,7 +6,6 @@ import groovy.transform.TupleConstructor
 import io.activej.config.Config
 import io.activej.promise.Promise
 import io.activej.promise.Promises
-import io.activej.promise.SettablePromise
 import io.velo.*
 import io.velo.ingest.ParquetGroupToValue
 import io.velo.persist.Chunk
@@ -657,8 +656,7 @@ class ManageCommand extends BaseCommand {
         }
         def oneSlot = localPersist.oneSlot(innerSlot)
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>()
-        def asyncReply = new AsyncReply(finalPromise)
+        def asyncReply = new AsyncReply()
         oneSlot.asyncRun(() -> {
             // revert the in-flight import: stop fetching, drop any relay downstream, discard partial data —
             // the target reverts to not owning this slot (the source still owns it, untouched)
@@ -669,9 +667,9 @@ class ManageCommand extends BaseCommand {
         }).whenComplete((r, e) -> {
             if (e != null) {
                 log.error 'Manage migrate_from_abort error, slot={}, error={}', toClientSlot, e.message
-                completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when migrate_from_abort: ' + e.message))
+                asyncReply.complete(new ErrorReply('error when migrate_from_abort: ' + e.message))
             } else {
-                completePromiseOnSocketReactor(finalPromise, ClusterxCommand.OK)
+                asyncReply.complete(ClusterxCommand.OK)
             }
         })
         return asyncReply
@@ -1029,13 +1027,12 @@ class ManageCommand extends BaseCommand {
             promises.add(p)
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>()
-        def asyncReply = new AsyncReply(finalPromise)
+        def asyncReply = new AsyncReply()
 
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error 'Manage dyn-config set error={}', e.message
-                completePromiseOnSocketReactor(finalPromise, new ErrorReply(e.message))
+                asyncReply.complete(new ErrorReply(e.message))
                 return
             }
 
@@ -1043,12 +1040,12 @@ class ManageCommand extends BaseCommand {
             for (int i = 0; i < promises.size(); i++) {
                 def p = promises.get(i)
                 if (!p.result) {
-                    completePromiseOnSocketReactor(finalPromise, new ErrorReply('Slot ' + i + ' set dyn-config failed'))
+                    asyncReply.complete(new ErrorReply('Slot ' + i + ' set dyn-config failed'))
                     return
                 }
             }
 
-            completePromiseOnSocketReactor(finalPromise, OKReply.INSTANCE)
+            asyncReply.complete(OKReply.INSTANCE)
         })
 
         return asyncReply
@@ -1105,17 +1102,16 @@ class ManageCommand extends BaseCommand {
 
             def f = localPersist.indexHandlerPool.keyAnalysisHandler.topKPrefixCounts
 
-            SettablePromise<Reply> finalPromise = new SettablePromise<>()
-            def asyncReply = new AsyncReply(finalPromise)
+            def asyncReply = new AsyncReply()
 
             f.whenComplete { r, e ->
                 if (e) {
-                    completePromiseOnSocketReactor(finalPromise, new ErrorReply(e.message))
+                    asyncReply.complete(new ErrorReply(e.message))
                     return
                 }
 
                 if (r.isEmpty()) {
-                    completePromiseOnSocketReactor(finalPromise, MultiBulkReply.EMPTY)
+                    asyncReply.complete(MultiBulkReply.EMPTY)
                     return
                 }
 
@@ -1123,7 +1119,7 @@ class ManageCommand extends BaseCommand {
                 r.eachWithIndex { entry, i ->
                     replies[i] = new BulkReply((entry.key + ': ' + entry.value).bytes)
                 }
-                completePromiseOnSocketReactor(finalPromise, new MultiBulkReply(replies))
+                asyncReply.complete(new MultiBulkReply(replies))
             }
             return asyncReply
         }

@@ -1,11 +1,11 @@
 package io.velo.command
 
 import java.io.IOException
+import java.util.concurrent.CompletionException
 
 import groovy.transform.CompileStatic
 import io.activej.common.function.RunnableEx
 import io.activej.common.function.SupplierEx
-import io.activej.promise.SettablePromise
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
 import io.velo.HostAndPort
@@ -310,17 +310,16 @@ migrating_state:ok
 
         multiShard.saveMeta()
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>()
-        def asyncReply = new AsyncReply(finalPromise)
+        def asyncReply = new AsyncReply()
 
         def roleController = RoleController.instance
         roleController.promoteToMaster(force, (e) -> {
             if (e != null) {
                 log.error('Reset as master failed', e)
-                completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when reset as master: ' + e.message))
+                asyncReply.complete(new ErrorReply('error when reset as master: ' + e.message))
             } else {
                 log.warn('Reset as master success')
-                completePromiseOnSocketReactor(finalPromise, OK)
+                asyncReply.complete(OK)
             }
         })
         return asyncReply
@@ -440,18 +439,17 @@ migrating_state:ok
                     true
                 })
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>()
-        def asyncReply = new AsyncReply(finalPromise)
+        def asyncReply = new AsyncReply()
 
         f.whenComplete((keys, e) -> {
             if (e != null) {
                 log.error('scan error={}', e.message)
-                failPromiseOnSocketReactor(finalPromise, (Exception) e)
+                asyncReply.completeExceptionally(e)
                 return
             }
 
             if (keys.isEmpty()) {
-                completePromiseOnSocketReactor(finalPromise, MultiBulkReply.EMPTY)
+                asyncReply.complete(MultiBulkReply.EMPTY)
                 return
             }
 
@@ -460,7 +458,7 @@ migrating_state:ok
                 replies[i] = new BulkReply(keys.get(i).bytes)
             }
 
-            completePromiseOnSocketReactor(finalPromise, new MultiBulkReply(replies))
+            asyncReply.complete(new MultiBulkReply(replies))
         })
 
         return asyncReply
@@ -536,8 +534,7 @@ migrating_state:ok
 
         // my self shard is doing export migrating slot
         // check if already done
-        SettablePromise<Reply> finalPromise = new SettablePromise<>()
-        def asyncReply = new AsyncReply(finalPromise)
+        def asyncReply = new AsyncReply()
 
         // check if repl pair as master, slave is catch up
         def exportMigratingSlot = exportMigratingSlotShard.exportMigratingSlot
@@ -554,7 +551,7 @@ migrating_state:ok
             def lines = r.collect { entry ->
                 entry.key + ':' + entry.value
             }.join("\r\n") + "\r\n"
-            completePromiseOnSocketReactor(finalPromise, new BulkReply(lines.bytes))
+            asyncReply.complete(new BulkReply(lines.bytes))
             return asyncReply
         }
 
@@ -595,7 +592,7 @@ migrating_state:ok
             }
         }).whenComplete { state, e ->
             if (e) {
-                completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when check downstream session: ' + e.message))
+                asyncReply.complete(new ErrorReply('error when check downstream session: ' + e.message))
                 return
             }
 
@@ -607,7 +604,7 @@ migrating_state:ok
                 entry.key + ':' + entry.value
             }.join("\r\n") + "\r\n"
 
-            completePromiseOnSocketReactor(finalPromise, new BulkReply(lines.bytes))
+            asyncReply.complete(new BulkReply(lines.bytes))
         }
 
         asyncReply
@@ -670,16 +667,15 @@ migrating_state:ok
                 def innerSlot = MultiShard.asInnerSlotByToClientSlot(toClientSlot)
                 def oneSlot = localPersist.oneSlot(innerSlot)
                 if (oneSlot != null && oneSlot.readonly) {
-                    SettablePromise<Reply> finalPromise = new SettablePromise<>()
-                    def asyncReply = new AsyncReply(finalPromise)
+                    def asyncReply = new AsyncReply()
                     oneSlot.asyncRun(RunnableEx.of {
                         oneSlot.readonly = false
                     }).whenComplete { done, e ->
                         if (e) {
                             log.error 'Clusterx migrate cancel reset readonly failed, slot={}, inner slot={}', toClientSlot, innerSlot, e
-                            completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when cancel migrate: ' + e.message))
+                            asyncReply.complete(new ErrorReply('error when cancel migrate: ' + e.message))
                         } else {
-                            completePromiseOnSocketReactor(finalPromise, OK)
+                            asyncReply.complete(OK)
                         }
                     }
                     return asyncReply
@@ -945,17 +941,16 @@ migrating_state:ok
 
         multiShard.saveMeta()
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>()
-        def asyncReply = new AsyncReply(finalPromise)
+        def asyncReply = new AsyncReply()
 
         def roleController = RoleController.instance
         roleController.demoteToSlave(toMasterNode.host, toMasterNode.port, (e) -> {
             if (e != null) {
                 log.error('Reset as slave failed', e)
-                completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when reset as slave: ' + e.message))
+                asyncReply.complete(new ErrorReply('error when reset as slave: ' + e.message))
             } else {
                 log.warn('Reset as slave success')
-                completePromiseOnSocketReactor(finalPromise, OK)
+                asyncReply.complete(OK)
             }
         })
         return asyncReply
@@ -980,13 +975,12 @@ migrating_state:ok
         if (!mySelfNode?.master) {
             multiShard.reset(isHard)
 
-            SettablePromise<Reply> finalPromise = new SettablePromise<>()
-            def asyncReply = new AsyncReply(finalPromise)
+            def asyncReply = new AsyncReply()
 
             RoleController.instance.promoteToMaster(true, (e) -> {
                 if (e != null) {
                     log.error('Clusterx reset promote to master failed', e)
-                    completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when reset as master: ' + e.message))
+                    asyncReply.complete(new ErrorReply('error when reset as master: ' + e.message))
                     return
                 }
 
@@ -997,11 +991,12 @@ migrating_state:ok
                     }, resultList -> {
                         OK
                     })
-                    flushReply.settablePromise.whenComplete((r, flushEx) -> {
+                    flushReply.future.whenComplete((r, flushEx) -> {
                         if (flushEx != null) {
-                            completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when flush slots on reset: ' + flushEx.message))
+                            Throwable cause = flushEx instanceof CompletionException && flushEx.cause != null ? flushEx.cause : flushEx
+                            asyncReply.complete(new ErrorReply('error when flush slots on reset: ' + (cause.message ?: cause.class.simpleName)))
                         } else {
-                            completePromiseOnSocketReactor(finalPromise, r)
+                            asyncReply.complete(r)
                         }
                     })
                 }
@@ -1187,22 +1182,21 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         }
 
         if (resetMySelfAsMaster) {
-            SettablePromise<Reply> finalPromise = new SettablePromise<>()
-            def asyncReply = new AsyncReply(finalPromise)
+            def asyncReply = new AsyncReply()
 
             def roleController = RoleController.instance
             roleController.promoteToMaster(true, (e) -> {
                 if (e != null) {
                     log.error('Reset as master failed', e)
-                    completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when reset as master: ' + e.message))
+                    asyncReply.complete(new ErrorReply('error when reset as master: ' + e.message))
                 } else {
                     try {
                         multiShard.refreshAllShards(shards, clusterVersion)
                         log.warn('Reset as master success')
-                        completePromiseOnSocketReactor(finalPromise, OK)
+                        asyncReply.complete(OK)
                     } catch (Exception ex) {
                         log.error('Refresh clusterx meta after reset as master failed', ex)
-                        completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when refresh clusterx meta: ' + ex.message))
+                        asyncReply.complete(new ErrorReply('error when refresh clusterx meta: ' + ex.message))
                     }
                 }
             })
@@ -1212,22 +1206,21 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         if (resetMySelfAsSlave) {
             def toMasterNode = mySelfShard.master()
 
-            SettablePromise<Reply> finalPromise = new SettablePromise<>()
-            def asyncReply = new AsyncReply(finalPromise)
+            def asyncReply = new AsyncReply()
 
             def roleController = RoleController.instance
             roleController.demoteToSlave(toMasterNode.host, toMasterNode.port, (e) -> {
                 if (e != null) {
                     log.error('Reset as slave failed', e)
-                    completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when reset as slave: ' + e.message))
+                    asyncReply.complete(new ErrorReply('error when reset as slave: ' + e.message))
                 } else {
                     try {
                         multiShard.refreshAllShards(shards, clusterVersion)
                         log.warn('Reset as slave success')
-                        completePromiseOnSocketReactor(finalPromise, OK)
+                        asyncReply.complete(OK)
                     } catch (Exception ex) {
                         log.error('Refresh clusterx meta after reset as slave failed', ex)
-                        completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when refresh clusterx meta: ' + ex.message))
+                        asyncReply.complete(new ErrorReply('error when refresh clusterx meta: ' + ex.message))
                     }
                 }
             })
@@ -1322,8 +1315,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                 ? localPersist.ensureOneSlotInitialized(innerSlot as short)
                 : localPersist.oneSlot(innerSlot)
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>()
-        def asyncReply = new AsyncReply(finalPromise)
+        def asyncReply = new AsyncReply()
 
         // Commits the ownership/topology change: move the slot to the target shard, clear migration markers, and
         // bump the epoch. Done ONLY after the local cutover succeeds (below), so a failed cutover never leaves
@@ -1371,7 +1363,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         Closure applyCutover = {
             if (oneSlot == null) {
                 // not owned locally and not initialized — no local state to cut over, just apply the topology
-                completePromiseOnSocketReactor(finalPromise, mutateMetadata())
+                asyncReply.complete(mutateMetadata())
                 return
             }
 
@@ -1434,10 +1426,10 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                 if (e) {
                     // local cutover failed — do NOT commit the ownership change, so metadata never runs ahead of
                     // local state (the controller retries setslot)
-                    completePromiseOnSocketReactor(finalPromise, new ErrorReply('error when set slot: ' + e.message))
+                    asyncReply.complete(new ErrorReply('error when set slot: ' + e.message))
                     return
                 }
-                completePromiseOnSocketReactor(finalPromise, mutateMetadata())
+                asyncReply.complete(mutateMetadata())
             }
         }
 
@@ -1458,7 +1450,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                         : true
                 if (oneSlot.hasUpstream() && !downstreamReady) {
                     log.warn 'Clusterx setslot defer: downstream replica not caught up or not subscribed, slot={}, inner slot={}', toClientSlot, innerSlot
-                    completePromiseOnSocketReactor(finalPromise, new ErrorReply('downstream replica not caught up, retry setslot'))
+                    asyncReply.complete(new ErrorReply('downstream replica not caught up, retry setslot'))
                 } else {
                     applyCutover()
                 }

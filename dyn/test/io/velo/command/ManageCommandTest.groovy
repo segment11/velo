@@ -14,6 +14,8 @@ import io.velo.reply.*
 import redis.clients.jedis.Jedis
 import spock.lang.Specification
 
+import java.util.concurrent.TimeUnit
+
 class ManageCommandTest extends Specification {
     def _ManageCommand = new ManageCommand()
 
@@ -211,7 +213,7 @@ class ManageCommandTest extends Specification {
         Thread.sleep(100)
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() == MultiBulkReply.EMPTY
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == MultiBulkReply.EMPTY
 
         when:
         localPersist.indexHandlerPool.keyAnalysisHandler.innerTask.addTopKPrefixCount('test:', 0)
@@ -219,8 +221,9 @@ class ManageCommandTest extends Specification {
         Thread.sleep(100)
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() instanceof MultiBulkReply
-        ((MultiBulkReply) (reply as AsyncReply).settablePromise.getResult()).replies.length == 1
+        def kaReply = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        kaReply instanceof MultiBulkReply
+        (kaReply as MultiBulkReply).replies.length == 1
 
         when:
         data4[2] = 'xxx'.bytes
@@ -262,6 +265,7 @@ class ManageCommandTest extends Specification {
         def reply = manage.dynConfig()
         then:
         reply instanceof AsyncReply
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == OKReply.INSTANCE
 
         when:
         data4[2] = 'unknown_key'.bytes
@@ -269,9 +273,9 @@ class ManageCommandTest extends Specification {
         reply = manage.dynConfig()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof ErrorReply && (result as ErrorReply).message.contains('unknown_key')
-        }.result
+        def errReply = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        errReply instanceof ErrorReply
+        (errReply as ErrorReply).message.contains('unknown_key')
         oneSlot.dynConfig.get('unknown_key') == null
 
         when:
@@ -1058,7 +1062,7 @@ class ManageCommandTest extends Specification {
         manage.slotWithKeyHashListParsed = manage.parseSlots('manage', data4, manage.slotNumber)
         reply = manage.migrateFromAbort()
         then: 'the upstream is dropped and the import marker is cleared (target reverts to not owning the slot)'
-        (reply as AsyncReply).settablePromise.getResult() == ClusterxCommand.OK
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
         shards[0].importMigratingSlot == Shard.NO_MIGRATING_SLOT
         !oneSlot.hasUpstream()
 
@@ -1164,6 +1168,7 @@ class ManageCommandTest extends Specification {
 
         then:
         reply instanceof AsyncReply
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == OKReply.INSTANCE
 
         cleanup:
         ConfForGlobal.clusterEnabled = false

@@ -4,7 +4,6 @@ import com.github.luben.zstd.Zstd
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
 import io.activej.net.socket.tcp.ITcpSocket
-import io.activej.promise.SettablePromise
 import io.velo.acl.AclUsers
 import io.velo.acl.U
 import io.velo.command.AGroup
@@ -13,7 +12,6 @@ import io.velo.decode.Request
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.*
 import io.velo.repl.cluster.MultiShard
-import io.velo.reply.OKReply
 import io.velo.reply.Reply
 import io.velo.type.RedisList
 import org.apache.commons.io.FileUtils
@@ -1329,21 +1327,18 @@ class BaseCommandTest extends Specification {
         localPersist.cleanUp()
     }
 
-    def 'test socket reactor promise marshalling helpers'() {
+    def 'test runOnSocketReactor inline same-reactor and cross-reactor'() {
         given:
         def inlineCmd = new SubCommand('ping', null, null)
-        def p1 = new SettablePromise<Reply>()
-        def p2 = new SettablePromise<Reply>()
-        def boom = new RuntimeException('boom')
+        def callerThreadId = Thread.currentThread().threadId()
 
         when: 'inline when socket is null'
-        inlineCmd.completePromiseOnSocketReactor(p1, OKReply.INSTANCE)
-        inlineCmd.failPromiseOnSocketReactor(p2, boom)
+        def inlineThreadId = new AtomicLong(-1L)
+        inlineCmd.runOnSocketReactor {
+            inlineThreadId.set(Thread.currentThread().threadId())
+        }
         then:
-        p1.isResult()
-        p1.getResult() == OKReply.INSTANCE
-        p2.isException()
-        p2.getException().is(boom)
+        inlineThreadId.get() == callerThreadId
 
         when: 'cross-reactor marshalling executes on socket eventloop thread'
         def loop = Eventloop.builder().withIdleInterval(Duration.ofMillis(20)).build()
@@ -1354,7 +1349,9 @@ class BaseCommandTest extends Specification {
             loop.run()
         }
         assert started.await(2, TimeUnit.SECONDS)
-        Thread.sleep(50)
+        def ready = new CountDownLatch(1)
+        loop.execute { ready.countDown() }
+        assert ready.await(2, TimeUnit.SECONDS)
         def socket = SocketInspectorTest.mockTcpSocket(loop, 46500)
         def crossCmd = new SubCommand('ping', null, socket)
 
@@ -1366,45 +1363,26 @@ class BaseCommandTest extends Specification {
         }
         assert runLatch.await(2, TimeUnit.SECONDS)
 
-        def p3 = new SettablePromise<Reply>()
-        def p3ThreadId = new AtomicLong(-1L)
-        def p3Latch = new CountDownLatch(1)
-        p3.whenComplete { r, e ->
-            p3ThreadId.set(Thread.currentThread().threadId())
-            p3Latch.countDown()
-        }
-        crossCmd.completePromiseOnSocketReactor(p3, OKReply.INSTANCE)
-        assert p3Latch.await(2, TimeUnit.SECONDS)
-
-        def p4 = new SettablePromise<Reply>()
-        def p4ThreadId = new AtomicLong(-1L)
-        def p4Latch = new CountDownLatch(1)
-        p4.whenComplete { r, e ->
-            p4ThreadId.set(Thread.currentThread().threadId())
-            p4Latch.countDown()
-        }
-        crossCmd.failPromiseOnSocketReactor(p4, boom)
-        assert p4Latch.await(2, TimeUnit.SECONDS)
-
         def sameReactorRanInline = new AtomicLong(-1L)
+        def sameReactorOrder = []
         def sameReactorLatch = new CountDownLatch(1)
         loop.execute {
             crossCmd.runOnSocketReactor {
                 sameReactorRanInline.set(Thread.currentThread().threadId())
+                sameReactorOrder << 'inline'
             }
+            sameReactorOrder << 'after'
             sameReactorLatch.countDown()
         }
         assert sameReactorLatch.await(2, TimeUnit.SECONDS)
 
         then:
         ranThreadId.get() == loop.eventloopThread.threadId()
-        p3.getResult() == OKReply.INSTANCE
-        p3ThreadId.get() == loop.eventloopThread.threadId()
-        p4.getException().is(boom)
-        p4ThreadId.get() == loop.eventloopThread.threadId()
         sameReactorRanInline.get() == loop.eventloopThread.threadId()
+        sameReactorOrder == ['inline', 'after']
 
         cleanup:
+        loop?.keepAlive(false)
         loop?.breakEventloop()
     }
 
