@@ -1469,7 +1469,11 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                 } else {
                     applyCutover()
                 }
-            })
+            }).whenComplete { done, e ->
+                if (e && !asyncReply.isDone()) {
+                    asyncReply.complete(new ErrorReply('error when set slot: ' + e.message))
+                }
+            }
         } else {
             applyCutover()
         }

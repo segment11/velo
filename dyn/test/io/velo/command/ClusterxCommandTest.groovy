@@ -1595,6 +1595,58 @@ slots
         Consts.persistDir.deleteDir()
     }
 
+    def 'test setslot settles AsyncReply when durability gate throws'() {
+        given:
+        def savedClusterEnabled = ConfForGlobal.clusterEnabled
+        ConfForGlobal.clusterEnabled = false
+
+        def data1 = new byte[1][]
+        def cGroup = new CGroup('cluster', data1, null)
+        cGroup.from(BaseCommand.mockAGroup())
+        def clusterx = new ClusterxCommand(cGroup)
+
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+
+        and: 'inject a slot whose durability gate check throws on the target charge node'
+        def throwingSlot = new OneSlot(slot, Consts.slotDir, null, null) {
+            @Override
+            boolean hasUpstream() { throw new RuntimeException('boom durability gate') }
+        }
+        localPersist.oneSlots()[slot] = throwingSlot
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+
+        and: 'this node is the target charge node for slot 0'
+        ConfForGlobal.clusterEnabled = true
+        def shards = localPersist.multiShard.shards
+        shards[0].nodes[0].master = true
+        def myNodeId = shards[0].nodes[0].nodeId()
+
+        def data6 = new byte[6][]
+        data6[1] = 'setslot'.bytes
+        data6[2] = '0'.bytes
+        data6[3] = 'node'.bytes
+        data6[4] = myNodeId.bytes
+        data6[5] = '9'.bytes
+        clusterx.data = data6
+
+        when: 'the durability gate asyncRun throws'
+        def reply = clusterx.setslot()
+
+        then: 'asyncReply settles promptly with an ErrorReply instead of hanging forever'
+        reply instanceof AsyncReply
+        def settled = (reply as AsyncReply).future.get(2, TimeUnit.SECONDS)
+        settled instanceof ErrorReply
+        (settled as ErrorReply).message.contains('boom durability gate')
+
+        cleanup:
+        ConfForGlobal.clusterEnabled = savedClusterEnabled
+        localPersist.oneSlots()[slot] = null
+        localPersist?.cleanUp()
+        localPersist?.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+
     def 'test setslot does not commit stale ownership when a newer setslot advanced the epoch mid-cutover'() {
         given:
         def savedClusterEnabled = ConfForGlobal.clusterEnabled
