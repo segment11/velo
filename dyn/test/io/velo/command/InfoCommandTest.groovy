@@ -17,7 +17,6 @@ import io.velo.repl.v2.UpstreamSession
 import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.AsyncReply
 import io.velo.reply.BulkReply
-import io.velo.reply.Reply
 import spock.lang.Specification
 
 import java.lang.management.MemoryUsage

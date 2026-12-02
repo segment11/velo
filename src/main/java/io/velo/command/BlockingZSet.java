@@ -150,8 +150,8 @@ public class BlockingZSet {
 
         /**
          * One-shot delivery arbiter: the single compare-and-set winner is the only completer allowed to
-         * consume members and complete the promise. ActiveJ promises are not thread-safe and its
-         * {@code trySet} is check-then-act, so the atomic arbiter runs before any value is touched.
+         * consume members and complete the {@link AsyncReply}. This runs before any member is popped so
+         * racing workers do not consume members for a waiter that another worker is already serving.
          *
          * @return true for the first caller, false for every later one
          */

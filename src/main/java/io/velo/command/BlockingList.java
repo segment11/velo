@@ -189,8 +189,8 @@ public class BlockingList {
 
         /**
          * One-shot delivery arbiter: the single compare-and-set winner is the only completer allowed to
-         * consume values and complete the promise. ActiveJ promises are not thread-safe and its
-         * {@code trySet} is check-then-act, so the atomic arbiter runs before any value is touched.
+         * consume values and complete the {@link AsyncReply}. This runs before any value is popped so
+         * racing workers do not consume elements for a waiter that another worker is already serving.
          *
          * @return true for the first caller, false for every later one
          */
@@ -425,6 +425,11 @@ public class BlockingList {
                 continue;
             }
 
+            // check element availability before marking the waiter delivered so remaining waiters stay wakeable
+            if (leftI + rightI >= fromLeftToRight.length) {
+                break;
+            }
+
             // one-shot delivery arbiter: a waiter that lost the race consumes no value, drop it as stale
             if (!promise.tryMarkDelivered()) {
                 it.remove();
@@ -434,21 +439,11 @@ public class BlockingList {
             }
 
             if (promise.isLeft) {
-                if (leftI >= fromLeftToRight.length) {
-                    break;
-                }
-
                 var leftValueBytes = fromLeftToRight[leftI];
-                // already reset by other promise
-                if (leftValueBytes == null) {
-                    break;
-                }
-
-                fromLeftToRight[leftI] = null;
-                leftI++;
-
                 var xx = promise.xx();
                 if (xx != null) {
+                    fromLeftToRight[leftI] = null;
+                    leftI++;
                     // do move
                     var dstSlot = xx.dstSlotWithKeyHash.slot();
                     var dstOneSlot = localPersist.oneSlot(dstSlot);
@@ -457,27 +452,30 @@ public class BlockingList {
                     rGroup.from(baseCommand);
                     dstOneSlot.asyncExecute(() -> rGroup.moveDstCallback(xx.dstSlotWithKeyHash, xx.dstLeft, leftValueBytes, promise.asyncReply::complete));
                 } else if (promise.mpopCount > 0) {
-                    // BLMPOP wake-up: collect up to mpopCount values
-                    var valueReplies = new ArrayList<Reply>();
-                    valueReplies.add(new BulkReply(leftValueBytes));
-                    int collected = 1;
-                    while (collected < promise.mpopCount && leftI < fromLeftToRight.length) {
-                        var nextBytes = fromLeftToRight[leftI];
-                        if (nextBytes == null) break;
-                        fromLeftToRight[leftI] = null;
-                        leftI++;
-                        valueReplies.add(new BulkReply(nextBytes));
-                        collected++;
+                    // BLMPOP wake-up: peek up to mpopCount values before completing so a lost complete drops nothing
+                    int available = fromLeftToRight.length - rightI - leftI;
+                    int take = Math.min(promise.mpopCount, available);
+                    var valueReplies = new Reply[take];
+                    for (int k = 0; k < take; k++) {
+                        valueReplies[k] = new BulkReply(fromLeftToRight[leftI + k]);
                     }
                     var outer = new Reply[2];
                     outer[0] = new BulkReply(key);
-                    outer[1] = new MultiBulkReply(valueReplies.toArray(new Reply[0]));
-                    promise.asyncReply.complete(new MultiBulkReply(outer));
+                    outer[1] = new MultiBulkReply(valueReplies);
+                    if (promise.asyncReply.complete(new MultiBulkReply(outer))) {
+                        for (int k = 0; k < take; k++) {
+                            fromLeftToRight[leftI] = null;
+                            leftI++;
+                        }
+                    }
                 } else {
                     var replies = new Reply[2];
                     replies[0] = new BulkReply(key);
                     replies[1] = new BulkReply(leftValueBytes);
-                    promise.asyncReply.complete(new MultiBulkReply(replies));
+                    if (promise.asyncReply.complete(new MultiBulkReply(replies))) {
+                        fromLeftToRight[leftI] = null;
+                        leftI++;
+                    }
                 }
                 it.remove();
                 removedCount++;
@@ -487,21 +485,11 @@ public class BlockingList {
                 releasedWaiters.add(promise);
             } else {
                 var index = fromLeftToRight.length - 1 - rightI;
-                if (index < 0) {
-                    break;
-                }
-
                 var rightValueBytes = fromLeftToRight[index];
-                // already reset by other promise
-                if (rightValueBytes == null) {
-                    break;
-                }
-
-                fromLeftToRight[index] = null;
-                rightI++;
-
                 var xx = promise.xx();
                 if (xx != null) {
+                    fromLeftToRight[index] = null;
+                    rightI++;
                     // do move
                     var dstSlot = xx.dstSlotWithKeyHash.slot();
                     var dstOneSlot = localPersist.oneSlot(dstSlot);
@@ -510,28 +498,29 @@ public class BlockingList {
                     rGroup.from(baseCommand);
                     dstOneSlot.asyncExecute(() -> rGroup.moveDstCallback(xx.dstSlotWithKeyHash, xx.dstLeft, rightValueBytes, promise.asyncReply::complete));
                 } else if (promise.mpopCount > 0) {
-                    var valueReplies = new ArrayList<Reply>();
-                    valueReplies.add(new BulkReply(rightValueBytes));
-                    int collected = 1;
-                    while (collected < promise.mpopCount) {
-                        var nextIndex = fromLeftToRight.length - 1 - rightI;
-                        if (nextIndex < 0) break;
-                        var nextBytes = fromLeftToRight[nextIndex];
-                        if (nextBytes == null) break;
-                        fromLeftToRight[nextIndex] = null;
-                        rightI++;
-                        valueReplies.add(new BulkReply(nextBytes));
-                        collected++;
+                    int available = fromLeftToRight.length - rightI - leftI;
+                    int take = Math.min(promise.mpopCount, available);
+                    var valueReplies = new Reply[take];
+                    for (int k = 0; k < take; k++) {
+                        valueReplies[k] = new BulkReply(fromLeftToRight[index - k]);
                     }
                     var outer = new Reply[2];
                     outer[0] = new BulkReply(key);
-                    outer[1] = new MultiBulkReply(valueReplies.toArray(new Reply[0]));
-                    promise.asyncReply.complete(new MultiBulkReply(outer));
+                    outer[1] = new MultiBulkReply(valueReplies);
+                    if (promise.asyncReply.complete(new MultiBulkReply(outer))) {
+                        for (int k = 0; k < take; k++) {
+                            fromLeftToRight[fromLeftToRight.length - 1 - rightI] = null;
+                            rightI++;
+                        }
+                    }
                 } else {
                     var replies = new Reply[2];
                     replies[0] = new BulkReply(key);
                     replies[1] = new BulkReply(rightValueBytes);
-                    promise.asyncReply.complete(new MultiBulkReply(replies));
+                    if (promise.asyncReply.complete(new MultiBulkReply(replies))) {
+                        fromLeftToRight[index] = null;
+                        rightI++;
+                    }
                 }
                 it.remove();
                 removedCount++;

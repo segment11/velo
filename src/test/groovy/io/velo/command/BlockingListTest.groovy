@@ -549,4 +549,170 @@ class BlockingListTest extends Specification {
             t.join(1000)
         }
     }
+
+    def 'test second waiter survives when first push has only one element'() {
+        given:
+        def eventloopCurrent = Eventloop.builder()
+                .withCurrentThread()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        Thread.sleep(100)
+        Eventloop[] eventloopArray = [eventloopCurrent]
+        BlockingList.initBySlotWorkerEventloopArray(eventloopArray)
+
+        when: 'two left waiters block on one key and only one element is pushed'
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        def waiter1 = new AsyncReply()
+        def waiter2 = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('two-waiters', waiter1, null, true)
+        BlockingList.addBlockingListPromiseByKey('two-waiters', waiter2, null, true)
+        def push1 = new byte[1][]
+        push1[0] = 'first'.bytes
+        def rem1 = BlockingList.setReplyRPushIfBlockingListExist('two-waiters', push1)
+        then:
+        rem1.length == 0
+        waiter1.isDone()
+        ((waiter1.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'first'
+        !waiter2.isDone()
+        BlockingList.blockingClientCount() == 1
+
+        when: 'a second push arrives, waiter 2 must still wake up and not be bricked'
+        def push2 = new byte[1][]
+        push2[0] = 'second'.bytes
+        def rem2 = BlockingList.setReplyRPushIfBlockingListExist('two-waiters', push2)
+        then:
+        rem2.length == 0
+        waiter2.isDone()
+        ((waiter2.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'second'
+        BlockingList.blockingClientCount() == 0
+
+        when: 'same scenario for two right waiters'
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        def rWaiter1 = new AsyncReply()
+        def rWaiter2 = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('two-right', rWaiter1, null, false)
+        BlockingList.addBlockingListPromiseByKey('two-right', rWaiter2, null, false)
+        def rPush1 = new byte[1][]
+        rPush1[0] = 'r1'.bytes
+        def rRem1 = BlockingList.setReplyLPushIfBlockingListExist('two-right', rPush1)
+        def rPush2 = new byte[1][]
+        rPush2[0] = 'r2'.bytes
+        def rRem2 = BlockingList.setReplyLPushIfBlockingListExist('two-right', rPush2)
+        then:
+        rRem1.length == 0
+        rRem2.length == 0
+        rWaiter1.isDone()
+        rWaiter2.isDone()
+        ((rWaiter1.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'r1'
+        ((rWaiter2.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'r2'
+        BlockingList.blockingClientCount() == 0
+
+        cleanup:
+        BlockingList.clearBlockingListPromisesForAllKeys()
+    }
+
+    def 'test lost complete does not drop pushed list elements'() {
+        given:
+        def eventloopCurrent = Eventloop.builder()
+                .withCurrentThread()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        Thread.sleep(100)
+        Eventloop[] eventloopArray = [eventloopCurrent]
+        BlockingList.initBySlotWorkerEventloopArray(eventloopArray)
+
+        and: 'helper producing an AsyncReply that loses the race between isDone and complete'
+        def makeRacingReply = {
+            return new AsyncReply() {
+                @Override
+                boolean isDone() {
+                    if (!super.isDone()) {
+                        super.complete(NilReply.INSTANCE)
+                        return false
+                    }
+                    return true
+                }
+            }
+        }
+
+        when: 'pre-completed waiter without tryMarkDelivered preserves all pushed elements'
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        def preDone = new AsyncReply()
+        preDone.complete(NilReply.INSTANCE)
+        BlockingList.addBlockingListPromiseByKey('pre-done', preDone, null, true)
+        def prePush = new byte[2][]
+        prePush[0] = 'p1'.bytes
+        prePush[1] = 'p2'.bytes
+        def preRemaining = BlockingList.setReplyRPushIfBlockingListExist('pre-done', prePush)
+        then:
+        preRemaining.length == 2
+        preRemaining[0] == 'p1'.bytes
+        preRemaining[1] == 'p2'.bytes
+        BlockingList.blockingClientCount() == 0
+
+        when: 'left single-pop waiter loses complete race, element is handed to next waiter or preserved'
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        def lostLeft = makeRacingReply()
+        def healthyLeft = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('lost-left', lostLeft, null, true)
+        BlockingList.addBlockingListPromiseByKey('lost-left', healthyLeft, null, true)
+        def leftPush = new byte[1][]
+        leftPush[0] = 'lv'.bytes
+        def leftRemaining = BlockingList.setReplyRPushIfBlockingListExist('lost-left', leftPush)
+        then:
+        lostLeft.future.getNow(null) == NilReply.INSTANCE
+        healthyLeft.isDone()
+        ((healthyLeft.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'lv'
+        leftRemaining.length == 0
+
+        when: 'left blmpop waiter loses complete race, all elements remain in push return'
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        def lostLeftMpop = makeRacingReply()
+        def lostLeftMpopOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(lostLeftMpop, null, true, System.currentTimeMillis(), null, 2)
+        BlockingList.addOne('lost-left-mpop', lostLeftMpopOne)
+        def leftMpopPush = new byte[2][]
+        leftMpopPush[0] = 'lm1'.bytes
+        leftMpopPush[1] = 'lm2'.bytes
+        def leftMpopRemaining = BlockingList.setReplyRPushIfBlockingListExist('lost-left-mpop', leftMpopPush)
+        then:
+        lostLeftMpop.future.getNow(null) == NilReply.INSTANCE
+        leftMpopRemaining.length == 2
+        leftMpopRemaining[0] == 'lm1'.bytes
+        leftMpopRemaining[1] == 'lm2'.bytes
+        BlockingList.blockingClientCount() == 0
+
+        when: 'right single-pop waiter loses complete race, element is handed to next waiter'
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        def lostRight = makeRacingReply()
+        def healthyRight = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('lost-right', lostRight, null, false)
+        BlockingList.addBlockingListPromiseByKey('lost-right', healthyRight, null, false)
+        def rightPush = new byte[1][]
+        rightPush[0] = 'rv'.bytes
+        def rightRemaining = BlockingList.setReplyRPushIfBlockingListExist('lost-right', rightPush)
+        then:
+        lostRight.future.getNow(null) == NilReply.INSTANCE
+        healthyRight.isDone()
+        ((healthyRight.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'rv'
+        rightRemaining.length == 0
+
+        when: 'right blmpop waiter loses complete race, all elements remain in push return'
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        def lostRightMpop = makeRacingReply()
+        def lostRightMpopOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(lostRightMpop, null, false, System.currentTimeMillis(), null, 2)
+        BlockingList.addOne('lost-right-mpop', lostRightMpopOne)
+        def rightMpopPush = new byte[2][]
+        rightMpopPush[0] = 'rm1'.bytes
+        rightMpopPush[1] = 'rm2'.bytes
+        def rightMpopRemaining = BlockingList.setReplyRPushIfBlockingListExist('lost-right-mpop', rightMpopPush)
+        then:
+        lostRightMpop.future.getNow(null) == NilReply.INSTANCE
+        rightMpopRemaining.length == 2
+        rightMpopRemaining[0] == 'rm1'.bytes
+        rightMpopRemaining[1] == 'rm2'.bytes
+        BlockingList.blockingClientCount() == 0
+
+        cleanup:
+        BlockingList.clearBlockingListPromisesForAllKeys()
+    }
 }

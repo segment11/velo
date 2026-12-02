@@ -1520,15 +1520,9 @@ public class BGroup extends BaseCommand {
         replies[0] = new BulkReply(keyBytes);
         replies[1] = new BulkReply(valueBytes);
         var won = one.asyncReply().complete(new MultiBulkReply(replies));
-        if (!won) {
-            // unreachable while every completer honours the arbiter; safety net for a foreign setter
-            if (isLeft) {
-                rl.addFirst(valueBytes);
-            } else {
-                rl.addLast(valueBytes);
-            }
+        if (won) {
+            LGroup.saveRedisList(rl, slotWithKeyHash, baseCommand, dictMap);
         }
-        LGroup.saveRedisList(rl, slotWithKeyHash, baseCommand, dictMap);
         return won;
     }
 
@@ -1709,18 +1703,23 @@ public class BGroup extends BaseCommand {
         return popMpopReply(this, dictMap, slotWithKeyHash, keyBytes, rl, isLeft, count);
     }
 
-    private static Reply popMpopReply(BaseCommand baseCommand, DictMap dictMap,
-                                      BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes, RedisList rl,
-                                      boolean isLeft, int count) {
+    private static Reply buildMpopReply(byte[] keyBytes, RedisList rl, boolean isLeft, int count) {
         int min = Math.min(count, rl.size());
         var valueReplies = new Reply[min];
         for (int j = 0; j < min; j++) {
             valueReplies[j] = new BulkReply(isLeft ? rl.removeFirst() : rl.removeLast());
         }
-        LGroup.saveRedisList(rl, slotWithKeyHash, baseCommand, dictMap);
 
         var arr = new Reply[]{new BulkReply(keyBytes), new MultiBulkReply(valueReplies)};
         return new MultiBulkReply(arr);
+    }
+
+    private static Reply popMpopReply(BaseCommand baseCommand, DictMap dictMap,
+                                      BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes, RedisList rl,
+                                      boolean isLeft, int count) {
+        var reply = buildMpopReply(keyBytes, rl, isLeft, count);
+        LGroup.saveRedisList(rl, slotWithKeyHash, baseCommand, dictMap);
+        return reply;
     }
 
     /**
@@ -1778,7 +1777,12 @@ public class BGroup extends BaseCommand {
         BlockingList.removeOne(Wal.keyString(keyBytes), one);
         // a multi key block registers the waiter on every key, release all of them
         BlockingList.removeEverywhere(one);
-        return one.asyncReply().complete(popMpopReply(baseCommand, dictMap, slotWithKeyHash, keyBytes, rl, isLeft, count));
+        var reply = buildMpopReply(keyBytes, rl, isLeft, count);
+        var won = one.asyncReply().complete(reply);
+        if (won) {
+            LGroup.saveRedisList(rl, slotWithKeyHash, baseCommand, dictMap);
+        }
+        return won;
     }
 
     /**
@@ -2114,17 +2118,22 @@ public class BGroup extends BaseCommand {
      * @param isMin           pop the lowest scored member when true, the highest one otherwise
      * @return the BZPOPMIN/BZPOPMAX reply
      */
-    private static Reply popZSetOneReply(BaseCommand baseCommand, DictMap dictMap,
-                                         BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
-                                         RedisZSet rz, boolean isMin) {
+    private static Reply buildZSetOneReply(byte[] keyBytes, RedisZSet rz, boolean isMin) {
         var sv = isMin ? rz.pollFirst() : rz.pollLast();
-        ZGroup.saveRedisZSet(rz, slotWithKeyHash, baseCommand, dictMap);
 
         var replies = new Reply[3];
         replies[0] = new BulkReply(keyBytes);
         replies[1] = new BulkReply(sv.member());
         replies[2] = new BulkReply(sv.score());
         return new MultiBulkReply(replies);
+    }
+
+    private static Reply popZSetOneReply(BaseCommand baseCommand, DictMap dictMap,
+                                         BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
+                                         RedisZSet rz, boolean isMin) {
+        var reply = buildZSetOneReply(keyBytes, rz, isMin);
+        ZGroup.saveRedisZSet(rz, slotWithKeyHash, baseCommand, dictMap);
+        return reply;
     }
 
     /**
@@ -2140,9 +2149,7 @@ public class BGroup extends BaseCommand {
      * @param count           maximum number of members to pop
      * @return the BZMPOP reply
      */
-    private static Reply popZSetValuesReply(BaseCommand baseCommand, DictMap dictMap,
-                                            BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
-                                            RedisZSet rz, boolean isMin, int count) {
+    private static Reply buildZSetValuesReply(byte[] keyBytes, RedisZSet rz, boolean isMin, int count) {
         int min = Math.min(count, rz.size());
         var valueReplies = new Reply[min];
         for (int j = 0; j < min; j++) {
@@ -2150,10 +2157,17 @@ public class BGroup extends BaseCommand {
             // redis replies with one array per member/score pair, even for a single member
             valueReplies[j] = new MultiBulkReply(new Reply[]{new BulkReply(sv.member()), new BulkReply(sv.score())});
         }
-        ZGroup.saveRedisZSet(rz, slotWithKeyHash, baseCommand, dictMap);
 
         var arr = new Reply[]{new BulkReply(keyBytes), new MultiBulkReply(valueReplies)};
         return new MultiBulkReply(arr);
+    }
+
+    private static Reply popZSetValuesReply(BaseCommand baseCommand, DictMap dictMap,
+                                            BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
+                                            RedisZSet rz, boolean isMin, int count) {
+        var reply = buildZSetValuesReply(keyBytes, rz, isMin, count);
+        ZGroup.saveRedisZSet(rz, slotWithKeyHash, baseCommand, dictMap);
+        return reply;
     }
 
     /**
@@ -2239,10 +2253,13 @@ public class BGroup extends BaseCommand {
         BlockingZSet.removeOne(Wal.keyString(keyBytes), one);
         // a multi key block registers the waiter on every key, release all of them
         BlockingZSet.removeEverywhere(one);
-        if (one.mpopCount() > 0) {
-            return one.asyncReply().complete(popZSetValuesReply(baseCommand, dictMap, slotWithKeyHash, keyBytes, rz, one.isMin(), one.mpopCount()));
-        } else {
-            return one.asyncReply().complete(popZSetOneReply(baseCommand, dictMap, slotWithKeyHash, keyBytes, rz, one.isMin()));
+        Reply reply = one.mpopCount() > 0
+                ? buildZSetValuesReply(keyBytes, rz, one.isMin(), one.mpopCount())
+                : buildZSetOneReply(keyBytes, rz, one.isMin());
+        var won = one.asyncReply().complete(reply);
+        if (won) {
+            ZGroup.saveRedisZSet(rz, slotWithKeyHash, baseCommand, dictMap);
         }
+        return won;
     }
 }

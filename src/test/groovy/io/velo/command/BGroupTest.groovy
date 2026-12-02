@@ -1573,15 +1573,22 @@ class BGroupTest extends Specification {
         winAsync.isDone()
         ((winAsync.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'must-survive'
 
-        when: 'a foreign completion during the re-check does not lose the element'
+        when: 'a foreign completion during the re-check does not lose the element or rewrite storage'
+        def foreignPutCount = new AtomicInteger()
         def foreignAsync = new AsyncReply()
         def hookedGetSet = new InMemoryGetSet() {
             @Override
-            io.velo.persist.OneSlot.BufOrCompressedValue getBuf(short slot, String key, int bucketIndex, long keyHash) {
+            OneSlot.BufOrCompressedValue getBuf(short slot, String key, int bucketIndex, long keyHash) {
                 if (key == 'foreign' && !foreignAsync.isDone()) {
                     foreignAsync.complete(NilReply.INSTANCE)
                 }
                 return super.getBuf(slot, key, bucketIndex, keyHash)
+            }
+
+            @Override
+            void put(short s, String key, int bucketIndex, CompressedValue val) {
+                foreignPutCount.incrementAndGet()
+                super.put(s, key, bucketIndex, val)
             }
         }
         def bGroupForeign = new BGroup(null, null, null)
@@ -1593,14 +1600,25 @@ class BGroupTest extends Specification {
         rlForeign.addFirst('foreign-window'.bytes)
         cvForeign.compressedData = rlForeign.encode()
         hookedGetSet.put(slot, 'foreign', 0, cvForeign)
+        foreignPutCount.set(0)
         def foreignOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(foreignAsync, null, true, System.currentTimeMillis(), null)
         def foreignCompleted = BGroup.completeIfListNotEmpty(BaseCommand.slot('foreign', 1), 'foreign'.bytes, bGroupForeign, bGroupForeign.dictMap, foreignOne, true)
         then:
         !foreignCompleted
+        foreignPutCount.get() == 0
         foreignAsync.isDone()
         foreignAsync.future.getNow(null) == NilReply.INSTANCE
 
-        when: 'the element the loser rolled back is still deliverable'
+        when: 'a pre-completed waiter without tryMarkDelivered preserves the list element'
+        def preDoneListAsync = new AsyncReply()
+        preDoneListAsync.complete(NilReply.INSTANCE)
+        def preDoneListOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(preDoneListAsync, null, true, System.currentTimeMillis(), null)
+        def preDoneListCompleted = BGroup.completeIfListNotEmpty(BaseCommand.slot('foreign', 1), 'foreign'.bytes, bGroupForeign, bGroupForeign.dictMap, preDoneListOne, true)
+        then:
+        !preDoneListCompleted
+        foreignPutCount.get() == 0
+
+        when: 'the element the loser skipped is still deliverable'
         def afterForeignAsync = new AsyncReply()
         def afterForeignOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(afterForeignAsync, null, true, System.currentTimeMillis(), null)
         def afterForeignCompleted = BGroup.completeIfListNotEmpty(BaseCommand.slot('foreign', 1), 'foreign'.bytes, bGroupForeign, bGroupForeign.dictMap, afterForeignOne, true)
@@ -1608,15 +1626,22 @@ class BGroupTest extends Specification {
         afterForeignCompleted
         ((afterForeignAsync.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'foreign-window'
 
-        when: 'a foreign completion during the right-pop re-check also rolls the element back'
+        when: 'a foreign completion during the right-pop re-check also skips storage persistence'
+        def foreignRightPutCount = new AtomicInteger()
         def foreignRightAsync = new AsyncReply()
         def hookedRightGetSet = new InMemoryGetSet() {
             @Override
-            io.velo.persist.OneSlot.BufOrCompressedValue getBuf(short slot, String key, int bucketIndex, long keyHash) {
+            OneSlot.BufOrCompressedValue getBuf(short slot, String key, int bucketIndex, long keyHash) {
                 if (key == 'foreign-right' && !foreignRightAsync.isDone()) {
                     foreignRightAsync.complete(NilReply.INSTANCE)
                 }
                 return super.getBuf(slot, key, bucketIndex, keyHash)
+            }
+
+            @Override
+            void put(short s, String key, int bucketIndex, CompressedValue val) {
+                foreignRightPutCount.incrementAndGet()
+                super.put(s, key, bucketIndex, val)
             }
         }
         def bGroupForeignRight = new BGroup(null, null, null)
@@ -1628,10 +1653,12 @@ class BGroupTest extends Specification {
         rlForeignRight.addFirst('foreign-right-val'.bytes)
         cvForeignRight.compressedData = rlForeignRight.encode()
         hookedRightGetSet.put(slot, 'foreign-right', 0, cvForeignRight)
+        foreignRightPutCount.set(0)
         def foreignRightOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(foreignRightAsync, null, false, System.currentTimeMillis(), null)
         def foreignRightCompleted = BGroup.completeIfListNotEmpty(BaseCommand.slot('foreign-right', 1), 'foreign-right'.bytes, bGroupForeignRight, bGroupForeignRight.dictMap, foreignRightOne, false)
         then:
         !foreignRightCompleted
+        foreignRightPutCount.get() == 0
         foreignRightAsync.future.getNow(null) == NilReply.INSTANCE
 
         when: 'the right-pop loser rolled its element back to the tail'
@@ -2072,6 +2099,53 @@ class BGroupTest extends Specification {
         ((mpopWinReply.replies[1] as MultiBulkReply).replies[0] as BulkReply).asString() == 'm-one'
         ((mpopWinReply.replies[1] as MultiBulkReply).replies[1] as BulkReply).asString() == 'm-two'
 
+        when: 'foreign completion during completeMpopIfListNotEmpty does not persist popped elements'
+        def mpopForeignPutCount = new AtomicInteger()
+        def mpopForeignAsync = new AsyncReply()
+        def mpopHookedStore = new InMemoryGetSet() {
+            @Override
+            OneSlot.BufOrCompressedValue getBuf(short s, String key, int bucketIndex, long keyHash) {
+                if (key == 'mpop-foreign' && !mpopForeignAsync.isDone()) {
+                    mpopForeignAsync.complete(NilReply.INSTANCE)
+                }
+                return super.getBuf(s, key, bucketIndex, keyHash)
+            }
+
+            @Override
+            void put(short s, String key, int bucketIndex, CompressedValue val) {
+                mpopForeignPutCount.incrementAndGet()
+                super.put(s, key, bucketIndex, val)
+            }
+        }
+        def bGroupMpopForeign = new BGroup(null, null, null)
+        bGroupMpopForeign.byPassGetSet = mpopHookedStore
+        bGroupMpopForeign.from(BaseCommand.mockAGroup())
+        def cvMpopForeign = Mock.prepareCompressedValueList(1)[0]
+        cvMpopForeign.dictSeqOrSpType = CompressedValue.SP_TYPE_LIST
+        def rlMpopForeign = new RedisList()
+        rlMpopForeign.addLast('mf-1'.bytes)
+        rlMpopForeign.addLast('mf-2'.bytes)
+        cvMpopForeign.compressedData = rlMpopForeign.encode()
+        mpopHookedStore.put(slot, 'mpop-foreign', 0, cvMpopForeign)
+        mpopForeignPutCount.set(0)
+        def mpopForeignOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(mpopForeignAsync, null, true, System.currentTimeMillis(), null, 2)
+        def mpopForeignWon = BGroup.completeMpopIfListNotEmpty(BaseCommand.slot('mpop-foreign', 1), 'mpop-foreign'.bytes, bGroupMpopForeign, bGroupMpopForeign.dictMap, mpopForeignOne, true, 2)
+        then:
+        !mpopForeignWon
+        mpopForeignPutCount.get() == 0
+        mpopForeignAsync.future.getNow(null) == NilReply.INSTANCE
+        LGroup.getRedisList(BaseCommand.slot('mpop-foreign', 1), bGroupMpopForeign).size() == 2
+
+        when: 'pre-completed mpop waiter without tryMarkDelivered preserves all elements'
+        def mpopPreDoneAsync = new AsyncReply()
+        mpopPreDoneAsync.complete(NilReply.INSTANCE)
+        def mpopPreDoneOne = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(mpopPreDoneAsync, null, true, System.currentTimeMillis(), null, 2)
+        def mpopPreDoneWon = BGroup.completeMpopIfListNotEmpty(BaseCommand.slot('mpop-foreign', 1), 'mpop-foreign'.bytes, bGroupMpopForeign, bGroupMpopForeign.dictMap, mpopPreDoneOne, true, 2)
+        then:
+        !mpopPreDoneWon
+        mpopForeignPutCount.get() == 0
+        LGroup.getRedisList(BaseCommand.slot('mpop-foreign', 1), bGroupMpopForeign).size() == 2
+
         when: 'two slot workers, the second key must be checked on the worker owning it'
         localPersist.cleanUp()
         def workersMpop = [startWorkerThread('velo-mpop-worker-1'), startWorkerThread('velo-mpop-worker-2')]
@@ -2440,6 +2514,22 @@ class BGroupTest extends Specification {
         winCompleted
         winAsync.isDone()
         ((winAsync.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'must-survive'
+
+        when: 'a pre-completed zset waiter without tryMarkDelivered preserves all members'
+        def cvPreDoneZ = Mock.prepareCompressedValueList(1)[0]
+        cvPreDoneZ.dictSeqOrSpType = CompressedValue.SP_TYPE_ZSET
+        def rzPreDoneZ = new RedisZSet()
+        rzPreDoneZ.add(1.0, 'stay-1')
+        rzPreDoneZ.add(2.0, 'stay-2')
+        cvPreDoneZ.compressedData = rzPreDoneZ.encode()
+        inMemoryGetSet.put(slot, 'zpredone', 0, cvPreDoneZ)
+        def preDoneZAsync = new AsyncReply()
+        preDoneZAsync.complete(NilReply.INSTANCE)
+        def preDoneZOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(preDoneZAsync, null, true, System.currentTimeMillis(), 0)
+        def preDoneZWon = BGroup.completeIfZSetNotEmpty(BaseCommand.slot('zpredone', 1), 'zpredone'.bytes, bGroup, bGroup.dictMap, preDoneZOne)
+        then:
+        !preDoneZWon
+        ZGroup.getRedisZSet(BaseCommand.slot('zpredone', 1), bGroup).size() == 2
 
         when: 'the key changed to another type while waiting, the waiter gets WRONGTYPE'
         def cvWType = Mock.prepareCompressedValueList(1)[0]

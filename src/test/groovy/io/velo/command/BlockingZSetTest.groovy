@@ -2,10 +2,12 @@ package io.velo.command
 
 import io.activej.eventloop.Eventloop
 import io.velo.BaseCommand
+import io.velo.CompressedValue
 import io.velo.SocketInspectorTest
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
+import io.velo.persist.OneSlot
 import io.velo.reply.AsyncReply
 import io.velo.reply.BulkReply
 import io.velo.reply.MultiBulkReply
@@ -432,5 +434,88 @@ class BlockingZSetTest extends Specification {
             t.interrupt()
             t.join(1000)
         }
+    }
+
+    def 'test lost complete does not persist popped zset members'() {
+        given:
+        def eventloopCurrent = Eventloop.builder()
+                .withCurrentThread()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        Thread.sleep(100)
+        Eventloop[] eventloopArray = [eventloopCurrent]
+        BlockingZSet.initBySlotWorkerEventloopArray(eventloopArray)
+
+        final short slot = 0
+        def localPersist = LocalPersist.instance
+        LocalPersistTest.prepareLocalPersist()
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+
+        def putCount = new AtomicInteger()
+        AsyncReply activeForeignReply = null
+        def hookedStore = new InMemoryGetSet() {
+            @Override
+            OneSlot.BufOrCompressedValue getBuf(short s, String key, int bucketIndex, long keyHash) {
+                if (activeForeignReply != null && !activeForeignReply.isDone()) {
+                    activeForeignReply.complete(NilReply.INSTANCE)
+                }
+                return super.getBuf(s, key, bucketIndex, keyHash)
+            }
+
+            @Override
+            void put(short s, String key, int bucketIndex, CompressedValue cv) {
+                putCount.incrementAndGet()
+                super.put(s, key, bucketIndex, cv)
+            }
+        }
+        def zGroup = new ZGroup(null, null, null)
+        zGroup.byPassGetSet = hookedStore
+        zGroup.from(BaseCommand.mockAGroup())
+
+        when: 'single-pop waiter loses complete race during completeIfZSetNotEmpty, storage is untouched'
+        BlockingZSet.clearBlockingZSetPromisesForAllKeys()
+        def slotSingle = BaseCommand.slot('zlost-single', (short) 1)
+        def rzSingle = new RedisZSet()
+        rzSingle.add(1.0, 'm1')
+        rzSingle.add(2.0, 'm2')
+        ZGroup.saveRedisZSet(rzSingle, slotSingle, zGroup, zGroup.dictMap)
+        putCount.set(0)
+
+        def lostSingleReply = new AsyncReply()
+        activeForeignReply = lostSingleReply
+        def lostSingleOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(lostSingleReply, null, true, System.currentTimeMillis(), 0)
+        BlockingZSet.addOne('zlost-single', lostSingleOne)
+        def singleWon = BlockingZSet.completeIfZSetNotEmpty(slotSingle, 'zlost-single'.bytes, zGroup, zGroup.dictMap, lostSingleOne)
+        activeForeignReply = null
+        then:
+        !singleWon
+        putCount.get() == 0
+        lostSingleReply.future.getNow(null) == NilReply.INSTANCE
+        ZGroup.getRedisZSet(slotSingle, zGroup).size() == 2
+
+        when: 'mpop waiter loses complete race during completeIfZSetNotEmpty, storage is untouched'
+        BlockingZSet.clearBlockingZSetPromisesForAllKeys()
+        def slotMpop = BaseCommand.slot('zlost-mpop', (short) 1)
+        def rzMpop = new RedisZSet()
+        rzMpop.add(1.0, 'a')
+        rzMpop.add(2.0, 'b')
+        ZGroup.saveRedisZSet(rzMpop, slotMpop, zGroup, zGroup.dictMap)
+        putCount.set(0)
+
+        def lostMpopReply = new AsyncReply()
+        activeForeignReply = lostMpopReply
+        def lostMpopOne = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(lostMpopReply, null, true, System.currentTimeMillis(), 2)
+        BlockingZSet.addOne('zlost-mpop', lostMpopOne)
+        def mpopWon = BlockingZSet.completeIfZSetNotEmpty(slotMpop, 'zlost-mpop'.bytes, zGroup, zGroup.dictMap, lostMpopOne)
+        activeForeignReply = null
+        then:
+        !mpopWon
+        putCount.get() == 0
+        lostMpopReply.future.getNow(null) == NilReply.INSTANCE
+        ZGroup.getRedisZSet(slotMpop, zGroup).size() == 2
+
+        cleanup:
+        BlockingZSet.clearBlockingZSetPromisesForAllKeys()
+        localPersist.cleanUp()
     }
 }
