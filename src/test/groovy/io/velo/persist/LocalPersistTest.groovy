@@ -1,5 +1,6 @@
 package io.velo.persist
 
+import com.kenai.jffi.PageManager
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
 import io.velo.ConfForGlobal
@@ -53,7 +54,8 @@ class LocalPersistTest extends Specification {
 
         expect:
         LocalPersist.PAGE_SIZE == 4096
-        LocalPersist.PROTECTION == 7
+        LocalPersist.PROTECTION == (PageManager.PROT_READ | PageManager.PROT_WRITE)
+        (LocalPersist.PROTECTION & PageManager.PROT_EXEC) == 0
         LocalPersist.DEFAULT_SLOT_NUMBER == 4
         LocalPersist.MAX_SLOT_NUMBER == 1024
         localPersist.oneSlots() == null

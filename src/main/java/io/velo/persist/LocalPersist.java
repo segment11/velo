@@ -43,9 +43,9 @@ public class LocalPersist implements NeedCleanUp {
     public static final int PAGE_SIZE = (int) PageManager.getInstance().pageSize();
 
     /**
-     * The protection flags for memory pages, allowing read, write, and execution.
+     * The protection flags for memory pages, allowing read and write only (non-executable W^X).
      */
-    public static final int PROTECTION = PageManager.PROT_READ | PageManager.PROT_WRITE | PageManager.PROT_EXEC;
+    public static final int PROTECTION = PageManager.PROT_READ | PageManager.PROT_WRITE;
 
     /**
      * The default number of slots used for data distribution.
