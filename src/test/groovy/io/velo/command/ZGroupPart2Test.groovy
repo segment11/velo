@@ -4,6 +4,7 @@ import io.activej.eventloop.Eventloop
 import io.velo.BaseCommand
 import io.velo.CompressedValue
 import io.velo.TypeMismatchException
+import io.velo.decode.Request
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
@@ -1602,6 +1603,30 @@ class ZGroupPart2Test extends Specification {
         eventloopCurrent.run()
         then:
         (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == NilReply.INSTANCE
+
+        when: 'resetContext overwrites data and slotWithKeyHashListParsed before zmpop whenComplete runs (bug 96.2)'
+        inMemoryGetSet.remove(slot, 'a')
+        inMemoryGetSet.remove(slot, 'b')
+        inMemoryGetSet.remove(slot, 'other2')
+        def cvPop = Mock.prepareCompressedValueList(1)[0]
+        cvPop.dictSeqOrSpType = CompressedValue.SP_TYPE_ZSET
+        def rzPop = new RedisZSet()
+        rzPop.add(7.0, 'p1')
+        rzPop.add(8.0, 'p2')
+        cvPop.compressedData = rzPop.encode()
+        inMemoryGetSet.put(slot, 'b', 0, cvPop)
+        reply = zGroup.execute('zmpop 2 a b MIN')
+        // overwrite zGroup.data and slotWithKeyHashListParsed before draining eventloopCurrent
+        def otherData = ['zdiff'.bytes, '2'.bytes, 'other1'.bytes, 'other2'.bytes] as byte[][]
+        def otherReq = new Request(otherData, false, false)
+        otherReq.slotWithKeyHashList = _ZGroup.parseSlots('zdiff', otherData, zGroup.slotNumber)
+        zGroup.resetContext('zdiff', otherData, null, otherReq)
+        eventloopCurrent.run()
+        def zmpopInterleaved = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) as MultiBulkReply
+        then: 'zmpop returns b (not other2) and does not overwrite other2'
+        (zmpopInterleaved.replies[0] as BulkReply).asString() == 'b'
+        memberPairs(zmpopInterleaved.replies[1]) == [['p1', '7']]
+        inMemoryGetSet.getBuf(slot, 'other2', 0, 0) == null
 
         when: 'a decisive first key never reads a failing foreign slot'
         def localPersist = LocalPersist.instance

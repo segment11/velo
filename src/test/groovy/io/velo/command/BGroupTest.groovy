@@ -668,8 +668,22 @@ class BGroupTest extends Specification {
         reply instanceof AsyncReply
         (waitForReply(reply as AsyncReply) as IntegerReply).integer == 0
 
+        when: 'resetContext overwrites data with shorter BITCOUNT before cross-slot bitop whenComplete runs (bug 96.2)'
+        reply = bGroup.execute('bitop xor dst s3 s4')
+        def shortBitcountData = ['bitcount'.bytes, 's3'.bytes] as byte[][]
+        def shortBitcountReq = new Request(shortBitcountData, false, false)
+        shortBitcountReq.slotWithKeyHashList = _BGroup.parseSlots('bitcount', shortBitcountData, bGroup.slotNumber)
+        bGroup.resetContext('bitcount', shortBitcountData, null, shortBitcountReq)
+        eventloopCurrent.run()
+        then:
+        reply instanceof AsyncReply
+        def bitopInterleaved = waitForReply(reply as AsyncReply)
+        bitopInterleaved instanceof IntegerReply
+        (bitopInterleaved as IntegerReply).integer == 3
+
         cleanup:
         bGroup.crossRequestWorker = false
+        eventloop?.breakEventloop()
     }
 
     def 'test bf add'() {

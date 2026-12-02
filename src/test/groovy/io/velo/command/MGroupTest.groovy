@@ -162,6 +162,28 @@ class MGroupTest extends Specification {
         reply instanceof AsyncReply
         (reply as AsyncReply).future.get(10, TimeUnit.SECONDS) instanceof MultiBulkReply
 
+        when: 'resetContext overwrites data before cross-slot mget whenComplete runs (bug 96.2)'
+        def data4 = ['mget'.bytes, 'a'.bytes, 'b'.bytes, 'c'.bytes] as byte[][]
+        def req4 = new Request(data4, false, false)
+        req4.slotWithKeyHashList = _MGroup.parseSlots('mget', data4, mGroup.slotNumber)
+        req4.crossRequestWorker = true
+        mGroup.resetContext('mget', data4, null, req4)
+        reply = mGroup.mget()
+        // overwrite mGroup.data with a shorter request before draining eventloopCurrent
+        def shortData = ['mget'.bytes, 'a'.bytes] as byte[][]
+        def shortReq = new Request(shortData, false, false)
+        shortReq.slotWithKeyHashList = _MGroup.parseSlots('mget', shortData, mGroup.slotNumber)
+        mGroup.resetContext('mget', shortData, null, shortReq)
+        eventloopCurrent.run()
+        then:
+        reply instanceof AsyncReply
+        def mgetInterleaved = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        mgetInterleaved instanceof MultiBulkReply
+        (mgetInterleaved as MultiBulkReply).replies.length == 3
+        ((mgetInterleaved as MultiBulkReply).replies[0] as BulkReply).asString() == new String(cv.compressedData)
+        (mgetInterleaved as MultiBulkReply).replies[1] == NilReply.INSTANCE
+        (mgetInterleaved as MultiBulkReply).replies[2] == NilReply.INSTANCE
+
         cleanup:
         eventloop.breakEventloop()
     }

@@ -286,6 +286,7 @@ public class MGroup extends BaseCommand {
             return new MultiBulkReply(replies);
         }
 
+        final int keyCount = data.length - 1;
         ArrayList<IndexAndSlotWithKeyHash> list = new ArrayList<>();
         for (int i = 1, j = 0; i < data.length; i++, j++) {
             var slotWithKeyHash = slotWithKeyHashListParsed.get(j);
@@ -330,7 +331,7 @@ public class MGroup extends BaseCommand {
                 valueList.addAll(p.getResult());
             }
 
-            var replies = new Reply[data.length - 1];
+            var replies = new Reply[keyCount];
             for (var one : valueList) {
                 var index = one.index();
                 var valueBytes = one.valueBytes();

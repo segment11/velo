@@ -2779,9 +2779,13 @@ public class ZGroup extends BaseCommand {
         // cross-slot path
         record IndexAndRz(int index, RedisZSet rz, boolean isWrongType) {
         }
+        var targetSlots = new SlotWithKeyHash[numKeys];
+        var targetKeyBytes = new byte[numKeys][];
         ArrayList<Promise<IndexAndRz>> rzPromises = new ArrayList<>(numKeys - 1);
         for (int i = 1; i < numKeys; i++) {
             var slotWithKeyHash = slotWithKeyHashListParsed.get(i);
+            targetSlots[i] = slotWithKeyHash;
+            targetKeyBytes[i] = data[2 + i];
             var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
             int finalI = i;
             var p = oneSlot.asyncCall(() -> {
@@ -2833,11 +2837,11 @@ public class ZGroup extends BaseCommand {
                 }
 
                 var rz = item.rz();
-                var slotWithKeyHash = slotWithKeyHashListParsed.get(i);
+                var slotWithKeyHash = targetSlots[i];
 
                 var valueReplies = zmpopMemberPairReplies(rz, finalIsMin, finalCount);
 
-                var keyBytes = data[2 + i];
+                var keyBytes = targetKeyBytes[i];
                 var keyReply = new BulkReply(keyBytes);
                 var arr = new Reply[]{keyReply, new MultiBulkReply(valueReplies)};
 

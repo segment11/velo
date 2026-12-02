@@ -700,6 +700,7 @@ public class BGroup extends BaseCommand {
             return storeBitopResult(dstS, computeBitop(isAnd, isOr, isXor, isNot, srcValues));
         }
 
+        final int srcKeyCount = data.length - 3;
         ArrayList<MGroup.IndexAndSlotWithKeyHash> list = new ArrayList<>();
         for (int i = 3, j = 1; i < data.length; i++, j++) {
             list.add(new MGroup.IndexAndSlotWithKeyHash(j, slotWithKeyHashListParsed.get(j)));
@@ -727,7 +728,7 @@ public class BGroup extends BaseCommand {
 
             try {
                 // assemble the reads back into the original argument order
-                var srcValues = new byte[data.length - 3][];
+                var srcValues = new byte[srcKeyCount][];
                 for (var p : promises) {
                     var reads = p.getResult();
                     if (reads == null) {
