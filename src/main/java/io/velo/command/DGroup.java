@@ -3,7 +3,6 @@ package io.velo.command;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
-import io.activej.promise.SettablePromise;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.Utils;
@@ -314,13 +313,12 @@ public class DGroup extends BaseCommand {
             promises.add(p);
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("del error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("del", e));
+                asyncReply.completeExceptionally(Utils.wrapException("del", e));
                 return;
             }
 
@@ -333,7 +331,7 @@ public class DGroup extends BaseCommand {
                 }
             }
 
-            finalPromise.set(new IntegerReply(n));
+            asyncReply.complete(new IntegerReply(n));
         });
 
         return asyncReply;

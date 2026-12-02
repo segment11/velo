@@ -168,7 +168,7 @@ class KGroupTest extends Specification {
     private static List<String> keysOf(KGroup kGroup, String line) {
         def reply = kGroup.execute(line)
         assert reply instanceof AsyncReply
-        def result = (reply as AsyncReply).settablePromise.toCompletableFuture().get(10, TimeUnit.SECONDS) as MultiBulkReply
+        def result = (reply as AsyncReply).future.get(10, TimeUnit.SECONDS) as MultiBulkReply
         return result.replies.collect { (it as BulkReply).asString() }.sort()
     }
 }

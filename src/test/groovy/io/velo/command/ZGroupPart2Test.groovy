@@ -1,7 +1,6 @@
 package io.velo.command
 
 import io.activej.eventloop.Eventloop
-import io.activej.promise.SettablePromise
 import io.velo.BaseCommand
 import io.velo.CompressedValue
 import io.velo.TypeMismatchException
@@ -17,6 +16,7 @@ import io.velo.type.RedisZSet
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class ZGroupPart2Test extends Specification {
@@ -1503,7 +1503,7 @@ class ZGroupPart2Test extends Specification {
         zGroup.crossRequestWorker = true
         reply = zGroup.execute('zmpop 2 a b MIN')
         eventloopCurrent.run()
-        def asyncResult = (reply as AsyncReply).settablePromise.getResult()
+        def asyncResult = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
         then:
         reply instanceof AsyncReply
         asyncResult == NilReply.INSTANCE
@@ -1542,7 +1542,7 @@ class ZGroupPart2Test extends Specification {
         inMemoryGetSet.put(slot, 'b', 0, cvY)
         reply = zGroup.execute('zmpop 2 a b MAX COUNT 2')
         eventloopCurrent.run()
-        asyncResult = (reply as AsyncReply).settablePromise.getResult()
+        asyncResult = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
         def mbCs2 = asyncResult as MultiBulkReply
         then:
         reply instanceof AsyncReply
@@ -1567,7 +1567,7 @@ class ZGroupPart2Test extends Specification {
         inMemoryGetSet.put(slot, 'b', 0, cvY2)
         reply = zGroup.execute('zmpop 2 a b MIN')
         eventloopCurrent.run()
-        asyncResult = (reply as AsyncReply).settablePromise.getResult()
+        asyncResult = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
         def mbCs3 = asyncResult as MultiBulkReply
         then:
         reply instanceof AsyncReply
@@ -1594,14 +1594,14 @@ class ZGroupPart2Test extends Specification {
         reply = zGroup.execute('zmpop 2 a b MIN')
         eventloopCurrent.run()
         then:
-        (reply as AsyncReply).settablePromise.getResult() == ErrorReply.WRONG_TYPE
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ErrorReply.WRONG_TYPE
 
         when: 'empty secondary zsets are skipped after the first key was checked locally'
         inMemoryGetSet.put(slot, 'b', 0, cvEmpty)
         reply = zGroup.execute('zmpop 2 a b MIN')
         eventloopCurrent.run()
         then:
-        (reply as AsyncReply).settablePromise.getResult() == NilReply.INSTANCE
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == NilReply.INSTANCE
 
         when: 'a decisive first key never reads a failing foreign slot'
         def localPersist = LocalPersist.instance

@@ -1,7 +1,6 @@
 package io.velo.command;
 
 import io.activej.net.socket.tcp.ITcpSocket;
-import io.activej.promise.SettablePromise;
 import io.velo.BaseCommand;
 import io.velo.Utils;
 import io.velo.ValkeyRawConfSupport;
@@ -498,20 +497,20 @@ public class AGroup extends BaseCommand {
         }
 
         var record = update.toRecord();
-        SettablePromise<Reply> promise = new SettablePromise<>();
+        var asyncReply = new AsyncReply();
         firstOneSlot.asyncCall(() -> {
             firstOneSlot.appendBinlogRecord(record);
             return reply;
         }).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("Append acl binlog error", e);
-                promise.set(new ErrorReply(Utils.wrapException("Append acl binlog", e).getMessage()));
+                asyncReply.complete(new ErrorReply(Utils.wrapException("Append acl binlog", e).getMessage()));
             } else {
-                promise.set(r);
+                asyncReply.complete(r);
             }
         });
         // Replication replay uses synchronous replies when the binlog slot is already owned by this worker.
-        return promise.isComplete() ? promise.getResult() : new AsyncReply(promise);
+        return asyncReply.isDone() ? asyncReply.getFuture().join() : asyncReply;
     }
 
     private Reply append() {

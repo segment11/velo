@@ -7,7 +7,6 @@ import com.google.common.annotations.VisibleForTesting;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
-import io.activej.promise.SettablePromise;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.Dict;
@@ -529,13 +528,12 @@ public class PGroup extends BaseCommand {
             promises.add(p);
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("pfcount error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("pfcount", e));
+                asyncReply.completeExceptionally(Utils.wrapException("pfcount", e));
                 return;
             }
 
@@ -544,14 +542,14 @@ public class PGroup extends BaseCommand {
                 var hllList = p.getResult();
                 if (hllList == null) {
                     // one of the keys holds a value of another type, redis answers WRONGTYPE
-                    finalPromise.set(ErrorReply.WRONG_TYPE_HLL);
+                    asyncReply.complete(ErrorReply.WRONG_TYPE_HLL);
                     return;
                 }
                 for (var hll : hllList) {
                     mergeHllInto(merged, hll);
                 }
             }
-            finalPromise.set(new IntegerReply(merged.count()));
+            asyncReply.complete(new IntegerReply(merged.count()));
         });
 
         return asyncReply;
@@ -600,13 +598,12 @@ public class PGroup extends BaseCommand {
             promises.add(p);
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("pfmerge error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("pfmerge", e));
+                asyncReply.completeExceptionally(Utils.wrapException("pfmerge", e));
                 return;
             }
 
@@ -616,7 +613,7 @@ public class PGroup extends BaseCommand {
                     var hllList = p.getResult();
                     if (hllList == null) {
                         // one of the source keys holds a value of another type, redis answers WRONGTYPE
-                        finalPromise.set(ErrorReply.WRONG_TYPE_HLL);
+                        asyncReply.complete(ErrorReply.WRONG_TYPE_HLL);
                         return;
                     }
                     srcHllList.addAll(hllList);
@@ -649,18 +646,18 @@ public class PGroup extends BaseCommand {
                     return Boolean.TRUE;
                 }).whenComplete((r1, e1) -> {
                     if (e1 != null) {
-                        finalPromise.setException(Utils.wrapException("pfmerge", e1));
+                        asyncReply.completeExceptionally(Utils.wrapException("pfmerge", e1));
                         return;
                     }
                     if (Boolean.FALSE.equals(r1)) {
-                        finalPromise.set(ErrorReply.WRONG_TYPE_HLL);
+                        asyncReply.complete(ErrorReply.WRONG_TYPE_HLL);
                         return;
                     }
-                    finalPromise.set(OKReply.INSTANCE);
+                    asyncReply.complete(OKReply.INSTANCE);
                 });
             } catch (Exception e1) {
                 log.error("pfmerge error={}", e1.getMessage());
-                finalPromise.setException(Utils.wrapException("pfmerge", e1));
+                asyncReply.completeExceptionally(Utils.wrapException("pfmerge", e1));
             }
         });
 

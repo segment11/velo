@@ -181,13 +181,13 @@ class XGroupTest extends Specification {
         reply = xGroup.handleReplRequest(new ReplRequest(sessionId, slot, ReplMessageType.FETCH, longPollBytes, longPollBytes.length))
         then:
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
 
         when: 'append a record wakes parked long-poll fetch automatically'
         oneSlot.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(200L, 0L).toRecord())
-        def asyncResult = (reply as AsyncReply).settablePromise.getResult()
+        def asyncResult = (reply as AsyncReply).future.getNow(null)
         then:
-        (reply as AsyncReply).settablePromise.isComplete()
+        (reply as AsyncReply).isDone()
         asyncResult instanceof Repl.ReplReply
         (asyncResult as Repl.ReplReply).isMessageType(ReplMessageType.FETCH_BATCH)
         ((asyncResult as Repl.ReplReply).content() as ReplPayloads.FetchBatchPayload).nextLsn() == oneSlot.seqBinlog.headLsn()
@@ -213,15 +213,11 @@ class XGroupTest extends Specification {
             parkedLatch.countDown()
         }
         assert parkedLatch.await(2, TimeUnit.SECONDS)
-        def promise = parkedReplyRef[0].settablePromise
-        long deadline = System.currentTimeMillis() + 2000L
-        while (!promise.isComplete() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10)
-        }
+        def parkedResult = parkedReplyRef[0].future.get(2, TimeUnit.SECONDS)
         then:
-        promise.isComplete()
-        promise.getResult() instanceof Repl.ReplReply
-        (promise.getResult() as Repl.ReplReply).isMessageType(ReplMessageType.FETCH_BATCH)
+        parkedReplyRef[0].isDone()
+        parkedResult instanceof Repl.ReplReply
+        (parkedResult as Repl.ReplReply).isMessageType(ReplMessageType.FETCH_BATCH)
 
         when: 'BYE clears socket downstream binding and returns BYE_ACK'
         loop.breakEventloop()

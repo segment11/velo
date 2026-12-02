@@ -1308,9 +1308,7 @@ zunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == MultiBulkReply.EMPTY
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == MultiBulkReply.EMPTY
 
         when:
         zGroup.addDstKeyBytesForStore(dstKeyBytes)
@@ -1318,9 +1316,7 @@ zunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == IntegerReply.REPLY_0
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_0
 
         when:
         5.times {
@@ -1333,9 +1329,9 @@ zunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof MultiBulkReply && (result as MultiBulkReply).replies.length == 5
-        }.result
+        def zunionRes = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        zunionRes instanceof MultiBulkReply
+        (zunionRes as MultiBulkReply).replies.length == 10
 
         when:
         zGroup.addDstKeyBytesForStore(dstKeyBytes)
@@ -1343,9 +1339,9 @@ zunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 5
-        }.result
+        def zunionStoreRes = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        zunionStoreRes instanceof IntegerReply
+        (zunionStoreRes as IntegerReply).integer == 10
 
         when:
         data10[9] = 'withscores'.bytes
@@ -1354,9 +1350,9 @@ zunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof MultiBulkReply && (result as MultiBulkReply).replies.length == 10
-        }.result
+        def zinterWithScoresRes = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        zinterWithScoresRes instanceof MultiBulkReply
+        (zinterWithScoresRes as MultiBulkReply).replies.length == 10
 
         when:
         zGroup.addDstKeyBytesForStore(dstKeyBytes)
@@ -1364,9 +1360,9 @@ zunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 10
-        }.result
+        def zinterStoreRes = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        zinterStoreRes instanceof IntegerReply
+        (zinterStoreRes as IntegerReply).integer == 5
 
         when:
         data5[1] = 'a'.bytes
@@ -1441,9 +1437,9 @@ zunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof MultiBulkReply && (result as MultiBulkReply).replies.length == 5
-        }.result
+        def infWeightRes = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        infWeightRes instanceof MultiBulkReply
+        (infWeightRes as MultiBulkReply).replies.length == 5
 
         when:
         // a single key is a valid number of keys for the set operations
@@ -1654,9 +1650,7 @@ zunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == IntegerReply.REPLY_0
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_0
 
         when:
         rzB.add(0.1, 'member0')
@@ -1668,27 +1662,27 @@ zunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 2
-        }.result
+        def zicRes1 = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        zicRes1 instanceof IntegerReply
+        (zicRes1 as IntegerReply).integer == 2
 
         when:
         reply = zGroup.execute('zintercard 2 a b limit 1')
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 1
-        }.result
+        def zicRes2 = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        zicRes2 instanceof IntegerReply
+        (zicRes2 as IntegerReply).integer == 1
 
         when:
         reply = zGroup.execute('zintercard 2 a b limit 0')
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 2
-        }.result
+        def zicRes3 = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        zicRes3 instanceof IntegerReply
+        (zicRes3 as IntegerReply).integer == 2
 
         when:
         rzB.clear()
@@ -1698,9 +1692,7 @@ zunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == IntegerReply.REPLY_0
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_0
 
         when:
         inMemoryGetSet.remove(slot, 'b')
@@ -1708,9 +1700,7 @@ zunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == IntegerReply.REPLY_0
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_0
 
         when:
         zGroup.crossRequestWorker = false
@@ -2039,8 +2029,8 @@ zunionstore
         then:
         reply instanceof AsyncReply
         // the reply is settled after the destination write, the flush above completes it
-        (reply as AsyncReply).settablePromise.isComplete()
-        def storeReply = (reply as AsyncReply).settablePromise.getResult()
+        (reply as AsyncReply).isDone()
+        def storeReply = (reply as AsyncReply).future.getNow(null)
         storeReply instanceof IntegerReply
         (storeReply as IntegerReply).integer == 3
 
@@ -2069,7 +2059,7 @@ zunionstore
         eventloopCurrent.run()
         then:
         failReply instanceof AsyncReply
-        (failReply as AsyncReply).settablePromise.getException() != null
+        (failReply as AsyncReply).future.isCompletedExceptionally()
 
         when: 'the cross worker store reports the failed destination write too'
         zGroup.crossRequestWorker = true
@@ -2078,7 +2068,7 @@ zunionstore
         eventloopCurrent.run()
         then:
         crossFailReply instanceof AsyncReply
-        (crossFailReply as AsyncReply).settablePromise.getException() != null
+        (crossFailReply as AsyncReply).future.isCompletedExceptionally()
 
         cleanup:
         eventloopCurrent?.breakEventloop()

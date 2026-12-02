@@ -160,9 +160,7 @@ class MGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof MultiBulkReply
-        }.result
+        (reply as AsyncReply).future.get(10, TimeUnit.SECONDS) instanceof MultiBulkReply
 
         cleanup:
         eventloop.breakEventloop()
@@ -217,9 +215,7 @@ class MGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == OKReply.INSTANCE
-        }.result
+        (reply as AsyncReply).future.get(10, TimeUnit.SECONDS) == OKReply.INSTANCE
 
         when:
         valA = mGroup.get(mGroup.slotWithKeyHashListParsed[0])
@@ -318,7 +314,7 @@ class MGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.toCompletableFuture().get() == IntegerReply.REPLY_1
+        (reply as AsyncReply).future.get(10, TimeUnit.SECONDS) == IntegerReply.REPLY_1
 
         when:
         valA = mGroup.get(mGroup.slotWithKeyHashListParsed[0])
@@ -339,7 +335,7 @@ class MGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.toCompletableFuture().get() == IntegerReply.REPLY_0
+        (reply as AsyncReply).future.get(10, TimeUnit.SECONDS) == IntegerReply.REPLY_0
 
         when:
         def data4 = new byte[4][]
@@ -372,7 +368,7 @@ class MGroupTest extends Specification {
             raceReply = raceGroup.msetnx()
         }
         eventloopCurrent.run()
-        def raceFuture = (raceReply as AsyncReply).settablePromise.toCompletableFuture()
+        def raceFuture = (raceReply as AsyncReply).future
         def raceDeadline = System.currentTimeMillis() + 10000
         while (!raceFuture.isDone() && System.currentTimeMillis() < raceDeadline) {
             eventloopCurrent.run()
@@ -548,9 +544,7 @@ class MGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            reply == OKReply.INSTANCE
-        }.result
+        (reply as AsyncReply).future.get(10, TimeUnit.SECONDS) == OKReply.INSTANCE
         jedis.get('a') == 'value0'
         jedis.get('b') == 'value1'
 
@@ -569,7 +563,7 @@ class MGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         hllReply2 instanceof AsyncReply
-        (hllReply2 as AsyncReply).settablePromise.toCompletableFuture().get(10, TimeUnit.SECONDS) == MGroup.NOKEY_REPLY
+        (hllReply2 as AsyncReply).future.get(10, TimeUnit.SECONDS) == MGroup.NOKEY_REPLY
 
         when: 'a key with an empty collection is skipped in the local path'
         def emptySetCv = Mock.prepareCompressedValueList(1)[0]
@@ -587,7 +581,7 @@ class MGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         emptySetReply2 instanceof AsyncReply
-        (emptySetReply2 as AsyncReply).settablePromise.toCompletableFuture().get(10, TimeUnit.SECONDS) == MGroup.NOKEY_REPLY
+        (emptySetReply2 as AsyncReply).future.get(10, TimeUnit.SECONDS) == MGroup.NOKEY_REPLY
 
         when: 'a key that does not exist is skipped in the cross worker path'
         mGroup.crossRequestWorker = true
@@ -595,7 +589,7 @@ class MGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         missingKeyReply instanceof AsyncReply
-        (missingKeyReply as AsyncReply).settablePromise.toCompletableFuture().get(10, TimeUnit.SECONDS) == MGroup.NOKEY_REPLY
+        (missingKeyReply as AsyncReply).future.get(10, TimeUnit.SECONDS) == MGroup.NOKEY_REPLY
 
         when: 'migrate without the copy option must delete the source key'
         def cvC = Mock.prepareCompressedValueList(1)[0]
@@ -638,7 +632,7 @@ class MGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         crossNoCopyReply instanceof AsyncReply
-        (crossNoCopyReply as AsyncReply).settablePromise.toCompletableFuture().get(10, TimeUnit.SECONDS) == OKReply.INSTANCE
+        (crossNoCopyReply as AsyncReply).future.get(10, TimeUnit.SECONDS) == OKReply.INSTANCE
         inMemoryGetSet.getBuf(slot, 'f', 0, 0L) == null
 
         when: 'migrate with the copy option in the cross worker path must keep the source key'
@@ -650,7 +644,7 @@ class MGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         crossCopyReply instanceof AsyncReply
-        (crossCopyReply as AsyncReply).settablePromise.toCompletableFuture().get(10, TimeUnit.SECONDS) == OKReply.INSTANCE
+        (crossCopyReply as AsyncReply).future.get(10, TimeUnit.SECONDS) == OKReply.INSTANCE
         inMemoryGetSet.getBuf(slot, 'g', 0, 0L) != null
 
         when: 'migrate with the auth option to a password protected destination'
@@ -730,7 +724,7 @@ class MGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         busyReply2 instanceof AsyncReply
-        (busyReply2 as AsyncReply).settablePromise.toCompletableFuture().get(10, TimeUnit.SECONDS) instanceof ErrorReply
+        (busyReply2 as AsyncReply).future.get(10, TimeUnit.SECONDS) instanceof ErrorReply
 
         when: 'the timeout is not an integer'
         mGroup.crossRequestWorker = false

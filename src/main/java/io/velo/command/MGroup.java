@@ -3,7 +3,6 @@ package io.velo.command;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
-import io.activej.promise.SettablePromise;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.Utils;
@@ -317,13 +316,12 @@ public class MGroup extends BaseCommand {
             promises.add(p);
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("mget error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("mget", e));
+                asyncReply.completeExceptionally(Utils.wrapException("mget", e));
                 return;
             }
 
@@ -342,7 +340,7 @@ public class MGroup extends BaseCommand {
                     replies[index] = new BulkReply(valueBytes);
                 }
             }
-            finalPromise.set(new MultiBulkReply(replies));
+            asyncReply.complete(new MultiBulkReply(replies));
         });
 
         return asyncReply;
@@ -408,17 +406,16 @@ public class MGroup extends BaseCommand {
             promises.add(p);
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("mset error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("mset", e));
+                asyncReply.completeExceptionally(Utils.wrapException("mset", e));
                 return;
             }
 
-            finalPromise.set(OKReply.INSTANCE);
+            asyncReply.complete(OKReply.INSTANCE);
         });
 
         return asyncReply;
@@ -476,19 +473,18 @@ public class MGroup extends BaseCommand {
             anyKeyExistsPromises.add(p);
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         Promises.all(anyKeyExistsPromises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("msetnx error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("msetnx", e));
+                asyncReply.completeExceptionally(Utils.wrapException("msetnx", e));
                 return;
             }
 
             var anyKeyExists = anyKeyExistsPromises.stream().anyMatch(Promise::getResult);
             if (anyKeyExists) {
-                finalPromise.set(IntegerReply.REPLY_0);
+                asyncReply.complete(IntegerReply.REPLY_0);
                 return;
             }
 
@@ -518,11 +514,11 @@ public class MGroup extends BaseCommand {
             Promises.all(writePromises).whenComplete((writeResult, writeEx) -> {
                 if (writeEx != null) {
                     log.error("msetnx write error={}", writeEx.getMessage());
-                    finalPromise.setException(Utils.wrapException("msetnx", writeEx));
+                    asyncReply.completeExceptionally(Utils.wrapException("msetnx", writeEx));
                     return;
                 }
                 var allWritten = writePromises.stream().allMatch(Promise::getResult);
-                finalPromise.set(allWritten ? IntegerReply.REPLY_1 : IntegerReply.REPLY_0);
+                asyncReply.complete(allWritten ? IntegerReply.REPLY_1 : IntegerReply.REPLY_0);
             });
         });
 
@@ -690,13 +686,12 @@ public class MGroup extends BaseCommand {
             }
 
             final var isCopyFinal = isCopy;
-            SettablePromise<Reply> finalPromise = new SettablePromise<>();
-            var asyncReply = new AsyncReply(finalPromise);
+            var asyncReply = new AsyncReply();
 
             Promises.all(promises).whenComplete((r, e) -> {
                 if (e != null) {
                     log.error("migrate error={}", e.getMessage());
-                    finalPromise.setException(Utils.wrapException("migrate", e));
+                    asyncReply.completeExceptionally(Utils.wrapException("migrate", e));
                     jedisTo.close();
                     log.info("Close jedis {}:{}", host, port);
                     return;
@@ -731,11 +726,11 @@ public class MGroup extends BaseCommand {
                     }
 
                     var rr = count != 0 ? OKReply.INSTANCE : NOKEY_REPLY;
-                    finalPromise.set(rr);
+                    asyncReply.complete(rr);
                 } catch (Exception ex) {
                     // the destination instance replied with an error, the reply must be sent to the client
                     log.error("Migrate error={}", ex.getMessage());
-                    finalPromise.set(new ErrorReply("Target instance replied with error: " + ex.getMessage()));
+                    asyncReply.complete(new ErrorReply("Target instance replied with error: " + ex.getMessage()));
                 } finally {
                     jedisTo.close();
                     log.info("Close jedis {}:{}", host, port);

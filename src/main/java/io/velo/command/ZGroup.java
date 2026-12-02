@@ -3,7 +3,6 @@ package io.velo.command;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
-import io.activej.promise.SettablePromise;
 import io.velo.*;
 import io.velo.persist.KeyLoader;
 import io.velo.reply.*;
@@ -1254,19 +1253,19 @@ public class ZGroup extends BaseCommand {
      * @param count              the number of members to report to the client
      * @return the reply, completed when the destination write succeeded
      */
-    private SettablePromise<Reply> saveRedisZSetToDst(RedisZSet rz, SlotWithKeyHash dstSlotWithKeyHash, int count) {
-        var finalPromise = new SettablePromise<Reply>();
+    private AsyncReply saveRedisZSetToDst(RedisZSet rz, SlotWithKeyHash dstSlotWithKeyHash, int count) {
+        var asyncReply = new AsyncReply();
         localPersist.oneSlot(dstSlotWithKeyHash.slot())
                 .asyncRun(() -> saveRedisZSet(rz, dstSlotWithKeyHash))
                 .whenComplete((v, t) -> {
                     if (t != null) {
                         log.error("zstore to dst error={}", t.getMessage());
-                        finalPromise.setException(Utils.wrapException("zstore", t));
+                        asyncReply.completeExceptionally(Utils.wrapException("zstore", t));
                     } else {
-                        finalPromise.set(new IntegerReply(count));
+                        asyncReply.complete(new IntegerReply(count));
                     }
                 });
-        return finalPromise;
+        return asyncReply;
     }
 
     @VisibleForTesting
@@ -1436,7 +1435,7 @@ public class ZGroup extends BaseCommand {
                     return new IntegerReply(rz.size());
                 }
                 // the destination is on another worker, write it there and settle the reply after
-                return new AsyncReply(saveRedisZSetToDst(rz, dstSlotWithKeyHash, rz.size()));
+                return saveRedisZSetToDst(rz, dstSlotWithKeyHash, rz.size());
             } else {
                 var replies = new Reply[rz.size() * (withScores ? 2 : 1)];
                 int i = 0;
@@ -1458,8 +1457,7 @@ public class ZGroup extends BaseCommand {
             promises.add(p);
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         boolean finalIsAggregateSum = isAggregateSum;
         boolean finalIsAggregateMin = isAggregateMin;
@@ -1471,7 +1469,7 @@ public class ZGroup extends BaseCommand {
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("zdiff error={}, isInter={}, isUnion={}", e.getMessage(), isInter, isUnion);
-                finalPromise.setException(Utils.wrapException("zdiff", e));
+                asyncReply.completeExceptionally(Utils.wrapException("zdiff", e));
                 return;
             }
 
@@ -1483,12 +1481,12 @@ public class ZGroup extends BaseCommand {
                     finalIsAggregateSum, finalIsAggregateMin, finalIsAggregateMax,
                     finalIsWeights, finalWeights);
             if (errorReply != null) {
-                finalPromise.set(errorReply);
+                asyncReply.complete(errorReply);
                 return;
             }
 
             if (finalRz.isEmpty()) {
-                finalPromise.set(doStore ? IntegerReply.REPLY_0 : MultiBulkReply.EMPTY);
+                asyncReply.complete(doStore ? IntegerReply.REPLY_0 : MultiBulkReply.EMPTY);
                 return;
             }
 
@@ -1499,11 +1497,12 @@ public class ZGroup extends BaseCommand {
                 // worker (Promise.ofFuture bounce), on the non-reactor fallback path on the last
                 // source's worker — neither is guaranteed to own the dst slot — see bug 84.1.
                 saveRedisZSetToDst(finalRz, dstSlotWithKeyHash, finalRz.size())
+                        .getFuture()
                         .whenComplete((dstReply, dstError) -> {
                             if (dstError != null) {
-                                finalPromise.setException(dstError);
+                                asyncReply.completeExceptionally(dstError);
                             } else {
-                                finalPromise.set(dstReply);
+                                asyncReply.complete(dstReply);
                             }
                         });
             } else {
@@ -1515,7 +1514,7 @@ public class ZGroup extends BaseCommand {
                         replies[i++] = new BulkReply(sv.score());
                     }
                 }
-                finalPromise.set(new MultiBulkReply(replies));
+                asyncReply.complete(new MultiBulkReply(replies));
             }
         });
 
@@ -1670,14 +1669,13 @@ public class ZGroup extends BaseCommand {
             promises.add(p);
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         int finalLimit = limit;
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("zintercard error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("zintercard", e));
+                asyncReply.completeExceptionally(Utils.wrapException("zintercard", e));
                 return;
             }
 
@@ -1691,7 +1689,7 @@ public class ZGroup extends BaseCommand {
             outer:
             for (var otherRz : otherRzList) {
                 if (otherRz == null || otherRz.isEmpty()) {
-                    finalPromise.set(IntegerReply.REPLY_0);
+                    asyncReply.complete(IntegerReply.REPLY_0);
                     return;
                 }
 
@@ -1717,7 +1715,7 @@ public class ZGroup extends BaseCommand {
             var n = finalLimit == 0 ? rz.size() : Math.min(rz.size(), finalLimit);
             var rr = n == 0 ? IntegerReply.REPLY_0 : new IntegerReply(n);
 
-            finalPromise.set(rr);
+            asyncReply.complete(rr);
         });
 
         return asyncReply;
@@ -2814,13 +2812,12 @@ public class ZGroup extends BaseCommand {
         boolean finalIsMin = isMin;
         int finalCount = count;
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         Promises.all(rzPromises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("zmpop error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("zmpop", e));
+                asyncReply.completeExceptionally(Utils.wrapException("zmpop", e));
                 return;
             }
 
@@ -2834,7 +2831,7 @@ public class ZGroup extends BaseCommand {
                 var item = rzResults[i];
                 if (item.rz() == null) {
                     if (item.isWrongType()) {
-                        finalPromise.set(ErrorReply.WRONG_TYPE);
+                        asyncReply.complete(ErrorReply.WRONG_TYPE);
                         return;
                     }
                     continue;
@@ -2859,11 +2856,11 @@ public class ZGroup extends BaseCommand {
                 // runs on the last source's worker and asyncExecute submits to the owner.
                 var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
                 oneSlot.asyncExecute(() -> saveRedisZSet(rz, slotWithKeyHash));
-                finalPromise.set(new MultiBulkReply(arr));
+                asyncReply.complete(new MultiBulkReply(arr));
                 return;
             }
 
-            finalPromise.set(NilReply.INSTANCE);
+            asyncReply.complete(NilReply.INSTANCE);
         });
 
         return asyncReply;

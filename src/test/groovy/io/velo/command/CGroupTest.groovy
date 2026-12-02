@@ -935,28 +935,22 @@ class CGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == IntegerReply.REPLY_0
-        }.result
+        (reply as AsyncReply).future.get(3, TimeUnit.SECONDS) == IntegerReply.REPLY_1
 
         when:
         inMemoryGetSet.remove(slot, 'b')
         reply = cGroup.execute('copy a b replace')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == IntegerReply.REPLY_1
-        }.result
+        (reply as AsyncReply).future.get(3, TimeUnit.SECONDS) == IntegerReply.REPLY_1
 
         when: 'cross-worker copy without options when dst exists returns async 0'
         reply = cGroup.execute('copy a b')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == IntegerReply.REPLY_0
-        }.result
+        (reply as AsyncReply).future.get(3, TimeUnit.SECONDS) == IntegerReply.REPLY_0
 
-        when: 'cross-worker copy completes the async promise even when the dst worker throws'
+        when: 'cross-worker copy completes the async reply even when the dst worker throws'
         def throwCGroup = new ThrowOnDstCGroup(null, null, null)
         throwCGroup.byPassGetSet = inMemoryGetSet
         throwCGroup.from(BaseCommand.mockAGroup())
@@ -965,15 +959,16 @@ class CGroupTest extends Specification {
         then:
         reply instanceof AsyncReply
         // before 73.1 the exception was swallowed by the dst eventloop and the
-        // promise never completed — the client connection hung forever
+        // reply never completed — the client connection hung forever
         def hangDeadline = System.currentTimeMillis() + 3000
-        while (!(reply as AsyncReply).settablePromise.isComplete() && System.currentTimeMillis() < hangDeadline) {
+        while (!(reply as AsyncReply).isDone() && System.currentTimeMillis() < hangDeadline) {
             Thread.sleep(20)
         }
-        (reply as AsyncReply).settablePromise.isComplete()
+        (reply as AsyncReply).isDone()
+        (reply as AsyncReply).future.isCompletedExceptionally()
         // completed exceptionally, with a non-null message so the error reply is not empty
-        def captured = new Exception[1]
-        (reply as AsyncReply).settablePromise.whenException { e -> captured[0] = e }
+        def captured = new Throwable[1]
+        (reply as AsyncReply).future.whenComplete { r, e -> captured[0] = e }
         captured[0] instanceof RuntimeException
         captured[0].message != null
 
@@ -982,12 +977,13 @@ class CGroupTest extends Specification {
         then:
         reply instanceof AsyncReply
         def hangDeadline2 = System.currentTimeMillis() + 3000
-        while (!(reply as AsyncReply).settablePromise.isComplete() && System.currentTimeMillis() < hangDeadline2) {
+        while (!(reply as AsyncReply).isDone() && System.currentTimeMillis() < hangDeadline2) {
             Thread.sleep(20)
         }
-        (reply as AsyncReply).settablePromise.isComplete()
-        def captured2 = new Exception[1]
-        (reply as AsyncReply).settablePromise.whenException { e -> captured2[0] = e }
+        (reply as AsyncReply).isDone()
+        (reply as AsyncReply).future.isCompletedExceptionally()
+        def captured2 = new Throwable[1]
+        (reply as AsyncReply).future.whenComplete { r, e -> captured2[0] = e }
         captured2[0].message == 'boom'
 
         cleanup:

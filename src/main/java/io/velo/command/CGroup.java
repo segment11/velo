@@ -2,7 +2,6 @@ package io.velo.command;
 
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.net.socket.tcp.TcpSocket;
-import io.activej.promise.SettablePromise;
 import io.velo.*;
 import io.velo.dyn.CachedGroovyClassLoader;
 import io.velo.dyn.RefreshLoader;
@@ -664,25 +663,24 @@ public class CGroup extends BaseCommand {
         var dstSlot = dstSlotWithKeyHash.slot();
         var dstOneSlot = localPersist.oneSlot(dstSlot);
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         boolean finalReplace = replace;
         dstOneSlot.asyncExecute(() -> {
             try {
                 if (exists(dstSlotWithKeyHash) && !finalReplace) {
-                    finalPromise.set(IntegerReply.REPLY_0);
+                    asyncReply.complete(IntegerReply.REPLY_0);
                     return;
                 }
 
                 setCv(srcCv, dstSlotWithKeyHash);
-                finalPromise.set(IntegerReply.REPLY_1);
+                asyncReply.complete(IntegerReply.REPLY_1);
             } catch (Exception e) {
                 log.error("Copy cross slot error, dst slot={}", dstSlot, e);
-                // the promise must always complete or the client connection hangs;
-                // transferAsyncReply builds the error reply from getMessage(), and
+                // the async reply must always complete or the client connection hangs;
+                // error serialization builds the error reply from getMessage(), and
                 // e.g. CannotReadException carries a null message, so wrap with one
-                finalPromise.setException(new RuntimeException(
+                asyncReply.completeExceptionally(new RuntimeException(
                         e.getMessage() != null ? e.getMessage() : "copy failed: " + e.getClass().getSimpleName(), e));
             }
         });

@@ -21,6 +21,8 @@ import org.rocksdb.WriteBatch
 import org.rocksdb.WriteOptions
 import spock.lang.Specification
 
+import java.util.concurrent.CompletionException
+
 class IGroupTest extends Specification {
     final short slot = 0
     def _IGroup = new IGroup(null, null, null)
@@ -364,12 +366,21 @@ class IGroupTest extends Specification {
 
     private static List<String> infoHeaders(Reply reply) {
         if (reply instanceof AsyncReply) {
-            reply = (Reply) (reply as AsyncReply).settablePromise.getResult()
+            reply = (reply as AsyncReply).future.join()
         }
         if (reply instanceof BulkReply) {
             return (reply as BulkReply).asString().readLines().findAll { it.startsWith('#') }
         }
         return []
+    }
+
+    private static Throwable asyncException(AsyncReply reply) {
+        try {
+            reply.future.join()
+            return null
+        } catch (CompletionException e) {
+            return e.cause
+        }
     }
 
     def 'test info'() {
@@ -510,8 +521,8 @@ class IGroupTest extends Specification {
                 'key_field_index=0 key_prefix=test_ value_fields_indexes=0,1,2')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() instanceof MultiBulkReply
-        (((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
+        (reply as AsyncReply).future.join() instanceof MultiBulkReply
+        (((reply as AsyncReply).future.join() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
 
         when:
         // not all fields
@@ -519,8 +530,8 @@ class IGroupTest extends Specification {
                 'key_field_index=0 key_prefix=test_ value_fields_indexes=0,1')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() instanceof MultiBulkReply
-        (((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
+        (reply as AsyncReply).future.join() instanceof MultiBulkReply
+        (((reply as AsyncReply).future.join() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
 
         when:
         // key index over size
@@ -528,7 +539,7 @@ class IGroupTest extends Specification {
                 'key_field_index=3 key_prefix=test_ value_fields_indexes=0,1')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getException() != null
+        (reply as AsyncReply).future.isCompletedExceptionally()
 
         when:
         // json format
@@ -547,8 +558,8 @@ class IGroupTest extends Specification {
                 'key_field=name key_prefix=test_ value_fields=name,age,address')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() instanceof MultiBulkReply
-        (((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
+        (reply as AsyncReply).future.join() instanceof MultiBulkReply
+        (((reply as AsyncReply).future.join() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
 
         when:
         // not all fields
@@ -556,8 +567,8 @@ class IGroupTest extends Specification {
                 'key_field=name key_prefix=test_ value_fields=name,age')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() instanceof MultiBulkReply
-        (((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
+        (reply as AsyncReply).future.join() instanceof MultiBulkReply
+        (((reply as AsyncReply).future.join() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
 
         when:
         // json value_fields=* is the documented form and means all fields
@@ -565,7 +576,7 @@ class IGroupTest extends Specification {
                 'key_field=name key_prefix=star_ value_fields=*')
         then:
         reply instanceof AsyncReply
-        (((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
+        (((reply as AsyncReply).future.join() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
         def starCv = inMemoryGetSet.getBuf(slot, 'star_name0', 0, 0).cv()
         new String(starCv.getCompressedData()) == '{"name":"name0","age":20,"address":"address0"}'
 
@@ -575,7 +586,7 @@ class IGroupTest extends Specification {
                 'key_field=name key_prefix=cnt_ value_fields=x,y,z')
         then:
         reply instanceof AsyncReply
-        (((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
+        (((reply as AsyncReply).future.join() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
         def cntCv = inMemoryGetSet.getBuf(slot, 'cnt_name0', 0, 0).cv()
         new ObjectMapper().readValue(new String(cntCv.getCompressedData()), HashMap) == [x: null, y: null, z: null]
 
@@ -585,7 +596,7 @@ class IGroupTest extends Specification {
                 'key_field_index=0 key_prefix=ord_ value_fields_indexes=2,1,0')
         then:
         reply instanceof AsyncReply
-        (((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
+        (((reply as AsyncReply).future.join() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 100 skip: 0"
         def ordCv = inMemoryGetSet.getBuf(slot, 'ord_0', 0, 0).cv()
         new String(ordCv.getCompressedData()) == 'bbb,aaa,0'
 
@@ -618,8 +629,9 @@ class IGroupTest extends Specification {
                 'key_field_index=0 key_prefix=oo_ value_fields_indexes=0,1,5')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getException() instanceof IllegalArgumentException
-        (reply as AsyncReply).settablePromise.getException().message.contains('value_fields_indexes')
+        def oobEx = asyncException(reply as AsyncReply)
+        oobEx instanceof IllegalArgumentException
+        oobEx.message.contains('value_fields_indexes')
         and: 'no row of the failing file was written'
         inMemoryGetSet.getBuf(slot, 'oo_1', 0, 0) == null
 
@@ -632,7 +644,7 @@ class IGroupTest extends Specification {
                 'key_field=name key_prefix=gg_ value_fields=*')
         then:
         reply instanceof AsyncReply
-        (((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 1 skip: 0"
+        (((reply as AsyncReply).future.join() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 1 skip: 0"
         new String(inMemoryGetSet.getBuf(slot, 'gg_g1', 0, 0).cv().getCompressedData()) == '{"name":"g1","age":1}'
 
         when:
@@ -657,7 +669,7 @@ class IGroupTest extends Specification {
                 'key_field_index=0 key_prefix=multi_ value_fields_indexes=0,1,2')
         then:
         reply instanceof AsyncReply
-        (((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 102 skip: 0"
+        (((reply as AsyncReply).future.join() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 102 skip: 0"
         inMemoryGetSet.getBuf(slot, 'multi_0', 0, 0) != null
         inMemoryGetSet.getBuf(slot, 'multi_1', 0, 0) != null
 
@@ -667,7 +679,7 @@ class IGroupTest extends Specification {
                 'key_field=name1 key_prefix=test_ value_fields=name,age')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getException() != null
+        (reply as AsyncReply).future.isCompletedExceptionally()
 
         when:
         def dictMap = DictMap.instance
@@ -680,16 +692,16 @@ class IGroupTest extends Specification {
                 'key_field=id key_prefix=test_ value_fields=id,name,score,des schema_file=test.schema')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() instanceof MultiBulkReply
-        (((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 300 skip: 0"
+        (reply as AsyncReply).future.join() instanceof MultiBulkReply
+        (((reply as AsyncReply).future.join() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 300 skip: 0"
 
         when:
         reply = iGroup.execute('ingest dir=/tmp/velo-data/test-persist/ingest file_pattern=test.parquet file_format=parquet ' +
                 'key_field=id key_prefix=test_ value_fields=id,name,score schema_file=test.schema')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() instanceof MultiBulkReply
-        (((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 300 skip: 0"
+        (reply as AsyncReply).future.join() instanceof MultiBulkReply
+        (((reply as AsyncReply).future.join() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: 300 skip: 0"
 
         when:
         // dir not exists
@@ -718,7 +730,7 @@ class IGroupTest extends Specification {
                 'key_field=name1 key_prefix=test_ value_fields=name,age schema_file=test.schema')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getException() != null
+        (reply as AsyncReply).future.isCompletedExceptionally()
 
         when:
         reply = iGroup.execute('ingest dir=/tmp/velo-data/test-persist/ingest file_pattern=test.csv file_format=csv ' +
@@ -785,8 +797,8 @@ class IGroupTest extends Specification {
         def reply = iGroup.execute('ingest_sst dir=' + dir.absolutePath)
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getResult() instanceof MultiBulkReply
-        (((reply as AsyncReply).settablePromise.getResult() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: ${count} skip: 0"
+        (reply as AsyncReply).future.join() instanceof MultiBulkReply
+        (((reply as AsyncReply).future.join() as MultiBulkReply).replies[0] as BulkReply).asString() == "slot: 0 put: ${count} skip: 0"
 
         when:
         // dir not exists
@@ -818,7 +830,7 @@ class IGroupTest extends Specification {
         reply = iGroup.execute('ingest_sst dir=' + dir.absolutePath)
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.getException() != null
+        (reply as AsyncReply).future.isCompletedExceptionally()
         and: 'the dir can be reopened, the handle was closed on the failure path'
         def reopenedDb = RocksDB.open(new Options(), dir.absolutePath)
         reopenedDb != null

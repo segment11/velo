@@ -3,7 +3,6 @@ package io.velo.command;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
-import io.activej.promise.SettablePromise;
 import io.velo.*;
 import io.velo.dyn.CachedGroovyClassLoader;
 import io.velo.persist.KeyLoader;
@@ -788,17 +787,16 @@ public class SGroup extends BaseCommand {
         var roleController = RoleController.getInstance();
 
         if (isNoOne) {
-            SettablePromise<Reply> finalPromise = new SettablePromise<>();
-            var asyncReply = new AsyncReply(finalPromise);
+            var asyncReply = new AsyncReply();
 
             roleController.promoteToMaster(true, (e) -> {
                 if (e != null) {
                     log.error("slaveof error={}", e.getMessage());
-                    completePromiseOnSocketReactor(finalPromise, new ErrorReply(e.getMessage()));
+                    asyncReply.complete(new ErrorReply(e.getMessage()));
                     return;
                 }
 
-                completePromiseOnSocketReactor(finalPromise, OKReply.INSTANCE);
+                asyncReply.complete(OKReply.INSTANCE);
             });
 
             return asyncReply;
@@ -821,17 +819,16 @@ public class SGroup extends BaseCommand {
             return ErrorReply.INVALID_INTEGER;
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         roleController.demoteToSlave(arg1, port, (e) -> {
             if (e != null) {
                 log.error("slaveof error={}", e.getMessage());
-                completePromiseOnSocketReactor(finalPromise, new ErrorReply(e.getMessage()));
+                asyncReply.complete(new ErrorReply(e.getMessage()));
                 return;
             }
 
-            completePromiseOnSocketReactor(finalPromise, OKReply.INSTANCE);
+            asyncReply.complete(OKReply.INSTANCE);
         });
 
         return asyncReply;
@@ -1369,14 +1366,13 @@ public class SGroup extends BaseCommand {
             promises.add(p);
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         // need not wait all, can optimize
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("sdiff error={}, isInter={}, isUnion={}", e.getMessage(), isInter, isUnion);
-                finalPromise.setException(Utils.wrapException("sdiff", e));
+                asyncReply.completeExceptionally(Utils.wrapException("sdiff", e));
                 return;
             }
 
@@ -1387,7 +1383,7 @@ public class SGroup extends BaseCommand {
             operateSet(set, otherRhkList, isInter, isUnion);
 
             if (set.isEmpty()) {
-                finalPromise.set(MultiBulkReply.EMPTY);
+                asyncReply.complete(MultiBulkReply.EMPTY);
                 return;
             }
 
@@ -1396,7 +1392,7 @@ public class SGroup extends BaseCommand {
             for (var value : set) {
                 replies[i++] = new BulkReply(value);
             }
-            finalPromise.set(new MultiBulkReply(replies));
+            asyncReply.complete(new MultiBulkReply(replies));
         });
 
         return asyncReply;
@@ -1473,8 +1469,7 @@ public class SGroup extends BaseCommand {
             promises.add(p);
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         // need not wait all, can optimize
         // The dst key is the first key, so this request worker also owns the dst slot. On the
@@ -1486,7 +1481,7 @@ public class SGroup extends BaseCommand {
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("sdiffstore error={}, isInter={}, isUnion={}", e.getMessage(), isInter, isUnion);
-                finalPromise.setException(Utils.wrapException("sdiffstore", e));
+                asyncReply.completeExceptionally(Utils.wrapException("sdiffstore", e));
                 return;
             }
 
@@ -1497,19 +1492,19 @@ public class SGroup extends BaseCommand {
                     rhk = new RedisHashKeys();
                 } else {
                     removeDelay(dstSlotWithKeyHash);
-                    finalPromise.set(IntegerReply.REPLY_0);
+                    asyncReply.complete(IntegerReply.REPLY_0);
                     return;
                 }
             }
             if (rhk.isEmpty()) {
                 if (isInter) {
                     removeDelay(dstSlotWithKeyHash);
-                    finalPromise.set(IntegerReply.REPLY_0);
+                    asyncReply.complete(IntegerReply.REPLY_0);
                     return;
                 }
                 if (!isUnion) {
                     removeDelay(dstSlotWithKeyHash);
-                    finalPromise.set(IntegerReply.REPLY_0);
+                    asyncReply.complete(IntegerReply.REPLY_0);
                     return;
                 }
             }
@@ -1523,7 +1518,7 @@ public class SGroup extends BaseCommand {
             operateSet(set, otherRhkList, isInter, isUnion);
 
             saveRedisSet(rhk, dstSlotWithKeyHash);
-            finalPromise.set(set.isEmpty() ? IntegerReply.REPLY_0 : new IntegerReply(set.size()));
+            asyncReply.complete(set.isEmpty() ? IntegerReply.REPLY_0 : new IntegerReply(set.size()));
         });
 
         return asyncReply;
@@ -1631,14 +1626,13 @@ public class SGroup extends BaseCommand {
             promises.add(p);
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         int finalLimit = limit;
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("sintercard error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("sintercard", e));
+                asyncReply.completeExceptionally(Utils.wrapException("sintercard", e));
                 return;
             }
 
@@ -1656,7 +1650,7 @@ public class SGroup extends BaseCommand {
             }
 
             int min = finalLimit != 0 ? Math.min(set.size(), finalLimit) : set.size();
-            finalPromise.set(min == 0 ? IntegerReply.REPLY_0 : new IntegerReply(min));
+            asyncReply.complete(min == 0 ? IntegerReply.REPLY_0 : new IntegerReply(min));
         });
 
         return asyncReply;
@@ -1909,8 +1903,7 @@ public class SGroup extends BaseCommand {
                 var targetOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
                 var subListSize = subList.size();
 
-                SettablePromise<Reply> finalPromise = new SettablePromise<>();
-                var asyncReply = new AsyncReply(finalPromise);
+                var asyncReply = new AsyncReply();
 
                 var p = targetOneSlot.asyncRun(() -> {
                     LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, this, dictMap);
@@ -1918,9 +1911,9 @@ public class SGroup extends BaseCommand {
 
                 p.whenComplete((v, t) -> {
                     if (t != null) {
-                        finalPromise.setException(Utils.wrapException("sort", t));
+                        asyncReply.completeExceptionally(Utils.wrapException("sort", t));
                     } else {
-                        finalPromise.set(new IntegerReply(subListSize));
+                        asyncReply.complete(new IntegerReply(subListSize));
                     }
                 });
 
@@ -1996,8 +1989,7 @@ public class SGroup extends BaseCommand {
                 var targetOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
                 var subListSize = subList.size();
 
-                SettablePromise<Reply> finalPromise = new SettablePromise<>();
-                var asyncReply = new AsyncReply(finalPromise);
+                var asyncReply = new AsyncReply();
 
                 var p = targetOneSlot.asyncRun(() -> {
                     LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, this, dictMap);
@@ -2005,9 +1997,9 @@ public class SGroup extends BaseCommand {
 
                 p.whenComplete((v, t) -> {
                     if (t != null) {
-                        finalPromise.setException(Utils.wrapException("sort", t));
+                        asyncReply.completeExceptionally(Utils.wrapException("sort", t));
                     } else {
-                        finalPromise.set(new IntegerReply(subListSize));
+                        asyncReply.complete(new IntegerReply(subListSize));
                     }
                 });
 
@@ -2087,8 +2079,7 @@ public class SGroup extends BaseCommand {
                 var targetOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
                 var subListSize = subList.size();
 
-                SettablePromise<Reply> finalPromise = new SettablePromise<>();
-                var asyncReply = new AsyncReply(finalPromise);
+                var asyncReply = new AsyncReply();
 
                 var p = targetOneSlot.asyncRun(() -> {
                     LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, this, dictMap);
@@ -2096,9 +2087,9 @@ public class SGroup extends BaseCommand {
 
                 p.whenComplete((v, t) -> {
                     if (t != null) {
-                        finalPromise.setException(Utils.wrapException("sort", t));
+                        asyncReply.completeExceptionally(Utils.wrapException("sort", t));
                     } else {
-                        finalPromise.set(new IntegerReply(subListSize));
+                        asyncReply.complete(new IntegerReply(subListSize));
                     }
                 });
 
@@ -2159,8 +2150,7 @@ public class SGroup extends BaseCommand {
 
         var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         // handle() runs on the src slot worker (src is the first key), so the dst set
         // read+write must be dispatched to the dst slot eventloop to stay on the owning thread;
@@ -2179,13 +2169,13 @@ public class SGroup extends BaseCommand {
         }).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("smove dst error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("smove", e));
+                asyncReply.completeExceptionally(Utils.wrapException("smove", e));
                 return;
             }
 
             // on the reactor path this callback is bounced back to the src slot worker
             saveRedisSet(srcRhk, srcSlotWithKeyHash);
-            finalPromise.set(IntegerReply.REPLY_1);
+            asyncReply.complete(IntegerReply.REPLY_1);
         });
 
         return asyncReply;

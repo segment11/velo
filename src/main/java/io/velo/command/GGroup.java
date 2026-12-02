@@ -1,7 +1,6 @@
 package io.velo.command;
 
 import io.activej.net.socket.tcp.ITcpSocket;
-import io.activej.promise.SettablePromise;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.TypeMismatchException;
@@ -742,15 +741,14 @@ public class GGroup extends BaseCommand {
 
         var dstOneSlot = localPersist.oneSlot(dstS.slot());
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         var p = dstOneSlot.asyncRun(() -> removeDelay(dstS));
         p.whenComplete((v, t) -> {
             if (t != null) {
-                finalPromise.setException(Utils.wrapException("geosearchstore", t));
+                asyncReply.completeExceptionally(Utils.wrapException("geosearchstore", t));
             } else {
-                finalPromise.set(IntegerReply.REPLY_0);
+                asyncReply.complete(IntegerReply.REPLY_0);
             }
         });
 
@@ -1022,8 +1020,7 @@ public class GGroup extends BaseCommand {
                 } else {
                     var dstOneSlot = localPersist.oneSlot(dstS.slot());
 
-                    SettablePromise<Reply> finalPromise = new SettablePromise<>();
-                    var asyncReply = new AsyncReply(finalPromise);
+                    var asyncReply = new AsyncReply();
 
                     // handle() runs on the src key's slot worker, dispatch the dst write to the
                     // dst slot eventloop so it stays on the owning slot thread
@@ -1031,9 +1028,9 @@ public class GGroup extends BaseCommand {
                         ZGroup.saveRedisZSet(dstRz, dstS, this, dictMap);
                     }).whenComplete((v, t) -> {
                         if (t != null) {
-                            finalPromise.setException(Utils.wrapException("geosearchstore", t));
+                            asyncReply.completeExceptionally(Utils.wrapException("geosearchstore", t));
                         } else {
-                            finalPromise.set(new IntegerReply(dstRz.size()));
+                            asyncReply.complete(new IntegerReply(dstRz.size()));
                         }
                     });
 
@@ -1053,8 +1050,7 @@ public class GGroup extends BaseCommand {
             } else {
                 var dstOneSlot = localPersist.oneSlot(dstS.slot());
 
-                SettablePromise<Reply> finalPromise = new SettablePromise<>();
-                var asyncReply = new AsyncReply(finalPromise);
+                var asyncReply = new AsyncReply();
 
                 // handle() runs on the src key's slot worker, dispatch the dst write to the
                 // dst slot eventloop so it stays on the owning slot thread
@@ -1062,9 +1058,9 @@ public class GGroup extends BaseCommand {
                     saveRedisGeo(dstRg, dstS);
                 }).whenComplete((v, t) -> {
                     if (t != null) {
-                        finalPromise.setException(Utils.wrapException("geosearchstore", t));
+                        asyncReply.completeExceptionally(Utils.wrapException("geosearchstore", t));
                     } else {
-                        finalPromise.set(new IntegerReply(dstRg.size()));
+                        asyncReply.complete(new IntegerReply(dstRg.size()));
                     }
                 });
 

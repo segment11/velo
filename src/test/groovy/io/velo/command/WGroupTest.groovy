@@ -57,12 +57,7 @@ class WGroupTest extends Specification {
 
     private static Reply awaitReply(Reply reply, long timeoutMs = 2000L) {
         if (reply instanceof AsyncReply) {
-            def promise = ((AsyncReply) reply).settablePromise
-            long deadline = System.currentTimeMillis() + timeoutMs
-            while (!promise.isComplete() && System.currentTimeMillis() < deadline) {
-                Thread.sleep(10)
-            }
-            return promise.getResult()
+            return ((AsyncReply) reply).future.get(timeoutMs, TimeUnit.MILLISECONDS)
         }
         return reply
     }
@@ -230,7 +225,7 @@ class WGroupTest extends Specification {
         reply = wGroup.execute('wait 4 0')
         then:
         reply instanceof AsyncReply
-        !(reply as AsyncReply).settablePromise.isComplete()
+        !(reply as AsyncReply).isDone()
 
         when:
         Thread.sleep(40)
@@ -261,8 +256,8 @@ class WGroupTest extends Specification {
         inlineImmediate instanceof IntegerReply
         (inlineImmediate as IntegerReply).integer == 4L
         inlineDeferred instanceof AsyncReply
-        (inlineDeferred as AsyncReply).settablePromise.isComplete()
-        ((inlineDeferred as AsyncReply).settablePromise.getResult() as IntegerReply).integer == 5L
+        (inlineDeferred as AsyncReply).isDone()
+        ((inlineDeferred as AsyncReply).future.getNow(null) as IntegerReply).integer == 5L
 
         when: 'WAIT N 0 wakes immediately with 0 when DownstreamRegistry.closeAll() runs (demotion/failover)'
         def newTargetLsn = oneSlot.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(2L, 0L).toRecord())
@@ -270,13 +265,13 @@ class WGroupTest extends Specification {
         def blockedWait = wGroup.execute('wait 1 0')
         then:
         blockedWait instanceof AsyncReply
-        !(blockedWait as AsyncReply).settablePromise.isComplete()
+        !(blockedWait as AsyncReply).isDone()
 
         when:
         oneSlot.downstreamRegistry.closeAll()
         then:
-        (blockedWait as AsyncReply).settablePromise.isComplete()
-        ((blockedWait as AsyncReply).settablePromise.getResult() as IntegerReply).integer == 0L
+        (blockedWait as AsyncReply).isDone()
+        ((blockedWait as AsyncReply).future.getNow(null) as IntegerReply).integer == 0L
 
         cleanup:
         RoleController.resetForTest()

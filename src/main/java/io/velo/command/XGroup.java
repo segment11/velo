@@ -7,7 +7,6 @@ import java.util.ArrayList;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.activej.net.socket.tcp.ITcpSocket;
-import io.activej.promise.SettablePromise;
 import org.jetbrains.annotations.Nullable;
 
 import io.velo.BaseCommand;
@@ -235,13 +234,12 @@ public class XGroup extends BaseCommand {
         return switch (result) {
             case DownstreamRegistry.SyncResult(var wireReply) -> toReplReply(sessionId, slot, wireReply);
             case DownstreamRegistry.DeferredResult(var future) -> {
-                SettablePromise<Reply> promise = new SettablePromise<>();
-                var asyncReply = new AsyncReply(promise);
+                var asyncReply = new AsyncReply();
                 future.whenComplete((wireReply, err) -> {
                     Reply finalReply = err != null
                             ? Repl.error(sessionId, slot, ReplErrorCode.INTERNAL, err.getMessage())
                             : toReplReply(sessionId, slot, wireReply);
-                    completePromiseOnSocketReactor(promise, finalReply);
+                    asyncReply.complete(finalReply);
                 });
                 yield asyncReply;
             }

@@ -12,6 +12,7 @@ import io.velo.reply.*
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.TimeUnit
 
 class EGroupTest extends Specification {
     final short slot = 0
@@ -142,9 +143,9 @@ class EGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 1
-        }.result
+        def existsResult = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        existsResult instanceof IntegerReply
+        (existsResult as IntegerReply).integer == 1
 
         when:
         // the key length check must be done in all modes, the del command does the same

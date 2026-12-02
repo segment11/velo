@@ -3,7 +3,6 @@ package io.velo.command;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
-import io.activej.promise.SettablePromise;
 import io.velo.BaseCommand;
 import io.velo.Utils;
 import io.velo.repl.v2.DownstreamSession;
@@ -11,9 +10,7 @@ import io.velo.repl.v2.RoleController;
 import io.velo.reply.AsyncReply;
 import io.velo.reply.CommandResult;
 import io.velo.reply.ErrorReply;
-import io.velo.reply.NilReply;
 import io.velo.reply.OKReply;
-import io.velo.reply.Reply;
 import org.jetbrains.annotations.VisibleForTesting;
 
 import java.io.IOException;
@@ -150,11 +147,11 @@ public class FGroup extends BaseCommand {
             });
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
+        var asyncReply = new AsyncReply();
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("async all error={}", e.getMessage());
-                failPromiseOnSocketReactor(finalPromise, Utils.wrapException("failover", e));
+                asyncReply.completeExceptionally(Utils.wrapException("failover", e));
                 return;
             }
 
@@ -189,15 +186,15 @@ public class FGroup extends BaseCommand {
                     });
                 }
 
-                completePromiseOnSocketReactor(finalPromise, new ErrorReply(firstError));
+                asyncReply.complete(new ErrorReply(firstError));
                 return;
             }
 
             RoleController.getInstance().setMasterFailoverState(RoleController.FAILOVER_WAITING_FOR_PROMOTION);
-            completePromiseOnSocketReactor(finalPromise, OKReply.INSTANCE);
+            asyncReply.complete(OKReply.INSTANCE);
         });
 
-        return new AsyncReply(finalPromise);
+        return asyncReply;
     }
 
     private CommandResult flushdb() {

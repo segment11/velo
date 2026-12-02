@@ -67,7 +67,7 @@ class FGroupTest extends Specification {
 
     private static Reply resolveReply(Reply reply) {
         if (reply instanceof AsyncReply) {
-            return ((AsyncReply) reply).settablePromise.getResult()
+            return ((AsyncReply) reply).future.join()
         }
         return reply
     }
@@ -229,7 +229,7 @@ class FGroupTest extends Specification {
         reply = fGroup.execute('flushdb async')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result -> result == OKReply.INSTANCE }.result
+        (reply as AsyncReply).future.join() == OKReply.INSTANCE
         sGroup.execute('strlen fgroupk') == IntegerReply.REPLY_0
 
         when: '76.1: FLUSHDB SYNC also flushes'
@@ -238,7 +238,7 @@ class FGroupTest extends Specification {
         reply = fGroup.execute('flushdb sync')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result -> result == OKReply.INSTANCE }.result
+        (reply as AsyncReply).future.join() == OKReply.INSTANCE
         sGroup.execute('strlen fgroupk2') == IntegerReply.REPLY_0
 
         when: '76.1: unknown token is a syntax error and keeps the data'
@@ -274,9 +274,7 @@ class FGroupTest extends Specification {
         reply = fGroup.execute('flushdb')
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == OKReply.INSTANCE
-        }.result
+        (reply as AsyncReply).future.join() == OKReply.INSTANCE
 
         when: '76.7: key analysis store is cleared once even when firstOneSlot() resolves to nothing'
         ConfForGlobal.clusterEnabled = true
@@ -302,9 +300,7 @@ class FGroupTest extends Specification {
         then:
         localPersist.firstOneSlot() == null
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == OKReply.INSTANCE
-        }.result
+        (reply as AsyncReply).future.join() == OKReply.INSTANCE
         countingHandler.flushdbCalls == 1
 
         cleanup:

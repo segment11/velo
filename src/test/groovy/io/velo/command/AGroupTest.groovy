@@ -525,7 +525,7 @@ class AGroupTest extends Specification {
                 try {
                     pending = aGroup.execute(command)
                     assert pending instanceof AsyncReply
-                    assert !(pending as AsyncReply).settablePromise.isComplete()
+                    assert !(pending as AsyncReply).isDone()
                     assert recordingBinlog.attempts.get() == attemptsBefore
                 } finally {
                     worker.start()
@@ -534,7 +534,7 @@ class AGroupTest extends Specification {
                 }
                 assert !worker.alive
                 assert recordingBinlog.attempts.get() == attemptsBefore + 1
-                def completed = (pending as AsyncReply).settablePromise.getResult()
+                def completed = (pending as AsyncReply).future.getNow(null)
                 assert completed != null
                 if (fail) {
                     assert completed instanceof ErrorReply

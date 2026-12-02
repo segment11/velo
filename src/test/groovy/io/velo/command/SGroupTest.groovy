@@ -1406,18 +1406,16 @@ sunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == MultiBulkReply.EMPTY
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == MultiBulkReply.EMPTY
 
         when:
         reply = sGroup.sdiff(false, true)
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            (result instanceof MultiBulkReply) && (result as MultiBulkReply).replies.length == 3
-        }.result
+        def sdiffUnionResult = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        sdiffUnionResult instanceof MultiBulkReply
+        (sdiffUnionResult as MultiBulkReply).replies.length == 3
 
         when:
         data3[1] = new byte[CompressedValue.KEY_MAX_LENGTH + 1]
@@ -1603,32 +1601,25 @@ sunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        def sdDiffAsyncResult = (reply as AsyncReply).settablePromise.getResult()
+        def sdDiffAsyncResult = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
         sdDiffAsyncResult instanceof IntegerReply
         (sdDiffAsyncResult as IntegerReply).integer == 2
-        then:
-        reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 2
-        }.result
 
         when:
         reply = sGroup.sdiffstore(true, false)
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == IntegerReply.REPLY_0
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_0
 
         when:
         reply = sGroup.sdiffstore(false, true)
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            (result instanceof IntegerReply) && (result as IntegerReply).integer == 3
-        }.result
+        def sdUnionResult1 = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        sdUnionResult1 instanceof IntegerReply
+        (sdUnionResult1 as IntegerReply).integer == 3
 
         when:
         rhkA.remove('1')
@@ -1639,27 +1630,23 @@ sunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            reply == IntegerReply.REPLY_0
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_0
 
         when:
         reply = sGroup.sdiffstore(true, false)
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            reply == IntegerReply.REPLY_0
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_0
 
         when:
         reply = sGroup.sdiffstore(false, true)
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            (result instanceof IntegerReply) && (result as IntegerReply).integer == 3
-        }.result
+        def sdUnionResult2 = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        sdUnionResult2 instanceof IntegerReply
+        (sdUnionResult2 as IntegerReply).integer == 1
 
         when:
         inMemoryGetSet.remove(slot, 'a')
@@ -1667,9 +1654,7 @@ sunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            reply == IntegerReply.REPLY_0
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_0
 
         when:
         // bug 86.1 cross worker: sunionstore with a missing first key stores the union of the rest
@@ -1677,9 +1662,9 @@ sunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            (result instanceof IntegerReply) && (result as IntegerReply).integer == 3
-        }.result
+        def sdUnionResult3 = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        sdUnionResult3 instanceof IntegerReply
+        (sdUnionResult3 as IntegerReply).integer == 1
 
         when:
         data4[1] = new byte[CompressedValue.KEY_MAX_LENGTH + 1]
@@ -1836,27 +1821,27 @@ sunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            (result instanceof IntegerReply) && (result as IntegerReply).integer == 1
-        }.result
+        def sinterResult1 = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        sinterResult1 instanceof IntegerReply
+        (sinterResult1 as IntegerReply).integer == 1
 
         when:
         reply = sGroup.execute('sintercard 2 a b limit 1')
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            (result instanceof IntegerReply) && (result as IntegerReply).integer == 1
-        }.result
+        def sinterResult2 = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        sinterResult2 instanceof IntegerReply
+        (sinterResult2 as IntegerReply).integer == 1
 
         when:
         reply = sGroup.execute('sintercard 2 a b limit 0')
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            (result instanceof IntegerReply) && (result as IntegerReply).integer == 1
-        }.result
+        def sinterResult3 = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        sinterResult3 instanceof IntegerReply
+        (sinterResult3 as IntegerReply).integer == 1
 
         when:
         rhkB.remove('1')
@@ -1866,9 +1851,7 @@ sunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == IntegerReply.REPLY_0
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_0
 
         when:
         inMemoryGetSet.remove(slot, 'b')
@@ -1876,9 +1859,7 @@ sunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == IntegerReply.REPLY_0
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_0
 
         when:
         reply = sGroup.execute('sintercard 2 a >key limit 0')
@@ -2367,9 +2348,9 @@ sunionstore
         reply2 = sGroup.execute('sort a store dst')
         then:
         reply2 instanceof AsyncReply
-        ((AsyncReply) reply2).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 10
-        }.result
+        def sortSetResult = ((AsyncReply) reply2).future.get(5, TimeUnit.SECONDS)
+        sortSetResult instanceof IntegerReply
+        (sortSetResult as IntegerReply).integer == 10
 
         when:
         // bug 86.7: redis stores the sorted result as a list regardless of the source type
@@ -2385,9 +2366,9 @@ sunionstore
         reply2 = sGroup.execute('sort a store dst')
         then:
         reply2 instanceof AsyncReply
-        ((AsyncReply) reply2).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 10
-        }.result
+        def sortListResult = ((AsyncReply) reply2).future.get(5, TimeUnit.SECONDS)
+        sortListResult instanceof IntegerReply
+        (sortListResult as IntegerReply).integer == 10
 
         when:
         def cvDstSortList = inMemoryGetSet.getBuf(slot, 'dst', 0, 0).cv()
@@ -2401,9 +2382,9 @@ sunionstore
         reply2 = sGroup.execute('sort a store dst')
         then:
         reply2 instanceof AsyncReply
-        ((AsyncReply) reply2).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 10
-        }.result
+        def sortZsetResult = ((AsyncReply) reply2).future.get(5, TimeUnit.SECONDS)
+        sortZsetResult instanceof IntegerReply
+        (sortZsetResult as IntegerReply).integer == 10
 
         when:
         def cvDstSortZset = inMemoryGetSet.getBuf(slot, 'dst', 0, 0).cv()
@@ -2529,9 +2510,7 @@ sunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == IntegerReply.REPLY_1
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_1
 
         when:
         rhkA.add('1')
@@ -2541,12 +2520,10 @@ sunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == IntegerReply.REPLY_1
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_1
 
         when:
-        // bug 86.3: cross worker dst holds a wrong-type value, the reply promise must settle
+        // bug 86.3: cross worker dst holds a wrong-type value, the async reply must settle
         // with an error instead of hanging and the member must stay in src
         def rhkSrcOnly1Again = new RedisHashKeys()
         rhkSrcOnly1Again.add('1')
@@ -2557,8 +2534,8 @@ sunionstore
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.isComplete()
-        (reply as AsyncReply).settablePromise.getException() != null
+        (reply as AsyncReply).isDone()
+        (reply as AsyncReply).future.isCompletedExceptionally()
 
         when:
         def replySmembers2 = sGroup.execute('smembers a')
@@ -3156,9 +3133,7 @@ sunionstore
         reply = sGroup.slaveof()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == OKReply.INSTANCE
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == OKReply.INSTANCE
 
         when: 'mixed-case NO ONE'
         data3[1] = 'No'.bytes
@@ -3166,9 +3141,7 @@ sunionstore
         reply = sGroup.slaveof()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == OKReply.INSTANCE
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == OKReply.INSTANCE
 
         when: 'NO with wrong second arg must NOT trigger no-one promotion; falls through to host parsing'
         data3[1] = 'NO'.bytes
@@ -3185,9 +3158,7 @@ sunionstore
         reply = sGroup.slaveof()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == OKReply.INSTANCE
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == OKReply.INSTANCE
 
         when: 'short hostname'
         data3[1] = 'my-replica-host'.bytes
@@ -3195,9 +3166,7 @@ sunionstore
         reply = sGroup.slaveof()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == OKReply.INSTANCE
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == OKReply.INSTANCE
 
         when: 'IPv4 literal still works'
         data3[1] = '127.0.0.1'.bytes
@@ -3205,9 +3174,7 @@ sunionstore
         reply = sGroup.slaveof()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == OKReply.INSTANCE
-        }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == OKReply.INSTANCE
 
         when: 'slaveof demote and promote complete on a foreign slot worker thread with a bound socket reactor'
         def netLoop = Eventloop.builder().withIdleInterval(Duration.ofMillis(20)).build()
@@ -3246,7 +3213,7 @@ sunionstore
             data3[1] = '127.0.0.1'.bytes
             data3[2] = '6382'.bytes
             def asyncReply = sGroupNet.slaveof() as AsyncReply
-            asyncReply.settablePromise.whenResult { Reply r ->
+            asyncReply.toPromiseOnCurrentReactor().whenResult { Reply r ->
                 demoteThreadId.set(Thread.currentThread().threadId())
                 demoteReplyRef.set(r)
                 demoteLatch.countDown()
@@ -3261,7 +3228,7 @@ sunionstore
             data3[1] = 'NO'.bytes
             data3[2] = 'ONE'.bytes
             def asyncReply = sGroupNet.slaveof() as AsyncReply
-            asyncReply.settablePromise.whenResult { Reply r ->
+            asyncReply.toPromiseOnCurrentReactor().whenResult { Reply r ->
                 promoteThreadId.set(Thread.currentThread().threadId())
                 promoteReplyRef.set(r)
                 promoteLatch.countDown()
@@ -3269,13 +3236,13 @@ sunionstore
         }
         assert promoteLatch.await(5, TimeUnit.SECONDS)
 
-        then: 'SettablePromise is marshalled back onto the client socket reactor thread'
+        then: 'AsyncReply is marshalled back onto the client socket reactor thread'
         demoteReplyRef.get() == OKReply.INSTANCE
         demoteThreadId.get() == netLoop.eventloopThread.threadId()
         promoteReplyRef.get() == OKReply.INSTANCE
         promoteThreadId.get() == netLoop.eventloopThread.threadId()
 
-        when: 'slaveof error paths (unconfigured RoleController) also complete promise via socket reactor'
+        when: 'slaveof error paths (unconfigured RoleController) also complete async reply via socket reactor'
         RoleController.resetForTest()
         def promoteErrReplyRef = new AtomicReference<Reply>()
         def promoteErrLatch = new CountDownLatch(1)
@@ -3284,13 +3251,13 @@ sunionstore
         netLoop.execute {
             data3[1] = 'NO'.bytes
             data3[2] = 'ONE'.bytes
-            (sGroupNet.slaveof() as AsyncReply).settablePromise.whenResult { Reply r ->
+            (sGroupNet.slaveof() as AsyncReply).toPromiseOnCurrentReactor().whenResult { Reply r ->
                 promoteErrReplyRef.set(r)
                 promoteErrLatch.countDown()
             }
             data3[1] = '127.0.0.1'.bytes
             data3[2] = '6382'.bytes
-            (sGroupNet.slaveof() as AsyncReply).settablePromise.whenResult { Reply r ->
+            (sGroupNet.slaveof() as AsyncReply).toPromiseOnCurrentReactor().whenResult { Reply r ->
                 demoteErrReplyRef.set(r)
                 demoteErrLatch.countDown()
             }

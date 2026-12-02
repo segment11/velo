@@ -3,7 +3,6 @@ package io.velo.command;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
-import io.activej.promise.SettablePromise;
 import io.velo.BaseCommand;
 import io.velo.ConfForGlobal;
 import io.velo.Utils;
@@ -103,13 +102,12 @@ public class KGroup extends BaseCommand {
             promises.add(oneSlot.asyncCall(() -> collectMatchedKeys(oneSlot, pattern, matchMaxCount, scanAllSeq)));
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
 
         Promises.toList(promises).whenComplete((lists, e) -> {
             if (e != null) {
                 log.error("keys error={}", e.getMessage());
-                finalPromise.setException(Utils.wrapException("keys", e));
+                asyncReply.completeExceptionally(Utils.wrapException("keys", e));
                 return;
             }
 
@@ -137,7 +135,7 @@ public class KGroup extends BaseCommand {
             for (int i = 0; i < keys.size(); i++) {
                 replies[i] = new BulkReply(keys.get(i));
             }
-            finalPromise.set(new MultiBulkReply(replies));
+            asyncReply.complete(new MultiBulkReply(replies));
         });
 
         return asyncReply;

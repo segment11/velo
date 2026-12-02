@@ -16,6 +16,7 @@ import spock.lang.Specification
 
 import java.nio.ByteBuffer
 import java.time.Duration
+import java.util.concurrent.TimeUnit
 
 class DGroupTest extends Specification {
     final short slot = 0
@@ -289,9 +290,9 @@ class DGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 1
-        }.result
+        def delResult = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        delResult instanceof IntegerReply
+        (delResult as IntegerReply).integer == 1
 
         when: 'del with a too long key in the cross worker mode'
         reply = dGroup.execute('del >key')
@@ -324,9 +325,9 @@ class DGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 0
-        }.result
+        def dbsizeResult = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        dbsizeResult instanceof IntegerReply
+        (dbsizeResult as IntegerReply).integer == 0
 
         cleanup:
         eventloop.breakEventloop()

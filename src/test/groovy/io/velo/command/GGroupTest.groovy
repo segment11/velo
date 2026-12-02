@@ -12,6 +12,7 @@ import io.velo.type.RedisGeo
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.TimeUnit
 
 class GGroupTest extends Specification {
     def _GGroup = new GGroup(null, null, null)
@@ -787,9 +788,9 @@ class GGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 2
-        }.result
+        def geoStoreResult = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        geoStoreResult instanceof IntegerReply
+        (geoStoreResult as IntegerReply).integer == 2
 
         when:
         reply = gGroup.execute('geosearch xxx fromlonlat')
@@ -1095,7 +1096,7 @@ class GGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result -> result == IntegerReply.REPLY_0 }.result
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == IntegerReply.REPLY_0
         inMemoryGetSet.getBuf(slot, 'dst77', 0, 0L) == null
 
         cleanup:

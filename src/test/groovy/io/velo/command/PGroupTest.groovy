@@ -17,6 +17,7 @@ import spock.lang.Specification
 
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -57,11 +58,7 @@ class PGroupTest extends Specification {
      * Waits until the async reply is settled.
      */
     static Object waitForReply(AsyncReply reply, long timeoutMs = 5000) {
-        def deadline = System.currentTimeMillis() + timeoutMs
-        while (!reply.settablePromise.isComplete() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(5)
-        }
-        return reply.settablePromise.getResult()
+        return reply.future.get(timeoutMs, TimeUnit.MILLISECONDS)
     }
 
     static SocketInspector initSocketInspector() {
@@ -509,18 +506,16 @@ class PGroupTest extends Specification {
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result instanceof IntegerReply && (result as IntegerReply).integer == 3
-        }.result
+        def pfcountResult = waitForReply(reply as AsyncReply)
+        pfcountResult instanceof IntegerReply
+        (pfcountResult as IntegerReply).integer == 3
 
         when:
         reply = pGroup.execute('pfmerge dst a missing')
         eventloopCurrent.run()
         then:
         reply instanceof AsyncReply
-        (reply as AsyncReply).settablePromise.whenResult { result ->
-            result == OKReply.INSTANCE
-        }.result
+        waitForReply(reply as AsyncReply) == OKReply.INSTANCE
 
         when: 'a cross worker pfcount on a wrong type key answers WRONGTYPE'
         def wrongTypeCv = Mock.prepareCompressedValueList(1)[0]
@@ -590,7 +585,7 @@ class PGroupTest extends Specification {
         def crossReply = crossGroup.execute("pfmerge $dstKey $srcKey")
         // run the source slot task, the aggregation callback runs on the source slot thread
         def deadline = System.currentTimeMillis() + 5000
-        while (!crossReply.settablePromise.isComplete() && System.currentTimeMillis() < deadline) {
+        while (!(crossReply as AsyncReply).isDone() && System.currentTimeMillis() < deadline) {
             eventloopSrc.run()
             Thread.sleep(5)
         }

@@ -8,7 +8,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.activej.net.socket.tcp.ITcpSocket;
-import io.activej.promise.SettablePromise;
 import io.activej.reactor.schedule.ScheduledRunnable;
 import org.jetbrains.annotations.NotNull;
 
@@ -21,7 +20,6 @@ import io.velo.reply.AsyncReply;
 import io.velo.reply.CommandResult;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.IntegerReply;
-import io.velo.reply.Reply;
 
 /**
  * Handles Redis commands starting with letter 'W'.
@@ -118,28 +116,26 @@ public class WGroup extends BaseCommand {
             if (requiredReplicas == 0 || currentCount >= requiredReplicas) {
                 return new IntegerReply(currentCount);
             }
-            SettablePromise<Reply> finalPromise = new SettablePromise<>();
-            var asyncReply = new AsyncReply(finalPromise);
-            registerEventDrivenWait(oneSlot, registry, finalPromise, lastSetLsn, requiredReplicas, timeoutMillis);
-            return finalPromise.isComplete() ? finalPromise.getResult() : asyncReply;
+            var asyncReply = new AsyncReply();
+            registerEventDrivenWait(oneSlot, registry, asyncReply, lastSetLsn, requiredReplicas, timeoutMillis);
+            return asyncReply.isDone() ? asyncReply.getFuture().join() : asyncReply;
         }
 
-        SettablePromise<Reply> finalPromise = new SettablePromise<>();
-        var asyncReply = new AsyncReply(finalPromise);
+        var asyncReply = new AsyncReply();
         oneSlot.getSlotWorkerEventloop().execute(() -> {
             int currentCount = registry.countReplicasAtOrAbove(lastSetLsn);
             if (requiredReplicas == 0 || currentCount >= requiredReplicas) {
-                completePromiseOnSocketReactor(finalPromise, new IntegerReply(currentCount));
+                asyncReply.complete(new IntegerReply(currentCount));
                 return;
             }
-            registerEventDrivenWait(oneSlot, registry, finalPromise, lastSetLsn, requiredReplicas, timeoutMillis);
+            registerEventDrivenWait(oneSlot, registry, asyncReply, lastSetLsn, requiredReplicas, timeoutMillis);
         });
         return asyncReply;
     }
 
     private void registerEventDrivenWait(@NotNull OneSlot oneSlot,
                                          @NotNull DownstreamRegistry registry,
-                                         @NotNull SettablePromise<Reply> finalPromise,
+                                         @NotNull AsyncReply asyncReply,
                                          long targetLsn,
                                          int requiredReplicas,
                                          long timeoutMillis) {
@@ -154,7 +150,7 @@ public class WGroup extends BaseCommand {
                     timer.cancel();
                 }
                 int count = registry.countReplicasAtOrAbove(targetLsn);
-                completePromiseOnSocketReactor(finalPromise, new IntegerReply(count));
+                asyncReply.complete(new IntegerReply(count));
             }
         });
         waiterRef.set(waiter);
@@ -169,7 +165,7 @@ public class WGroup extends BaseCommand {
                             w.cancel();
                         }
                         int count = registry.countReplicasAtOrAbove(targetLsn);
-                        completePromiseOnSocketReactor(finalPromise, new IntegerReply(count));
+                        asyncReply.complete(new IntegerReply(count));
                     }
                 });
                 timerRef.set(scheduled);
