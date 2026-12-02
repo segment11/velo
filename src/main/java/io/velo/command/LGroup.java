@@ -5,6 +5,7 @@ import com.moilioncircle.redis.replicator.RedisRdbReplicator;
 import com.moilioncircle.redis.replicator.rdb.iterable.ValueIterableEventListener;
 import com.moilioncircle.redis.replicator.rdb.iterable.ValueIterableRdbVisitor;
 import io.activej.net.socket.tcp.ITcpSocket;
+import io.activej.promise.Promise;
 import io.velo.*;
 import io.velo.persist.Wal;
 import io.velo.reply.*;
@@ -16,6 +17,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -633,7 +635,45 @@ public class LGroup extends BaseCommand {
         return new MultiBulkReply(arr);
     }
 
-    private Reply lmpop() {
+    private Reply lmpopOneKey(SlotWithKeyHash slotWithKeyHash, byte[] keyBytes, boolean isLeft, int count) {
+        var cv = getCv(slotWithKeyHash);
+        if (cv == null) {
+            return null;
+        }
+        if (!cv.isList()) {
+            return ErrorReply.WRONG_TYPE;
+        }
+        var rl = RedisList.decode(getValueBytesByCv(cv, slotWithKeyHash));
+        if (rl.isEmpty()) {
+            return null;
+        }
+
+        int min = Math.min(count, rl.size());
+        var valueReplies = new Reply[min];
+        for (int j = 0; j < min; j++) {
+            valueReplies[j] = new BulkReply(isLeft ? rl.removeFirst() : rl.removeLast());
+        }
+
+        saveRedisList(rl, slotWithKeyHash, dictMap);
+
+        var keyReply = new BulkReply(keyBytes);
+        var arr = new Reply[]{keyReply, new MultiBulkReply(valueReplies)};
+        return new MultiBulkReply(arr);
+    }
+
+    private Promise<Reply> lmpopNextKeyAsync(int idx, List<SlotWithKeyHash> slots, byte[][] keyBytesArr,
+                                             boolean isLeft, int count) {
+        if (idx >= slots.size()) {
+            return Promise.of(NilReply.INSTANCE);
+        }
+        var slotWithKeyHash = slots.get(idx);
+        var keyBytes = keyBytesArr[idx];
+        var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
+        return oneSlot.asyncCall(() -> lmpopOneKey(slotWithKeyHash, keyBytes, isLeft, count))
+                .then(reply -> reply != null ? Promise.of(reply) : lmpopNextKeyAsync(idx + 1, slots, keyBytesArr, isLeft, count));
+    }
+
+    private CommandResult lmpop() {
         if (data.length < 4) {
             return ErrorReply.FORMAT;
         }
@@ -683,36 +723,40 @@ public class LGroup extends BaseCommand {
             }
         }
 
-        for (int i = 0; i < numKeys; i++) {
-            var slotWithKeyHash = slotWithKeyHashListParsed.get(i);
-            var cv = getCv(slotWithKeyHash);
-            if (cv == null) {
-                continue;
+        if (!isCrossRequestWorker) {
+            for (int i = 0; i < numKeys; i++) {
+                var r = lmpopOneKey(slotWithKeyHashListParsed.get(i), data[2 + i], isLeft, count);
+                if (r != null) {
+                    return r;
+                }
             }
-            if (!cv.isList()) {
-                return ErrorReply.WRONG_TYPE;
-            }
-            var rl = RedisList.decode(getValueBytesByCv(cv, slotWithKeyHash));
-            if (rl.isEmpty()) {
-                continue;
-            }
-
-            var keyBytes = data[2 + i];
-
-            int min = Math.min(count, rl.size());
-            var valueReplies = new Reply[min];
-            for (int j = 0; j < min; j++) {
-                valueReplies[j] = new BulkReply(isLeft ? rl.removeFirst() : rl.removeLast());
-            }
-
-            saveRedisList(rl, slotWithKeyHash, dictMap);
-
-            var keyReply = new BulkReply(keyBytes);
-            var arr = new Reply[]{keyReply, new MultiBulkReply(valueReplies)};
-            return new MultiBulkReply(arr);
+            return NilReply.INSTANCE;
         }
 
-        return NilReply.INSTANCE;
+        // First key belongs to the current slot worker; check it synchronously before remote hops.
+        var firstReply = lmpopOneKey(slotWithKeyHashListParsed.get(0), data[2], isLeft, count);
+        if (firstReply != null) {
+            return firstReply;
+        }
+
+        final var slots = List.copyOf(slotWithKeyHashListParsed);
+        final var keyBytesArr = new byte[numKeys][];
+        for (int i = 0; i < numKeys; i++) {
+            keyBytesArr[i] = data[2 + i];
+        }
+        final boolean finalIsLeft = isLeft;
+        final int finalCount = count;
+
+        var asyncReply = new AsyncReply();
+        lmpopNextKeyAsync(1, slots, keyBytesArr, finalIsLeft, finalCount).whenComplete((r, e) -> {
+            if (e != null) {
+                log.error("lmpop error={}", e.getMessage());
+                asyncReply.completeExceptionally(Utils.wrapException("lmpop", e));
+                return;
+            }
+            asyncReply.complete(r != null ? r : NilReply.INSTANCE);
+        });
+        return asyncReply;
     }
 
     private Reply lpos() {

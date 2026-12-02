@@ -6,6 +6,7 @@ import io.velo.CompressedValue
 import io.velo.ConfForGlobal
 import io.velo.SocketInspector
 import io.velo.SocketInspectorTest
+import io.velo.decode.Request
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
@@ -18,6 +19,8 @@ import redis.clients.jedis.Jedis
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class LGroupTest extends Specification {
@@ -1556,5 +1559,125 @@ port ${tmpPort}
         reply = lGroup.execute('lmpop 1 empty-list LEFT')
         then:
         reply == NilReply.INSTANCE
+
+        when: 'P1 regression: cross-worker lmpop routes remote slot reads and pops onto owning slot eventloop'
+        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
+        def lp = LocalPersist.instance
+        def loop0 = Eventloop.builder().withCurrentThread().build()
+        def loop1 = Eventloop.builder().withIdleInterval(Duration.ofMillis(10)).build()
+        loop1.keepAlive(true)
+        def t1 = new Thread({ loop1.run() }, 'test-lmpop-slot1')
+        t1.start()
+        def oneSlot0 = lp.oneSlot((short) 0)
+        def oneSlot1 = lp.oneSlot((short) 1)
+        lp.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
+        oneSlot0.slotWorkerEventloop = loop0
+        oneSlot1.slotWorkerEventloop = loop1
+        def slot1Tid = new CompletableFuture<Long>()
+        loop1.execute {
+            lp.fixSlotThreadId((short) 1, Thread.currentThread().threadId())
+            slot1Tid.complete(Thread.currentThread().threadId())
+        }
+        slot1Tid.get(5, TimeUnit.SECONDS)
+
+        // Find keys hashing to slot 0 and slot 1
+        String keySlot0 = (0..100).collect { "lmpop-s0-${it}" }.find { BaseCommand.slot(it, 2).slot() == (short) 0 }
+        String keySlot1 = (0..100).collect { "lmpop-s1-${it}" }.find { BaseCommand.slot(it, 2).slot() == (short) 1 }
+        def s0 = BaseCommand.slot(keySlot0, 2)
+        def s1 = BaseCommand.slot(keySlot1, 2)
+
+        def seedDone = new CompletableFuture<Void>()
+        loop1.execute {
+            def rlCross = new RedisList()
+            rlCross.addLast('x1'.bytes)
+            rlCross.addLast('x2'.bytes)
+            def cvCross = new CompressedValue()
+            cvCross.seq = oneSlot1.snowFlake.nextId()
+            cvCross.keyHash = s1.keyHash()
+            cvCross.dictSeqOrSpType = CompressedValue.SP_TYPE_LIST
+            cvCross.compressedData = rlCross.encode()
+            oneSlot1.put(keySlot1, s1.bucketIndex(), cvCross)
+            seedDone.complete(null)
+        }
+        seedDone.get(5, TimeUnit.SECONDS)
+
+        def crossData = ['lmpop'.bytes, '2'.bytes, keySlot0.bytes, keySlot1.bytes, 'LEFT'.bytes, 'COUNT'.bytes, '1'.bytes] as byte[][]
+        def crossReq = new Request(crossData, false, false)
+        crossReq.slotNumber = (short) 2
+        crossReq.slotWithKeyHashList = new ArrayList<>([s0, s1])
+        crossReq.crossRequestWorker = true
+
+        def crossLGroup = new LGroup('lmpop', crossData, null)
+        crossLGroup.from(BaseCommand.mockAGroup())
+        crossLGroup.resetContext('lmpop', crossData, null, crossReq)
+        crossLGroup.byPassGetSet = null
+
+        CommandResult crossResult
+        Reply poppedReply
+        Reply emptyCrossReply
+        Reply wrongTypeCrossReply
+        try {
+            crossResult = crossLGroup.handle()
+            if (crossResult instanceof AsyncReply) {
+                while (!crossResult.future.isDone()) {
+                    loop0.run()
+                }
+                poppedReply = crossResult.future.get(5, TimeUnit.SECONDS)
+            } else {
+                poppedReply = crossResult as Reply
+            }
+
+            // Pop remaining element -> list becomes empty, then next lmpop returns NilReply
+            def r2 = crossLGroup.handle()
+            if (r2 instanceof AsyncReply) {
+                while (!r2.future.isDone()) {
+                    loop0.run()
+                }
+                r2.future.get(5, TimeUnit.SECONDS)
+            }
+            def r3 = crossLGroup.handle()
+            if (r3 instanceof AsyncReply) {
+                while (!r3.future.isDone()) {
+                    loop0.run()
+                }
+                emptyCrossReply = r3.future.get(5, TimeUnit.SECONDS)
+            } else {
+                emptyCrossReply = r3 as Reply
+            }
+
+            // Wrong-type key on remote slot 1 returns WRONGTYPE
+            def seedStrDone = new CompletableFuture<Void>()
+            loop1.execute {
+                def strCv = new CompressedValue()
+                strCv.seq = oneSlot1.snowFlake.nextId()
+                strCv.keyHash = s1.keyHash()
+                strCv.compressedData = 'not-a-list'.bytes
+                oneSlot1.put(keySlot1, s1.bucketIndex(), strCv)
+                seedStrDone.complete(null)
+            }
+            seedStrDone.get(5, TimeUnit.SECONDS)
+            def r4 = crossLGroup.handle()
+            if (r4 instanceof AsyncReply) {
+                while (!r4.future.isDone()) {
+                    loop0.run()
+                }
+                wrongTypeCrossReply = r4.future.get(5, TimeUnit.SECONDS)
+            } else {
+                wrongTypeCrossReply = r4 as Reply
+            }
+        } finally {
+            loop1.execute { loop1.breakEventloop() }
+            t1.join(5000)
+            loop0.breakEventloop()
+            lp.cleanUp()
+            Consts.persistDir.deleteDir()
+        }
+        then:
+        crossResult instanceof AsyncReply
+        poppedReply instanceof MultiBulkReply
+        ((poppedReply as MultiBulkReply).replies[0] as BulkReply).asString() == keySlot1
+        (((poppedReply as MultiBulkReply).replies[1] as MultiBulkReply).replies[0] as BulkReply).asString() == 'x1'
+        emptyCrossReply == NilReply.INSTANCE
+        wrongTypeCrossReply == ErrorReply.WRONG_TYPE
     }
 }
