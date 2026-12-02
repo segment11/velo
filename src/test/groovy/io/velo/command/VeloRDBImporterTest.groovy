@@ -64,6 +64,36 @@ class VeloRDBImporterTest extends Specification {
         }
         v.restore(Unpooled.wrappedBuffer(aBytes), callback)
         then:
-        1 == 1
+        callback.result != null
+
+        when: 'buffer is sliced with non-zero arrayOffset and non-zero readerIndex'
+        def padded = new byte[4 + aBytes.length + 3]
+        System.arraycopy(aBytes, 0, padded, 4, aBytes.length)
+        def sliced = Unpooled.wrappedBuffer(padded, 4, aBytes.length)
+        def cbSliced = new RDBCallbackImpl()
+        v.restore(sliced, cbSliced)
+
+        and: 'buffer has non-zero readerIndex on a heap buffer'
+        def shifted = Unpooled.buffer(4 + aBytes.length)
+        shifted.writeBytes(new byte[4])
+        shifted.writeBytes(aBytes)
+        shifted.skipBytes(4)
+        def cbShifted = new RDBCallbackImpl()
+        v.restore(shifted, cbShifted)
+
+        and: 'buffer is a direct (off-heap) ByteBuf without a backing array'
+        def direct = Unpooled.directBuffer(aBytes.length)
+        direct.writeBytes(aBytes)
+        def cbDirect = new RDBCallbackImpl()
+        try {
+            v.restore(direct, cbDirect)
+        } finally {
+            direct.release()
+        }
+
+        then:
+        cbSliced.result == callback.result
+        cbShifted.result == callback.result
+        cbDirect.result == callback.result
     }
 }
