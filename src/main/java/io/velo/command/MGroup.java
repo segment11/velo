@@ -228,7 +228,7 @@ public class MGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if ("manage".equals(cmd)) {
             return manage();
         }
@@ -267,7 +267,7 @@ public class MGroup extends BaseCommand {
     }
 
     @VisibleForTesting
-    Reply mget() {
+    CommandResult mget() {
         if (data.length < 2) {
             return ErrorReply.FORMAT;
         }
@@ -367,7 +367,7 @@ public class MGroup extends BaseCommand {
     }
 
     @VisibleForTesting
-    Reply mset() {
+    CommandResult mset() {
         if (data.length < 3 || data.length % 2 == 0) {
             return ErrorReply.FORMAT;
         }
@@ -425,7 +425,7 @@ public class MGroup extends BaseCommand {
     }
 
     @VisibleForTesting
-    Reply msetnx() {
+    CommandResult msetnx() {
         if (data.length < 3 || data.length % 2 == 0) {
             return ErrorReply.FORMAT;
         }
@@ -550,7 +550,7 @@ public class MGroup extends BaseCommand {
         return (int) Math.min(timeoutMs, Integer.MAX_VALUE);
     }
 
-    private Reply migrate() {
+    private CommandResult migrate() {
         var args = parseMigrateArgs(data);
         if (args == null) {
             return ErrorReply.SYNTAX;
@@ -746,11 +746,11 @@ public class MGroup extends BaseCommand {
         }
     }
 
-    private Reply manage() {
+    private CommandResult manage() {
         var scriptText = RefreshLoader.getScriptText("/dyn/src/io/velo/script/ManageCommandHandle.groovy");
 
         var variables = new HashMap<String, Object>();
         variables.put("mGroup", this);
-        return (Reply) cl.eval(scriptText, variables);
+        return (CommandResult) cl.eval(scriptText, variables);
     }
 }

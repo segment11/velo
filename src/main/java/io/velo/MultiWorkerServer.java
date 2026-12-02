@@ -2,7 +2,6 @@ package io.velo;
 
 import groovy.lang.GroovyClassLoader;
 import groovy.lang.Tuple2;
-import io.activej.async.callback.AsyncComputation;
 import io.activej.bytebuf.ByteBuf;
 import io.activej.config.Config;
 import io.activej.config.ConfigModule;
@@ -603,18 +602,12 @@ public class MultiWorkerServer extends Launcher {
             }
 
             var targetHandler = requestHandlerArray[0];
-            var reply = targetHandler.handle(request, socket);
+            var result = targetHandler.handle(request, socket);
 
-            if (reply instanceof AsyncReply) {
-                return transferAsyncReply(request, (AsyncReply) reply, veloUserData.isResp3);
+            if (result instanceof AsyncReply asyncReply) {
+                return transferAsyncReply(request, asyncReply, veloUserData.isResp3);
             } else {
-                if (reply == ErrorReply.FORMAT) {
-                    reply = ErrorReply.WRONG_NUMBER(cmd);
-                }
-
-                return request.isHttp() ?
-                        Promise.of(wrapHttpResponse(reply)) :
-                        Promise.of(veloUserData.isResp3 ? reply.bufferAsResp3() : reply.buffer());
+                return Promise.of(serializeReply(request, (Reply) result, veloUserData.isResp3));
             }
         }
 
@@ -638,6 +631,15 @@ public class MultiWorkerServer extends Launcher {
     @TestOnly
     boolean isMockHandle = false;
 
+    private ByteBuf serializeReply(Request request, Reply reply, boolean isResp3) {
+        if (reply == ErrorReply.FORMAT) {
+            reply = ErrorReply.WRONG_NUMBER(request.cmd());
+        }
+        return request.isHttp() ?
+                wrapHttpResponse(reply) :
+                (isResp3 ? reply.bufferAsResp3() : reply.buffer());
+    }
+
     /**
      * @param request         the request to handle
      * @param socket          the client socket
@@ -645,42 +647,40 @@ public class MultiWorkerServer extends Launcher {
      * @param targetEventloop the target event loop
      * @return a promise of the response as a ByteBuf
      */
-    private Promise<ByteBuf> getByteBufPromiseByOtherEventloop(Request request, ITcpSocket socket, RequestHandler targetHandler,
-                                                               Eventloop targetEventloop) {
+    @VisibleForTesting
+    Promise<ByteBuf> getByteBufPromiseByOtherEventloop(Request request, ITcpSocket socket, RequestHandler targetHandler,
+                                                       Eventloop targetEventloop) {
         if (isMockHandle) {
             return Promise.of(ByteBuf.empty());
         }
 
-        var p = Promise.ofFuture(targetEventloop.submit(AsyncComputation.of(() -> targetHandler.handle(request, socket))));
+        var p = Promise.ofFuture(targetEventloop.<Reply>submit(cb -> {
+            var result = targetHandler.handle(request, socket);
+            if (result instanceof AsyncReply asyncReply) {
+                asyncReply.pipeTo(cb::accept);
+            } else {
+                cb.accept((Reply) result, null);
+            }
+        }));
 
-        return p.then(reply -> {
+        return p.map((reply, e) -> {
+            var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
+            if (veloUserData.replyMode != VeloUserDataInSocket.ReplyMode.on) {
+                // CLIENT REPLY OFF/SKIP — see the note on the matching branch above
+                socketInspector.closeIfReplySuppressed((TcpSocket) socket);
+                return ByteBuf.empty();
+            }
+
+            if (e != null) {
+                var errorReply = new ErrorReply(e.getMessage());
+                return request.isHttp() ? wrapHttpResponse(errorReply) : errorReply.buffer();
+            }
+
             if (reply == null) {
                 return null;
             }
 
-            var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
-            var isResp3 = veloUserData.isResp3;
-            var replyMode = veloUserData.replyMode;
-
-            if (replyMode != VeloUserDataInSocket.ReplyMode.on) {
-                // CLIENT REPLY OFF/SKIP — see the note on the matching branch above
-                socketInspector.closeIfReplySuppressed((TcpSocket) socket);
-                return Promise.of(ByteBuf.empty());
-            }
-
-            if (reply instanceof AsyncReply) {
-                return transferAsyncReply(request, (AsyncReply) reply, isResp3);
-            } else {
-                if (reply == ErrorReply.FORMAT) {
-                    reply = ErrorReply.WRONG_NUMBER(request.cmd());
-                }
-
-                return Promise.of(
-                        request.isHttp() ?
-                                wrapHttpResponse(reply) :
-                                (isResp3 ? reply.bufferAsResp3() : reply.buffer())
-                );
-            }
+            return serializeReply(request, reply, veloUserData.isResp3);
         });
     }
 
@@ -698,13 +698,7 @@ public class MultiWorkerServer extends Launcher {
                 return request.isHttp() ? wrapHttpResponse(errorReply) : errorReply.buffer();
             }
 
-            if (r == ErrorReply.FORMAT) {
-                r = ErrorReply.WRONG_NUMBER(request.cmd());
-            }
-
-            return request.isHttp() ?
-                    wrapHttpResponse(r) :
-                    (isResp3 ? r.bufferAsResp3() : r.buffer());
+            return serializeReply(request, r, isResp3);
         });
     }
 

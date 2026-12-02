@@ -18,6 +18,7 @@ import io.velo.persist.OneSlot;
 import io.velo.repl.v2.DownstreamRegistry;
 import io.velo.repl.v2.RoleController;
 import io.velo.reply.AsyncReply;
+import io.velo.reply.CommandResult;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.IntegerReply;
 import io.velo.reply.Reply;
@@ -53,7 +54,7 @@ public class WGroup extends BaseCommand {
     }
 
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if ("wait".equals(cmd)) {
             return cmdWait();
         }
@@ -64,7 +65,7 @@ public class WGroup extends BaseCommand {
     private static final ErrorReply WAIT_REPLICA_ERROR = new ErrorReply(
             "WAIT cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is configured to be writable (which is not the default) writes to replicas are just local and are not propagated.");
 
-    private Reply cmdWait() {
+    private CommandResult cmdWait() {
         if (data.length != 3) {
             return ErrorReply.FORMAT;
         }

@@ -73,7 +73,7 @@ class ClusterxCommand extends BaseCommand {
     }
 
     @Override
-    Reply handle() {
+    CommandResult handle() {
         if (data.length < 2) {
             return ErrorReply.FORMAT
         }
@@ -275,7 +275,7 @@ migrating_state:ok
      * Handles CLUSTER FAILOVER, initiating a manual failover for this node's shard.
      */
     @VisibleForTesting
-    Reply failover() {
+    CommandResult failover() {
         if (!ConfForGlobal.clusterEnabled) {
             return CLUSTER_DISABLED
         }
@@ -398,7 +398,7 @@ migrating_state:ok
      * Handles CLUSTER GETKEYSINSLOT, returning up to the requested count of keys in the given slot.
      */
     @VisibleForTesting
-    Reply getkeysinslot() {
+    CommandResult getkeysinslot() {
         if (!ConfForGlobal.clusterEnabled) {
             return CLUSTER_DISABLED
         }
@@ -470,7 +470,7 @@ migrating_state:ok
      * Handles CLUSTER INFO, returning cluster state and statistics information.
      */
     @VisibleForTesting
-    Reply info() {
+    CommandResult info() {
         if (!ConfForGlobal.clusterEnabled) {
             return CLUSTER_DISABLED
         }
@@ -634,7 +634,7 @@ migrating_state:ok
      * Handles CLUSTER MIGRATE-related slot data migration between nodes.
      */
     @VisibleForTesting
-    Reply migrate() {
+    CommandResult migrate() {
         if (!ConfForGlobal.clusterEnabled) {
             return CLUSTER_DISABLED
         }
@@ -882,7 +882,7 @@ migrating_state:ok
      * Handles CLUSTER REPLICATE, configuring this node as a replica of the specified master.
      */
     @VisibleForTesting
-    Reply replicate() {
+    CommandResult replicate() {
         if (!ConfForGlobal.clusterEnabled) {
             return CLUSTER_DISABLED
         }
@@ -965,7 +965,7 @@ migrating_state:ok
      * Handles CLUSTER RESET, resetting the cluster state of this node.
      */
     @VisibleForTesting
-    Reply reset() {
+    CommandResult reset() {
         if (!ConfForGlobal.clusterEnabled) {
             return CLUSTER_DISABLED
         }
@@ -1070,7 +1070,7 @@ migrating_state:ok
      * Handles CLUSTER SETNODES, applying a provided cluster node view to this node.
      */
     @VisibleForTesting
-    Reply setnodes() {
+    CommandResult setnodes() {
         if (!ConfForGlobal.clusterEnabled) {
             return CLUSTER_DISABLED
         }
@@ -1253,7 +1253,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
      * Handles CLUSTER SETSLOT, assigning or migrating a slot between nodes.
      */
     @VisibleForTesting
-    Reply setslot() {
+    CommandResult setslot() {
         if (!ConfForGlobal.clusterEnabled) {
             return CLUSTER_DISABLED
         }

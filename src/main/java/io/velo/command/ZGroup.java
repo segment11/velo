@@ -436,7 +436,7 @@ public class ZGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         // sorted set group
         // like set group in SGroup
         if ("zadd".equals(cmd)) {
@@ -1230,7 +1230,7 @@ public class ZGroup extends BaseCommand {
     }
 
     @TestOnly
-    Reply zdiff(boolean isInter, boolean isUnion) {
+    CommandResult zdiff(boolean isInter, boolean isUnion) {
         return zdiff(data, isInter, isUnion, null);
     }
 
@@ -1270,7 +1270,7 @@ public class ZGroup extends BaseCommand {
     }
 
     @VisibleForTesting
-    Reply zdiffstore(boolean isInter, boolean isUnion) {
+    CommandResult zdiffstore(boolean isInter, boolean isUnion) {
         // cmd + dst key + numkeys + one key
         if (data.length < 4) {
             return ErrorReply.FORMAT;
@@ -1286,7 +1286,7 @@ public class ZGroup extends BaseCommand {
         return zdiff(dd, isInter, isUnion, dstKeyBytes);
     }
 
-    private Reply zdiff(byte[][] dd, boolean isInter, boolean isUnion, byte[] dstKeyBytes) {
+    private CommandResult zdiff(byte[][] dd, boolean isInter, boolean isUnion, byte[] dstKeyBytes) {
         // cmd + numkeys + one key
         if (dd.length < 3) {
             return ErrorReply.FORMAT;
@@ -1567,7 +1567,7 @@ public class ZGroup extends BaseCommand {
         return new BulkReply(score);
     }
 
-    private Reply zintercard() {
+    private CommandResult zintercard() {
         // cmd + numkeys + one key
         if (data.length < 3) {
             return ErrorReply.FORMAT;
@@ -2704,7 +2704,7 @@ public class ZGroup extends BaseCommand {
         return replies;
     }
 
-    private Reply zmpop() {
+    private CommandResult zmpop() {
         if (data.length < 4) {
             return ErrorReply.FORMAT;
         }

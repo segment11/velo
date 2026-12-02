@@ -24,6 +24,7 @@ import io.velo.repl.v2.ReplMessageType;
 import io.velo.repl.v2.ReplPayloads;
 import io.velo.reply.AsyncReply;
 import io.velo.reply.BulkReply;
+import io.velo.reply.CommandResult;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.NilReply;
 import io.velo.reply.Reply;
@@ -112,7 +113,7 @@ public class XGroup extends BaseCommand {
     }
 
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if (!X_REPL_AS_GET_CMD_KEY_PREFIX_FOR_DISPATCH.equals(cmd)) {
             return ErrorReply.UNKNOWN_COMMAND(cmd);
         }
@@ -159,7 +160,7 @@ public class XGroup extends BaseCommand {
      * @param replRequest decoded X-REPL v2 frame
      * @return immediate {@link Repl.ReplReply} or {@link AsyncReply} for parked long-poll {@code FETCH}
      */
-    public Reply handleReplRequest(@Nullable ReplRequest replRequest) {
+    public CommandResult handleReplRequest(@Nullable ReplRequest replRequest) {
         if (replRequest == null) {
             return Repl.emptyReply();
         }
@@ -217,8 +218,8 @@ public class XGroup extends BaseCommand {
         return toReplReply(sessionId, slot, registry.handleSnapshotNext(sessionId, req));
     }
 
-    private Reply handleFetch(OneSlot oneSlot, DownstreamRegistry registry,
-                              long sessionId, short slot, byte[] payloadBytes) {
+    private CommandResult handleFetch(OneSlot oneSlot, DownstreamRegistry registry,
+                                      long sessionId, short slot, byte[] payloadBytes) {
         var req = ReplPayloads.FetchPayload.decode(payloadBytes);
         var loop = oneSlot.getSlotWorkerEventloop();
         DownstreamRegistry.TimerScheduler timerScheduler = (delayMs, task) -> {

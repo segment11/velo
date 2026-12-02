@@ -276,9 +276,9 @@ public class RequestHandler {
      *
      * @param request the request
      * @param socket  the socket
-     * @return the reply
+     * @return the command result
      */
-    public @NotNull Reply handle(@NotNull Request request, ITcpSocket socket) {
+    public @NotNull CommandResult handle(@NotNull Request request, ITcpSocket socket) {
         if (isStopped) {
             return ErrorReply.SERVER_STOPPED;
         }

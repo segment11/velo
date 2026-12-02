@@ -125,7 +125,7 @@ public class IGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if ("incr".equals(cmd)) {
             if (data.length != 2) {
                 return ErrorReply.FORMAT;
@@ -209,12 +209,12 @@ public class IGroup extends BaseCommand {
             java.util.regex.Pattern.compile("[+-]?(\\d+(\\.\\d*)?|\\.\\d+)([eE][+-]?\\d+)?");
 
 
-    private Reply info() {
+    private CommandResult info() {
         var scriptText = RefreshLoader.getScriptText("/dyn/src/io/velo/script/InfoCommandHandle.groovy");
 
         var variables = new HashMap<String, Object>();
         variables.put("iGroup", this);
-        return (Reply) cl.eval(scriptText, variables);
+        return (CommandResult) cl.eval(scriptText, variables);
     }
 
     private static String getPairValue(String pair) {
@@ -239,7 +239,7 @@ public class IGroup extends BaseCommand {
         return FLOAT_LITERAL_PATTERN.matcher(new String(data)).matches();
     }
 
-    private Reply ingest() {
+    private CommandResult ingest() {
         // ingest dir=/tmp/velo/ingest/ file_pattern=test* file_format=json key_field=name key_prefix=test_ value_fields=*
         // ingest dir=/tmp/velo/ingest/ file_pattern=test* file_format=csv key_field_index=0 key_prefix=test_ value_fields_indexes=0,1,2,3
         // ingest dir=/tmp/velo/ingest/ file_pattern=test* file_format=parquet key_field=name key_prefix=test_ value_fields=* schema_file=test.schema
@@ -509,7 +509,7 @@ public class IGroup extends BaseCommand {
         });
     }
 
-    private Reply ingest_sst() {
+    private CommandResult ingest_sst() {
         // ingest_sst dir=/tmp/velo/rocks_db_dir/
         if (data.length != 2) {
             return ErrorReply.FORMAT;

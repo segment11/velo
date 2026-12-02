@@ -139,7 +139,7 @@ public class EGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if ("echo".equals(cmd)) {
             if (data.length != 2) {
                 return ErrorReply.FORMAT;
@@ -171,7 +171,7 @@ public class EGroup extends BaseCommand {
         return ErrorReply.UNKNOWN_COMMAND(cmd);
     }
 
-    private Reply exists() {
+    private CommandResult exists() {
         if (data.length < 2) {
             return ErrorReply.FORMAT;
         }
@@ -350,11 +350,11 @@ public class EGroup extends BaseCommand {
         return new IntegerReply(isMilliseconds ? expireAt : expireAt / 1000);
     }
 
-    private Reply extend() {
+    private CommandResult extend() {
         var scriptText = RefreshLoader.getScriptText("/dyn/src/io/velo/script/ExtendCommandHandle.groovy");
 
         var variables = new HashMap<String, Object>();
         variables.put("eGroup", this);
-        return (Reply) cl.eval(scriptText, variables);
+        return (CommandResult) cl.eval(scriptText, variables);
     }
 }

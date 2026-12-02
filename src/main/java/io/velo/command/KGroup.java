@@ -68,7 +68,7 @@ public class KGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if (cmd.equals("keys")) {
             return keys();
         }
@@ -77,7 +77,7 @@ public class KGroup extends BaseCommand {
         return ErrorReply.UNKNOWN_COMMAND(cmd);
     }
 
-    private Reply keys() {
+    private CommandResult keys() {
         if (data.length != 2) {
             return ErrorReply.FORMAT;
         }

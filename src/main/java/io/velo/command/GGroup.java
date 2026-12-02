@@ -203,7 +203,7 @@ public class GGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if (cmd.startsWith("geo")) {
             return geo();
         }
@@ -465,7 +465,7 @@ public class GGroup extends BaseCommand {
         }
     }
 
-    private Reply geo() {
+    private CommandResult geo() {
         if (data.length < 2) {
             return ErrorReply.FORMAT;
         }
@@ -734,7 +734,7 @@ public class GGroup extends BaseCommand {
      * Deletes the geosearchstore destination key on an empty result / missing source and replies 0,
      * mirroring redis geo.c which dbDelete(s) the store key before replying 0.
      */
-    private Reply deleteDstKeyAndReplyZero(SlotWithKeyHash dstS) {
+    private CommandResult deleteDstKeyAndReplyZero(SlotWithKeyHash dstS) {
         if (!isCrossRequestWorker) {
             removeDelay(dstS);
             return IntegerReply.REPLY_0;
@@ -757,7 +757,7 @@ public class GGroup extends BaseCommand {
         return asyncReply;
     }
 
-    private Reply geosearch(byte[][] dd, byte[] dstKeyBytes, SlotWithKeyHash dstS) {
+    private CommandResult geosearch(byte[][] dd, byte[] dstKeyBytes, SlotWithKeyHash dstS) {
         var slotWithKeyHash = slotWithKeyHashListParsed.getFirst();
 
         double fromLon = 0d;

@@ -339,7 +339,7 @@ public class BGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if (cmd.startsWith("bf.")) {
             return bf();
         }
@@ -658,7 +658,7 @@ public class BGroup extends BaseCommand {
         return new IntegerReply(result.length);
     }
 
-    private Reply bitop() {
+    private CommandResult bitop() {
         if (data.length < 4) {
             return ErrorReply.FORMAT;
         }
@@ -1266,7 +1266,7 @@ public class BGroup extends BaseCommand {
     }
 
 
-    private Reply blpop(boolean isLeft) {
+    private CommandResult blpop(boolean isLeft) {
         if (data.length < 3) {
             return ErrorReply.FORMAT;
         }
@@ -1535,7 +1535,7 @@ public class BGroup extends BaseCommand {
         return won;
     }
 
-    private Reply blmpop() {
+    private CommandResult blmpop() {
         if (data.length < 5) {
             return ErrorReply.FORMAT;
         }
@@ -1793,7 +1793,7 @@ public class BGroup extends BaseCommand {
      * @param isMin pop the lowest scored member when true, the highest one otherwise
      * @return the reply: nil on timeout, or a [key, member, score] array
      */
-    private Reply bzpop(boolean isMin) {
+    private CommandResult bzpop(boolean isMin) {
         if (data.length < 3) {
             return ErrorReply.FORMAT;
         }
@@ -1919,7 +1919,7 @@ public class BGroup extends BaseCommand {
      *
      * @return the reply: nil on timeout, or a [key, [[member, score], ...]] array
      */
-    private Reply bzmpop() {
+    private CommandResult bzmpop() {
         if (data.length < 5) {
             return ErrorReply.FORMAT;
         }

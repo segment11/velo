@@ -395,7 +395,7 @@ public class SGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if ("sadd".equals(cmd)) {
             return sadd();
         }
@@ -772,7 +772,7 @@ public class SGroup extends BaseCommand {
      */
     public static final Pattern HOSTNAME_PATTERN = Pattern.compile(HOSTNAME_REGEX);
 
-    Reply slaveof() {
+    CommandResult slaveof() {
         if (data.length != 3) {
             return ErrorReply.FORMAT;
         }
@@ -1303,7 +1303,7 @@ public class SGroup extends BaseCommand {
     }
 
     @VisibleForTesting
-    Reply sdiff(boolean isInter, boolean isUnion) {
+    CommandResult sdiff(boolean isInter, boolean isUnion) {
         if (data.length < 2) {
             return ErrorReply.FORMAT;
         }
@@ -1403,7 +1403,7 @@ public class SGroup extends BaseCommand {
     }
 
     @VisibleForTesting
-    Reply sdiffstore(boolean isInter, boolean isUnion) {
+    CommandResult sdiffstore(boolean isInter, boolean isUnion) {
         if (data.length < 3) {
             return ErrorReply.FORMAT;
         }
@@ -1529,7 +1529,7 @@ public class SGroup extends BaseCommand {
         return asyncReply;
     }
 
-    private Reply sintercard() {
+    private CommandResult sintercard() {
         if (data.length < 3) {
             return ErrorReply.FORMAT;
         }
@@ -1755,7 +1755,7 @@ public class SGroup extends BaseCommand {
         return new MultiBulkReply(replies);
     }
 
-    private Reply sort(boolean canDoStore) {
+    private CommandResult sort(boolean canDoStore) {
         if (data.length < 2) {
             return ErrorReply.FORMAT;
         }
@@ -2109,7 +2109,7 @@ public class SGroup extends BaseCommand {
         }
     }
 
-    private Reply smove() {
+    private CommandResult smove() {
         if (data.length != 4) {
             return ErrorReply.FORMAT;
         }

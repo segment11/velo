@@ -14,6 +14,7 @@ import io.velo.decode.Request;
 import io.velo.mock.ByPassGetSet;
 import io.velo.persist.*;
 import io.velo.repl.cluster.MultiShard;
+import io.velo.reply.CommandResult;
 import io.velo.reply.Reply;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -435,9 +436,9 @@ public abstract class BaseCommand {
     /**
      * Handles the command execution.
      *
-     * @return the reply result
+     * @return the command result (a concrete {@link Reply} or a pending {@link io.velo.reply.AsyncReply})
      */
-    public abstract Reply handle();
+    public abstract CommandResult handle();
 
     @TestOnly
     private static final String BYTES_0_LENGTH_PLACEHOLDER = "_0";
@@ -460,7 +461,7 @@ public abstract class BaseCommand {
      * @return the command reply
      */
     @TestOnly
-    public Reply execute(String allDataString) {
+    public CommandResult execute(String allDataString) {
         return execute(allDataString, null);
     }
 
@@ -470,10 +471,10 @@ public abstract class BaseCommand {
      *
      * @param allDataString the data line string
      * @param replacer      optional callback to replace the parsed data array, may be null
-     * @return the command reply
+     * @return the command result
      */
     @TestOnly
-    public Reply execute(String allDataString, DataArrayReplacer replacer) {
+    public CommandResult execute(String allDataString, DataArrayReplacer replacer) {
         var dataStrings = parseLine(allDataString);
         var dataStringsArray = dataStrings.toArray(new String[0]);
         var data = new byte[dataStringsArray.length][];

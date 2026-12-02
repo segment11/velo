@@ -192,7 +192,7 @@ public class RGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if ("randomkey".equals(cmd)) {
             return randomkey();
         }
@@ -263,7 +263,7 @@ public class RGroup extends BaseCommand {
         return ErrorReply.UNKNOWN_COMMAND(cmd);
     }
 
-    private Reply randomkey() {
+    private CommandResult randomkey() {
         if (data.length != 1) {
             return ErrorReply.FORMAT;
         }
@@ -370,7 +370,7 @@ public class RGroup extends BaseCommand {
         return targetKeyArray[0];
     }
 
-    private Reply rename(boolean isNx) {
+    private CommandResult rename(boolean isNx) {
         if (data.length != 3) {
             return ErrorReply.FORMAT;
         }
@@ -741,8 +741,8 @@ public class RGroup extends BaseCommand {
         consumer.accept(new BulkReply(memberValueBytes));
     }
 
-    Reply move(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
-               boolean srcLeft, boolean dstLeft) {
+    CommandResult move(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
+                       boolean srcLeft, boolean dstLeft) {
         var cvSrc = getCv(srcSlotWithKeyHash);
         if (cvSrc == null) {
             return NilReply.INSTANCE;
@@ -780,8 +780,8 @@ public class RGroup extends BaseCommand {
      * @param dstLeft            true to push the element to the head of the destination list
      * @return the asynchronous reply
      */
-    private Reply moveCrossWorker(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
-                                  boolean srcLeft, boolean dstLeft) {
+    private CommandResult moveCrossWorker(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
+                                          boolean srcLeft, boolean dstLeft) {
         SettablePromise<Reply> finalPromise = new SettablePromise<>();
         var asyncReply = new AsyncReply(finalPromise);
         var srcOneSlot = localPersist.oneSlot(srcSlotWithKeyHash.slot());
@@ -942,8 +942,8 @@ public class RGroup extends BaseCommand {
         return asyncReply;
     }
 
-    Reply moveBlock(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
-                    boolean srcLeft, boolean dstLeft, double timeoutSeconds) {
+    CommandResult moveBlock(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
+                            boolean srcLeft, boolean dstLeft, double timeoutSeconds) {
         var cvSrc = getCv(srcSlotWithKeyHash);
         if (cvSrc == null) {
             return doBlockWhenMove(srcSlotWithKeyHash.rawKey(), srcLeft, timeoutSeconds, dstSlotWithKeyHash, dstLeft);
@@ -980,8 +980,8 @@ public class RGroup extends BaseCommand {
      * @param timeoutSeconds     the blocking timeout in seconds, 0 to block forever
      * @return the asynchronous reply
      */
-    private Reply moveBlockCrossWorker(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
-                                       boolean srcLeft, boolean dstLeft, double timeoutSeconds) {
+    private CommandResult moveBlockCrossWorker(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
+                                               boolean srcLeft, boolean dstLeft, double timeoutSeconds) {
         SettablePromise<Reply> finalPromise = new SettablePromise<>();
         var asyncReply = new AsyncReply(finalPromise);
         var srcOneSlot = localPersist.oneSlot(srcSlotWithKeyHash.slot());
@@ -1058,7 +1058,7 @@ public class RGroup extends BaseCommand {
     }
 
     @VisibleForTesting
-    Reply rpoplpush() {
+    CommandResult rpoplpush() {
         if (data.length != 3) {
             return ErrorReply.FORMAT;
         }

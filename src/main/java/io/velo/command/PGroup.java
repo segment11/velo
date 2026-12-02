@@ -247,7 +247,7 @@ public class PGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         try {
             return handleCommand();
         } catch (TypeMismatchException e) {
@@ -256,7 +256,7 @@ public class PGroup extends BaseCommand {
         }
     }
 
-    private Reply handleCommand() {
+    private CommandResult handleCommand() {
         if ("persist".equals(cmd)) {
             return persist();
         }
@@ -497,7 +497,7 @@ public class PGroup extends BaseCommand {
         return hllList;
     }
 
-    private Reply pfcount() {
+    private CommandResult pfcount() {
         if (data.length < 2) {
             return ErrorReply.FORMAT;
         }
@@ -557,7 +557,7 @@ public class PGroup extends BaseCommand {
         return asyncReply;
     }
 
-    private Reply pfmerge() {
+    private CommandResult pfmerge() {
         if (data.length < 2) {
             return ErrorReply.FORMAT;
         }

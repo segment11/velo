@@ -160,7 +160,7 @@ public class DGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if ("dbsize".equals(cmd)) {
             return dbsize();
         }
@@ -270,7 +270,7 @@ public class DGroup extends BaseCommand {
         return ErrorReply.DEBUG_SUB_COMMAND_NOT_SUPPORT;
     }
 
-    private Reply del() {
+    private CommandResult del() {
         if (data.length < 2) {
             return ErrorReply.FORMAT;
         }
@@ -339,7 +339,7 @@ public class DGroup extends BaseCommand {
         return asyncReply;
     }
 
-    private Reply dbsize() {
+    private CommandResult dbsize() {
         // skip
         if (data.length == 2) {
             return ErrorReply.FORMAT;

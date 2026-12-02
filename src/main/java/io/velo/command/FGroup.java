@@ -9,6 +9,7 @@ import io.velo.Utils;
 import io.velo.repl.v2.DownstreamSession;
 import io.velo.repl.v2.RoleController;
 import io.velo.reply.AsyncReply;
+import io.velo.reply.CommandResult;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.NilReply;
 import io.velo.reply.OKReply;
@@ -81,7 +82,7 @@ public class FGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if ("failover".equals(cmd)) {
             return failover();
         }
@@ -98,7 +99,7 @@ public class FGroup extends BaseCommand {
     private record FailoverSlotResult(boolean wasReadonly, String error) {}
 
     @VisibleForTesting
-    Reply failover() {
+    CommandResult failover() {
         // FAILOVER [TO host port [FORCE]] [ABORT] [TIMEOUT milliseconds]
         // this failover is synchronous, there is no ongoing failover state to abort
         if (data.length == 2 && "abort".equalsIgnoreCase(new String(data[1]))) {
@@ -199,7 +200,7 @@ public class FGroup extends BaseCommand {
         return new AsyncReply(finalPromise);
     }
 
-    private Reply flushdb() {
+    private CommandResult flushdb() {
         // reject on a node-level role transition write fence, same as other write paths
         if (localPersist.isRoleTransitionWriteFenced()) {
             return ErrorReply.READONLY;

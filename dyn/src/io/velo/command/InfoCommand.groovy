@@ -11,6 +11,7 @@ import io.velo.repl.v2.RoleController
 import io.velo.repl.v2.UpstreamSession
 import io.velo.reply.AsyncReply
 import io.velo.reply.BulkReply
+import io.velo.reply.CommandResult
 import io.velo.reply.Reply
 import org.apache.lucene.util.RamUsageEstimator
 import oshi.SystemInfo
@@ -100,7 +101,7 @@ class InfoCommand extends BaseCommand {
     }
 
     @Override
-    Reply handle() {
+    CommandResult handle() {
         // redis matches section names case-insensitively (upstream server.c dictCStrKeyCaseCompare)
         if (data.length == 2) {
             def section = new String(data[1]).toLowerCase()

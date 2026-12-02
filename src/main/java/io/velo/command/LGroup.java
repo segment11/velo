@@ -228,7 +228,7 @@ public class LGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if ("lastsave".equals(cmd)) {
             // redis replies a unix timestamp in seconds, the internal timestamp is in milliseconds
             return new IntegerReply(BGroup.lastBgSaveMillis.get() / 1000);
@@ -500,11 +500,11 @@ public class LGroup extends BaseCommand {
         return new IntegerReply(size);
     }
 
-    private Reply lmove() {
+    private CommandResult lmove() {
         return lmove(false);
     }
 
-    Reply lmove(boolean isBlock) {
+    CommandResult lmove(boolean isBlock) {
         if (!isBlock && data.length != 5) {
             return ErrorReply.FORMAT;
         }

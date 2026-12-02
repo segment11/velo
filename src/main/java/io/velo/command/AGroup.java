@@ -113,7 +113,7 @@ public class AGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if ("acl".equals(cmd)) {
             return acl();
         }
@@ -131,7 +131,7 @@ public class AGroup extends BaseCommand {
         return ErrorReply.UNKNOWN_COMMAND(cmd);
     }
 
-    private Reply acl() {
+    private CommandResult acl() {
         if (data.length < 2) {
             return ErrorReply.FORMAT;
         }
@@ -487,11 +487,11 @@ public class AGroup extends BaseCommand {
         return ErrorReply.SYNTAX;
     }
 
-    private Reply appendAclUpdateBinlog(Reply reply) {
+    private CommandResult appendAclUpdateBinlog(Reply reply) {
         return appendAclUpdateBinlog(new BinlogPayloadCodec.AclUpdatePayload(dataToLine()), reply);
     }
 
-    private Reply appendAclUpdateBinlog(BinlogPayloadCodec.AclUpdatePayload update, Reply reply) {
+    private CommandResult appendAclUpdateBinlog(BinlogPayloadCodec.AclUpdatePayload update, Reply reply) {
         var firstOneSlot = localPersist.firstOneSlot();
         if (firstOneSlot == null || !firstOneSlot.getDynConfig().isBinlogOn()) {
             return reply;

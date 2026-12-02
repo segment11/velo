@@ -109,7 +109,7 @@ public class CGroup extends BaseCommand {
      * @return the reply for this command
      */
     @Override
-    public Reply handle() {
+    public CommandResult handle() {
         if ("client".equals(cmd)) {
             return client();
         }
@@ -569,7 +569,7 @@ public class CGroup extends BaseCommand {
 
     private final CachedGroovyClassLoader cl = CachedGroovyClassLoader.getInstance();
 
-    private Reply clusterx() {
+    private CommandResult clusterx() {
         if (data.length < 2) {
             return ErrorReply.FORMAT;
         }
@@ -578,20 +578,20 @@ public class CGroup extends BaseCommand {
 
         var variables = new HashMap<String, Object>();
         variables.put("cGroup", this);
-        return (Reply) cl.eval(scriptText, variables);
+        return (CommandResult) cl.eval(scriptText, variables);
     }
 
-    private Reply command() {
+    private CommandResult command() {
         // No arity guard here: bare COMMAND (data.length == 1) is valid and is handled
         // by the script (CommandCommand.handle: data.length == 1 -> info()).
         var scriptText = RefreshLoader.getScriptText("/dyn/src/io/velo/script/CommandCommandHandle.groovy");
 
         var variables = new HashMap<String, Object>();
         variables.put("cGroup", this);
-        return (Reply) cl.eval(scriptText, variables);
+        return (CommandResult) cl.eval(scriptText, variables);
     }
 
-    private Reply config() {
+    private CommandResult config() {
         if (data.length < 2) {
             return ErrorReply.FORMAT;
         }
@@ -600,10 +600,10 @@ public class CGroup extends BaseCommand {
 
         var variables = new HashMap<String, Object>();
         variables.put("cGroup", this);
-        return (Reply) cl.eval(scriptText, variables);
+        return (CommandResult) cl.eval(scriptText, variables);
     }
 
-    private Reply copy() {
+    private CommandResult copy() {
         if (data.length < 3) {
             return ErrorReply.FORMAT;
         }

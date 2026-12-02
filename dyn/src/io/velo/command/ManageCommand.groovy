@@ -103,7 +103,7 @@ class ManageCommand extends BaseCommand {
     }
 
     @Override
-    Reply handle() {
+    CommandResult handle() {
         if (data.length < 2) {
             return ErrorReply.FORMAT
         }
@@ -142,7 +142,7 @@ class ManageCommand extends BaseCommand {
      *
      * @return the reply for the requested slot manage operation
      */
-    Reply manageInOneSlot() {
+    CommandResult manageInOneSlot() {
         if (data.length < 4) {
             return ErrorReply.FORMAT
         }
@@ -632,7 +632,7 @@ class ManageCommand extends BaseCommand {
      * a caller aborts by also clearing the source's export marker (clusterx migrate ... cancel). Idempotent: a
      * no-op when there is no in-flight import for the slot.
      */
-    Reply migrateFromAbort() {
+    CommandResult migrateFromAbort() {
         // manage slot 0 migrate_from_abort
         if (data.length != 4) {
             return ErrorReply.FORMAT
@@ -1010,7 +1010,7 @@ class ManageCommand extends BaseCommand {
     /**
      * Handles dynamic configuration updates for a key/value pair at runtime.
      */
-    Reply dynConfig() {
+    CommandResult dynConfig() {
         // manage dyn-config key value
         if (data.length != 4) {
             return ErrorReply.FORMAT
@@ -1057,7 +1057,7 @@ class ManageCommand extends BaseCommand {
     /**
      * Provides debug sub-commands, such as toggling log levels.
      */
-    Reply debug() {
+    CommandResult debug() {
         if (data.length < 4) {
             return ErrorReply.FORMAT
         }

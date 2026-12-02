@@ -1,7 +1,9 @@
 package io.velo
 
+import io.activej.bytebuf.ByteBuf
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
+import io.activej.net.socket.tcp.ITcpSocket
 import io.activej.promise.SettablePromise
 import io.activej.inject.binding.OptionalDependency
 import io.velo.acl.AclUsers
@@ -15,6 +17,8 @@ import io.velo.repl.cluster.MultiSlotRange
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
 import io.velo.reply.AsyncReply
+import io.velo.reply.CommandResult
+import io.velo.reply.OKReply
 import io.velo.reply.Reply
 import io.velo.reply.NullArrayReply
 import io.velo.reply.BulkReply
@@ -27,6 +31,7 @@ import java.lang.reflect.Modifier
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
+import java.nio.charset.StandardCharsets
 import java.nio.file.StandardOpenOption
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
@@ -2114,5 +2119,435 @@ class MultiWorkerServerTest extends Specification {
         } catch (Exception ignored) {
         }
         tempDir.deleteDir()
+    }
+
+    private static class StubResultRequestHandler extends RequestHandler {
+        volatile Closure<CommandResult> responder
+
+        StubResultRequestHandler() {
+            super((byte) 0, (byte) 1, (short) 1, new SnowFlake(1, 1), Config.create())
+        }
+
+        @Override
+        CommandResult handle(Request request, ITcpSocket socket) {
+            return responder.call(request, socket)
+        }
+    }
+
+    def 'test CommandResult return types on BaseCommand and RequestHandler'() {
+        expect:
+        BaseCommand.getDeclaredMethod('handle').returnType == CommandResult
+        BaseCommand.getDeclaredMethod('execute', String).returnType == CommandResult
+        BaseCommand.getDeclaredMethod('execute', String, BaseCommand.DataArrayReplacer).returnType == CommandResult
+        RequestHandler.getDeclaredMethod('handle', Request, ITcpSocket).returnType == CommandResult
+    }
+
+    def 'test single-hop multi-worker dispatch with pending AsyncReply for RESP2 RESP3 HTTP and FORMAT'() {
+        given:
+        def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
+        def netLoop = Eventloop.builder().withThreadName('test-singlehop-net').build()
+        def slotLoop = Eventloop.builder().withThreadName('test-singlehop-slot').build()
+        netLoop.keepAlive(true)
+        slotLoop.keepAlive(true)
+        def netThread = new Thread({ netLoop.run() }, 'test-singlehop-net')
+        def slotThread = new Thread({ slotLoop.run() }, 'test-singlehop-slot')
+        netThread.start()
+        slotThread.start()
+
+        def socket = SocketInspectorTest.mockTcpSocket(netLoop)
+        def inspector = new SocketInspector()
+        inspector.initByNetWorkerEventloopArray([netLoop] as Eventloop[], [slotLoop] as Eventloop[])
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = inspector
+
+        def server = new MultiWorkerServer()
+        server.socketInspector = inspector
+        def stubHandler = new StubResultRequestHandler()
+
+        def dispatchAsync = { Request req, boolean isResp3, Closure settler ->
+            def userData = SocketInspector.createUserDataIfNotSet(socket)
+            userData.isResp3 = isResp3
+            userData.replyMode = VeloUserDataInSocket.ReplyMode.on
+
+            def asyncReply = new AsyncReply()
+            def handleThreadRef = new AtomicReference<Thread>()
+            def handleDoneLatch = new CountDownLatch(1)
+            stubHandler.responder = { Request r, ITcpSocket s ->
+                handleThreadRef.set(Thread.currentThread())
+                handleDoneLatch.countDown()
+                return asyncReply
+            }
+
+            def callbackThreadRef = new AtomicReference<Thread>()
+            def wireRef = new AtomicReference<String>()
+            def errRef = new AtomicReference<Exception>()
+            def doneLatch = new CountDownLatch(1)
+
+            netLoop.execute {
+                server.getByteBufPromiseByOtherEventloop(req, socket, stubHandler, slotLoop)
+                        .whenComplete { ByteBuf buf, Exception ex ->
+                            callbackThreadRef.set(Thread.currentThread())
+                            if (ex != null) {
+                                errRef.set(ex)
+                            } else if (buf != null) {
+                                wireRef.set(new String(buf.asArray(), StandardCharsets.UTF_8))
+                            }
+                            doneLatch.countDown()
+                        }
+            }
+
+            assert handleDoneLatch.await(5, TimeUnit.SECONDS)
+            // Single-hop guarantee: promise must remain pending until the AsyncReply settles
+            assert !doneLatch.await(30, TimeUnit.MILLISECONDS)
+
+            def settlerThread = new Thread({ settler.call(asyncReply) }, 'test-async-settler')
+            settlerThread.start()
+            settlerThread.join(5_000)
+
+            assert doneLatch.await(5, TimeUnit.SECONDS)
+            return [
+                    handleThread  : handleThreadRef.get(),
+                    callbackThread: callbackThreadRef.get(),
+                    wire          : wireRef.get(),
+                    error         : errRef.get()
+            ]
+        }
+
+        when: 'RESP2 NilReply settled from another thread'
+        def resp2Req = new Request(['get'.bytes, 'k'.bytes] as byte[][], false, false)
+        def resp2Res = dispatchAsync(resp2Req, false) { AsyncReply ar -> ar.complete(NilReply.INSTANCE) }
+
+        and: 'RESP3 NilReply settled from another thread'
+        def resp3Req = new Request(['get'.bytes, 'k'.bytes] as byte[][], false, false)
+        def resp3Res = dispatchAsync(resp3Req, true) { AsyncReply ar -> ar.complete(NilReply.INSTANCE) }
+
+        and: 'HTTP BulkReply settled from another thread'
+        def httpReq = new Request(['get'.bytes, 'k'.bytes] as byte[][], true, false)
+        def httpRes = dispatchAsync(httpReq, false) { AsyncReply ar -> ar.complete(new BulkReply('hello'.bytes)) }
+
+        and: 'ErrorReply FORMAT rewritten to WRONG_NUMBER'
+        def fmtReq = new Request(['get'.bytes] as byte[][], false, false)
+        def fmtRes = dispatchAsync(fmtReq, false) { AsyncReply ar -> ar.complete(ErrorReply.FORMAT) }
+
+        then:
+        resp2Res.error == null
+        resp2Res.handleThread === slotThread
+        resp2Res.callbackThread === netThread
+        resp2Res.wire == '$-1\r\n'
+
+        resp3Res.error == null
+        resp3Res.handleThread === slotThread
+        resp3Res.callbackThread === netThread
+        resp3Res.wire == '_\r\n'
+
+        httpRes.error == null
+        httpRes.handleThread === slotThread
+        httpRes.callbackThread === netThread
+        httpRes.wire.startsWith('HTTP/1.1 200 OK\r\n')
+        httpRes.wire.endsWith('\r\n\r\nhello')
+
+        fmtRes.error == null
+        fmtRes.handleThread === slotThread
+        fmtRes.callbackThread === netThread
+        fmtRes.wire == "-ERR wrong number of arguments for 'get' command\r\n"
+
+        cleanup:
+        stubHandler.stop()
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector
+        netLoop.execute { netLoop.keepAlive(false) }
+        slotLoop.execute { slotLoop.keepAlive(false) }
+        netThread.join(5_000)
+        slotThread.join(5_000)
+    }
+
+    def 'test single-hop multi-worker dispatch handles async and sync exceptions on net worker'() {
+        given:
+        def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
+        def netLoop = Eventloop.builder().withThreadName('test-singlehop-ex-net').build()
+        def slotLoop = Eventloop.builder().withThreadName('test-singlehop-ex-slot').build()
+        netLoop.keepAlive(true)
+        slotLoop.keepAlive(true)
+        def netThread = new Thread({ netLoop.run() }, 'test-singlehop-ex-net')
+        def slotThread = new Thread({ slotLoop.run() }, 'test-singlehop-ex-slot')
+        netThread.start()
+        slotThread.start()
+
+        def socket = SocketInspectorTest.mockTcpSocket(netLoop)
+        def inspector = new SocketInspector()
+        inspector.initByNetWorkerEventloopArray([netLoop] as Eventloop[], [slotLoop] as Eventloop[])
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = inspector
+
+        def server = new MultiWorkerServer()
+        server.socketInspector = inspector
+        def stubHandler = new StubResultRequestHandler()
+
+        def runCase = { Request req, Closure<CommandResult> responderFn, Closure postHandle ->
+            def handleDoneLatch = new CountDownLatch(1)
+            stubHandler.responder = { Request r, ITcpSocket s ->
+                try {
+                    return responderFn.call(r, s)
+                } finally {
+                    handleDoneLatch.countDown()
+                }
+            }
+            def callbackThreadRef = new AtomicReference<Thread>()
+            def wireRef = new AtomicReference<String>()
+            def errRef = new AtomicReference<Exception>()
+            def doneLatch = new CountDownLatch(1)
+
+            netLoop.execute {
+                server.getByteBufPromiseByOtherEventloop(req, socket, stubHandler, slotLoop)
+                        .whenComplete { ByteBuf buf, Exception ex ->
+                            callbackThreadRef.set(Thread.currentThread())
+                            if (ex != null) {
+                                errRef.set(ex)
+                            } else if (buf != null) {
+                                wireRef.set(new String(buf.asArray(), StandardCharsets.UTF_8))
+                            }
+                            doneLatch.countDown()
+                        }
+            }
+            assert handleDoneLatch.await(5, TimeUnit.SECONDS)
+            if (postHandle != null) {
+                postHandle.call()
+            }
+            assert doneLatch.await(5, TimeUnit.SECONDS)
+            return [callbackThread: callbackThreadRef.get(), wire: wireRef.get(), error: errRef.get()]
+        }
+
+        when: 'AsyncReply completed exceptionally for RESP request'
+        def asyncResp = new AsyncReply()
+        def respEx = runCase(new Request(['get'.bytes, 'k'.bytes] as byte[][], false, false),
+                { r, s -> asyncResp },
+                { asyncResp.completeExceptionally(new RuntimeException('async boom')) })
+
+        and: 'AsyncReply completed exceptionally for HTTP request'
+        def asyncHttp = new AsyncReply()
+        def httpEx = runCase(new Request(['get'.bytes, 'k'.bytes] as byte[][], true, false),
+                { r, s -> asyncHttp },
+                { asyncHttp.completeExceptionally(new IllegalStateException('http async boom')) })
+
+        and: 'synchronous handler throws RuntimeException on slot worker'
+        def syncEx = runCase(new Request(['get'.bytes, 'k'.bytes] as byte[][], false, false),
+                { r, s -> throw new RuntimeException('sync boom') },
+                null)
+
+        then:
+        respEx.error == null
+        respEx.callbackThread === netThread
+        respEx.wire == '-ERR async boom\r\n'
+
+        httpEx.error == null
+        httpEx.callbackThread === netThread
+        httpEx.wire.startsWith('HTTP/1.1 500 Internal Server Error\r\n')
+        httpEx.wire.contains('http async boom')
+
+        syncEx.error == null
+        syncEx.callbackThread === netThread
+        syncEx.wire == '-ERR sync boom\r\n'
+
+        cleanup:
+        stubHandler.stop()
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector
+        netLoop.execute { netLoop.keepAlive(false) }
+        slotLoop.execute { slotLoop.keepAlive(false) }
+        netThread.join(5_000)
+        slotThread.join(5_000)
+    }
+
+    def 'test single-hop multi-worker dispatch with sync Reply null reply and suppressed reply mode'() {
+        given:
+        def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
+        def netLoop = Eventloop.builder().withThreadName('test-singlehop-sync-net').build()
+        def slotLoop = Eventloop.builder().withThreadName('test-singlehop-sync-slot').build()
+        netLoop.keepAlive(true)
+        slotLoop.keepAlive(true)
+        def netThread = new Thread({ netLoop.run() }, 'test-singlehop-sync-net')
+        def slotThread = new Thread({ slotLoop.run() }, 'test-singlehop-sync-slot')
+        netThread.start()
+        slotThread.start()
+
+        def socket = SocketInspectorTest.mockTcpSocket(netLoop)
+        def inspector = new SocketInspector()
+        inspector.initByNetWorkerEventloopArray([netLoop] as Eventloop[], [slotLoop] as Eventloop[])
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = inspector
+
+        def server = new MultiWorkerServer()
+        server.socketInspector = inspector
+        def stubHandler = new StubResultRequestHandler()
+
+        def dispatchSync = { Request req, boolean isResp3, CommandResult result ->
+            def userData = SocketInspector.createUserDataIfNotSet(socket)
+            userData.isResp3 = isResp3
+            userData.replyMode = VeloUserDataInSocket.ReplyMode.on
+            stubHandler.responder = { r, s -> result }
+
+            def callbackThreadRef = new AtomicReference<Thread>()
+            def bufRef = new AtomicReference<ByteBuf>()
+            def errRef = new AtomicReference<Exception>()
+            def doneLatch = new CountDownLatch(1)
+
+            netLoop.execute {
+                server.getByteBufPromiseByOtherEventloop(req, socket, stubHandler, slotLoop)
+                        .whenComplete { ByteBuf buf, Exception ex ->
+                            callbackThreadRef.set(Thread.currentThread())
+                            bufRef.set(buf)
+                            errRef.set(ex)
+                            doneLatch.countDown()
+                        }
+            }
+            assert doneLatch.await(5, TimeUnit.SECONDS)
+            return [
+                    callbackThread: callbackThreadRef.get(),
+                    buf           : bufRef.get(),
+                    wire          : bufRef.get() == null ? null : new String(bufRef.get().asArray(), StandardCharsets.UTF_8),
+                    error         : errRef.get()
+            ]
+        }
+
+        when: 'synchronous RESP2, RESP3, HTTP, FORMAT, and null replies'
+        def syncResp2 = dispatchSync(new Request(['set'.bytes, 'k'.bytes, 'v'.bytes] as byte[][], false, false), false, OKReply.INSTANCE)
+        def syncResp3 = dispatchSync(new Request(['get'.bytes, 'k'.bytes] as byte[][], false, false), true, NilReply.INSTANCE)
+        def syncHttp = dispatchSync(new Request(['get'.bytes, 'k'.bytes] as byte[][], true, false), false, new BulkReply('val'.bytes))
+        def syncFmt = dispatchSync(new Request(['set'.bytes] as byte[][], false, false), false, ErrorReply.FORMAT)
+        def syncNull = dispatchSync(new Request(['get'.bytes, 'k'.bytes] as byte[][], false, false), false, null)
+
+        and: 'suppressed reply mode returns ByteBuf empty and consumes closeAfterReply'
+        def suppressedSocket = SocketInspectorTest.mockTcpSocket(netLoop, 46399)
+        def suppressedUserData = SocketInspector.createUserDataIfNotSet(suppressedSocket)
+        suppressedUserData.replyMode = VeloUserDataInSocket.ReplyMode.off
+        suppressedUserData.setCloseAfterReply(true)
+
+        def pendingSuppressed = new AsyncReply()
+        def suppressedHandleLatch = new CountDownLatch(1)
+        stubHandler.responder = { r, s ->
+            suppressedHandleLatch.countDown()
+            return pendingSuppressed
+        }
+        def suppressedDoneLatch = new CountDownLatch(1)
+        def suppressedCallbackThread = new AtomicReference<Thread>()
+        def suppressedBufRef = new AtomicReference<ByteBuf>()
+        netLoop.execute {
+            server.getByteBufPromiseByOtherEventloop(
+                    new Request(['get'.bytes, 'k'.bytes] as byte[][], false, false),
+                    suppressedSocket, stubHandler, slotLoop
+            ).whenResult { ByteBuf buf ->
+                suppressedCallbackThread.set(Thread.currentThread())
+                suppressedBufRef.set(buf)
+                suppressedDoneLatch.countDown()
+            }
+        }
+        assert suppressedHandleLatch.await(5, TimeUnit.SECONDS)
+        def completedBeforeSettle = suppressedDoneLatch.await(30, TimeUnit.MILLISECONDS)
+        pendingSuppressed.complete(OKReply.INSTANCE)
+        assert suppressedDoneLatch.await(5, TimeUnit.SECONDS)
+
+        def deadline = System.currentTimeMillis() + 2000
+        while (!suppressedSocket.isClosed() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20)
+        }
+
+        then:
+        syncResp2.error == null
+        syncResp2.callbackThread === netThread
+        syncResp2.wire == '+OK\r\n'
+
+        syncResp3.error == null
+        syncResp3.callbackThread === netThread
+        syncResp3.wire == '_\r\n'
+
+        syncHttp.error == null
+        syncHttp.callbackThread === netThread
+        syncHttp.wire.startsWith('HTTP/1.1 200 OK\r\n')
+        syncHttp.wire.endsWith('\r\n\r\nval')
+
+        syncFmt.error == null
+        syncFmt.callbackThread === netThread
+        syncFmt.wire == "-ERR wrong number of arguments for 'set' command\r\n"
+
+        syncNull.error == null
+        syncNull.callbackThread === netThread
+        syncNull.buf == null
+
+        !completedBeforeSettle
+        suppressedCallbackThread.get() === netThread
+        suppressedBufRef.get() != null
+        suppressedBufRef.get().readRemaining() == 0
+        suppressedSocket.isClosed()
+        !suppressedUserData.isCloseAfterReply()
+
+        cleanup:
+        stubHandler.stop()
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector
+        netLoop.execute { netLoop.keepAlive(false) }
+        slotLoop.execute { slotLoop.keepAlive(false) }
+        netThread.join(5_000)
+        slotThread.join(5_000)
+    }
+
+    def 'test reuse net worker eventloop handles CommandResult for sync and async replies'() {
+        given:
+        def oldPassword = ConfForGlobal.PASSWORD
+        def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
+        def netLoop = Eventloop.builder().withThreadName('test-reuse-net').build()
+        netLoop.keepAlive(true)
+        def netThread = new Thread({ netLoop.run() }, 'test-reuse-net')
+        netThread.start()
+
+        def socket = SocketInspectorTest.mockTcpSocket(netLoop)
+        def inspector = new SocketInspector()
+        inspector.initByNetWorkerEventloopArray([netLoop] as Eventloop[], [netLoop] as Eventloop[])
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = inspector
+        AclUsers.instance.initForTest()
+        ConfForGlobal.PASSWORD = null
+
+        def stubHandler = new StubResultRequestHandler()
+        def server = new MultiWorkerServer()
+        server.socketInspector = inspector
+        server.isReuseNetWorkerEventloop = true
+        server.requestHandlerArray = [stubHandler] as RequestHandler[]
+
+        when: 'sync FORMAT reply and async reply on reuse net worker eventloop'
+        stubHandler.responder = { r, s -> ErrorReply.FORMAT }
+        def syncDoneLatch = new CountDownLatch(1)
+        def syncWire = new AtomicReference<String>()
+        netLoop.execute {
+            server.handleRequest(new Request(['get'.bytes] as byte[][], false, false), socket).whenResult { ByteBuf buf ->
+                syncWire.set(new String(buf.asArray(), StandardCharsets.UTF_8))
+                syncDoneLatch.countDown()
+            }
+        }
+        assert syncDoneLatch.await(5, TimeUnit.SECONDS)
+
+        def asyncReply = new AsyncReply()
+        stubHandler.responder = { r, s -> asyncReply }
+        def asyncDoneLatch = new CountDownLatch(1)
+        def asyncWire = new AtomicReference<String>()
+        def asyncCallbackThread = new AtomicReference<Thread>()
+        netLoop.execute {
+            server.handleRequest(new Request(['get'.bytes, 'k'.bytes] as byte[][], false, false), socket).whenResult { ByteBuf buf ->
+                asyncCallbackThread.set(Thread.currentThread())
+                asyncWire.set(new String(buf.asArray(), StandardCharsets.UTF_8))
+                asyncDoneLatch.countDown()
+            }
+        }
+        def bg = new Thread({
+            Thread.sleep(20)
+            asyncReply.complete(new BulkReply('reuse-ok'.bytes))
+        }, 'test-reuse-settler')
+        bg.start()
+        bg.join(5_000)
+        assert asyncDoneLatch.await(5, TimeUnit.SECONDS)
+
+        then:
+        syncWire.get() == "-ERR wrong number of arguments for 'get' command\r\n"
+        asyncCallbackThread.get() === netThread
+        asyncWire.get() == '$8\r\nreuse-ok\r\n'
+
+        cleanup:
+        stubHandler.stop()
+        ConfForGlobal.PASSWORD = oldPassword
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector
+        netLoop.execute { netLoop.keepAlive(false) }
+        netThread.join(5_000)
     }
 }
