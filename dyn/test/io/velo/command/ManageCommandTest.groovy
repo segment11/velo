@@ -52,17 +52,33 @@ class ManageCommandTest extends Specification {
         sList.size() == 0
 
         when:
-        // a 4-arg slot command that is not migrate_from(_abort) needs at least 5 args -> not applicable
+        // 4-arg single-slot manage subcommands must route to the target slot worker
         def data4 = new byte[4][]
         data4[1] = 'slot'.bytes
         data4[2] = '0'.bytes
-        data4[3] = 'sub_cmd'.bytes
-        sList = _ManageCommand.parseSlots('manage', data4, 1)
+        data4[3] = 'view-metrics'.bytes
+        sList = _ManageCommand.parseSlots('manage', data4, 2)
         then:
-        sList.size() == 0
+        sList.size() == 1
+        sList[0].slot() == 0
+
+        when:
+        // out-of-range or negative slot indices must not route to invalid slot workers
+        data4[2] = '-1'.bytes
+        def negList = _ManageCommand.parseSlots('manage', data4, 2)
+        data4[2] = '2'.bytes
+        def oobList = _ManageCommand.parseSlots('manage', data4, 2)
+        data4[2] = '16384'.bytes
+        data4[3] = 'migrate_from'.bytes
+        def oobMigrateList = _ManageCommand.parseSlots('manage', data4, 2)
+        then:
+        negList.size() == 0
+        oobList.size() == 0
+        oobMigrateList.size() == 0
 
         when:
         // migrate_from_abort is valid at 4 args
+        data4[2] = '0'.bytes
         data4[3] = 'migrate_from_abort'.bytes
         sList = _ManageCommand.parseSlots('manage', data4, 1)
         then:
@@ -784,7 +800,8 @@ class ManageCommandTest extends Specification {
         data4[3] = 'key-buckets-warm-up'.bytes
         reply = manage.manageInOneSlot()
         then:
-        reply instanceof IntegerReply
+        reply instanceof AsyncReply
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) instanceof IntegerReply
 
         when:
         data4[3] = 'xxx'.bytes

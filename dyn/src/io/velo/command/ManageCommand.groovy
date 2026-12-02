@@ -88,11 +88,13 @@ class ManageCommand extends BaseCommand {
 
             def subSubCmd = new String(data[3]).toLowerCase()
             if (subSubCmd == 'migrate_from' || subSubCmd == 'migrate_from_abort') {
+                if (slot < 0 || slot >= MultiShard.TO_CLIENT_SLOT_NUMBER) {
+                    return r
+                }
                 // given slot is to client slot, change to inner slot
                 // use can use the right event loop
                 slot = MultiShard.asInnerSlotByToClientSlot(slot)
-            } else if (data.length < 5) {
-                // other single-slot manage subcommands need at least 5 args (e.g. bucket/view)
+            } else if (slot < 0 || slot >= slotNumber) {
                 return r
             }
 
@@ -160,20 +162,20 @@ class ManageCommand extends BaseCommand {
         def tmpSubSubCmd = new String(data[3]).toLowerCase()
         if (tmpSubSubCmd == 'migrate_from') {
             def toClientSlot = slot
-            if (toClientSlot >= MultiShard.TO_CLIENT_SLOT_NUMBER) {
+            if (toClientSlot < 0 || toClientSlot >= MultiShard.TO_CLIENT_SLOT_NUMBER) {
                 return ErrorReply.INVALID_INTEGER
             }
             return migrateFrom()
         }
         if (tmpSubSubCmd == 'migrate_from_abort') {
             def toClientSlot = slot
-            if (toClientSlot >= MultiShard.TO_CLIENT_SLOT_NUMBER) {
+            if (toClientSlot < 0 || toClientSlot >= MultiShard.TO_CLIENT_SLOT_NUMBER) {
                 return ErrorReply.INVALID_INTEGER
             }
             return migrateFromAbort()
         }
 
-        if (slot >= ConfForGlobal.slotNumber) {
+        if (slot < 0 || slot >= ConfForGlobal.slotNumber) {
             return ErrorReply.INVALID_INTEGER
         }
 
@@ -377,8 +379,18 @@ class ManageCommand extends BaseCommand {
             oneSlot.canRead = false
             return new BulkReply(('slot ' + slot + ' set not can read').bytes)
         } else if (subSubCmd == 'key-buckets-warm-up') {
-            def n = oneSlot.warmUp().get()
-            return new IntegerReply(n)
+            def asyncReply = new AsyncReply()
+            oneSlot.warmUp().whenComplete { Integer n, Throwable e ->
+                if (e != null) {
+                    def cause = e instanceof CompletionException && e.cause != null ? e.cause : e
+                    asyncReply.completeExceptionally(cause instanceof Exception
+                            ? Utils.wrapException('key-buckets-warm-up', (Exception) cause)
+                            : cause)
+                } else {
+                    asyncReply.complete(new IntegerReply(n))
+                }
+            }
+            return asyncReply
         } else if (subSubCmd == 'mock-data') {
             if (data.length != 7) {
                 return ErrorReply.FORMAT
