@@ -8,10 +8,10 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 /**
@@ -19,6 +19,9 @@ import java.util.function.Consumer;
  * Monitors directories for changes and reloads modified Groovy files.
  */
 public class RefreshLoader {
+
+    private record ScriptTextEntry(long lastModified, String text) {
+    }
 
     /**
      * @param gcl the GroovyClassLoader to use for loading scripts
@@ -29,14 +32,10 @@ public class RefreshLoader {
     }
 
     /**
-     * A map to store the last modified timestamp of script files.
+     * Atomic cache pairing each script's last-modified timestamp with its loaded text so concurrent
+     * readers can never observe a published timestamp without its corresponding text.
      */
-    private static final Map<String, Long> scriptTextLastModified = new ConcurrentHashMap<>();
-
-    /**
-     * A map to cache the content of script files.
-     */
-    private static final Map<String, String> scriptTextCached = new ConcurrentHashMap<>();
+    private static final Map<String, ScriptTextEntry> scriptTextCache = new ConcurrentHashMap<>();
 
     /**
      * @param relativeFilePath the relative file path of the Groovy script
@@ -44,10 +43,11 @@ public class RefreshLoader {
      */
     public static String getScriptText(String relativeFilePath) {
         var file = new File(Utils.projectPath(relativeFilePath));
-        var lastModified = scriptTextLastModified.get(relativeFilePath);
+        long currentLastModified = file.lastModified();
+        var cached = scriptTextCache.get(relativeFilePath);
 
-        if (lastModified != null && lastModified == file.lastModified()) {
-            return scriptTextCached.get(relativeFilePath);
+        if (cached != null && cached.lastModified() == currentLastModified) {
+            return cached.text();
         }
 
         String scriptText;
@@ -56,8 +56,7 @@ public class RefreshLoader {
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
-        scriptTextLastModified.put(relativeFilePath, file.lastModified());
-        scriptTextCached.put(relativeFilePath, scriptText);
+        scriptTextCache.put(relativeFilePath, new ScriptTextEntry(currentLastModified, scriptText));
 
         return scriptText;
     }
@@ -65,7 +64,7 @@ public class RefreshLoader {
     /**
      * A list of directories to monitor for script changes.
      */
-    private final List<String> dirList = new ArrayList<>();
+    private final List<String> dirList = new CopyOnWriteArrayList<>();
 
     private final GroovyClassLoader gcl;
 
@@ -109,8 +108,9 @@ public class RefreshLoader {
     private final Map<String, Long> lastModified = new ConcurrentHashMap<>();
 
     private void refreshFile(File file) {
+        long currentLastModified = file.lastModified();
         var l = lastModified.get(file.getAbsolutePath());
-        if (l != null && l == file.lastModified()) {
+        if (l != null && l == currentLastModified) {
             return;
         }
 
@@ -118,10 +118,11 @@ public class RefreshLoader {
         log.info("begin refresh {}", name);
         try {
             gcl.parseClass(file);
-            lastModified.put(file.getAbsolutePath(), file.lastModified());
+            lastModified.put(file.getAbsolutePath(), currentLastModified);
             log.info("done refresh {}", name);
-            if (refreshFileCallback != null) {
-                refreshFileCallback.accept(file);
+            var callback = refreshFileCallback;
+            if (callback != null) {
+                callback.accept(file);
             }
         } catch (Exception e) {
             log.error("fail eval - {}", name, e);
@@ -131,7 +132,7 @@ public class RefreshLoader {
     /**
      * A callback function to be executed after a script file has been refreshed.
      */
-    private Consumer<File> refreshFileCallback;
+    private volatile Consumer<File> refreshFileCallback;
 
     /**
      * @param refreshFileCallback the callback function
