@@ -16,6 +16,7 @@ import io.velo.repl.v2.RoleController
 import io.velo.repl.v2.UpstreamSession
 import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.AsyncReply
+import io.velo.reply.CommandResult
 import io.velo.reply.ErrorReply
 import io.velo.reply.IntegerReply
 import io.velo.reply.Reply
@@ -55,11 +56,11 @@ class WGroupTest extends Specification {
         'wx'   | ErrorReply.UNKNOWN_COMMAND('wx')
     }
 
-    private static Reply awaitReply(Reply reply, long timeoutMs = 2000L) {
+    private static Reply awaitReply(CommandResult reply, long timeoutMs = 2000L) {
         if (reply instanceof AsyncReply) {
             return ((AsyncReply) reply).future.get(timeoutMs, TimeUnit.MILLISECONDS)
         }
-        return reply
+        return reply as Reply
     }
 
     def 'test wait'() {

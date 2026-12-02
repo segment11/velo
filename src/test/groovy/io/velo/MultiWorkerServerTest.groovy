@@ -4,7 +4,6 @@ import io.activej.bytebuf.ByteBuf
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
 import io.activej.net.socket.tcp.ITcpSocket
-import io.activej.promise.SettablePromise
 import io.activej.inject.binding.OptionalDependency
 import io.velo.acl.AclUsers
 import io.velo.acl.RCmd
@@ -893,52 +892,52 @@ class MultiWorkerServerTest extends Specification {
         given:
         def server = new MultiWorkerServer()
         def request = new Request(['blpop'.bytes] as byte[][], false, false)
-        def pending = new SettablePromise<Reply>()
-        def encoded = server.transferAsyncReply(request, new AsyncReply(pending), false)
+        def pending = new AsyncReply()
+        def encoded = server.transferAsyncReply(request, pending, false)
 
         expect:
         !encoded.isComplete()
 
         when:
-        pending.set(ErrorReply.WRONG_TYPE)
+        pending.complete(ErrorReply.WRONG_TYPE)
         then:
         new String(encoded.getResult().asArray()) ==
                 '-WRONGTYPE Operation against a key holding the wrong kind of value\r\n'
 
         when:
-        def failed = new SettablePromise<Reply>()
-        encoded = server.transferAsyncReply(request, new AsyncReply(failed), false)
-        failed.setException(new IllegalStateException('read failed'))
+        def failed = new AsyncReply()
+        encoded = server.transferAsyncReply(request, failed, false)
+        failed.completeExceptionally(new IllegalStateException('read failed'))
         then:
         new String(encoded.getResult().asArray()) == '-ERR read failed\r\n'
 
         when:
-        def format = new SettablePromise<Reply>()
-        encoded = server.transferAsyncReply(request, new AsyncReply(format), false)
-        format.set(ErrorReply.FORMAT)
+        def format = new AsyncReply()
+        encoded = server.transferAsyncReply(request, format, false)
+        format.complete(ErrorReply.FORMAT)
         then:
         new String(encoded.getResult().asArray()) == "-ERR wrong number of arguments for 'blpop' command\r\n"
 
         when:
-        def timeout = new SettablePromise<Reply>()
-        encoded = server.transferAsyncReply(request, new AsyncReply(timeout), true)
-        timeout.set(NullArrayReply.INSTANCE)
+        def timeout = new AsyncReply()
+        encoded = server.transferAsyncReply(request, timeout, true)
+        timeout.complete(NullArrayReply.INSTANCE)
         then:
         new String(encoded.getResult().asArray()) == '_\r\n'
 
         when:
         def http = new Request(['blpop'.bytes] as byte[][], true, false)
-        def httpPromise = new SettablePromise<Reply>()
-        encoded = server.transferAsyncReply(http, new AsyncReply(httpPromise), false)
-        httpPromise.set(new BulkReply('value'))
+        def httpReply = new AsyncReply()
+        encoded = server.transferAsyncReply(http, httpReply, false)
+        httpReply.complete(new BulkReply('value'))
         then:
         new String(encoded.getResult().asArray()).startsWith('HTTP/1.1 200')
         new String(encoded.getResult().asArray()).endsWith('value')
 
         when:
-        def httpFailure = new SettablePromise<Reply>()
-        encoded = server.transferAsyncReply(http, new AsyncReply(httpFailure), false)
-        httpFailure.setException(new IllegalStateException('read failed'))
+        def httpFailure = new AsyncReply()
+        encoded = server.transferAsyncReply(http, httpFailure, false)
+        httpFailure.completeExceptionally(new IllegalStateException('read failed'))
         then:
         new String(encoded.getResult().asArray()).startsWith('HTTP/1.1 500')
         new String(encoded.getResult().asArray()).endsWith('read failed')
@@ -2556,7 +2555,7 @@ class MultiWorkerServerTest extends Specification {
         server.isReuseNetWorkerEventloop = true
         server.requestHandlerArray = [stubHandler] as RequestHandler[]
 
-        when: 'sync FORMAT reply, async reply, null async reply, and null-message error on reuse net worker eventloop'
+        when: 'sync FORMAT reply, null reply, async reply, null async reply, and null-message error on reuse net worker eventloop'
         stubHandler.responder = { r, s -> ErrorReply.FORMAT }
         def syncDoneLatch = new CountDownLatch(1)
         def syncWire = new AtomicReference<String>()
@@ -2573,6 +2572,20 @@ class MultiWorkerServerTest extends Specification {
                     }
         }
         assert syncDoneLatch.await(5, TimeUnit.SECONDS)
+
+        stubHandler.responder = { r, s -> null }
+        def nullSyncDoneLatch = new CountDownLatch(1)
+        def nullSyncBuf = new AtomicReference<ByteBuf>()
+        def nullSyncErr = new AtomicReference<Exception>()
+        netLoop.execute {
+            server.handleRequest(new Request(['get'.bytes, 'k'.bytes] as byte[][], false, false), socket)
+                    .whenComplete { ByteBuf buf, Exception ex ->
+                        nullSyncBuf.set(buf)
+                        nullSyncErr.set(ex)
+                        nullSyncDoneLatch.countDown()
+                    }
+        }
+        assert nullSyncDoneLatch.await(5, TimeUnit.SECONDS)
 
         def asyncReply = new AsyncReply()
         def asyncHandleLatch = new CountDownLatch(1)
@@ -2641,6 +2654,8 @@ class MultiWorkerServerTest extends Specification {
         then:
         syncErr.get() == null
         syncWire.get() == "-ERR wrong number of arguments for 'get' command\r\n"
+        nullSyncErr.get() == null
+        nullSyncBuf.get() == null
         asyncErr.get() == null
         asyncCallbackThread.get() === netThread
         asyncWire.get() == '$8\r\nreuse-ok\r\n'

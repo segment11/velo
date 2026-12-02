@@ -33,15 +33,12 @@ class AsyncReplyTest extends Specification {
         def subscribedLatch = new CountDownLatch(1)
         def doneLatch = new CountDownLatch(1)
         def asyncReplyRef = new AtomicReference<AsyncReply>()
-        def promiseRef = new AtomicReference<SettablePromise<Reply>>()
         def callbackThreadRef = new AtomicReference<Thread>()
         def resultRef = new AtomicReference<Reply>()
 
-        when: 'slot worker creates SettablePromise and AsyncReply'
+        when: 'slot worker creates AsyncReply'
         slotLoop.execute {
-            def p = new SettablePromise<Reply>()
-            def ar = new AsyncReply(p)
-            promiseRef.set(p)
+            def ar = new AsyncReply()
             asyncReplyRef.set(ar)
             createdLatch.countDown()
         }
@@ -58,9 +55,9 @@ class AsyncReplyTest extends Specification {
         }
         assert subscribedLatch.await(5, TimeUnit.SECONDS)
 
-        and: 'slot worker completes the SettablePromise from its own thread'
+        and: 'slot worker completes the AsyncReply from its own thread'
         slotLoop.execute {
-            promiseRef.get().set(new IntegerReply(42))
+            asyncReplyRef.get().complete(new IntegerReply(42))
         }
 
         then: 'consumer callback executes strictly on net-worker thread'
@@ -69,8 +66,14 @@ class AsyncReplyTest extends Specification {
         (resultRef.get() as IntegerReply).integer == 42L
 
         cleanup:
-        netLoop.execute { netLoop.keepAlive(false) }
-        slotLoop.execute { slotLoop.keepAlive(false) }
+        netLoop.execute {
+            netLoop.keepAlive(false)
+            netLoop.breakEventloop()
+        }
+        slotLoop.execute {
+            slotLoop.keepAlive(false)
+            slotLoop.breakEventloop()
+        }
         netThread.join(5_000)
         slotThread.join(5_000)
     }
@@ -101,7 +104,7 @@ class AsyncReplyTest extends Specification {
         when:
         slotLoop.execute {
             def p = new SettablePromise<Reply>()
-            def ar = new AsyncReply(p)
+            def ar = AsyncReply.from(p)
             promiseRef.set(p)
             asyncReplyRef.set(ar)
             createdLatch.countDown()
@@ -128,24 +131,27 @@ class AsyncReplyTest extends Specification {
         wireRef.get() == '-ERR boom on slot worker\r\n'
 
         cleanup:
-        netLoop.execute { netLoop.keepAlive(false) }
-        slotLoop.execute { slotLoop.keepAlive(false) }
+        netLoop.execute {
+            netLoop.keepAlive(false)
+            netLoop.breakEventloop()
+        }
+        slotLoop.execute {
+            slotLoop.keepAlive(false)
+            slotLoop.breakEventloop()
+        }
         netThread.join(5_000)
         slotThread.join(5_000)
     }
 
     def 'test already completed result exception same-reactor and non-reactor paths'() {
         given:
-        def donePromise = new SettablePromise<Reply>()
-        donePromise.set(OKReply.INSTANCE)
-        def doneReply = new AsyncReply(donePromise)
+        def doneReply = new AsyncReply()
+        doneReply.complete(OKReply.INSTANCE)
 
-        def failedPromise = new SettablePromise<Reply>()
-        failedPromise.setException(new IllegalStateException('already failed'))
-        def failedReply = new AsyncReply(failedPromise)
+        def failedReply = new AsyncReply()
+        failedReply.completeExceptionally(new IllegalStateException('already failed'))
 
-        def pendingPromise = new SettablePromise<Reply>()
-        def pendingReply = new AsyncReply(pendingPromise)
+        def pendingReply = new AsyncReply()
 
         when: 'already completed result and exception use fast path'
         def p1 = doneReply.toPromiseOnCurrentReactor()
@@ -161,11 +167,11 @@ class AsyncReplyTest extends Specification {
         def p3 = pendingReply.toPromiseOnCurrentReactor()
         Reply received = null
         p3.whenResult { r -> received = r }
-        pendingPromise.set(NilReply.INSTANCE)
+        pendingReply.complete(NilReply.INSTANCE)
 
         then:
         received == NilReply.INSTANCE
-        pendingReply.future.isDone()
+        pendingReply.getFuture().isDone()
     }
 
     def 'test same-reactor completion runs inline on reactor thread'() {
@@ -182,7 +188,7 @@ class AsyncReplyTest extends Specification {
         when:
         loop.execute {
             def p = new SettablePromise<Reply>()
-            def ar = new AsyncReply(p)
+            def ar = AsyncReply.from(p)
             ar.toPromiseOnCurrentReactor().whenResult { r ->
                 callbackThreadRef.set(Thread.currentThread())
                 resultRef.set(r)
@@ -197,7 +203,10 @@ class AsyncReplyTest extends Specification {
         resultRef.get() == PongReply.INSTANCE
 
         cleanup:
-        loop.execute { loop.keepAlive(false) }
+        loop.execute {
+            loop.keepAlive(false)
+            loop.breakEventloop()
+        }
         loopThread.join(5_000)
     }
 
@@ -507,8 +516,20 @@ class AsyncReplyTest extends Specification {
     }
 
     def 'test CommandResult supertype hierarchy'() {
-        expect:
+        given:
+        def asyncReply = new AsyncReply()
+        asyncReply.complete(OKReply.INSTANCE)
+        CommandResult received = null
+        Callback<CommandResult> superCb = { CommandResult r, Exception e -> received = r }
+
+        when:
+        asyncReply.pipeTo(superCb)
+
+        then:
         OKReply.INSTANCE instanceof CommandResult
+        OKReply.INSTANCE instanceof Reply
         new AsyncReply() instanceof CommandResult
+        !(new AsyncReply() instanceof Reply)
+        received == OKReply.INSTANCE
     }
 }

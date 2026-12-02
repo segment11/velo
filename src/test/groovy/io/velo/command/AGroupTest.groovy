@@ -521,7 +521,7 @@ class AGroupTest extends Specification {
                 oneSlot.slotWorkerEventloop = target
                 localPersist.fixSlotThreadId(slot, worker.threadId())
                 int attemptsBefore = recordingBinlog.attempts.get()
-                Reply pending = null
+                CommandResult pending = null
                 try {
                     pending = aGroup.execute(command)
                     assert pending instanceof AsyncReply

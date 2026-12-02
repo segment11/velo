@@ -1,7 +1,9 @@
 package io.velo.reply
 
-import io.activej.promise.SettablePromise
+import io.activej.promise.Promise
 import spock.lang.Specification
+
+import java.util.concurrent.CompletableFuture
 
 class RESPReplyTest extends Specification {
     def 'test static'() {
@@ -153,13 +155,17 @@ class RESPReplyTest extends Specification {
     }
 
     def 'test async reply'() {
-        // just a wrapper, no need to test
         given:
-        SettablePromise<Reply> finalPromise = new SettablePromise<>()
-        def asyncReply = new AsyncReply(finalPromise)
+        def future = new CompletableFuture<Reply>()
+        def asyncReply = new AsyncReply(future)
+        def fromPromise = AsyncReply.from(Promise.<Reply> of(OKReply.INSTANCE))
 
         expect:
-        asyncReply.settablePromise == finalPromise
-        asyncReply.buffer() == null
+        asyncReply.getFuture() === future
+        asyncReply instanceof CommandResult
+        !(asyncReply instanceof Reply)
+        fromPromise instanceof CommandResult
+        !(fromPromise instanceof Reply)
+        fromPromise.getFuture().join() == OKReply.INSTANCE
     }
 }

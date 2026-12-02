@@ -10,9 +10,11 @@ import io.velo.reply.AsyncReply
 import io.velo.reply.BulkReply
 import io.velo.reply.MultiBulkReply
 import io.velo.reply.NilReply
+import io.velo.reply.Reply
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -623,7 +625,7 @@ class BlockingListTest extends Specification {
 
         and: 'helper producing an AsyncReply that loses the race between isDone and complete'
         def makeRacingReply = {
-            return new AsyncReply() {
+            def racingFuture = new CompletableFuture<Reply>() {
                 @Override
                 boolean isDone() {
                     if (!super.isDone()) {
@@ -633,6 +635,7 @@ class BlockingListTest extends Specification {
                     return true
                 }
             }
+            return new AsyncReply(racingFuture)
         }
 
         when: 'pre-completed waiter without tryMarkDelivered preserves all pushed elements'

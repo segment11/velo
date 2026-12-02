@@ -65,11 +65,11 @@ class FGroupTest extends Specification {
     final short slot = 0
     final short slot1 = 1
 
-    private static Reply resolveReply(Reply reply) {
+    private static Reply resolveReply(CommandResult reply) {
         if (reply instanceof AsyncReply) {
             return ((AsyncReply) reply).future.join()
         }
-        return reply
+        return reply as Reply
     }
 
     def 'test failover'() {

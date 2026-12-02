@@ -6,7 +6,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
 import io.activej.async.callback.Callback;
-import io.activej.bytebuf.ByteBuf;
 import io.activej.promise.Promise;
 import io.activej.promise.SettablePromise;
 import io.activej.reactor.Reactor;
@@ -18,8 +17,7 @@ import org.jetbrains.annotations.Nullable;
  * (such as slot workers) can settle replies safely while the consumer ({@code net-worker})
  * receives completion strictly on its own ActiveJ {@link Reactor}.
  */
-public class AsyncReply implements Reply {
-    private final SettablePromise<Reply> settablePromise;
+public final class AsyncReply implements CommandResult {
     private final CompletableFuture<Reply> future;
 
     /**
@@ -35,30 +33,7 @@ public class AsyncReply implements Reply {
      * @param future the future backing this asynchronous reply
      */
     public AsyncReply(@NotNull CompletableFuture<Reply> future) {
-        this.settablePromise = null;
         this.future = Objects.requireNonNull(future, "future");
-    }
-
-    /**
-     * Constructs an asynchronous reply and immediately attaches a bridge from {@code settablePromise}
-     * to the internal thread-safe {@link CompletableFuture} on the calling thread.
-     *
-     * @param settablePromise the promise for the asynchronous reply
-     * @deprecated Use {@link #AsyncReply()}, {@link #AsyncReply(CompletableFuture)}, or {@link #from(Promise)} instead.
-     */
-    @Deprecated(forRemoval = true)
-    public AsyncReply(SettablePromise<Reply> settablePromise) {
-        this.settablePromise = settablePromise;
-        this.future = new CompletableFuture<>();
-        if (settablePromise != null) {
-            settablePromise.whenComplete((r, e) -> {
-                if (e != null) {
-                    this.future.completeExceptionally(e);
-                } else {
-                    this.future.complete(r);
-                }
-            });
-        }
     }
 
     /**
@@ -127,7 +102,7 @@ public class AsyncReply implements Reply {
      *
      * @param callback the callback to notify on completion
      */
-    public void pipeTo(@NotNull Callback<Reply> callback) {
+    public void pipeTo(@NotNull Callback<? super Reply> callback) {
         Objects.requireNonNull(callback, "callback");
         if (future.isDone()) {
             Reply result;
@@ -151,16 +126,6 @@ public class AsyncReply implements Reply {
     }
 
     /**
-     * @return the promise backing this asynchronous reply, or {@code null} when constructed without one
-     * @deprecated Use {@link #getFuture()}, {@link #complete(Reply)}, {@link #completeExceptionally(Throwable)},
-     *             or {@link #pipeTo(Callback)} instead.
-     */
-    @Deprecated(forRemoval = true)
-    public @Nullable SettablePromise<Reply> getSettablePromise() {
-        return settablePromise;
-    }
-
-    /**
      * @return the thread-safe future reflecting completion of this asynchronous reply
      */
     public @NotNull CompletableFuture<Reply> getFuture() {
@@ -170,7 +135,6 @@ public class AsyncReply implements Reply {
     /**
      * Returns a {@link Promise} that settles on the caller's current ActiveJ {@link Reactor}
      * (or inline if already completed or called outside a reactor thread, such as in unit tests).
-     * Never attaches callbacks directly to {@link #settablePromise} from a foreign thread.
      *
      * @return a reactor-confined promise for the asynchronous reply
      */
@@ -202,10 +166,5 @@ public class AsyncReply implements Reply {
             return ex;
         }
         return new RuntimeException(cause);
-    }
-
-    @Override
-    public ByteBuf buffer() {
-        return null;
     }
 }

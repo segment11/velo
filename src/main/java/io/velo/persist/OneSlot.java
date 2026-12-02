@@ -662,7 +662,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
         // Fallback for callers not on a reactor (unit tests). Completion fires on the
         // target slot's eventloop thread; polling from the test thread via
-        // settablePromise.getResult() is safe because the test drives a single flow.
+        // future.getNow(null) / future.join() is safe because the test drives a single flow.
         SettablePromise<Void> promise = new SettablePromise<>();
         slotWorkerEventloop.execute(() -> {
             try {

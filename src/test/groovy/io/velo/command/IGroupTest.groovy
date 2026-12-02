@@ -364,7 +364,7 @@ class IGroupTest extends Specification {
         reply instanceof DoubleReply
     }
 
-    private static List<String> infoHeaders(Reply reply) {
+    private static List<String> infoHeaders(CommandResult reply) {
         if (reply instanceof AsyncReply) {
             reply = (reply as AsyncReply).future.join()
         }

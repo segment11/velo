@@ -604,13 +604,11 @@ public class MultiWorkerServer extends Launcher {
             }
 
             var targetHandler = requestHandlerArray[0];
-            var result = targetHandler.handle(request, socket);
-
-            if (result instanceof AsyncReply asyncReply) {
-                return transferAsyncReply(request, asyncReply, veloUserData.isResp3);
-            } else {
-                return Promise.of(serializeReply(request, (Reply) result, veloUserData.isResp3));
-            }
+            return switch (targetHandler.handle(request, socket)) {
+                case null -> Promise.of(null);
+                case Reply reply -> Promise.of(serializeReply(request, reply, veloUserData.isResp3));
+                case AsyncReply asyncReply -> transferAsyncReply(request, asyncReply, veloUserData.isResp3);
+            };
         }
 
         RequestHandler targetHandler;
@@ -667,11 +665,10 @@ public class MultiWorkerServer extends Launcher {
 
         var p = Promise.ofFuture(targetEventloop.<Reply>submit(cb -> {
             try {
-                var result = targetHandler.handle(request, socket);
-                if (result instanceof AsyncReply asyncReply) {
-                    asyncReply.pipeTo(cb::accept);
-                } else {
-                    cb.accept((Reply) result, null);
+                switch (targetHandler.handle(request, socket)) {
+                    case null -> cb.accept(null, null);
+                    case Reply reply -> cb.accept(reply, null);
+                    case AsyncReply asyncReply -> asyncReply.pipeTo(cb);
                 }
             } catch (Throwable t) {
                 cb.accept(null, t instanceof Exception ex ? ex : new RuntimeException(t));
