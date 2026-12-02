@@ -90,7 +90,7 @@ public class SeqBinlog implements NeedCleanUp {
     private final File binlogDir;
     private final long maxFileLength;
     private final int maxKeepFiles;
-    private long replId;
+    private volatile long replId;
 
     private final TreeMap<Long, File> filesByStartLsn = new TreeMap<>();
     private final LinkedHashMap<Long, FetchWaiter> parkedWaiters = new LinkedHashMap<>();
@@ -112,11 +112,13 @@ public class SeqBinlog implements NeedCleanUp {
             };
 
     private FileChannel activeChannel;
-    private long activeStartLsn;
+    private volatile long activeStartLsn;
     private long activeSize;
-    private long headLsn;
-    private boolean closed;
-    private boolean rebasing;
+    private volatile long headLsn;
+    private volatile long earliestLsn;
+    private volatile int fileCount;
+    private volatile boolean closed;
+    private volatile boolean rebasing;
 
     /**
      * Opens or initializes a sequential binlog using default limits from {@link ConfForSlot#global}.
@@ -189,6 +191,7 @@ public class SeqBinlog implements NeedCleanUp {
             activeSize = recoverActiveFile(opened, activeFile);
             activeChannel = opened;
             headLsn = activeStartLsn + activeSize;
+            publishFileMetrics();
         } catch (Throwable t) {
             closeQuietly(opened);
             throw t;
@@ -295,6 +298,7 @@ public class SeqBinlog implements NeedCleanUp {
         this.activeStartLsn = 0L;
         this.activeSize = 0L;
         this.headLsn = 0L;
+        publishFileMetrics();
 
         writeMeta(effectiveReplId);
         this.replId = effectiveReplId;
@@ -306,6 +310,7 @@ public class SeqBinlog implements NeedCleanUp {
 
         this.activeChannel = freshChannel;
         this.filesByStartLsn.put(0L, freshFile);
+        publishFileMetrics();
     }
 
     /**
@@ -490,7 +495,7 @@ public class SeqBinlog implements NeedCleanUp {
      * @return the earliest retained LSN
      */
     public long earliestLsn() {
-        return filesByStartLsn.isEmpty() ? activeStartLsn : filesByStartLsn.firstKey();
+        return earliestLsn;
     }
 
     /**
@@ -499,7 +504,12 @@ public class SeqBinlog implements NeedCleanUp {
      * @return the retained file count
      */
     public int fileCount() {
-        return filesByStartLsn.size();
+        return fileCount;
+    }
+
+    private void publishFileMetrics() {
+        this.earliestLsn = filesByStartLsn.isEmpty() ? activeStartLsn : filesByStartLsn.firstKey();
+        this.fileCount = filesByStartLsn.size();
     }
 
     /**
@@ -681,6 +691,7 @@ public class SeqBinlog implements NeedCleanUp {
             }
             deleteFileQuietly(file);
         }
+        publishFileMetrics();
     }
 
     private void rotateActiveFile() throws IOException {
@@ -698,6 +709,7 @@ public class SeqBinlog implements NeedCleanUp {
 
         closeQuietly(oldChannel);
         enforceRetention();
+        publishFileMetrics();
     }
 
     private void enforceRetention() {

@@ -3,11 +3,16 @@ package io.velo.repl.v2
 import spock.lang.Specification
 import spock.lang.TempDir
 
+import java.lang.reflect.Modifier
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class SeqBinlogTest extends Specification {
 
@@ -1226,5 +1231,64 @@ class SeqBinlogTest extends Specification {
         appendRetBinlog?.cleanUp()
         closeDuringWakeBinlog?.cleanUp()
         rebaseDuringWakeBinlog?.cleanUp()
+    }
+
+    def 'test cross-thread visibility fields are volatile and concurrent readers never throw'() {
+        expect: 'fields read by INFO/ROLE/metrics from foreign threads must be volatile'
+        Modifier.isVolatile(SeqBinlog.getDeclaredField('replId').modifiers)
+        Modifier.isVolatile(SeqBinlog.getDeclaredField('headLsn').modifiers)
+        Modifier.isVolatile(SeqBinlog.getDeclaredField('earliestLsn').modifiers)
+        Modifier.isVolatile(SeqBinlog.getDeclaredField('fileCount').modifiers)
+        Modifier.isVolatile(SeqBinlog.getDeclaredField('closed').modifiers)
+        Modifier.isVolatile(SeqBinlog.getDeclaredField('rebasing').modifiers)
+
+        when: 'a writer rotates, flushes, and rebases while a foreign reader inspects metadata'
+        def slotDir = new File(tempDir, 'slot-concurrent-vis')
+        def binlog = new SeqBinlog((short) 0, slotDir, 32L, 3, 100L)
+        def stop = new AtomicBoolean(false)
+        def failure = new AtomicReference<Throwable>()
+        def ready = new CountDownLatch(2)
+
+        def reader = Thread.start {
+            ready.countDown()
+            try {
+                while (!stop.get() && failure.get() == null) {
+                    long head = binlog.headLsn()
+                    long earliest = binlog.earliestLsn()
+                    int count = binlog.fileCount()
+                    long id = binlog.replId()
+                    binlog.isRebasing()
+                    assert head >= 0L
+                    assert earliest >= 0L
+                    assert count >= 0
+                    assert id != 0L
+                }
+            } catch (Throwable t) {
+                failure.compareAndSet(null, t)
+            }
+        }
+
+        ready.countDown()
+        ready.await(5, TimeUnit.SECONDS)
+        def rec = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'payload-12345678'.getBytes(StandardCharsets.UTF_8))
+        for (int i = 0; i < 60 && failure.get() == null; i++) {
+            binlog.append(rec)
+            if (i % 15 == 10) {
+                binlog.onFlushDb()
+            }
+            if (i % 25 == 24) {
+                binlog.rebase(200L + i)
+            }
+        }
+        stop.set(true)
+        reader.join(5000)
+
+        then:
+        failure.get() == null
+        binlog.fileCount() >= 1
+        binlog.headLsn() >= binlog.earliestLsn()
+
+        cleanup:
+        binlog?.cleanUp()
     }
 }
