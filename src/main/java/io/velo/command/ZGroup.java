@@ -5,6 +5,7 @@ import io.activej.promise.Promise;
 import io.activej.promise.Promises;
 import io.velo.*;
 import io.velo.persist.KeyLoader;
+import io.velo.persist.ReadonlyException;
 import io.velo.reply.*;
 import io.velo.type.RedisHashKeys;
 import io.velo.type.RedisZSet;
@@ -1885,12 +1886,37 @@ public class ZGroup extends BaseCommand {
         return replies[0];
     }
 
-    private Reply zrange(byte[][] dd) {
+    private CommandResult zrange(byte[][] dd) {
         return zrange(dd, null);
     }
 
+    private CommandResult storeZSetResult(RedisZSet dstRz, SlotWithKeyHash dstSlotWithKeyHash) {
+        var resultReply = dstRz.isEmpty() ? IntegerReply.REPLY_0 : new IntegerReply(dstRz.size());
+        // the dst key is the last key, handle() runs on the src key's slot worker,
+        // dispatch the store to the dst slot eventloop and await completion before replying
+        if (!isCrossRequestWorker) {
+            saveRedisZSet(dstRz, dstSlotWithKeyHash);
+            return resultReply;
+        }
+        var asyncReply = new AsyncReply();
+        var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
+        dstOneSlot.asyncRun(() -> saveRedisZSet(dstRz, dstSlotWithKeyHash)).whenComplete((r, e) -> {
+            if (e != null) {
+                if (e instanceof ReadonlyException || e.getCause() instanceof ReadonlyException) {
+                    asyncReply.complete(ErrorReply.READONLY);
+                } else {
+                    log.error("zrangestore to destination slot={} failed", dstSlotWithKeyHash.slot(), e);
+                    asyncReply.completeExceptionally(Utils.wrapException("zrangestore", e));
+                }
+                return;
+            }
+            asyncReply.complete(resultReply);
+        });
+        return asyncReply;
+    }
+
     @VisibleForTesting
-    Reply zrange(byte[][] dd, String dstKey) {
+    CommandResult zrange(byte[][] dd, String dstKey) {
         if (dd.length < 4) {
             return ErrorReply.FORMAT;
         }
@@ -2155,16 +2181,7 @@ public class ZGroup extends BaseCommand {
 
             if (doStore) {
                 var dstSlotWithKeyHash = slotWithKeyHashListParsed.getLast();
-                // the dst key is the last key, handle() runs on the src key's slot worker,
-                // dispatch the store to the dst slot eventloop so the write stays on the owner
-                if (!isCrossRequestWorker) {
-                    saveRedisZSet(dstRz, dstSlotWithKeyHash);
-                } else {
-                    var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
-                    dstOneSlot.asyncExecute(() -> saveRedisZSet(dstRz, dstSlotWithKeyHash));
-                }
-
-                return dstRz.isEmpty() ? IntegerReply.REPLY_0 : new IntegerReply(dstRz.size());
+                return storeZSetResult(dstRz, dstSlotWithKeyHash);
             }
 
             // offset is too big, replies include null
@@ -2207,16 +2224,7 @@ public class ZGroup extends BaseCommand {
 
             if (doStore) {
                 var dstSlotWithKeyHash = slotWithKeyHashListParsed.getLast();
-                // the dst key is the last key, handle() runs on the src key's slot worker,
-                // dispatch the store to the dst slot eventloop so the write stays on the owner
-                if (!isCrossRequestWorker) {
-                    saveRedisZSet(dstRz, dstSlotWithKeyHash);
-                } else {
-                    var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
-                    dstOneSlot.asyncExecute(() -> saveRedisZSet(dstRz, dstSlotWithKeyHash));
-                }
-
-                return dstRz.isEmpty() ? IntegerReply.REPLY_0 : new IntegerReply(dstRz.size());
+                return storeZSetResult(dstRz, dstSlotWithKeyHash);
             }
 
             if (i == 0) {
@@ -2258,16 +2266,7 @@ public class ZGroup extends BaseCommand {
 
             if (doStore) {
                 var dstSlotWithKeyHash = slotWithKeyHashListParsed.getLast();
-                // the dst key is the last key, handle() runs on the src key's slot worker,
-                // dispatch the store to the dst slot eventloop so the write stays on the owner
-                if (!isCrossRequestWorker) {
-                    saveRedisZSet(dstRz, dstSlotWithKeyHash);
-                } else {
-                    var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
-                    dstOneSlot.asyncRun(() -> saveRedisZSet(dstRz, dstSlotWithKeyHash));
-                }
-
-                return dstRz.isEmpty() ? IntegerReply.REPLY_0 : new IntegerReply(dstRz.size());
+                return storeZSetResult(dstRz, dstSlotWithKeyHash);
             }
 
             if (i == 0) {

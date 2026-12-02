@@ -11,12 +11,14 @@ import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
 import io.velo.persist.OneSlot
+import io.velo.persist.ReadonlyException
 import io.velo.reply.*
 import io.velo.type.RedisHashKeys
 import io.velo.type.RedisZSet
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -641,6 +643,107 @@ class ZGroupPart2Test extends Specification {
         def reply = zGroup.execute('zrangestore dst a 1 4 limit 0 0')
         then:
         reply == ErrorReply.SYNTAX
+
+        when: 'P1 regression: cross-slot zrangestore awaits dst slot write for index, lex, score and propagates errors'
+        def dstEventloop = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(10))
+                .build()
+        dstEventloop.keepAlive(true)
+        def dstThread = new Thread({ dstEventloop.run() }, 'zrangestore-dst-loop')
+        dstThread.start()
+        Thread.sleep(50)
+
+        def eventloopCurrent = Eventloop.builder()
+                .withCurrentThread()
+                .withIdleInterval(Duration.ofMillis(10))
+                .build()
+
+        def localPersist = LocalPersist.instance
+        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
+        localPersist.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
+        localPersist.addOneSlot((short) 1, dstEventloop)
+
+        def failMode = new AtomicInteger(0) // 0=ok, 1=readonly, 2=runtime error
+        def dstStore = new InMemoryGetSet() {
+            @Override
+            void put(short writeSlot, String key, int bucketIndex, CompressedValue cv) {
+                if (writeSlot == 1) {
+                    if (failMode.get() == 1) {
+                        throw new ReadonlyException()
+                    }
+                    if (failMode.get() == 2) {
+                        throw new IllegalStateException('dst write boom')
+                    }
+                }
+                super.put(writeSlot, key, bucketIndex, cv)
+            }
+        }
+
+        def crossGroup = new ZGroup(null, null, null)
+        crossGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 2))
+        crossGroup.byPassGetSet = dstStore
+        crossGroup.crossRequestWorker = true
+
+        def srcKey = (1..100).collect { 'zrs-src-' + it }.find { BaseCommand.slot(it, 2).slot() == 0 }
+        def dstKeyIdx = (1..100).collect { 'zrs-dst-idx-' + it }.find { BaseCommand.slot(it, 2).slot() == 1 }
+        def dstKeyLex = (1..100).collect { 'zrs-dst-lex-' + it }.find { BaseCommand.slot(it, 2).slot() == 1 }
+        def dstKeyScore = (1..100).collect { 'zrs-dst-score-' + it }.find { BaseCommand.slot(it, 2).slot() == 1 }
+
+        def srcRz = new RedisZSet()
+        srcRz.add(1.0, 'm1')
+        srcRz.add(2.0, 'm2')
+        srcRz.add(3.0, 'm3')
+        def srcCv = Mock.prepareCompressedValueList(1)[0]
+        srcCv.dictSeqOrSpType = CompressedValue.SP_TYPE_ZSET
+        srcCv.compressedData = srcRz.encode()
+        dstStore.put((short) 0, srcKey, 0, srcCv)
+
+        def idxReply = crossGroup.execute("zrangestore $dstKeyIdx $srcKey 0 -1")
+        eventloopCurrent.run()
+        def lexReply = crossGroup.execute("zrangestore $dstKeyLex $srcKey [m1 [m3 BYLEX")
+        eventloopCurrent.run()
+        def scoreReply = crossGroup.execute("zrangestore $dstKeyScore $srcKey 1 3 BYSCORE")
+        eventloopCurrent.run()
+        then:
+        idxReply instanceof AsyncReply
+        ((idxReply as AsyncReply).future.get(5, TimeUnit.SECONDS) as IntegerReply).integer == 3
+        ZGroup.getRedisZSet(BaseCommand.slot(dstKeyIdx, 2), crossGroup).size() == 3
+
+        lexReply instanceof AsyncReply
+        ((lexReply as AsyncReply).future.get(5, TimeUnit.SECONDS) as IntegerReply).integer == 3
+        ZGroup.getRedisZSet(BaseCommand.slot(dstKeyLex, 2), crossGroup).size() == 3
+
+        scoreReply instanceof AsyncReply
+        ((scoreReply as AsyncReply).future.get(5, TimeUnit.SECONDS) as IntegerReply).integer == 3
+        ZGroup.getRedisZSet(BaseCommand.slot(dstKeyScore, 2), crossGroup).size() == 3
+
+        when: 'destination slot rejects write with ReadonlyException'
+        failMode.set(1)
+        def roReply = crossGroup.execute("zrangestore $dstKeyIdx $srcKey 0 -1")
+        eventloopCurrent.run()
+        then:
+        roReply instanceof AsyncReply
+        (roReply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ErrorReply.READONLY
+
+        when: 'destination slot throws an unexpected runtime error'
+        failMode.set(2)
+        def errReply = crossGroup.execute("zrangestore $dstKeyScore $srcKey 1 3 BYSCORE")
+        eventloopCurrent.run()
+        boolean failed = false
+        try {
+            (errReply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        } catch (ExecutionException ignored) {
+            failed = true
+        }
+        then:
+        errReply instanceof AsyncReply
+        failed
+
+        cleanup:
+        dstEventloop?.breakEventloop()
+        dstThread?.join(5000)
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
     }
 
     def 'test zrevrange'() {
