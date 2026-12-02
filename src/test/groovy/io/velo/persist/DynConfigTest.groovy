@@ -10,6 +10,8 @@ import io.velo.type.RedisList
 import io.velo.type.RedisZSet
 import spock.lang.Specification
 
+import java.nio.file.Files
+
 class DynConfigTest extends Specification {
     final short slot = 0
 
@@ -242,5 +244,43 @@ class DynConfigTest extends Specification {
         cleanup:
         tmpFile.delete()
         tmpFile2.delete()
+    }
+
+    def 'test update persists atomically and preserves memory and disk state on IO failure'() {
+        given:
+        def tmpDir = Files.createTempDirectory('dynconfig-p1-').toFile()
+        def cfgFile = new File(tmpDir, 'dyn-config.json')
+        def oneSlot = new OneSlot(slot)
+        def config = new DynConfig(slot, cfgFile, oneSlot)
+        config.update('keys.matchMaxCount', '200')
+        def diskBefore = cfgFile.text
+
+        when: 'atomic staging temp file is blocked by a directory so persistence fails'
+        def tmpBlocker = new File(tmpDir, 'dyn-config.json.tmp')
+        assert tmpBlocker.mkdir()
+        boolean threw = false
+        try {
+            config.update('keys.matchMaxCount', '999')
+        } catch (IOException ignored) {
+            threw = true
+        } finally {
+            tmpBlocker.deleteDir()
+        }
+
+        then: 'IOException is thrown and both in-memory map and on-disk JSON remain unchanged'
+        threw
+        config.get('keys.matchMaxCount') == 200
+        cfgFile.text == diskBefore
+
+        when: 'after blocker is removed, subsequent update succeeds and leaves no stale .tmp file'
+        config.update('keys.matchMaxCount', '300')
+
+        then:
+        config.get('keys.matchMaxCount') == 300
+        !tmpBlocker.exists()
+        new ObjectMapper().readValue(cfgFile, HashMap)['keys.matchMaxCount'] == 300
+
+        cleanup:
+        tmpDir?.deleteDir()
     }
 }
