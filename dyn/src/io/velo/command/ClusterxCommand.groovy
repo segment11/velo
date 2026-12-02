@@ -671,6 +671,7 @@ migrating_state:ok
                 def oneSlot = localPersist.oneSlot(innerSlot)
                 if (oneSlot != null && oneSlot.readonly) {
                     SettablePromise<Reply> finalPromise = new SettablePromise<>()
+                    def asyncReply = new AsyncReply(finalPromise)
                     oneSlot.asyncRun(RunnableEx.of {
                         oneSlot.readonly = false
                     }).whenComplete { done, e ->
@@ -681,7 +682,7 @@ migrating_state:ok
                             completePromiseOnSocketReactor(finalPromise, OK)
                         }
                     }
-                    return new AsyncReply(finalPromise)
+                    return asyncReply
                 }
             }
             return OK

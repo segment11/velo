@@ -118,8 +118,9 @@ public class WGroup extends BaseCommand {
                 return new IntegerReply(currentCount);
             }
             SettablePromise<Reply> finalPromise = new SettablePromise<>();
+            var asyncReply = new AsyncReply(finalPromise);
             registerEventDrivenWait(oneSlot, registry, finalPromise, lastSetLsn, requiredReplicas, timeoutMillis);
-            return finalPromise.isComplete() ? finalPromise.getResult() : new AsyncReply(finalPromise);
+            return finalPromise.isComplete() ? finalPromise.getResult() : asyncReply;
         }
 
         SettablePromise<Reply> finalPromise = new SettablePromise<>();

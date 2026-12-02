@@ -235,13 +235,14 @@ public class XGroup extends BaseCommand {
             case DownstreamRegistry.SyncResult(var wireReply) -> toReplReply(sessionId, slot, wireReply);
             case DownstreamRegistry.DeferredResult(var future) -> {
                 SettablePromise<Reply> promise = new SettablePromise<>();
+                var asyncReply = new AsyncReply(promise);
                 future.whenComplete((wireReply, err) -> {
                     Reply finalReply = err != null
                             ? Repl.error(sessionId, slot, ReplErrorCode.INTERNAL, err.getMessage())
                             : toReplReply(sessionId, slot, wireReply);
                     completePromiseOnSocketReactor(promise, finalReply);
                 });
-                yield new AsyncReply(promise);
+                yield asyncReply;
             }
         };
     }

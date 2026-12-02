@@ -692,8 +692,7 @@ public class MultiWorkerServer extends Launcher {
      */
     @VisibleForTesting
     public Promise<ByteBuf> transferAsyncReply(Request request, AsyncReply reply, boolean isResp3) {
-        var promise = reply.getSettablePromise();
-        return promise.map((r, e) -> {
+        return reply.toPromiseOnCurrentReactor().map((r, e) -> {
             if (e != null) {
                 var errorReply = new ErrorReply(e.getMessage());
                 return request.isHttp() ? wrapHttpResponse(errorReply) : errorReply.buffer();
