@@ -139,8 +139,7 @@ public class RequestHandler {
     private SGroup reuseSGroup;
 
     /**
-     * Initializes the command groups.
-     * These command groups can be reused in the same worker thread.
+     * Initializes the read-only command-group parser table and the dedicated synchronous GET/SET fast-path instances.
      */
     private void initCommandGroups() {
         commandGroups[0] = new AGroup(null, null, null);
@@ -171,16 +170,52 @@ public class RequestHandler {
         commandGroups[25] = new ZGroup(null, null, null);
 
         for (var commandGroup : commandGroups) {
-            commandGroup.snowFlake = snowFlake;
             commandGroup.init(this);
         }
 
-        reuseGGroup = (GGroup) commandGroups[6];
-        reuseSGroup = (SGroup) commandGroups[18];
+        // Dedicated private instances for synchronous single-key GET and 3-arg SET shortcuts,
+        // never aliased to commandGroups[] or shared with async commands.
+        reuseGGroup = new GGroup(null, null, null);
+        reuseGGroup.init(this);
+        reuseSGroup = new SGroup(null, null, null);
+        reuseSGroup.init(this);
+    }
+
+    private BaseCommand createCommandGroup(byte firstByte, String cmd, byte[][] data, ITcpSocket socket, Request request) {
+        BaseCommand commandGroup = switch (firstByte) {
+            case 'a' -> new AGroup(cmd, data, socket);
+            case 'b' -> new BGroup(cmd, data, socket);
+            case 'c' -> new CGroup(cmd, data, socket);
+            case 'd' -> new DGroup(cmd, data, socket);
+            case 'e' -> new EGroup(cmd, data, socket);
+            case 'f' -> new FGroup(cmd, data, socket);
+            case 'g' -> new GGroup(cmd, data, socket);
+            case 'h' -> new HGroup(cmd, data, socket);
+            case 'i' -> new IGroup(cmd, data, socket);
+            case 'j' -> new JGroup(cmd, data, socket);
+            case 'k' -> new KGroup(cmd, data, socket);
+            case 'l' -> new LGroup(cmd, data, socket);
+            case 'm' -> new MGroup(cmd, data, socket);
+            case 'n' -> new NGroup(cmd, data, socket);
+            case 'o' -> new OGroup(cmd, data, socket);
+            case 'p' -> new PGroup(cmd, data, socket);
+            case 'q' -> new QGroup(cmd, data, socket);
+            case 'r' -> new RGroup(cmd, data, socket);
+            case 's' -> new SGroup(cmd, data, socket);
+            case 't' -> new TGroup(cmd, data, socket);
+            case 'u' -> new UGroup(cmd, data, socket);
+            case 'v' -> new VGroup(cmd, data, socket);
+            case 'w' -> new WGroup(cmd, data, socket);
+            case 'x' -> new XGroup(cmd, data, socket);
+            case 'y' -> new YGroup(cmd, data, socket);
+            case 'z' -> new ZGroup(cmd, data, socket);
+            default -> throw new IllegalArgumentException("Invalid command first byte: " + firstByte);
+        };
+        return commandGroup.init(this, request);
     }
 
     /**
-     * Gets the command group for the given first byte.
+     * Gets the read-only command group parser for the given first byte.
      *
      * @param firstByte the first byte of the command
      * @return the command group
@@ -189,11 +224,10 @@ public class RequestHandler {
         return commandGroups[firstByte - 'a'];
     }
 
-    private final ArrayList<BaseCommand.SlotWithKeyHash> emptySlotWithKeyHashList = new ArrayList<>();
-
     /**
      * Parses the slots for the given request.
-     * This method is not thread safe.
+     * Safe for concurrent net-worker calls because {@code commandGroups} is a read-only parser table
+     * and {@code parseSlots} implementations are pure functions of their arguments.
      *
      * @param request the request
      */
@@ -212,7 +246,7 @@ public class RequestHandler {
                 || cmd.equals(QUIT_COMMAND)
                 || cmd.equals(HELLO_COMMAND)
                 || cmd.equals(AUTH_COMMAND)) {
-            request.setSlotWithKeyHashList(emptySlotWithKeyHashList);
+            request.setSlotWithKeyHashList(new ArrayList<>(0));
             return;
         }
 
@@ -548,6 +582,8 @@ public class RequestHandler {
                 } catch (Exception e) {
                     log.error("Set error, key={}", Wal.keyString(keyBytes), e);
                     return new ErrorReply(e.getMessage());
+                } finally {
+                    reuseSGroup.bigStringNoMemoryCopy = null;
                 }
 
                 return OKReply.INSTANCE;
@@ -562,8 +598,7 @@ public class RequestHandler {
                 return ErrorReply.FORMAT;
             }
 
-            var commandGroup = commandGroups[firstByte - 'a'];
-            commandGroup.resetContext(cmd, data, socket, request);
+            var commandGroup = createCommandGroup(firstByte, cmd, data, socket, request);
             try {
                 var reply = commandGroup.handle();
                 if (reply instanceof ErrorReply) {

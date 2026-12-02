@@ -17,6 +17,7 @@ import io.velo.repl.v2.ReplPayloads
 import io.velo.repl.v2.RoleController
 import io.velo.reply.BulkReply
 import io.velo.reply.ErrorReply
+import io.velo.reply.MultiBulkReply
 import io.velo.reply.NilReply
 import io.velo.reply.OKReply
 import spock.lang.Specification
@@ -885,6 +886,80 @@ class RequestHandlerTest extends Specification {
         cleanup:
         RoleController.resetForTest()
         ConfForGlobal.PASSWORD = null
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test per request command isolation and dedicated get set shortcuts'() {
+        given:
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+        oneSlot.dynConfig.binlogOn = false
+
+        def snowFlake = new SnowFlake(1, 1)
+        def requestHandler = new RequestHandler(workerId, netWorkers, slotNumber, snowFlake, Config.create())
+        oneSlot.setRequestHandler(requestHandler)
+
+        def loop = Eventloop.builder().withIdleInterval(Duration.ofMillis(100)).build()
+        def socket = SocketInspectorTest.mockTcpSocket(loop, 46395)
+
+        when: 'parseSlots is called for two slotless PING requests'
+        def pingReq1 = new Request(['ping'.bytes] as byte[][], false, false)
+        def pingReq2 = new Request(['ping'.bytes] as byte[][], false, false)
+        pingReq1.slotNumber = slotNumber
+        pingReq2.slotNumber = slotNumber
+        requestHandler.parseSlots(pingReq1)
+        requestHandler.parseSlots(pingReq2)
+        then: 'each request gets its own empty slot list rather than a shared mutable field'
+        pingReq1.slotWithKeyHashList.isEmpty()
+        pingReq2.slotWithKeyHashList.isEmpty()
+        !pingReq1.slotWithKeyHashList.is(pingReq2.slotWithKeyHashList)
+
+        when: 'GET, 3-arg SET, and MGET execute through RequestHandler.handle'
+        def setReq = new Request(['set'.bytes, 'k1'.bytes, 'v1'.bytes] as byte[][], false, false)
+        setReq.slotNumber = slotNumber
+        requestHandler.parseSlots(setReq)
+        def setReply = requestHandler.handle(setReq, socket)
+
+        def getReq = new Request(['get'.bytes, 'k1'.bytes] as byte[][], false, false)
+        getReq.slotNumber = slotNumber
+        requestHandler.parseSlots(getReq)
+        def getReply = requestHandler.handle(getReq, socket)
+
+        def mgetReq = new Request(['mget'.bytes, 'k1'.bytes] as byte[][], false, false)
+        mgetReq.slotNumber = slotNumber
+        requestHandler.parseSlots(mgetReq)
+        def mgetReply = requestHandler.handle(mgetReq, socket)
+
+        then: 'the parser instances returned by getA_ZGroupCommand stay read-only and unmutated'
+        setReply == OKReply.INSTANCE
+        getReply instanceof BulkReply && (getReply as BulkReply).asString() == 'v1'
+        mgetReply instanceof MultiBulkReply
+        requestHandler.getA_ZGroupCommand((byte) 'g').cmd == null
+        requestHandler.getA_ZGroupCommand((byte) 'g').data == null
+        requestHandler.getA_ZGroupCommand((byte) 's').cmd == null
+        requestHandler.getA_ZGroupCommand((byte) 's').data == null
+        requestHandler.getA_ZGroupCommand((byte) 'm').cmd == null
+        requestHandler.getA_ZGroupCommand((byte) 'm').data == null
+
+        when: 'every a..z command group dispatches a fresh per-request instance'
+        def unknownReplies = ('a'..'z').collect { ch ->
+            def req = new Request([(ch + 'unknowncmd').bytes] as byte[][], false, false)
+            req.slotNumber = slotNumber
+            requestHandler.parseSlots(req)
+            requestHandler.handle(req, socket)
+        }
+        then: 'every group answers an error reply and none of the 26 parser instances are mutated'
+        unknownReplies.every { it instanceof ErrorReply }
+        ('a'..'z').every { ch ->
+            def parser = requestHandler.getA_ZGroupCommand((byte) ch.charAt(0))
+            parser.cmd == null && parser.data == null
+        }
+
+        cleanup:
+        requestHandler.stop()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }

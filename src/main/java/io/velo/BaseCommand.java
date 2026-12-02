@@ -447,13 +447,12 @@ public abstract class BaseCommand {
     }
 
     /**
-     * Initializes this command with the request handler and request context. Test only.
+     * Initializes this command with the request handler and request context.
      *
      * @param requestHandler the request handler
      * @param request        the request holding slot/hash and cross-worker context
      * @return this BaseCommand
      */
-    @TestOnly
     public BaseCommand init(RequestHandler requestHandler, Request request) {
         this.init(requestHandler);
         this.slotWithKeyHashListParsed = request.getSlotWithKeyHashList();
