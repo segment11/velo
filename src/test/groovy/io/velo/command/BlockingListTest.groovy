@@ -228,6 +228,19 @@ class BlockingListTest extends Specification {
         asyncReply6.isDone()
         ((asyncReply6.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'c'
         bb5.length == 1
+        new String(bb5[0]) == 'b'
+
+        when: 'P0 regression: LPUSH with a BLPOP waiter must return remaining elements (not re-emit popped left element)'
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        def asyncLpushBlpop = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('a', asyncLpushBlpop, null, true)
+        def lpushRemaining = BlockingList.setReplyLPushIfBlockingListExist('a', ['a'.bytes, 'b'.bytes, 'c'.bytes] as byte[][])
+        then:
+        asyncLpushBlpop.isDone()
+        ((asyncLpushBlpop.future.getNow(null) as MultiBulkReply).replies[1] as BulkReply).asString() == 'c'
+        lpushRemaining.length == 2
+        new String(lpushRemaining[0]) == 'a'
+        new String(lpushRemaining[1]) == 'b'
 
         when:
         final short slot = 0

@@ -555,7 +555,7 @@ public class BlockingList {
             // sort back
             var fromRightToLeft = new byte[returnBytesArray.length][];
             for (int i = 0; i < fromRightToLeft.length; i++) {
-                fromRightToLeft[i] = fromLeftToRight[returnBytesArray.length - i - 1];
+                fromRightToLeft[i] = returnBytesArray[returnBytesArray.length - i - 1];
             }
             return fromRightToLeft;
         } else {
