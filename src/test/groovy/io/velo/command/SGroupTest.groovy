@@ -19,8 +19,10 @@ import spock.lang.Specification
 import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 
@@ -1682,7 +1684,95 @@ sunionstore
         then:
         reply == ErrorReply.KEY_TOO_LONG
 
+        when: 'P1 regression: cross-slot sdiffstore routes dst writes to dst slot eventloop and settles errors'
+        def dstLoop = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(10))
+                .build()
+        dstLoop.keepAlive(true)
+        def dstThread = new Thread({ dstLoop.run() }, 'sdiffstore-dst-loop')
+        dstThread.start()
+        Thread.sleep(50)
+
+        def lp = LocalPersist.instance
+        lp.addOneSlot(slot, dstLoop)
+        lp.fixSlotThreadId(slot, dstThread.threadId())
+        def writeThreadId = new AtomicLong(-1L)
+        def failMode = new AtomicInteger(0) // 0=ok, 1=readonly, 2=runtime
+        def dstStore = new InMemoryGetSet() {
+            @Override
+            void put(short s, String key, int bucketIndex, CompressedValue cv) {
+                if (s == slot && key == 'dst') {
+                    writeThreadId.set(Thread.currentThread().threadId())
+                    if (failMode.get() == 1) {
+                        throw new ReadonlyException()
+                    }
+                    if (failMode.get() == 2) {
+                        throw new IllegalStateException('sdiffstore dst boom')
+                    }
+                }
+                super.put(s, key, bucketIndex, cv)
+            }
+
+            @Override
+            boolean remove(short s, String key) {
+                if (s == slot && key == 'dst') {
+                    writeThreadId.set(Thread.currentThread().threadId())
+                    if (failMode.get() == 1) {
+                        throw new ReadonlyException()
+                    }
+                }
+                return super.remove(s, key)
+            }
+        }
+        def rhkSrc = new RedisHashKeys()
+        rhkSrc.add('m1')
+        def cvSrc = Mock.prepareCompressedValueList(1)[0]
+        cvSrc.dictSeqOrSpType = CompressedValue.SP_TYPE_SET
+        cvSrc.compressedData = rhkSrc.encode()
+        dstStore.put(slot, 'src1', 0, cvSrc)
+
+        def crossSGroup = new SGroup(null, null, null)
+        crossSGroup.from(BaseCommand.mockAGroup())
+        crossSGroup.byPassGetSet = dstStore
+        crossSGroup.crossRequestWorker = true
+
+        def okAsync = crossSGroup.execute('sdiffstore dst src1 src2')
+        eventloopCurrent.run()
+        def okReply = (okAsync as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        then:
+        okReply instanceof IntegerReply
+        (okReply as IntegerReply).integer == 1
+        writeThreadId.get() == dstThread.threadId()
+
+        when: 'dst slot throws ReadonlyException on save and on remove'
+        failMode.set(1)
+        def roSaveAsync = crossSGroup.execute('sdiffstore dst src1 src2')
+        eventloopCurrent.run()
+        def roSaveReply = (roSaveAsync as AsyncReply).future.get(5, TimeUnit.SECONDS)
+
+        dstStore.remove(slot, 'src1')
+        def roRemoveAsync = crossSGroup.execute('sdiffstore dst src1 src2')
+        eventloopCurrent.run()
+        def roRemoveReply = (roRemoveAsync as AsyncReply).future.get(5, TimeUnit.SECONDS)
+
+        failMode.set(2)
+        dstStore.put(slot, 'src1', 0, cvSrc)
+        def errAsync = crossSGroup.execute('sdiffstore dst src1 src2')
+        eventloopCurrent.run()
+        boolean errFailed = false
+        try {
+            (errAsync as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        } catch (ExecutionException ignored) {
+            errFailed = true
+        }
+        then:
+        roSaveReply == ErrorReply.READONLY
+        roRemoveReply == ErrorReply.READONLY
+        errFailed
+
         cleanup:
+        dstLoop?.breakEventloop()
+        dstThread?.join(5000)
         eventloop.breakEventloop()
     }
 

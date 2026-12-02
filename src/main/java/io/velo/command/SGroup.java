@@ -6,6 +6,7 @@ import io.activej.promise.Promises;
 import io.velo.*;
 import io.velo.dyn.CachedGroovyClassLoader;
 import io.velo.persist.KeyLoader;
+import io.velo.persist.ReadonlyException;
 import io.velo.persist.ScanCursor;
 import io.velo.persist.Wal;
 import io.velo.repl.v2.RoleController;
@@ -1473,13 +1474,9 @@ public class SGroup extends BaseCommand {
 
         var asyncReply = new AsyncReply();
 
-        // need not wait all, can optimize
-        // The dst key is the first key, so this request worker also owns the dst slot. On the
-        // reactor path (production), Promise.ofFuture bounces every source promise completion
-        // back to this reactor, so this callback and the raw removeDelay/saveRedisSet on the
-        // dst key run on the dst slot worker thread. Unlike pfmerge (bug 84.1), the dst writes
-        // here are NOT wrapped in an asyncCall: on the non-reactor fallback path this callback
-        // runs on a source slot worker thread and those writes would trip the owner-thread guard.
+        // Dispatch destination writes onto the destination slot's eventloop and settle asyncReply
+        // only after the destination write succeeds or fails, preserving owner-thread safety on
+        // both reactor and non-reactor paths and avoiding client hangs on dst errors.
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("sdiffstore error={}, isInter={}, isUnion={}", e.getMessage(), isInter, isUnion);
@@ -1493,20 +1490,13 @@ public class SGroup extends BaseCommand {
                     // a missing first key is an empty set, the union continues with the remaining keys
                     rhk = new RedisHashKeys();
                 } else {
-                    removeDelay(dstSlotWithKeyHash);
-                    asyncReply.complete(IntegerReply.REPLY_0);
+                    finishSetStore(asyncReply, dstSlotWithKeyHash, null, IntegerReply.REPLY_0);
                     return;
                 }
             }
             if (rhk.isEmpty()) {
-                if (isInter) {
-                    removeDelay(dstSlotWithKeyHash);
-                    asyncReply.complete(IntegerReply.REPLY_0);
-                    return;
-                }
-                if (!isUnion) {
-                    removeDelay(dstSlotWithKeyHash);
-                    asyncReply.complete(IntegerReply.REPLY_0);
+                if (isInter || !isUnion) {
+                    finishSetStore(asyncReply, dstSlotWithKeyHash, null, IntegerReply.REPLY_0);
                     return;
                 }
             }
@@ -1519,11 +1509,37 @@ public class SGroup extends BaseCommand {
             }
             operateSet(set, otherRhkList, isInter, isUnion);
 
-            saveRedisSet(rhk, dstSlotWithKeyHash);
-            asyncReply.complete(set.isEmpty() ? IntegerReply.REPLY_0 : new IntegerReply(set.size()));
+            var finalRhk = rhk;
+            var successReply = set.isEmpty() ? IntegerReply.REPLY_0 : new IntegerReply(set.size());
+            finishSetStore(asyncReply, dstSlotWithKeyHash, finalRhk, successReply);
         });
 
         return asyncReply;
+    }
+
+    private void finishSetStore(AsyncReply asyncReply,
+                                SlotWithKeyHash dstSlotWithKeyHash,
+                                RedisHashKeys rhkToSave,
+                                Reply successReply) {
+        var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
+        dstOneSlot.asyncRun(() -> {
+            if (rhkToSave == null) {
+                removeDelay(dstSlotWithKeyHash);
+            } else {
+                saveRedisSet(rhkToSave, dstSlotWithKeyHash);
+            }
+        }).whenComplete((r, ex) -> {
+            if (ex != null) {
+                if (ex instanceof ReadonlyException || ex.getCause() instanceof ReadonlyException) {
+                    asyncReply.complete(ErrorReply.READONLY);
+                } else {
+                    log.error("sdiffstore dst write failed, slot={}", dstSlotWithKeyHash.slot(), ex);
+                    asyncReply.completeExceptionally(Utils.wrapException("sdiffstore", ex));
+                }
+                return;
+            }
+            asyncReply.complete(successReply);
+        });
     }
 
     private CommandResult sintercard() {
