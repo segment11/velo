@@ -1,8 +1,10 @@
 package io.velo.reply;
 
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
+import io.activej.async.callback.Callback;
 import io.activej.bytebuf.ByteBuf;
 import io.activej.promise.Promise;
 import io.activej.promise.SettablePromise;
@@ -11,13 +13,30 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Asynchronous reply backed by a {@link SettablePromise} and bridged through a thread-safe
- * {@link CompletableFuture} so producer threads (such as slot workers) can settle replies safely
- * while the consumer ({@code net-worker}) receives completion strictly on its own ActiveJ {@link Reactor}.
+ * Asynchronous reply backed by a thread-safe {@link CompletableFuture} so producer threads
+ * (such as slot workers) can settle replies safely while the consumer ({@code net-worker})
+ * receives completion strictly on its own ActiveJ {@link Reactor}.
  */
 public class AsyncReply implements Reply {
     private final SettablePromise<Reply> settablePromise;
     private final CompletableFuture<Reply> future;
+
+    /**
+     * Constructs an incomplete asynchronous reply backed by a new {@link CompletableFuture}.
+     */
+    public AsyncReply() {
+        this(new CompletableFuture<>());
+    }
+
+    /**
+     * Constructs an asynchronous reply backed by the given {@link CompletableFuture}.
+     *
+     * @param future the future backing this asynchronous reply
+     */
+    public AsyncReply(@NotNull CompletableFuture<Reply> future) {
+        this.settablePromise = null;
+        this.future = Objects.requireNonNull(future, "future");
+    }
 
     /**
      * Constructs an asynchronous reply and immediately attaches a bridge from {@code settablePromise}
@@ -25,6 +44,7 @@ public class AsyncReply implements Reply {
      *
      * @param settablePromise the promise for the asynchronous reply
      */
+    @Deprecated(forRemoval = true)
     public AsyncReply(SettablePromise<Reply> settablePromise) {
         this.settablePromise = settablePromise;
         this.future = new CompletableFuture<>();
@@ -40,8 +60,87 @@ public class AsyncReply implements Reply {
     }
 
     /**
+     * Adapts an ActiveJ {@link Promise} into an {@link AsyncReply}.
+     *
+     * @param promise the source promise
+     * @return an asynchronous reply reflecting completion of {@code promise}
+     */
+    public static @NotNull AsyncReply from(@NotNull Promise<Reply> promise) {
+        Objects.requireNonNull(promise, "promise");
+        if (promise.isComplete()) {
+            if (promise.getException() != null) {
+                return new AsyncReply(CompletableFuture.failedFuture(promise.getException()));
+            }
+            return new AsyncReply(CompletableFuture.completedFuture(promise.getResult()));
+        }
+
+        var future = new CompletableFuture<Reply>();
+        promise.whenComplete((r, e) -> {
+            if (e != null) {
+                future.completeExceptionally(e);
+            } else {
+                future.complete(r);
+            }
+        });
+        return new AsyncReply(future);
+    }
+
+    /**
+     * Completes this asynchronous reply with the given reply if not already completed.
+     *
+     * @param reply the reply value
+     * @return {@code true} if this invocation caused the reply to transition to a completed state
+     */
+    public boolean complete(@Nullable Reply reply) {
+        return future.complete(reply);
+    }
+
+    /**
+     * Completes this asynchronous reply exceptionally with the given throwable if not already completed.
+     *
+     * @param ex the exception or throwable
+     * @return {@code true} if this invocation caused the reply to transition to a completed state
+     */
+    public boolean completeExceptionally(@NotNull Throwable ex) {
+        return future.completeExceptionally(ex);
+    }
+
+    /**
+     * @return {@code true} if this asynchronous reply has completed normally or exceptionally
+     */
+    public boolean isDone() {
+        return future.isDone();
+    }
+
+    /**
+     * Delivers the completed reply or unwrapped exception to the given callback.
+     *
+     * @param callback the callback to notify on completion
+     */
+    public void pipeTo(@NotNull Callback<Reply> callback) {
+        Objects.requireNonNull(callback, "callback");
+        if (future.isDone()) {
+            try {
+                callback.accept(future.join(), null);
+            } catch (CompletionException ce) {
+                callback.accept(null, unwrapException(ce));
+            }
+            return;
+        }
+
+        future.whenComplete((r, t) -> {
+            if (t != null) {
+                callback.accept(null, unwrapException(t));
+            } else {
+                callback.accept(r, null);
+            }
+        });
+    }
+
+    /**
      * @return the promise backing this asynchronous reply
      */
+    @Deprecated(forRemoval = true)
     public SettablePromise<Reply> getSettablePromise() {
         return settablePromise;
     }

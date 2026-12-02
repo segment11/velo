@@ -6,7 +6,7 @@ import org.jetbrains.annotations.TestOnly;
 /**
  * Represents a reply that can be sent as a response in different protocols.
  */
-public interface Reply {
+public non-sealed interface Reply extends CommandResult {
     /**
      * Returns the underlying buffer containing the reply data.
      *
