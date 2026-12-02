@@ -2,6 +2,7 @@ package io.velo.command
 
 import io.activej.eventloop.Eventloop
 import io.velo.BaseCommand
+import io.velo.SocketInspector
 import io.velo.SocketInspectorTest
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.LocalPersist
@@ -282,6 +283,32 @@ class BlockingListTest extends Specification {
         asyncReply88.isDone()
         (asyncReply88.future.getNow(null) as BulkReply).asString() == 'a'
         bb88.length == 2
+
+        when: 'move delivery attributes destination write to the blocked waiter socket, not the pusher socket (bug 96.4)'
+        def moveLoop = Eventloop.builder().withIdleInterval(Duration.ofMillis(100)).build()
+        def waiterSockLeft = SocketInspectorTest.mockTcpSocket(moveLoop, 46431)
+        def pusherSockLeft = SocketInspectorTest.mockTcpSocket(moveLoop, 46432)
+        def waiterSockRight = SocketInspectorTest.mockTcpSocket(moveLoop, 46433)
+        def pusherSockRight = SocketInspectorTest.mockTcpSocket(moveLoop, 46434)
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        def asyncMoveLeft = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('a', asyncMoveLeft, waiterSockLeft, true, xx)
+        bGroup.socket = pusherSockLeft
+        BlockingList.setReplyIfBlockingListExist('a', true, ['lv'.bytes] as byte[][], bGroup)
+
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        def asyncMoveRight = new AsyncReply()
+        BlockingList.addBlockingListPromiseByKey('a', asyncMoveRight, waiterSockRight, false, xx)
+        bGroup.socket = pusherSockRight
+        BlockingList.setReplyIfBlockingListExist('a', true, ['rv'.bytes] as byte[][], bGroup)
+        bGroup.socket = null
+        then:
+        asyncMoveLeft.isDone()
+        asyncMoveRight.isDone()
+        SocketInspector.createUserDataIfNotSet(waiterSockLeft).getLastSetSeq() > 0
+        SocketInspector.createUserDataIfNotSet(pusherSockLeft).getLastSetSeq() == 0
+        SocketInspector.createUserDataIfNotSet(waiterSockRight).getLastSetSeq() > 0
+        SocketInspector.createUserDataIfNotSet(pusherSockRight).getLastSetSeq() == 0
 
         when:
         def one = BlockingList.addBlockingListPromiseByKey('a', asyncReply8, null, true)

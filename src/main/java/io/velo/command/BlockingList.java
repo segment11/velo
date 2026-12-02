@@ -448,7 +448,7 @@ public class BlockingList {
                     var dstSlot = xx.dstSlotWithKeyHash.slot();
                     var dstOneSlot = localPersist.oneSlot(dstSlot);
 
-                    var rGroup = new RGroup(null, baseCommand.getData(), baseCommand.getSocket());
+                    var rGroup = new RGroup(null, baseCommand.getData(), promise.socket());
                     rGroup.from(baseCommand);
                     dstOneSlot.asyncExecute(() -> rGroup.moveDstCallback(xx.dstSlotWithKeyHash, xx.dstLeft, leftValueBytes, promise.asyncReply::complete));
                 } else if (promise.mpopCount > 0) {
@@ -494,7 +494,7 @@ public class BlockingList {
                     var dstSlot = xx.dstSlotWithKeyHash.slot();
                     var dstOneSlot = localPersist.oneSlot(dstSlot);
 
-                    var rGroup = new RGroup(null, baseCommand.getData(), baseCommand.getSocket());
+                    var rGroup = new RGroup(null, baseCommand.getData(), promise.socket());
                     rGroup.from(baseCommand);
                     dstOneSlot.asyncExecute(() -> rGroup.moveDstCallback(xx.dstSlotWithKeyHash, xx.dstLeft, rightValueBytes, promise.asyncReply::complete));
                 } else if (promise.mpopCount > 0) {

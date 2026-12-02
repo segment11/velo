@@ -917,12 +917,12 @@ public class RGroup extends BaseCommand {
     }
 
     private AsyncReply doBlockWhenMove(String srcKey, boolean srcLeft, double timeoutSeconds,
-                                       SlotWithKeyHash dstSlotWithKeyHash, boolean dstLeft) {
+                                       SlotWithKeyHash dstSlotWithKeyHash, boolean dstLeft, ITcpSocket reqSocket) {
         var xx = new BlockingList.DstKeyAndDstLeftWhenMove(dstSlotWithKeyHash, dstLeft);
 
         var asyncReply = new AsyncReply();
 
-        var one = BlockingList.addBlockingListPromiseByKey(srcKey, asyncReply, socket, srcLeft, xx);
+        var one = BlockingList.addBlockingListPromiseByKey(srcKey, asyncReply, reqSocket, srcLeft, xx);
 
         if (timeoutSeconds > 0) {
             long timeoutMillis = (long) (timeoutSeconds * 1000);
@@ -941,9 +941,10 @@ public class RGroup extends BaseCommand {
 
     CommandResult moveBlock(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
                             boolean srcLeft, boolean dstLeft, double timeoutSeconds) {
+        var reqSocket = this.socket;
         var cvSrc = getCv(srcSlotWithKeyHash);
         if (cvSrc == null) {
-            return doBlockWhenMove(srcSlotWithKeyHash.rawKey(), srcLeft, timeoutSeconds, dstSlotWithKeyHash, dstLeft);
+            return doBlockWhenMove(srcSlotWithKeyHash.rawKey(), srcLeft, timeoutSeconds, dstSlotWithKeyHash, dstLeft, reqSocket);
         }
 
         if (!cvSrc.isList()) {
@@ -955,7 +956,7 @@ public class RGroup extends BaseCommand {
 
         var size = rlSrc.size();
         if (size == 0) {
-            return doBlockWhenMove(srcSlotWithKeyHash.rawKey(), srcLeft, timeoutSeconds, dstSlotWithKeyHash, dstLeft);
+            return doBlockWhenMove(srcSlotWithKeyHash.rawKey(), srcLeft, timeoutSeconds, dstSlotWithKeyHash, dstLeft, reqSocket);
         }
 
         if (!isCrossRequestWorker) {
@@ -963,7 +964,7 @@ public class RGroup extends BaseCommand {
         }
 
         // the destination slot is owned by another slot worker
-        return moveBlockCrossWorker(srcSlotWithKeyHash, dstSlotWithKeyHash, srcLeft, dstLeft, timeoutSeconds);
+        return moveBlockCrossWorker(srcSlotWithKeyHash, dstSlotWithKeyHash, srcLeft, dstLeft, timeoutSeconds, reqSocket);
     }
 
     /**
@@ -975,10 +976,12 @@ public class RGroup extends BaseCommand {
      * @param srcLeft            true to pop the first element, false to pop the last one
      * @param dstLeft            true to push the element to the head of the destination list
      * @param timeoutSeconds     the blocking timeout in seconds, 0 to block forever
+     * @param reqSocket          snapshot of the requesting client socket
      * @return the asynchronous reply
      */
     private CommandResult moveBlockCrossWorker(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
-                                               boolean srcLeft, boolean dstLeft, double timeoutSeconds) {
+                                               boolean srcLeft, boolean dstLeft, double timeoutSeconds,
+                                               ITcpSocket reqSocket) {
         var asyncReply = new AsyncReply();
         var srcOneSlot = localPersist.oneSlot(srcSlotWithKeyHash.slot());
         var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
@@ -1009,7 +1012,7 @@ public class RGroup extends BaseCommand {
                 if (memberValueBytes == null) {
                     // the source list is empty, wait for an element to arrive
                     var blockingReply = doBlockWhenMove(srcSlotWithKeyHash.rawKey(), srcLeft, timeoutSeconds,
-                            dstSlotWithKeyHash, dstLeft);
+                            dstSlotWithKeyHash, dstLeft, reqSocket);
                     blockingReply.getFuture().whenComplete((r, e2) -> {
                         if (e2 != null) {
                             var cause = e2 instanceof CompletionException ce && ce.getCause() != null ? ce.getCause() : e2;

@@ -2,6 +2,7 @@ package io.velo.command
 
 import io.activej.eventloop.Eventloop
 import io.velo.*
+import io.velo.decode.Request
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.*
 import io.velo.rdb.RDBParser
@@ -1201,6 +1202,55 @@ class RGroupTest extends Specification {
         blmoveFuture.getNow(null) instanceof BulkReply
         (blmoveFuture.getNow(null) as BulkReply).asString() == 'x'
 
+        when: 'bug 96.4: cross-worker moveBlock preserves original client socket if resetContext runs before blocking fallback'
+        BlockingList.initBySlotWorkerEventloopArray([moveLoop1, moveLoop2] as Eventloop[])
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        def sockRaceSrcKey = (1..500).collect { 'sockracesrc_' + it }.find { BaseCommand.slot(it, 2).slot() == 0 }
+        def sockRaceDstKey = (1..500).collect { 'sockracedst_' + it }.find { BaseCommand.slot(it, 2).slot() == 1 }
+        def sockRaceSrcSwkh = BaseCommand.slot(sockRaceSrcKey, 2)
+        def sockRaceDstSwkh = BaseCommand.slot(sockRaceDstKey, 2)
+        def sockA = SocketInspectorTest.mockTcpSocket(moveLoop1, 46421)
+        def sockB = SocketInspectorTest.mockTcpSocket(moveLoop1, 46422)
+        def rlSockRace = new RedisList()
+        rlSockRace.addLast('elem'.bytes)
+        def raceSubmitted = new CountDownLatch(1)
+        moveLoop1.execute({
+            moveGroup.set(rlSockRace.encode(), sockRaceSrcSwkh, CompressedValue.SP_TYPE_LIST)
+            moveGroup.socket = sockA
+            moveGroup.moveBlock(sockRaceSrcSwkh, sockRaceDstSwkh, false, true, 0)
+            // empty the source list and overwrite moveGroup.socket before step 2 runs on moveLoop1
+            moveGroup.remove(sockRaceSrcSwkh)
+            def otherData = ['rpop'.bytes, sockRaceSrcKey.bytes] as byte[][]
+            def otherReq = new Request(otherData, false, false)
+            otherReq.slotWithKeyHashList = _RGroup.parseSlots('rpop', otherData, 2)
+            moveGroup.resetContext('rpop', otherData, sockB, otherReq)
+            raceSubmitted.countDown()
+        })
+        assert raceSubmitted.await(5, TimeUnit.SECONDS)
+        // wait until step 1 (moveLoop2) -> step 2 (moveLoop1) registers the blocked waiter
+        def regDeadline = System.currentTimeMillis() + 5000
+        while (BlockingList.blockingClientCount() == 0 && System.currentTimeMillis() < regDeadline) {
+            Thread.sleep(10)
+        }
+        def countBeforeDisconnect = BlockingList.blockingClientCount()
+        BlockingList.removeBySocket(sockB)
+        def flushAfterB = new CountDownLatch(2)
+        moveLoop1.execute { flushAfterB.countDown() }
+        moveLoop2.execute { flushAfterB.countDown() }
+        assert flushAfterB.await(5, TimeUnit.SECONDS)
+        def countAfterRemoveB = BlockingList.blockingClientCount()
+        BlockingList.removeBySocket(sockA)
+        def flushAfterA = new CountDownLatch(2)
+        moveLoop1.execute { flushAfterA.countDown() }
+        moveLoop2.execute { flushAfterA.countDown() }
+        assert flushAfterA.await(5, TimeUnit.SECONDS)
+        def countAfterRemoveA = BlockingList.blockingClientCount()
+        moveGroup.crossRequestWorker = true
+        then: 'waiter stays bound to sockA, not overwritten sockB'
+        countBeforeDisconnect == 1
+        countAfterRemoveB == 1
+        countAfterRemoveA == 0
+
         when: 'bug 85.14: a cross worker rpoplpush whose destination write fails answers the client'
         def failSrcKey = (1..500).collect { 'failsrc_' + it }.find { BaseCommand.slot(it, 2).slot() == 0 }
         def failDstKey = (1..500).collect { 'faildst_' + it }.find { BaseCommand.slot(it, 2).slot() == 1 }
@@ -1303,6 +1353,8 @@ class RGroupTest extends Specification {
         dstReadsToRight == 1
 
         cleanup:
+        BlockingList.clearBlockingListPromisesForAllKeys()
+        BlockingList.initBySlotWorkerEventloopArray([Eventloop.builder().withCurrentThread().build()] as Eventloop[])
         eventloop.breakEventloop()
         moveWorkers?.each { SlotWorker w -> w.thread.interrupt() }
         // the readonly flag is kept in the slot, reset it for the other test classes
