@@ -20,8 +20,10 @@ import spock.lang.Specification
 
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -528,6 +530,76 @@ class RGroupTest extends Specification {
         failFuture85.isCompletedExceptionally()
         failCause85?.getMessage() == 'mock write failure'
         failMock85.getBuf(0 as short, srcKey85, BaseCommand.slot(srcKey85, 2).bucketIndex(), 0L) != null
+
+        when: 'P1 regression: cross-slot rename must only complete reply after source key removal'
+        def orderingReplyRef = new AtomicReference<AsyncReply>()
+        def futureAlreadyDoneDuringRemove = new AtomicBoolean(false)
+        def removeFailMode = new AtomicInteger(0) // 0=ok, 1=readonly, 2=runtime
+        def orderingStore = new InMemoryGetSet() {
+            @Override
+            boolean remove(short s, String key) {
+                if (s == 0 && key == srcKey85) {
+                    def ar = orderingReplyRef.get()
+                    if (ar != null && ar.future.isDone()) {
+                        futureAlreadyDoneDuringRemove.set(true)
+                    }
+                    if (removeFailMode.get() == 1) {
+                        throw new ReadonlyException()
+                    }
+                    if (removeFailMode.get() == 2) {
+                        throw new IllegalStateException('src remove boom')
+                    }
+                }
+                return super.remove(s, key)
+            }
+        }
+        def orderingGroup = new RGroup(null, null, null)
+        orderingGroup.byPassGetSet = orderingStore
+        orderingGroup.from(BaseCommand.mockAGroup(0 as byte, 2 as byte, 2 as short))
+        orderingGroup.crossRequestWorker = true
+        orderingStore.put(0 as short, srcKey85, BaseCommand.slot(srcKey85, 2).bucketIndex(),
+                Mock.prepareCompressedValueList(1)[0])
+        def doneOrder = new CountDownLatch(1)
+        loop1.execute({
+            orderingReplyRef.set(orderingGroup.execute("rename ${srcKey85} ${dstKey85}") as AsyncReply)
+            doneOrder.countDown()
+        })
+        doneOrder.await(5, TimeUnit.SECONDS)
+        def orderReply = orderingReplyRef.get().future.get(5, TimeUnit.SECONDS)
+        then:
+        orderReply == OKReply.INSTANCE
+        !futureAlreadyDoneDuringRemove.get()
+        orderingStore.getBuf(0 as short, srcKey85, BaseCommand.slot(srcKey85, 2).bucketIndex(), 0L) == null
+        orderingStore.getBuf(1 as short, dstKey85, BaseCommand.slot(dstKey85, 2).bucketIndex(), 0L) != null
+
+        when: 'source removal throws ReadonlyException or runtime error'
+        removeFailMode.set(1)
+        orderingStore.put(0 as short, srcKey85, BaseCommand.slot(srcKey85, 2).bucketIndex(),
+                Mock.prepareCompressedValueList(1)[0])
+        def doneRo = new CountDownLatch(1)
+        loop1.execute({
+            orderingReplyRef.set(orderingGroup.execute("rename ${srcKey85} ${dstKey85}") as AsyncReply)
+            doneRo.countDown()
+        })
+        doneRo.await(5, TimeUnit.SECONDS)
+        def srcRoReply = orderingReplyRef.get().future.get(5, TimeUnit.SECONDS)
+
+        removeFailMode.set(2)
+        def doneErr = new CountDownLatch(1)
+        loop1.execute({
+            orderingReplyRef.set(orderingGroup.execute("rename ${srcKey85} ${dstKey85}") as AsyncReply)
+            doneErr.countDown()
+        })
+        doneErr.await(5, TimeUnit.SECONDS)
+        boolean srcErrFailed = false
+        try {
+            orderingReplyRef.get().future.get(5, TimeUnit.SECONDS)
+        } catch (ExecutionException ignored) {
+            srcErrFailed = true
+        }
+        then:
+        srcRoReply == ErrorReply.READONLY
+        srcErrFailed
 
         cleanup:
         eventloop.breakEventloop()

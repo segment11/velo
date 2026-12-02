@@ -425,7 +425,6 @@ public class RGroup extends BaseCommand {
                 }
 
                 setCv(srcCv, dstS);
-                asyncReply.complete(isNx ? IntegerReply.REPLY_1 : OKReply.INSTANCE);
                 return true;
             } catch (ReadonlyException e) {
                 // the destination slot rejected the write, the client must get an answer
@@ -440,9 +439,25 @@ public class RGroup extends BaseCommand {
                 return false;
             }
         }).whenComplete((r, e) -> {
-            // only remove the source key when the destination write succeeded
+            if (e != null) {
+                log.error("Rename to destination slot={} failed", dstSlot, e);
+                if (!asyncReply.isDone()) {
+                    asyncReply.completeExceptionally(Utils.wrapException("rename", e));
+                }
+                return;
+            }
+            // only remove the source key when the destination write succeeded,
+            // and settle the reply only after source removal completes
             if (Boolean.TRUE.equals(r)) {
-                removeDelay(srcSlotWithKeyHash);
+                try {
+                    removeDelay(srcSlotWithKeyHash);
+                    asyncReply.complete(isNx ? IntegerReply.REPLY_1 : OKReply.INSTANCE);
+                } catch (ReadonlyException re) {
+                    asyncReply.complete(ErrorReply.READONLY);
+                } catch (Exception ex) {
+                    log.error("Rename remove source key failed", ex);
+                    asyncReply.completeExceptionally(Utils.wrapException("rename", ex));
+                }
             }
         });
 
