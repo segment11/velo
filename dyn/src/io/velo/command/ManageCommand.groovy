@@ -915,9 +915,15 @@ class ManageCommand extends BaseCommand {
                 def key = arr[0]
                 def value = arr[1]
                 if (key == 'file') {
-                    file = new File(Utils.projectPath('/' + value))
+                    file = resolveConfinedProjectFile(value)
+                    if (file == null) {
+                        return new ErrorReply('Invalid file path: ' + value)
+                    }
                 } else if (key == 'schema-file') {
-                    schemaFile = new File(Utils.projectPath('/' + value))
+                    schemaFile = resolveConfinedProjectFile(value)
+                    if (schemaFile == null) {
+                        return new ErrorReply('Invalid schema file path: ' + value)
+                    }
                 } else if (key == 'n') {
                     try {
                         n = Integer.parseInt(value)
@@ -940,10 +946,10 @@ class ManageCommand extends BaseCommand {
             if (keyPrefixOrSuffix == null) {
                 return new ErrorReply('keyPrefixOrSuffix is required, eg: keyPrefixOrSuffix=t1:')
             }
-            if (file == null || !file.exists()) {
+            if (file == null || !file.isFile()) {
                 return new ErrorReply('File not exists: ' + file)
             }
-            if (schemaFile == null || !schemaFile.exists()) {
+            if (schemaFile == null || !schemaFile.isFile()) {
                 return new ErrorReply('Schema file not exists: ' + schemaFile)
             }
 
@@ -1005,6 +1011,22 @@ class ManageCommand extends BaseCommand {
         }
 
         return ErrorReply.SYNTAX
+    }
+
+    private static File resolveConfinedProjectFile(String relativePath) {
+        if (relativePath == null || relativePath.isEmpty()) {
+            return null
+        }
+        try {
+            def baseDir = new File(Utils.projectPath('/')).canonicalFile.toPath()
+            def resolved = new File(Utils.projectPath('/' + relativePath)).canonicalFile.toPath()
+            if (!resolved.startsWith(baseDir) || resolved == baseDir) {
+                return null
+            }
+            return resolved.toFile()
+        } catch (IOException ignored) {
+            return null
+        }
     }
 
     /**

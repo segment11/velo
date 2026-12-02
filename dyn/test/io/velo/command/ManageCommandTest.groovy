@@ -522,6 +522,26 @@ class ManageCommandTest extends Specification {
         reply instanceof ErrorReply
 
         when:
+        // P0 security regression: path traversal outside project root must be rejected
+        data8[3] = 'keyPrefixOrSuffix=t1:'.bytes
+        data8[4] = 'file=../../../../../../etc/passwd'.bytes
+        data8[5] = 'schema-file=src/test/groovy/sample.schema'.bytes
+        data8[6] = 'n=100'.bytes
+        data8[7] = 'ingest-format=json'.bytes
+        reply = manage.dict()
+        then:
+        reply instanceof ErrorReply
+        (reply as ErrorReply).message.contains('Invalid file path')
+
+        when:
+        data8[4] = 'file=src/test/groovy/sample.parquet'.bytes
+        data8[5] = 'schema-file=../../../../../../etc/passwd'.bytes
+        reply = manage.dict()
+        then:
+        reply instanceof ErrorReply
+        (reply as ErrorReply).message.contains('Invalid schema file path')
+
+        when:
         data8[3] = 'keyPrefixOrSuffix0=t1:'.bytes
         reply = manage.dict()
         then:
