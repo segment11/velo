@@ -1,6 +1,7 @@
 package io.velo.reply;
 
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
@@ -43,6 +44,7 @@ public class AsyncReply implements Reply {
      * to the internal thread-safe {@link CompletableFuture} on the calling thread.
      *
      * @param settablePromise the promise for the asynchronous reply
+     * @deprecated Use {@link #AsyncReply()}, {@link #AsyncReply(CompletableFuture)}, or {@link #from(Promise)} instead.
      */
     @Deprecated(forRemoval = true)
     public AsyncReply(SettablePromise<Reply> settablePromise) {
@@ -61,6 +63,9 @@ public class AsyncReply implements Reply {
 
     /**
      * Adapts an ActiveJ {@link Promise} into an {@link AsyncReply}.
+     * <p>
+     * Must be called on the ActiveJ {@link Reactor} thread that owns {@code promise} when {@code promise}
+     * is not yet complete, because attaching a completion listener to an ActiveJ {@link Promise} is not thread-safe.
      *
      * @param promise the source promise
      * @return an asynchronous reply reflecting completion of {@code promise}
@@ -102,7 +107,7 @@ public class AsyncReply implements Reply {
      * @return {@code true} if this invocation caused the reply to transition to a completed state
      */
     public boolean completeExceptionally(@NotNull Throwable ex) {
-        return future.completeExceptionally(ex);
+        return future.completeExceptionally(Objects.requireNonNull(ex, "ex"));
     }
 
     /**
@@ -114,17 +119,25 @@ public class AsyncReply implements Reply {
 
     /**
      * Delivers the completed reply or unwrapped exception to the given callback.
+     * <p>
+     * Invokes {@code callback} inline on the calling thread if the underlying future is already complete,
+     * or on whichever thread completes the future if still pending, without marshaling to a reactor.
+     * Cross-reactor consumers that require callbacks on their own ActiveJ {@link Reactor} should use
+     * {@link #toPromiseOnCurrentReactor()} instead.
      *
      * @param callback the callback to notify on completion
      */
     public void pipeTo(@NotNull Callback<Reply> callback) {
         Objects.requireNonNull(callback, "callback");
         if (future.isDone()) {
+            Reply result;
             try {
-                callback.accept(future.join(), null);
-            } catch (CompletionException ce) {
-                callback.accept(null, unwrapException(ce));
+                result = future.join();
+            } catch (CompletionException | CancellationException ex) {
+                callback.accept(null, unwrapException(ex));
+                return;
             }
+            callback.accept(result, null);
             return;
         }
 
@@ -138,10 +151,12 @@ public class AsyncReply implements Reply {
     }
 
     /**
-     * @return the promise backing this asynchronous reply
+     * @return the promise backing this asynchronous reply, or {@code null} when constructed without one
+     * @deprecated Use {@link #getFuture()}, {@link #complete(Reply)}, {@link #completeExceptionally(Throwable)},
+     *             or {@link #pipeTo(Callback)} instead.
      */
     @Deprecated(forRemoval = true)
-    public SettablePromise<Reply> getSettablePromise() {
+    public @Nullable SettablePromise<Reply> getSettablePromise() {
         return settablePromise;
     }
 
@@ -163,8 +178,8 @@ public class AsyncReply implements Reply {
         if (future.isDone()) {
             try {
                 return Promise.of(future.join());
-            } catch (CompletionException ce) {
-                return Promise.ofException(unwrapException(ce));
+            } catch (CompletionException | CancellationException ex) {
+                return Promise.ofException(unwrapException(ex));
             }
         }
 
@@ -181,7 +196,7 @@ public class AsyncReply implements Reply {
         return reactorPromise;
     }
 
-    private static @NotNull Exception unwrapException(@Nullable Throwable t) {
+    private static @NotNull Exception unwrapException(@NotNull Throwable t) {
         Throwable cause = t instanceof CompletionException ce && ce.getCause() != null ? ce.getCause() : t;
         if (cause instanceof Exception ex) {
             return ex;

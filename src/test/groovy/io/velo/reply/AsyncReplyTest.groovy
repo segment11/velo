@@ -9,7 +9,9 @@ import io.velo.decode.Request
 import spock.lang.Specification
 
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -209,12 +211,25 @@ class AsyncReplyTest extends Specification {
         when:
         def first = asyncReply.complete(OKReply.INSTANCE)
         def second = asyncReply.complete(NilReply.INSTANCE)
+        def third = asyncReply.completeExceptionally(new IllegalStateException('late error'))
 
         then:
         first
         !second
+        !third
         asyncReply.isDone()
         asyncReply.getFuture().join() == OKReply.INSTANCE
+
+        when: 'completing with null reply succeeds and subsequent completeExceptionally returns false'
+        def nullReplyAsync = new AsyncReply()
+        def nullCompleted = nullReplyAsync.complete(null)
+        def afterNullEx = nullReplyAsync.completeExceptionally(new IllegalStateException('ignored'))
+
+        then:
+        nullCompleted
+        !afterNullEx
+        nullReplyAsync.isDone()
+        nullReplyAsync.getFuture().join() == null
     }
 
     def 'test future constructor and null check'() {
@@ -373,36 +388,122 @@ class AsyncReplyTest extends Specification {
         e3 == null
         r4 == null
         e4 === pendingEx
+
+        when: 'pipeTo called with null callback'
+        completedReply.pipeTo(null)
+
+        then:
+        thrown(NullPointerException)
+    }
+
+    def 'test completeExceptionally null check'() {
+        given:
+        def asyncReply = new AsyncReply()
+
+        when:
+        asyncReply.completeExceptionally(null)
+
+        then:
+        def npe = thrown(NullPointerException)
+        npe.message == 'ex'
+    }
+
+    def 'test pipeTo does not swallow or double-invoke when callback throws CompletionException'() {
+        given:
+        def completedReply = new AsyncReply(CompletableFuture.<Reply> completedFuture(OKReply.INSTANCE))
+        def invocations = new AtomicInteger(0)
+        def boom = new CompletionException('callback boom', new IllegalStateException('inner'))
+
+        when:
+        completedReply.pipeTo({ Reply r, Exception e ->
+            invocations.incrementAndGet()
+            throw boom
+        } as Callback<Reply>)
+
+        then:
+        def thrownEx = thrown(CompletionException)
+        thrownEx === boom
+        invocations.get() == 1
+    }
+
+    def 'test cancelled future handled consistently by pipeTo and toPromiseOnCurrentReactor'() {
+        given:
+        def alreadyCancelledCf = new CompletableFuture<Reply>()
+        alreadyCancelledCf.cancel(false)
+        def alreadyCancelledReply = new AsyncReply(alreadyCancelledCf)
+
+        def pendingCf = new CompletableFuture<Reply>()
+        def pendingCancelledReply = new AsyncReply(pendingCf)
+
+        when: 'already-cancelled future uses fast paths'
+        def p1 = alreadyCancelledReply.toPromiseOnCurrentReactor()
+        Reply r1 = null
+        Exception e1 = null
+        alreadyCancelledReply.pipeTo({ Reply r, Exception e -> r1 = r; e1 = e } as Callback<Reply>)
+
+        and: 'pending future cancelled after subscription'
+        def p2 = pendingCancelledReply.toPromiseOnCurrentReactor()
+        Reply r2 = null
+        Exception e2 = null
+        pendingCancelledReply.pipeTo({ Reply r, Exception e -> r2 = r; e2 = e } as Callback<Reply>)
+        pendingCf.cancel(false)
+
+        then:
+        p1.isException()
+        p1.getException() instanceof CancellationException
+        r1 == null
+        e1 instanceof CancellationException
+
+        p2.isException()
+        p2.getException() instanceof CancellationException
+        r2 == null
+        e2 instanceof CancellationException
     }
 
     def 'test concurrent complete atomicity'() {
         given:
         def asyncReply = new AsyncReply()
         int threadCount = 8
+        def readyLatch = new CountDownLatch(threadCount)
         def startLatch = new CountDownLatch(1)
         def doneLatch = new CountDownLatch(threadCount)
+        def started = new AtomicInteger(0)
         def winners = new AtomicInteger(0)
         def threads = (0..<threadCount).collect { idx ->
             new Thread({
-                startLatch.await(5, TimeUnit.SECONDS)
-                if (asyncReply.complete(new IntegerReply(idx))) {
-                    winners.incrementAndGet()
+                try {
+                    readyLatch.countDown()
+                    if (startLatch.await(5, TimeUnit.SECONDS)) {
+                        started.incrementAndGet()
+                        if (asyncReply.complete(new IntegerReply(idx))) {
+                            winners.incrementAndGet()
+                        }
+                    }
+                } finally {
+                    doneLatch.countDown()
                 }
-                doneLatch.countDown()
             }, "complete-race-${idx}")
         }
 
         when:
         threads.each { it.start() }
+        def allReady = readyLatch.await(5, TimeUnit.SECONDS)
         startLatch.countDown()
         def finished = doneLatch.await(5, TimeUnit.SECONDS)
-        threads.each { it.join(5_000) }
 
         then:
+        allReady
         finished
+        started.get() == threadCount
         winners.get() == 1
         asyncReply.isDone()
         asyncReply.getFuture().join() instanceof IntegerReply
+
+        cleanup:
+        threads.each {
+            it.interrupt()
+            it.join(5_000)
+        }
     }
 
     def 'test CommandResult supertype hierarchy'() {
