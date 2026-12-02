@@ -1,12 +1,8 @@
 package io.velo;
 
-import io.velo.persist.Wal;
 import net.jpountz.xxhash.XXHash32;
 import net.jpountz.xxhash.XXHash64;
 import net.jpountz.xxhash.XXHashFactory;
-import org.jetbrains.annotations.TestOnly;
-
-import java.nio.charset.StandardCharsets;
 
 /**
  * Provides utility methods for hashing keys using XXHash algorithms.
@@ -40,43 +36,12 @@ public class KeyHash {
     private static final int seed32 = 0x9747b28c;
 
     /**
-     * Fixed prefix key bytes used for unit testing.
-     */
-    @TestOnly
-    private static final byte[] fixedPrefixKeyBytesForTest = "xh!".getBytes();
-
-    /**
      * Computes the 64-bit hash of a given key byte array.
-     * For unit testing, keys with a specific prefix are mocked to always hash to the same bucket index.
      *
      * @param keyBytes the key byte array to hash
      * @return the 64-bit hash of the key
      */
     public static long hash(byte[] keyBytes) {
-        // for unit test
-        // mock some keys always in the same bucket index
-        if (keyBytes.length > fixedPrefixKeyBytesForTest.length) {
-            if (keyBytes[0] == fixedPrefixKeyBytesForTest[0]
-                    && keyBytes[1] == fixedPrefixKeyBytesForTest[1]
-                    && keyBytes[2] == fixedPrefixKeyBytesForTest[2]) {
-                var bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot;
-
-                // xh!123_key1, xh!123_key2, xh!123_key3 means different key hash but in bucket index 123
-                var key = Wal.keyString(keyBytes);
-                var index_ = key.indexOf("_");
-                var rawKey = key.substring(index_ + 1);
-                var rawKeyBytes = rawKey.getBytes(StandardCharsets.UTF_8);
-                var rawKeyHash = xxHash64Java.hash(rawKeyBytes, 0, rawKeyBytes.length, seed);
-
-                var expectedBucketIndex = Integer.parseInt(key.substring(fixedPrefixKeyBytesForTest.length, index_));
-                var mod = rawKeyHash & (bucketsPerSlot - 1);
-                if (mod == expectedBucketIndex) {
-                    return rawKeyHash;
-                }
-                return rawKeyHash + (expectedBucketIndex - mod);
-            }
-        }
-
         return xxHash64Java.hash(keyBytes, 0, keyBytes.length, seed);
     }
 

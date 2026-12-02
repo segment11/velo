@@ -71,12 +71,21 @@ class KeyHashTest extends Specification {
         keyHash != 0
 
         when:
-        def inBucket0KeyList = (0..<10).collect {
+        def xhNoUnderscore = 'xh!foo'
+        def xhNonNumeric = 'xh!abc_bar'
+        def xhPinned = 'xh!0_key:000000000001'
+        then:
+        KeyHash.hash(xhNoUnderscore.bytes) == KeyHash.hashOffset(xhNoUnderscore.bytes, 0, xhNoUnderscore.bytes.length)
+        KeyHash.hash(xhNonNumeric.bytes) == KeyHash.hashOffset(xhNonNumeric.bytes, 0, xhNonNumeric.bytes.length)
+        KeyHash.hash(xhPinned.bytes) == KeyHash.hashOffset(xhPinned.bytes, 0, xhPinned.bytes.length)
+
+        when:
+        def xhPrefixedKeys = (0..<20).collect {
             'xh!0_key:' + it.toString().padLeft(12, '0')
         }
         then:
-        inBucket0KeyList.collect {
+        xhPrefixedKeys.collect {
             KeyHash.bucketIndex(KeyHash.hash(it.bytes))
-        }.unique().size() == 1
+        }.unique().size() > 1
     }
 }

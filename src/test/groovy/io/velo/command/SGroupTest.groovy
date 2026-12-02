@@ -539,12 +539,14 @@ sunionstore
         // the resumed cursor must not skip never-examined buckets
         keyLoader.flush()
         lastGroupWal.clear()
+        def targetKeys0 = Mock.prepareTargetBucketIndexKeyList(10, 0)
         def keysForBucket0 = Mock.prepareShortValueList(10, 0) { v ->
-            def targetKey = 'xh!0_' + v.key()
+            def targetKey = targetKeys0[(int) v.seq()]
             new Wal.V(v.seq(), 0, KeyHash.hash(targetKey.bytes), v.expireAt(), v.spType(), targetKey, v.cvEncoded(), v.isFromMerge())
         }
+        def targetKeys1 = Mock.prepareTargetBucketIndexKeyList(10, 1)
         def keysForBucket1 = Mock.prepareShortValueList(10, 1) { v ->
-            def targetKey = 'xh!1_' + v.key()
+            def targetKey = targetKeys1[(int) v.seq()]
             new Wal.V(v.seq(), 1, KeyHash.hash(targetKey.bytes), v.expireAt(), v.spType(), targetKey, v.cvEncoded(), v.isFromMerge())
         }
         keyLoader.persistShortValueListBatchInOneWalGroup(0, keysForBucket0 + keysForBucket1)

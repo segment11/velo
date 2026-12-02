@@ -8,10 +8,14 @@ import java.util.function.Function
 
 class Mock {
     static List<String> prepareTargetBucketIndexKeyList(int n, int bucketIndex = 0) {
-        List<String> targetBucketIndexKeyList = []
-        n.times {
-            def rawKey = 'key:' + it.toString().padLeft(12, '0')
-            targetBucketIndexKeyList << ('xh!' + bucketIndex + '_' + rawKey)
+        List<String> targetBucketIndexKeyList = new ArrayList<>(n)
+        long candidate = 0
+        while (targetBucketIndexKeyList.size() < n) {
+            def key = 'key:' + candidate.toString().padLeft(12, '0')
+            if (KeyHash.bucketIndex(KeyHash.hash(key.bytes)) == bucketIndex) {
+                targetBucketIndexKeyList << key
+            }
+            candidate++
         }
         targetBucketIndexKeyList
     }
