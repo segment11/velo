@@ -5,6 +5,7 @@ import io.activej.bytebuf.ByteBuf
 import io.activej.promise.Promise
 import io.velo.MultiWorkerServer
 import io.velo.RequestHandler
+import io.velo.SocketInspectorTest
 import io.velo.decode.Request
 import com.github.luben.zstd.Zstd
 import com.github.luben.zstd.ZstdOutputStream
@@ -2239,6 +2240,47 @@ class BGroupTest extends Specification {
         protocolReplies.poll(5, TimeUnit.SECONDS) ==
                 '-WRONGTYPE Operation against a key holding the wrong kind of value\r\n'
 
+        when: 'resetContext overwrites slotWithKeyHashListParsed and socket before blmpop and blpop async continuations and timeout (bug 96.3)'
+        def mpopKey3 = (1..500).collect { 'mpop3_' + it }.find { it != mpopKey1 && BaseCommand.slot(it, 2).slot() == 0 }
+        def origSock = SocketInspectorTest.mockTcpSocket(mpopLoop1, 46401)
+        def otherSock = SocketInspectorTest.mockTcpSocket(mpopLoop1, 46402)
+        def resetGroup = new BGroup(null, null, null)
+        resetGroup.byPassGetSet = new InMemoryGetSet()
+        resetGroup.from(BaseCommand.mockAGroup(0 as byte, 2 as byte, 2 as short))
+        resetGroup.crossRequestWorker = true
+        def blmpopInterleaved = new AsyncReply[1]
+        def blpopInterleaved = new AsyncReply[1]
+        def resetDone = new CountDownLatch(1)
+        mpopLoop1.execute {
+            resetGroup.socket = origSock
+            blmpopInterleaved[0] = resetGroup.execute("blmpop 0.1 3 ${mpopKey1} ${mpopKey2} ${mpopKey3} left count 1") as AsyncReply
+            def shortData = ['bitcount'.bytes, mpopKey1.bytes] as byte[][]
+            def shortReq = new Request(shortData, false, false)
+            shortReq.slotWithKeyHashList = _BGroup.parseSlots('bitcount', shortData, resetGroup.slotNumber)
+            resetGroup.resetContext('bitcount', shortData, otherSock, shortReq)
+
+            def resetGroup2 = new BGroup(null, null, null)
+            resetGroup2.byPassGetSet = new InMemoryGetSet()
+            resetGroup2.from(BaseCommand.mockAGroup(0 as byte, 2 as byte, 2 as short))
+            resetGroup2.crossRequestWorker = true
+            resetGroup2.socket = origSock
+            blpopInterleaved[0] = resetGroup2.execute("blpop ${mpopKey1} ${mpopKey2} ${mpopKey3} 0.1") as AsyncReply
+            resetGroup2.resetContext('bitcount', shortData, otherSock, shortReq)
+            resetDone.countDown()
+        }
+        assert resetDone.await(5, TimeUnit.SECONDS)
+        def blmpopTimeoutResult = blmpopInterleaved[0].future.get(5, TimeUnit.SECONDS)
+        def blpopTimeoutResult = blpopInterleaved[0].future.get(5, TimeUnit.SECONDS)
+        // flush both workers so removeBlockingWaiter asyncExecute tasks complete
+        def flushLatch = new CountDownLatch(2)
+        mpopLoop1.execute { flushLatch.countDown() }
+        mpopLoop2.execute { flushLatch.countDown() }
+        assert flushLatch.await(5, TimeUnit.SECONDS)
+        then:
+        blmpopTimeoutResult == NullArrayReply.INSTANCE
+        blpopTimeoutResult == NullArrayReply.INSTANCE
+        BlockingList.blockingClientCount() == 0
+
         when: 'first key is non-empty, blmpop reads it only once'
         def firstKeyReads = new AtomicInteger()
         def countingStore = new InMemoryGetSet() {
@@ -2953,6 +2995,78 @@ class BGroupTest extends Specification {
         ((bzmpopReply as MultiBulkReply).replies[0] as BulkReply).asString() == 'single-read-bzmpop'
         memberPairs((bzmpopReply as MultiBulkReply).replies[1]) == [['m1', '1']]
         bzmpopReads.get() == 1
+
+        when: 'resetContext overwrites slotWithKeyHashListParsed and socket before bzmpop and bzpopmin continuations (bug 96.3)'
+        def workersZ = [startWorkerThread('bzmpop-race-1'), startWorkerThread('bzmpop-race-2')]
+        def bzmpopTimeoutRes = null
+        def bzpopTimeoutRes = null
+        def zBlockingLeft = -1
+        try {
+            def zLoop1 = workersZ[0][0] as Eventloop
+            def zLoop2 = workersZ[1][0] as Eventloop
+            def lpZ = LocalPersist.instance
+            lpZ.cleanUp()
+            LocalPersistTest.prepareLocalPersist(2 as byte, 2 as short)
+            lpZ.initSlotRuntimeBindings([zLoop1, zLoop2] as Eventloop[], new RequestHandler[2],
+                    [workersZ[0][1] as long, workersZ[1][1] as long] as long[])
+            lpZ.oneSlot(0 as short)
+            lpZ.oneSlot(1 as short)
+            BlockingZSet.initBySlotWorkerEventloopArray([zLoop1, zLoop2] as Eventloop[])
+            BlockingZSet.clearBlockingZSetPromisesForAllKeys()
+
+            def zKey1 = (1..500).collect { 'zmp1_' + it }.find { BaseCommand.slot(it, 2).slot() == 0 }
+            def zKey2 = (1..500).collect { 'zmp2_' + it }.find { BaseCommand.slot(it, 2).slot() == 1 }
+            def zKey3 = (1..500).collect { 'zmp3_' + it }.find { it != zKey1 && BaseCommand.slot(it, 2).slot() == 0 }
+            def zOrigSock = SocketInspectorTest.mockTcpSocket(zLoop1, 46403)
+            def zOtherSock = SocketInspectorTest.mockTcpSocket(zLoop1, 46404)
+            def zInterleaved = new AsyncReply[2]
+            def zSubmitted = new CountDownLatch(1)
+            zLoop1.execute {
+                def shortZData = ['bitcount'.bytes, zKey1.bytes] as byte[][]
+                def shortZReq = new Request(shortZData, false, false)
+                shortZReq.slotWithKeyHashList = _BGroup.parseSlots('bitcount', shortZData, 2)
+
+                def g1 = new BGroup(null, null, null)
+                g1.byPassGetSet = new InMemoryGetSet()
+                g1.from(BaseCommand.mockAGroup(0 as byte, 2 as byte, 2 as short))
+                g1.crossRequestWorker = true
+                g1.socket = zOrigSock
+                zInterleaved[0] = g1.execute("bzmpop 0.1 3 ${zKey1} ${zKey2} ${zKey3} MIN COUNT 1") as AsyncReply
+                g1.resetContext('bitcount', shortZData, zOtherSock, shortZReq)
+
+                def g2 = new BGroup(null, null, null)
+                g2.byPassGetSet = new InMemoryGetSet()
+                g2.from(BaseCommand.mockAGroup(0 as byte, 2 as byte, 2 as short))
+                g2.crossRequestWorker = true
+                g2.socket = zOrigSock
+                zInterleaved[1] = g2.execute("bzpopmin ${zKey1} ${zKey2} ${zKey3} 0.1") as AsyncReply
+                g2.resetContext('bitcount', shortZData, zOtherSock, shortZReq)
+                zSubmitted.countDown()
+            }
+            assert zSubmitted.await(5, TimeUnit.SECONDS)
+            bzmpopTimeoutRes = zInterleaved[0].future.get(5, TimeUnit.SECONDS)
+            bzpopTimeoutRes = zInterleaved[1].future.get(5, TimeUnit.SECONDS)
+            def zFlush = new CountDownLatch(2)
+            zLoop1.execute { zFlush.countDown() }
+            zLoop2.execute { zFlush.countDown() }
+            assert zFlush.await(5, TimeUnit.SECONDS)
+            zBlockingLeft = BlockingZSet.blockingClientCount()
+        } finally {
+            BlockingZSet.clearBlockingZSetPromisesForAllKeys()
+            BlockingZSet.initBySlotWorkerEventloopArray([Eventloop.builder().withCurrentThread().build()] as Eventloop[])
+            workersZ.each { w ->
+                try {
+                    (w[0] as Eventloop).breakEventloop()
+                    (w[2] as Thread).join(3000)
+                } catch (Throwable ignored) {
+                }
+            }
+            LocalPersist.instance.cleanUp()
+        }
+        then:
+        bzmpopTimeoutRes == NullArrayReply.INSTANCE
+        bzpopTimeoutRes == NullArrayReply.INSTANCE
+        zBlockingLeft == 0
     }
 
 }

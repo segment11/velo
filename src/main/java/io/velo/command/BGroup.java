@@ -1298,7 +1298,9 @@ public class BGroup extends BaseCommand {
         boolean isBlockIndefinitely = timeoutSeconds == 0.0;
 
         var firstKeyBytes = data[1];
-        var firstSlotWithKeyHash = slotWithKeyHashListParsed.getFirst();
+        final var slots = List.copyOf(slotWithKeyHashListParsed);
+        final var reqSocket = this.socket;
+        var firstSlotWithKeyHash = slots.getFirst();
 
         var rl = LGroup.getRedisList(firstSlotWithKeyHash, this);
         if (rl == null || rl.isEmpty()) {
@@ -1306,13 +1308,13 @@ public class BGroup extends BaseCommand {
             if (keys.size() > 1) {
                 var asyncReply = new AsyncReply();
 
-                var one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(asyncReply, socket, isLeft,
-                        System.currentTimeMillis(), null, 0, distinctSlots(slotWithKeyHashListParsed));
+                var one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(asyncReply, reqSocket, isLeft,
+                        System.currentTimeMillis(), null, 0, distinctSlots(slots));
 
                 // each key is checked on the worker owning it, never blocking the current worker
                 // In production, completions bounce back to this first key's worker reactor,
                 // which also schedules the timeout and settles the reply.
-                popOtherKeyAsync(1, keys, isLeft).whenComplete((r, e) -> {
+                popOtherKeyAsync(1, keys, slots, isLeft).whenComplete((r, e) -> {
                     if (e != null) {
                         log.error("{} error={}", isLeft ? "blpop" : "brpop", e.getMessage());
                         if (e instanceof TypeMismatchException) {
@@ -1329,9 +1331,9 @@ public class BGroup extends BaseCommand {
                     }
 
                     // register the waiter on every key owning worker, so a push to any of them can wake it up
-                    addBlockingWaiter(keys, one);
+                    addBlockingWaiter(keys, slots, one);
                     // close the check then register window, a push may land between both steps
-                    recheckBlockingList(keys, one, isLeft);
+                    recheckBlockingList(keys, slots, one, isLeft);
 
                     if (!isBlockIndefinitely) {
                         long timeoutMillis = (long) (timeoutSeconds * 1000);
@@ -1340,7 +1342,7 @@ public class BGroup extends BaseCommand {
                             // one-shot delivery arbiter: a timeout that lost to a delivery must not touch the promise
                             if (one.tryMarkDelivered()) {
                                 asyncReply.complete(NullArrayReply.INSTANCE);
-                                removeBlockingWaiter(keys, one);
+                                removeBlockingWaiter(one);
                             }
                         });
                     }
@@ -1353,8 +1355,8 @@ public class BGroup extends BaseCommand {
             var asyncReply = new AsyncReply();
 
             var firstKey = keys.getFirst();
-            var one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(asyncReply, socket, isLeft,
-                    System.currentTimeMillis(), null, 0, distinctSlots(slotWithKeyHashListParsed));
+            var one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(asyncReply, reqSocket, isLeft,
+                    System.currentTimeMillis(), null, 0, distinctSlots(slots));
             BlockingList.addOne(firstKey, one);
 
             if (!isBlockIndefinitely) {
@@ -1388,16 +1390,17 @@ public class BGroup extends BaseCommand {
      *
      * @param fromIndex index of the first key to check
      * @param keys      all blocking keys
+     * @param slots     snapshot of parsed slots aligned with {@code keys}
      * @param isLeft    take the first element when true, the last one otherwise
      * @return promise of the reply, null when all the checked keys are empty
      */
-    private Promise<Reply> popOtherKeyAsync(int fromIndex, ArrayList<String> keys, boolean isLeft) {
+    private Promise<Reply> popOtherKeyAsync(int fromIndex, ArrayList<String> keys, List<SlotWithKeyHash> slots, boolean isLeft) {
         if (fromIndex >= keys.size()) {
             return Promise.of(null);
         }
 
         var keyBytes = Wal.keyBytes(keys.get(fromIndex));
-        var slotWithKeyHash = slotWithKeyHashListParsed.get(fromIndex);
+        var slotWithKeyHash = slots.get(fromIndex);
         return localPersist.oneSlot(slotWithKeyHash.slot()).asyncCall(() -> {
             var rl = LGroup.getRedisList(slotWithKeyHash, this);
             if (rl == null || rl.isEmpty()) {
@@ -1410,7 +1413,7 @@ public class BGroup extends BaseCommand {
             replies[0] = new BulkReply(keyBytes);
             replies[1] = new BulkReply(valueBytes);
             return (Reply) new MultiBulkReply(replies);
-        }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyAsync(fromIndex + 1, keys, isLeft));
+        }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyAsync(fromIndex + 1, keys, slots, isLeft));
     }
 
     /**
@@ -1419,7 +1422,7 @@ public class BGroup extends BaseCommand {
      * @param slots the parsed slots of the command
      * @return the slots without the duplicate keys, the order is kept
      */
-    private static ArrayList<SlotWithKeyHash> distinctSlots(ArrayList<SlotWithKeyHash> slots) {
+    private static ArrayList<SlotWithKeyHash> distinctSlots(List<SlotWithKeyHash> slots) {
         var distinct = new ArrayList<SlotWithKeyHash>();
         var seen = new HashSet<String>();
         for (var slotWithKeyHash : slots) {
@@ -1433,10 +1436,12 @@ public class BGroup extends BaseCommand {
     /**
      * Register one blocking promise on the worker owning each key.
      *
-     * @param keys the blocking keys
-     * @param one  the promise wrapper
+     * @param keys  the blocking keys
+     * @param slots snapshot of parsed slots aligned with {@code keys}
+     * @param one   the promise wrapper
      */
-    private void addBlockingWaiter(ArrayList<String> keys, BlockingList.PromiseWithLeftOrRightAndCreatedTime one) {
+    private void addBlockingWaiter(ArrayList<String> keys, List<SlotWithKeyHash> slots,
+                                   BlockingList.PromiseWithLeftOrRightAndCreatedTime one) {
         // redis registers a blocked client once per distinct key, BLPOP k k must not register it twice
         var seen = new HashSet<String>();
         for (int i = 0; i < keys.size(); i++) {
@@ -1444,21 +1449,20 @@ public class BGroup extends BaseCommand {
             if (!seen.add(key)) {
                 continue;
             }
-            var slot = slotWithKeyHashListParsed.get(i).slot();
+            var slot = slots.get(i).slot();
             localPersist.oneSlot(slot).asyncExecute(() -> BlockingList.addOne(key, one));
         }
     }
 
     /**
-     * Remove one blocking promise from the worker owning each key.
+     * Remove one blocking promise from the worker owning each key it was registered on.
      *
-     * @param keys the blocking keys
-     * @param one  the promise wrapper
+     * @param one the promise wrapper
      */
-    private void removeBlockingWaiter(ArrayList<String> keys, BlockingList.PromiseWithLeftOrRightAndCreatedTime one) {
-        for (int i = 0; i < keys.size(); i++) {
-            var key = keys.get(i);
-            var slot = slotWithKeyHashListParsed.get(i).slot();
+    private void removeBlockingWaiter(BlockingList.PromiseWithLeftOrRightAndCreatedTime one) {
+        for (var slotWithKeyHash : one.registeredSlots()) {
+            var key = slotWithKeyHash.rawKey();
+            var slot = slotWithKeyHash.slot();
             localPersist.oneSlot(slot).asyncExecute(() -> BlockingList.removeOne(key, one));
         }
     }
@@ -1468,14 +1472,15 @@ public class BGroup extends BaseCommand {
      * registration, the list is re-read on its owning worker.
      *
      * @param keys   the blocking keys
+     * @param slots  snapshot of parsed slots aligned with {@code keys}
      * @param one    the promise wrapper
      * @param isLeft take the first element when true, the last one otherwise
      */
-    private void recheckBlockingList(ArrayList<String> keys, BlockingList.PromiseWithLeftOrRightAndCreatedTime one,
-                                     boolean isLeft) {
+    private void recheckBlockingList(ArrayList<String> keys, List<SlotWithKeyHash> slots,
+                                     BlockingList.PromiseWithLeftOrRightAndCreatedTime one, boolean isLeft) {
         for (int i = 0; i < keys.size(); i++) {
             var keyBytes = Wal.keyBytes(keys.get(i));
-            var slotWithKeyHash = slotWithKeyHashListParsed.get(i);
+            var slotWithKeyHash = slots.get(i);
             localPersist.oneSlot(slotWithKeyHash.slot()).asyncExecute(() -> {
                 completeIfListNotEmpty(slotWithKeyHash, keyBytes, this, dictMap, one, isLeft);
             });
@@ -1593,7 +1598,9 @@ public class BGroup extends BaseCommand {
         }
 
         // the first key is owned by the worker running this command, check it inline
-        var firstSlotWithKeyHash = slotWithKeyHashListParsed.getFirst();
+        final var slots = List.copyOf(slotWithKeyHashListParsed);
+        final var reqSocket = this.socket;
+        var firstSlotWithKeyHash = slots.getFirst();
         var firstCv = getCv(firstSlotWithKeyHash);
         if (firstCv != null) {
             if (!firstCv.isList()) {
@@ -1612,7 +1619,7 @@ public class BGroup extends BaseCommand {
         var asyncReply = new AsyncReply();
 
         // the remaining keys are checked on the worker owning them, without blocking this one
-        popOtherKeyMpopAsync(1, keys, isLeft, popCount).whenComplete((r, e) -> {
+        popOtherKeyMpopAsync(1, keys, slots, isLeft, popCount).whenComplete((r, e) -> {
             if (e != null) {
                 if (e instanceof TypeMismatchException) {
                     asyncReply.complete(ErrorReply.WRONG_TYPE);
@@ -1627,13 +1634,13 @@ public class BGroup extends BaseCommand {
                 return;
             }
 
-            var one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(asyncReply, socket, isLeft,
-                    System.currentTimeMillis(), null, popCount, distinctSlots(slotWithKeyHashListParsed));
+            var one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(asyncReply, reqSocket, isLeft,
+                    System.currentTimeMillis(), null, popCount, distinctSlots(slots));
             var waiter = one;
             // register the waiter on every key owning worker, so a push to any of them can wake it up
-            addBlockingWaiter(keys, waiter);
+            addBlockingWaiter(keys, slots, waiter);
             // close the check then register window, a push may land between both steps
-            recheckBlockingListMpop(keys, waiter, isLeft, popCount);
+            recheckBlockingListMpop(keys, slots, waiter, isLeft, popCount);
 
             if (!isBlockIndefinitely) {
                 long timeoutMillis = (long) (timeoutSeconds * 1000);
@@ -1642,7 +1649,7 @@ public class BGroup extends BaseCommand {
                     // one-shot delivery arbiter: a timeout that lost to a delivery must not touch the promise
                     if (one.tryMarkDelivered()) {
                         asyncReply.complete(NullArrayReply.INSTANCE);
-                        removeBlockingWaiter(keys, one);
+                        removeBlockingWaiter(one);
                     }
                 });
             }
@@ -1668,17 +1675,19 @@ public class BGroup extends BaseCommand {
      *
      * @param fromIndex index of the first key to check
      * @param keys      all blocking keys
+     * @param slots     snapshot of parsed slots aligned with {@code keys}
      * @param isLeft    take from the head when true, from the tail otherwise
      * @param count     maximum number of values to pop
      * @return promise of the reply, null when all the checked keys are empty
      */
-    private Promise<Reply> popOtherKeyMpopAsync(int fromIndex, ArrayList<String> keys, boolean isLeft, int count) {
+    private Promise<Reply> popOtherKeyMpopAsync(int fromIndex, ArrayList<String> keys, List<SlotWithKeyHash> slots,
+                                                boolean isLeft, int count) {
         if (fromIndex >= keys.size()) {
             return Promise.of(null);
         }
 
         var keyBytes = Wal.keyBytes(keys.get(fromIndex));
-        var slotWithKeyHash = slotWithKeyHashListParsed.get(fromIndex);
+        var slotWithKeyHash = slots.get(fromIndex);
         return localPersist.oneSlot(slotWithKeyHash.slot()).asyncCall(() -> {
             var rl = LGroup.getRedisList(slotWithKeyHash, this);
             if (rl == null || rl.isEmpty()) {
@@ -1686,7 +1695,7 @@ public class BGroup extends BaseCommand {
             }
 
             return popMpopReply(slotWithKeyHash, keyBytes, rl, isLeft, count);
-        }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyMpopAsync(fromIndex + 1, keys, isLeft, count));
+        }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyMpopAsync(fromIndex + 1, keys, slots, isLeft, count));
     }
 
     /**
@@ -1732,11 +1741,12 @@ public class BGroup extends BaseCommand {
      * @param isLeft take from the head when true, from the tail otherwise
      * @param count maximum number of values to pop
      */
-    private void recheckBlockingListMpop(ArrayList<String> keys, BlockingList.PromiseWithLeftOrRightAndCreatedTime one,
+    private void recheckBlockingListMpop(ArrayList<String> keys, List<SlotWithKeyHash> slots,
+                                         BlockingList.PromiseWithLeftOrRightAndCreatedTime one,
                                          boolean isLeft, int count) {
         for (int i = 0; i < keys.size(); i++) {
             var keyBytes = Wal.keyBytes(keys.get(i));
-            var slotWithKeyHash = slotWithKeyHashListParsed.get(i);
+            var slotWithKeyHash = slots.get(i);
             localPersist.oneSlot(slotWithKeyHash.slot()).asyncExecute(() -> {
                 completeMpopIfListNotEmpty(slotWithKeyHash, keyBytes, this, dictMap, one, isLeft, count);
             });
@@ -1826,7 +1836,9 @@ public class BGroup extends BaseCommand {
         boolean isBlockIndefinitely = timeoutSeconds == 0.0;
 
         var firstKeyBytes = data[1];
-        var firstSlotWithKeyHash = slotWithKeyHashListParsed.getFirst();
+        final var slots = List.copyOf(slotWithKeyHashListParsed);
+        final var reqSocket = this.socket;
+        var firstSlotWithKeyHash = slots.getFirst();
 
         // the first key is owned by the worker running this command, check it inline
         var firstCv = getCv(firstSlotWithKeyHash);
@@ -1844,13 +1856,13 @@ public class BGroup extends BaseCommand {
             // performance bad, get all other values
             var asyncReply = new AsyncReply();
 
-            var one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply, socket, isMin,
-                    System.currentTimeMillis(), 0, distinctSlots(slotWithKeyHashListParsed));
+            var one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply, reqSocket, isMin,
+                    System.currentTimeMillis(), 0, distinctSlots(slots));
 
             // each key is checked on the worker owning it, never blocking the current worker
             // In production, completions bounce back to this first key's worker reactor,
             // which also schedules the timeout and settles the reply.
-            popOtherKeyZAsync(1, keys, isMin).whenComplete((r, e) -> {
+            popOtherKeyZAsync(1, keys, slots, isMin).whenComplete((r, e) -> {
                 if (e != null) {
                     log.error("{} error={}", isMin ? "bzpopmin" : "bzpopmax", e.getMessage());
                     if (e instanceof TypeMismatchException) {
@@ -1868,9 +1880,9 @@ public class BGroup extends BaseCommand {
                 }
 
                 // register the waiter on every key owning worker, so a member added to any of them can wake it up
-                addZSetBlockingWaiter(keys, one);
+                addZSetBlockingWaiter(keys, slots, one);
                 // close the check then register window, a member may land between both steps
-                recheckBlockingZSet(keys, one);
+                recheckBlockingZSet(keys, slots, one);
 
                 if (!isBlockIndefinitely) {
                     long timeoutMillis = (long) (timeoutSeconds * 1000);
@@ -1892,8 +1904,8 @@ public class BGroup extends BaseCommand {
         var asyncReply = new AsyncReply();
 
         var firstKey = keys.getFirst();
-        var one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply, socket, isMin,
-                System.currentTimeMillis(), 0, slotWithKeyHashListParsed);
+        var one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply, reqSocket, isMin,
+                System.currentTimeMillis(), 0, slots);
         BlockingZSet.addOne(firstKey, one);
 
         if (!isBlockIndefinitely) {
@@ -1984,7 +1996,9 @@ public class BGroup extends BaseCommand {
         }
 
         // the first key is owned by the worker running this command, check it inline
-        var firstSlotWithKeyHash = slotWithKeyHashListParsed.getFirst();
+        final var slots = List.copyOf(slotWithKeyHashListParsed);
+        final var reqSocket = this.socket;
+        var firstSlotWithKeyHash = slots.getFirst();
         var firstCv = getCv(firstSlotWithKeyHash);
         if (firstCv != null) {
             if (!firstCv.isZSet()) {
@@ -2003,7 +2017,7 @@ public class BGroup extends BaseCommand {
         var asyncReply = new AsyncReply();
 
         // the remaining keys are checked on the worker owning them, without blocking this one
-        popOtherKeyZMpopAsync(1, keys, isMin, popCount).whenComplete((r, e) -> {
+        popOtherKeyZMpopAsync(1, keys, slots, isMin, popCount).whenComplete((r, e) -> {
             if (e != null) {
                 if (e instanceof TypeMismatchException) {
                     // the key holds another type, answer the redis wrong type error
@@ -2019,13 +2033,13 @@ public class BGroup extends BaseCommand {
                 return;
             }
 
-            var one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply, socket, isMin,
-                    System.currentTimeMillis(), popCount, distinctSlots(slotWithKeyHashListParsed));
+            var one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(asyncReply, reqSocket, isMin,
+                    System.currentTimeMillis(), popCount, distinctSlots(slots));
             var waiter = one;
             // register the waiter on every key owning worker, so a member added to any of them can wake it up
-            addZSetBlockingWaiter(keys, waiter);
+            addZSetBlockingWaiter(keys, slots, waiter);
             // close the check then register window, a member may land between both steps
-            recheckBlockingZSet(keys, waiter);
+            recheckBlockingZSet(keys, slots, waiter);
 
             if (!isBlockIndefinitely) {
                 long timeoutMillis = (long) (timeoutSeconds * 1000);
@@ -2061,16 +2075,17 @@ public class BGroup extends BaseCommand {
      *
      * @param fromIndex index of the first key to check
      * @param keys      all blocking keys
+     * @param slots     snapshot of parsed slots aligned with {@code keys}
      * @param isMin     pop the lowest scored member when true, the highest one otherwise
      * @return promise of the reply, null when all the checked keys are empty
      */
-    private Promise<Reply> popOtherKeyZAsync(int fromIndex, ArrayList<String> keys, boolean isMin) {
+    private Promise<Reply> popOtherKeyZAsync(int fromIndex, ArrayList<String> keys, List<SlotWithKeyHash> slots, boolean isMin) {
         if (fromIndex >= keys.size()) {
             return Promise.of(null);
         }
 
         var keyBytes = Wal.keyBytes(keys.get(fromIndex));
-        var slotWithKeyHash = slotWithKeyHashListParsed.get(fromIndex);
+        var slotWithKeyHash = slots.get(fromIndex);
         return localPersist.oneSlot(slotWithKeyHash.slot()).asyncCall(() -> {
             var rz = ZGroup.getRedisZSet(slotWithKeyHash, this);
             if (rz == null || rz.isEmpty()) {
@@ -2078,7 +2093,7 @@ public class BGroup extends BaseCommand {
             }
 
             return popZSetOneReply(this, dictMap, slotWithKeyHash, keyBytes, rz, isMin);
-        }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyZAsync(fromIndex + 1, keys, isMin));
+        }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyZAsync(fromIndex + 1, keys, slots, isMin));
     }
 
     /**
@@ -2087,17 +2102,19 @@ public class BGroup extends BaseCommand {
      *
      * @param fromIndex index of the first key to check
      * @param keys      all blocking keys
+     * @param slots     snapshot of parsed slots aligned with {@code keys}
      * @param isMin     pop from the low end when true, from the high end otherwise
      * @param count     maximum number of members to pop
      * @return promise of the reply, null when all the checked keys are empty
      */
-    private Promise<Reply> popOtherKeyZMpopAsync(int fromIndex, ArrayList<String> keys, boolean isMin, int count) {
+    private Promise<Reply> popOtherKeyZMpopAsync(int fromIndex, ArrayList<String> keys, List<SlotWithKeyHash> slots,
+                                                 boolean isMin, int count) {
         if (fromIndex >= keys.size()) {
             return Promise.of(null);
         }
 
         var keyBytes = Wal.keyBytes(keys.get(fromIndex));
-        var slotWithKeyHash = slotWithKeyHashListParsed.get(fromIndex);
+        var slotWithKeyHash = slots.get(fromIndex);
         return localPersist.oneSlot(slotWithKeyHash.slot()).asyncCall(() -> {
             var rz = ZGroup.getRedisZSet(slotWithKeyHash, this);
             if (rz == null || rz.isEmpty()) {
@@ -2105,7 +2122,7 @@ public class BGroup extends BaseCommand {
             }
 
             return popZSetValuesReply(this, dictMap, slotWithKeyHash, keyBytes, rz, isMin, count);
-        }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyZMpopAsync(fromIndex + 1, keys, isMin, count));
+        }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyZMpopAsync(fromIndex + 1, keys, slots, isMin, count));
     }
 
     /**
@@ -2177,7 +2194,8 @@ public class BGroup extends BaseCommand {
      * @param keys the blocking keys
      * @param one  the promise wrapper
      */
-    private void addZSetBlockingWaiter(ArrayList<String> keys, BlockingZSet.PromiseWithMinOrMaxAndCreatedTime one) {
+    private void addZSetBlockingWaiter(ArrayList<String> keys, List<SlotWithKeyHash> slots,
+                                       BlockingZSet.PromiseWithMinOrMaxAndCreatedTime one) {
         // redis registers a blocked client once per distinct key
         var seen = new HashSet<String>();
         for (int i = 0; i < keys.size(); i++) {
@@ -2185,7 +2203,7 @@ public class BGroup extends BaseCommand {
             if (!seen.add(key)) {
                 continue;
             }
-            var slot = slotWithKeyHashListParsed.get(i).slot();
+            var slot = slots.get(i).slot();
             localPersist.oneSlot(slot).asyncExecute(() -> BlockingZSet.addOne(key, one));
         }
     }
@@ -2194,13 +2212,15 @@ public class BGroup extends BaseCommand {
      * Complete the blocking reply when a member landed between the emptiness check and the waiter
      * registration, the sorted set is re-read on its owning worker.
      *
-     * @param keys the blocking keys
-     * @param one  the promise wrapper
+     * @param keys  the blocking keys
+     * @param slots snapshot of parsed slots aligned with {@code keys}
+     * @param one   the promise wrapper
      */
-    private void recheckBlockingZSet(ArrayList<String> keys, BlockingZSet.PromiseWithMinOrMaxAndCreatedTime one) {
+    private void recheckBlockingZSet(ArrayList<String> keys, List<SlotWithKeyHash> slots,
+                                     BlockingZSet.PromiseWithMinOrMaxAndCreatedTime one) {
         for (int i = 0; i < keys.size(); i++) {
             var keyBytes = Wal.keyBytes(keys.get(i));
-            var slotWithKeyHash = slotWithKeyHashListParsed.get(i);
+            var slotWithKeyHash = slots.get(i);
             localPersist.oneSlot(slotWithKeyHash.slot()).asyncExecute(() -> {
                 completeIfZSetNotEmpty(slotWithKeyHash, keyBytes, this, dictMap, one);
             });
