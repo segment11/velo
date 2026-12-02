@@ -511,6 +511,10 @@ public class Wal implements InMemoryEstimate {
         return new KeyLoader.ScanCursorWithReturnKeys(scanCursor, keys);
     }
 
+    private long targetGroupBeginOffset() {
+        return (long) ONE_GROUP_BUFFER_SIZE * groupIndex;
+    }
+
     @VisibleForTesting
     int readWal(@NullableOnlyTest RandomAccessFile fromWalFile, @NotNull HashMap<String, V> toMap, boolean isShortValue) throws IOException {
         // for unit test
@@ -518,7 +522,7 @@ public class Wal implements InMemoryEstimate {
             return 0;
         }
 
-        var targetGroupBeginOffset = ONE_GROUP_BUFFER_SIZE * groupIndex;
+        var targetGroupBeginOffset = targetGroupBeginOffset();
 
         var readBytes = new byte[ONE_GROUP_BUFFER_SIZE];
         fromWalFile.seek(targetGroupBeginOffset);
@@ -614,7 +618,7 @@ public class Wal implements InMemoryEstimate {
     }
 
     private void resetWal(boolean isShortValue) {
-        var targetGroupBeginOffset = ONE_GROUP_BUFFER_SIZE * groupIndex;
+        var targetGroupBeginOffset = targetGroupBeginOffset();
 
         var raf = isShortValue ? walSharedFileShortValue : walSharedFile;
         try {
@@ -772,7 +776,7 @@ public class Wal implements InMemoryEstimate {
      * @param offset       the offset to write at
      */
     public void putFromX(@NotNull V v, boolean isValueShort, int offset) {
-        var targetGroupBeginOffset = ONE_GROUP_BUFFER_SIZE * groupIndex;
+        var targetGroupBeginOffset = targetGroupBeginOffset();
         putVToFile(v, isValueShort, offset, targetGroupBeginOffset);
 
         // update write position
@@ -796,7 +800,7 @@ public class Wal implements InMemoryEstimate {
         }
     }
 
-    private void putVToFile(@NotNull V v, boolean isValueShort, int offset, int targetGroupBeginOffset) {
+    private void putVToFile(@NotNull V v, boolean isValueShort, int offset, long targetGroupBeginOffset) {
         var raf = isValueShort ? walSharedFileShortValue : walSharedFile;
         try {
             raf.seek(targetGroupBeginOffset + offset);
@@ -822,7 +826,7 @@ public class Wal implements InMemoryEstimate {
 
             // 4 bytes for int 0
             int newOffset = writeBytes.length - 4;
-            var targetGroupBeginOffset = ONE_GROUP_BUFFER_SIZE * groupIndex;
+            var targetGroupBeginOffset = targetGroupBeginOffset();
             if (isValueShort) {
                 walSharedFileShortValue.seek(targetGroupBeginOffset);
                 walSharedFileShortValue.write(writeBytes);
@@ -843,7 +847,7 @@ public class Wal implements InMemoryEstimate {
     boolean isOnRewrite = true;
 
     void resetWritePositionAfterBulkLoad() {
-        var targetGroupBeginOffset = ONE_GROUP_BUFFER_SIZE * groupIndex;
+        var targetGroupBeginOffset = targetGroupBeginOffset();
 
         resetWal(false);
         if (!delayToKeyBucketValues.isEmpty()) {
@@ -896,7 +900,7 @@ public class Wal implements InMemoryEstimate {
      * @return the result of the put operation
      */
     public PutResult put(boolean isValueShort, @NotNull String key, @NotNull V v, long lastPersistTimeMs) {
-        var targetGroupBeginOffset = ONE_GROUP_BUFFER_SIZE * groupIndex;
+        var targetGroupBeginOffset = targetGroupBeginOffset();
         var offset = isValueShort ? writePositionShortValue : writePosition;
 
         var encodeLength = v.encodeLength();
@@ -1040,7 +1044,7 @@ public class Wal implements InMemoryEstimate {
         buffer.putInt(groupIndex);
         buffer.putInt(ONE_GROUP_BUFFER_SIZE);
 
-        var targetGroupBeginOffset = ONE_GROUP_BUFFER_SIZE * groupIndex;
+        var targetGroupBeginOffset = targetGroupBeginOffset();
 
         walSharedFile.seek(targetGroupBeginOffset);
         walSharedFile.read(bytes, realDataOffset, ONE_GROUP_BUFFER_SIZE);

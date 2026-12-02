@@ -1008,4 +1008,53 @@ class WalTest extends Specification {
         fileShortValue.delete()
     }
 
+    def 'test high groupIndex uses 64-bit file offset without 32-bit overflow'() {
+        given:
+        def file = new File(Consts.slotDir, 'test-raf-overflow.wal')
+        def fileShortValue = new File(Consts.slotDir, 'test-raf-overflow-short.wal')
+        file.delete()
+        fileShortValue.delete()
+        FileUtils.touch(file)
+        FileUtils.touch(fileShortValue)
+
+        def raf = new RandomAccessFile(file, 'rw')
+        def rafShortValue = new RandomAccessFile(fileShortValue, 'rw')
+        def snowFlake = new SnowFlake(1, 1)
+        def oneSlot = new OneSlot(slot, Consts.slotDir, null, null)
+        // ONE_GROUP_BUFFER_SIZE == 65536, so groupIndex 32768 overflows 32-bit int (65536 * 32768 = -2147483648)
+        int highGroupIndex = 32768
+        def wal = new Wal(slot, oneSlot, highGroupIndex, raf, rafShortValue, snowFlake)
+
+        when:
+        def key = 'high-group-key'
+        def keyHash = KeyHash.hash(key.bytes)
+        def v = new Wal.V(1L, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
+                key, 'high-group-val'.bytes, false)
+        wal.put(false, key, v)
+        wal.put(true, key + ':short', new Wal.V(2L, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
+                key + ':short', 's'.bytes, false))
+
+        def walReload = new Wal(slot, oneSlot, highGroupIndex, raf, rafShortValue, snowFlake)
+        walReload.lazyReadFromFile()
+
+        then:
+        walReload.get(key) == 'high-group-val'.bytes
+        walReload.get(key + ':short') == 's'.bytes
+
+        when:
+        wal.clear()
+        def walAfterClear = new Wal(slot, oneSlot, highGroupIndex, raf, rafShortValue, snowFlake)
+        walAfterClear.lazyReadFromFile()
+
+        then:
+        walAfterClear.get(key) == null
+        walAfterClear.get(key + ':short') == null
+
+        cleanup:
+        raf.close()
+        rafShortValue.close()
+        file.delete()
+        fileShortValue.delete()
+    }
+
 }
