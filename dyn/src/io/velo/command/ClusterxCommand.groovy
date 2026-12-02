@@ -956,6 +956,14 @@ migrating_state:ok
         return asyncReply
     }
 
+    private static Throwable unwrapCompletionException(Throwable ex) {
+        Throwable cause = ex
+        while (cause instanceof CompletionException && cause.cause != null) {
+            cause = cause.cause
+        }
+        return cause
+    }
+
     /**
      * Handles CLUSTER RESET, resetting the cluster state of this node.
      */
@@ -985,20 +993,27 @@ migrating_state:ok
                 }
 
                 runOnSocketReactor { ->
-                    def flushReply = localPersist.doSthInSlots(oneSlot -> {
-                        oneSlot.flush()
-                        return true
-                    }, resultList -> {
-                        OK
-                    })
-                    flushReply.future.whenComplete((r, flushEx) -> {
-                        if (flushEx != null) {
-                            Throwable cause = flushEx instanceof CompletionException && flushEx.cause != null ? flushEx.cause : flushEx
-                            asyncReply.complete(new ErrorReply('error when flush slots on reset: ' + (cause.message ?: cause.class.simpleName)))
-                        } else {
-                            asyncReply.complete(r)
-                        }
-                    })
+                    try {
+                        def flushReply = localPersist.doSthInSlots(oneSlot -> {
+                            oneSlot.flush()
+                            return true
+                        }, resultList -> {
+                            OK
+                        })
+                        flushReply.future.whenComplete((r, flushEx) -> {
+                            if (flushEx != null) {
+                                def cause = unwrapCompletionException(flushEx)
+                                log.error('Clusterx reset flush slots failed', cause)
+                                asyncReply.complete(new ErrorReply('error when flush slots on reset: ' + (cause.message ?: cause.class.simpleName)))
+                            } else {
+                                asyncReply.complete(r)
+                            }
+                        })
+                    } catch (Throwable ex) {
+                        def cause = unwrapCompletionException(ex)
+                        log.error('Clusterx reset flush slots failed', cause)
+                        asyncReply.complete(new ErrorReply('error when flush slots on reset: ' + (cause.message ?: cause.class.simpleName)))
+                    }
                 }
             })
             return asyncReply

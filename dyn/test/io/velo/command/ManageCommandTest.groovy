@@ -210,7 +210,6 @@ class ManageCommandTest extends Specification {
         localPersist.startIndexHandlerPool()
         data4[2] = 'key-analysis'.bytes
         reply = manage.debug()
-        Thread.sleep(100)
         then:
         reply instanceof AsyncReply
         (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == MultiBulkReply.EMPTY
@@ -218,7 +217,6 @@ class ManageCommandTest extends Specification {
         when:
         localPersist.indexHandlerPool.keyAnalysisHandler.innerTask.addTopKPrefixCount('test:', 0)
         reply = manage.debug()
-        Thread.sleep(100)
         then:
         reply instanceof AsyncReply
         def kaReply = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)

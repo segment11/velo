@@ -1,7 +1,9 @@
 package io.velo.command
 
+import io.activej.common.function.SupplierEx
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
+import io.activej.promise.Promise
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
 import io.velo.ConfForSlot
@@ -2046,11 +2048,11 @@ slots
         def slotLoop = Eventloop.builder().withIdleInterval(Duration.ofMillis(20)).build()
         slotLoop.keepAlive(true)
         def loopsStarted = new CountDownLatch(2)
-        Thread.start {
+        def netThread = Thread.start {
             loopsStarted.countDown()
             netLoop.run()
         }
-        Thread.start {
+        def slotThread = Thread.start {
             loopsStarted.countDown()
             slotLoop.run()
         }
@@ -2176,14 +2178,16 @@ slots
         resetThreadId.get() == netLoop.eventloopThread.threadId()
 
         cleanup:
-        if (oneSlot != null) {
-            oneSlot.slotWorkerEventloop = null
-        }
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         slotLoop?.keepAlive(false)
         slotLoop?.breakEventloop()
         netLoop?.keepAlive(false)
         netLoop?.breakEventloop()
+        slotThread?.join(2_000)
+        netThread?.join(2_000)
+        if (oneSlot != null) {
+            oneSlot.slotWorkerEventloop = null
+        }
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         RoleController.resetForTest()
         ConfForGlobal.clusterEnabled = false
         ConfForGlobal.slotNumber = (short) 1
@@ -2204,13 +2208,24 @@ slots
 
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
+        def originalSlot = localPersist.oneSlots()[slot]
         def flushFailure = new AtomicReference<RuntimeException>()
+        def syncCallFailure = new AtomicReference<RuntimeException>()
         def throwingSlot = new OneSlot(slot, Consts.slotDir, null, null) {
             @Override
             boolean isReadonly() { false }
 
             @Override
             boolean isCanRead() { true }
+
+            @Override
+            <T> Promise<T> asyncCall(SupplierEx<T> supplierEx) {
+                def syncEx = syncCallFailure.get()
+                if (syncEx != null) {
+                    throw syncEx
+                }
+                return super.asyncCall(supplierEx)
+            }
 
             @Override
             void flush() {
@@ -2245,9 +2260,9 @@ slots
         flushErr instanceof ErrorReply
         (flushErr as ErrorReply).message.contains('error when flush slots on reset: boom flush')
 
-        when: 'flush fails with a CompletionException wrapping a cause'
+        when: 'flush fails with nested CompletionException wrapping a cause'
         localPersist.multiShard.shards[0].nodes[0].master = false
-        flushFailure.set(new CompletionException(new IllegalArgumentException('wrapped cause')))
+        flushFailure.set(new CompletionException(new CompletionException(new IllegalArgumentException('wrapped cause'))))
         reply = clusterx.reset()
         then:
         reply instanceof AsyncReply
@@ -2265,10 +2280,33 @@ slots
         nullMsgErr instanceof ErrorReply
         (nullMsgErr as ErrorReply).message.contains('error when flush slots on reset: IllegalStateException')
 
+        when: 'runOnSocketReactor body throws synchronously with nested CompletionException'
+        flushFailure.set(null)
+        localPersist.multiShard.shards[0].nodes[0].master = false
+        syncCallFailure.set(new CompletionException(new CompletionException(new RuntimeException('sync reactor boom'))))
+        reply = clusterx.reset()
+        then:
+        noExceptionThrown()
+        reply instanceof AsyncReply
+        def syncErr = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        syncErr instanceof ErrorReply
+        (syncErr as ErrorReply).message.contains('error when flush slots on reset: sync reactor boom')
+
+        when: 'runOnSocketReactor body throws synchronously with null message'
+        localPersist.multiShard.shards[0].nodes[0].master = false
+        syncCallFailure.set(new IllegalStateException())
+        reply = clusterx.reset()
+        then:
+        noExceptionThrown()
+        reply instanceof AsyncReply
+        def syncNullMsgErr = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        syncNullMsgErr instanceof ErrorReply
+        (syncNullMsgErr as ErrorReply).message.contains('error when flush slots on reset: IllegalStateException')
+
         cleanup:
         RoleController.resetForTest()
         ConfForGlobal.clusterEnabled = savedClusterEnabled
-        localPersist.oneSlots()[slot] = null
+        localPersist.oneSlots()[slot] = originalSlot
         localPersist?.cleanUp()
         localPersist?.resetForTest()
         Consts.persistDir.deleteDir()

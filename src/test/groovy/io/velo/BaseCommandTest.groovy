@@ -1344,7 +1344,7 @@ class BaseCommandTest extends Specification {
         def loop = Eventloop.builder().withIdleInterval(Duration.ofMillis(20)).build()
         loop.keepAlive(true)
         def started = new CountDownLatch(1)
-        Thread.start {
+        def loopThread = Thread.start {
             started.countDown()
             loop.run()
         }
@@ -1384,6 +1384,7 @@ class BaseCommandTest extends Specification {
         cleanup:
         loop?.keepAlive(false)
         loop?.breakEventloop()
+        loopThread?.join(2_000)
     }
 
 }

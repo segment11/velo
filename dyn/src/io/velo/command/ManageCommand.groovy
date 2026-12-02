@@ -30,6 +30,8 @@ import org.apache.parquet.schema.MessageTypeParser
 import org.jetbrains.annotations.VisibleForTesting
 import org.slf4j.LoggerFactory
 
+import java.util.concurrent.CompletionException
+
 import static io.velo.TrainSampleJob.MIN_TRAIN_SAMPLE_SIZE
 
 /**
@@ -1032,7 +1034,7 @@ class ManageCommand extends BaseCommand {
         Promises.all(promises).whenComplete((r, e) -> {
             if (e != null) {
                 log.error 'Manage dyn-config set error={}', e.message
-                asyncReply.complete(new ErrorReply(e.message))
+                asyncReply.complete(new ErrorReply(e.message ?: e.class.simpleName))
                 return
             }
 
@@ -1105,8 +1107,12 @@ class ManageCommand extends BaseCommand {
             def asyncReply = new AsyncReply()
 
             f.whenComplete { r, e ->
-                if (e) {
-                    asyncReply.complete(new ErrorReply(e.message))
+                if (e != null) {
+                    Throwable cause = e
+                    while (cause instanceof CompletionException && cause.cause != null) {
+                        cause = cause.cause
+                    }
+                    asyncReply.complete(new ErrorReply(cause.message ?: cause.class.simpleName))
                     return
                 }
 
