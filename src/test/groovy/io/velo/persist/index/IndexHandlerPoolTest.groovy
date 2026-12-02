@@ -25,5 +25,8 @@ class IndexHandlerPoolTest extends Specification {
         }
         then:
         1 == 1
+
+        cleanup:
+        pool?.cleanUp()
     }
 }

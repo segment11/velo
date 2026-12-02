@@ -9,6 +9,7 @@ import spock.lang.Specification
 
 import java.nio.ByteBuffer
 import java.time.Duration
+import java.util.concurrent.TimeUnit
 
 class KeyAnalysisHandlerTest extends Specification {
     def 'test cleanUp unregisters metrics collector'() {
@@ -150,6 +151,7 @@ class KeyAnalysisHandlerTest extends Specification {
         samples.find { it.name == 'key_analysis_all_key_count' }.value == 8
 
         when:
+        keyAnalysisHandler.innerTask.doMyTaskSkipTimes = 0
         def isAnalysisEnd = keyAnalysisHandler.innerTask.doMyTask()
         then:
         isAnalysisEnd
@@ -275,5 +277,60 @@ class KeyAnalysisHandlerTest extends Specification {
         var field = Eventloop.getDeclaredField('scheduledTasks')
         field.setAccessible(true)
         return ((ScheduledPriorityQueue) field.get(eventloop)).size()
+    }
+
+    def 'test null pattern prefixMatch, idempotent cleanUp, and post-cleanUp safety'() {
+        given:
+        KeyAnalysisHandler.keyAnalysisGauge.clearRawGetterList()
+        def keyDir = new File(Consts.persistDir, 'keys-for-analysis-p1')
+        keyDir.deleteDir()
+        keyDir.mkdirs()
+
+        def eventloop = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(10))
+                .build()
+        eventloop.keepAlive(true)
+        def loopThread = Thread.start {
+            eventloop.run()
+        }
+
+        def handler = new KeyAnalysisHandler(keyDir, eventloop, Config.create())
+
+        when: 'addBatch writes keys and prefixMatch is called with null pattern'
+        def batchBytes = new byte[(2 + 5 + 4) * 2]
+        def buf = ByteBuffer.wrap(batchBytes)
+        buf.putShort((short) 5)
+        buf.put('pfx:a'.bytes)
+        buf.putInt(10)
+        buf.putShort((short) 5)
+        buf.put('pfx:b'.bytes)
+        buf.putInt(20)
+        def addResult = handler.addBatch(batchBytes).get(5, TimeUnit.SECONDS)
+        def matched = handler.prefixMatch('pfx:', null, 10).get(5, TimeUnit.SECONDS)
+
+        then:
+        addResult.keyCount() == 2
+        matched == ['pfx:a', 'pfx:b']
+
+        when: 'cleanUp is called twice and operations run after cleanUp'
+        handler.cleanUp()
+        handler.cleanUp()
+        long countAfterClose = handler.allKeyCount()
+        def matchedAfterClose = handler.prefixMatch('pfx:', null, 10).get(5, TimeUnit.SECONDS)
+        def filteredAfterClose = handler.filterKeys(null, 10, null, null).get(5, TimeUnit.SECONDS)
+        handler.iterateKeys(null, 10, true, { k, v -> }).get(5, TimeUnit.SECONDS)
+
+        then: 'no JNI crash or exception; cleanUp closes db & options cleanly and post-close reads degrade safely'
+        countAfterClose == -1L
+        matchedAfterClose.isEmpty()
+        filteredAfterClose.isEmpty()
+        handler.db == null
+
+        cleanup:
+        handler?.cleanUp()
+        KeyAnalysisHandler.keyAnalysisGauge.clearRawGetterList()
+        eventloop.breakEventloop()
+        loopThread?.join(5000)
+        keyDir.deleteDir()
     }
 }

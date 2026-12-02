@@ -51,6 +51,7 @@ public class IndexHandlerPool implements NeedCleanUp {
     }
 
     private final Eventloop[] workerEventloopArray;
+    private final Thread[] workerThreads;
 
     private static final Logger log = LoggerFactory.getLogger(IndexHandlerPool.class);
 
@@ -67,6 +68,7 @@ public class IndexHandlerPool implements NeedCleanUp {
     public IndexHandlerPool(byte indexWorkers, File persistDir, Config persistConfig) throws IOException {
         this.indexHandlers = new IndexHandler[indexWorkers];
         this.workerEventloopArray = new Eventloop[indexWorkers];
+        this.workerThreads = new Thread[indexWorkers];
         for (int i = 0; i < indexWorkers; i++) {
             var eventloop = Eventloop.builder()
                     .withThreadName("index-worker-" + i)
@@ -89,7 +91,7 @@ public class IndexHandlerPool implements NeedCleanUp {
         try {
             this.keyAnalysisHandler = new KeyAnalysisHandler(keysDir, workerEventloopArray[0], persistConfig);
         } catch (RocksDBException e) {
-            throw new RuntimeException("Create rocksdb for key analysis failed");
+            throw new RuntimeException("Create rocksdb for key analysis failed", e);
         }
     }
 
@@ -104,11 +106,13 @@ public class IndexHandlerPool implements NeedCleanUp {
             var eventloop = workerEventloopArray[i];
 
             int finalI = i;
-            affinityThreadFactory.newThread(() -> {
+            var t = affinityThreadFactory.newThread(() -> {
                 eventloop.keepAlive(true);
                 log.warn("Index worker eventloop started, will run, worker id={}", finalI);
                 eventloop.run();
-            }).start();
+            });
+            workerThreads[i] = t;
+            t.start();
 
             eventloop.execute(() -> {
                 var threadId = Thread.currentThread().threadId();
@@ -142,6 +146,16 @@ public class IndexHandlerPool implements NeedCleanUp {
             eventloop.breakEventloop();
             log.warn("Index worker eventloop stopped, worker index={}", i);
             i++;
+        }
+
+        for (var workerThread : workerThreads) {
+            if (workerThread != null && workerThread.isAlive() && workerThread != Thread.currentThread()) {
+                try {
+                    workerThread.join(2000L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
         }
 
         for (var indexHandler : indexHandlers) {

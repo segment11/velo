@@ -145,9 +145,12 @@ public class KeyAnalysisTask implements KeyAnalysisHandler.InnerTask {
         String fromKey = null;
 
         int count = 0;
+        byte[] lastVisitedKeyBytes = null;
         assert iterator != null;
         while (iterator.isValid() && count < onceIterateKeyCount) {
-            var key = Wal.keyString(iterator.key());
+            var keyBytes = iterator.key();
+            lastVisitedKeyBytes = keyBytes;
+            var key = Wal.keyString(keyBytes);
 
             if (key.length() >= groupByMinLengthForKey) {
                 for (int length = groupByMinLengthForKey; length <= groupByMaxLengthForKey; length++) {
@@ -164,7 +167,8 @@ public class KeyAnalysisTask implements KeyAnalysisHandler.InnerTask {
                 fromKey = key;
             }
         }
-        lastIterateKeyBytes = iterator.key();
+        byte[] endKeyBytes = iterator.isValid() ? iterator.key() : lastVisitedKeyBytes;
+        lastIterateKeyBytes = iterator.isValid() ? endKeyBytes : null;
 
         if (prefixCounts.isEmpty()) {
             doMyTaskSkipTimes = 2;
@@ -198,10 +202,10 @@ public class KeyAnalysisTask implements KeyAnalysisHandler.InnerTask {
             }
         }
         log.info("Key analysis task one batch iterate from {} to {}, iterate count={}, tmp save top k size={}, counts group by prefix:\n{}",
-                fromKey, new String(lastIterateKeyBytes), count, topKPrefixCounts.size(), sb);
+                fromKey, endKeyBytes != null ? Wal.keyString(endKeyBytes) : "", count, topKPrefixCounts.size(), sb);
 
         if (count < onceIterateKeyCount) {
-            var isEnd = lastIterateKeyBytes != null;
+            var isEnd = endKeyBytes != null;
             // start first again
             lastIterateKeyBytes = null;
             log.warn("Key analysis task will iterate start from first again after 6 hours.");

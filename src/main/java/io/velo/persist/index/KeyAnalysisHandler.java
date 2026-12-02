@@ -49,8 +49,10 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
     private final File keysDir;
     private final Eventloop eventloop;
     private final Config persistConfig;
+    private final Object dbLock = new Object();
+
     @VisibleForTesting
-    RocksDB db;
+    volatile RocksDB db;
 
     private final int doAddWhenAddLoopIncreaseCount;
     private final long keyAnalysisNumberTotal;
@@ -80,7 +82,7 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
     }
 
     long addLoopCount = 0;
-    long addCount = 0;
+    volatile long addCount = 0;
 
     volatile boolean isKeyAnalysisNumberFull = false;
 
@@ -181,11 +183,16 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
         var bytes = new byte[4];
         ByteBuffer.wrap(bytes).putInt(valueLengthHigh24WithShortTypeLow8);
         eventloop.submit(() -> {
-            db.put(Wal.keyBytes(key), bytes);
+            synchronized (dbLock) {
+                if (isStopped || db == null) {
+                    return;
+                }
+                db.put(Wal.keyBytes(key), bytes);
 
-            addCount++;
-            if (addCount >= keyAnalysisNumberTotal) {
-                isKeyAnalysisNumberFull = true;
+                addCount++;
+                if (addCount >= keyAnalysisNumberTotal) {
+                    isKeyAnalysisNumberFull = true;
+                }
             }
         });
     }
@@ -207,34 +214,45 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
      */
     public CompletableFuture<LastKeyBytesWithKeyCount> addBatch(byte[] keysWithValueInt) {
         return eventloop.submit(AsyncComputation.of(() -> {
-            var wb = new WriteBatch();
-            var buffer = ByteBuffer.wrap(keysWithValueInt);
+            synchronized (dbLock) {
+                if (isStopped || db == null) {
+                    return new LastKeyBytesWithKeyCount(null, 0);
+                }
+                try (var wb = new WriteBatch(); var writeOptions = new WriteOptions()) {
+                    var buffer = ByteBuffer.wrap(keysWithValueInt);
 
-            int keyCount = 0;
-            byte[] lastKeyBytes = null;
-            while (buffer.hasRemaining()) {
-                var keyBytesLength = buffer.getShort();
-                var keyBytes = new byte[keyBytesLength];
-                buffer.get(keyBytes);
+                    int keyCount = 0;
+                    byte[] lastKeyBytes = null;
+                    while (buffer.hasRemaining()) {
+                        var keyBytesLength = buffer.getShort();
+                        var keyBytes = new byte[keyBytesLength];
+                        buffer.get(keyBytes);
 
-                var bytes = new byte[4];
-                buffer.get(bytes);
-                lastKeyBytes = keyBytes;
+                        var bytes = new byte[4];
+                        buffer.get(bytes);
+                        lastKeyBytes = keyBytes;
 
-                wb.put(keyBytes, bytes);
+                        wb.put(keyBytes, bytes);
 
-                keyCount++;
+                        keyCount++;
+                    }
+
+                    db.write(writeOptions, wb);
+                    return new LastKeyBytesWithKeyCount(lastKeyBytes, keyCount);
+                }
             }
-
-            db.write(new WriteOptions(), wb);
-            return new LastKeyBytesWithKeyCount(lastKeyBytes, keyCount);
         }));
     }
 
     @TestOnly
     void removeKey(String key) {
         eventloop.submit(() -> {
-            db.delete(Wal.keyBytes(key));
+            synchronized (dbLock) {
+                if (isStopped || db == null) {
+                    return;
+                }
+                db.delete(Wal.keyBytes(key));
+            }
         });
     }
 
@@ -244,25 +262,36 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
      * @return the estimated key count, or -1 if it cannot be read
      */
     public long allKeyCount() {
-        try {
-            return db.getLongProperty("rocksdb.estimate-num-keys");
-        } catch (RocksDBException e) {
-            return -1L;
+        synchronized (dbLock) {
+            if (isStopped || db == null) {
+                return -1L;
+            }
+            try {
+                return db.getLongProperty("rocksdb.estimate-num-keys");
+            } catch (RocksDBException e) {
+                return -1L;
+            }
         }
     }
 
     void clearAllKeysAfterAnalysis() throws IOException, RocksDBException {
-        db.close();
-        log.warn("Close key analysis db");
-        FileUtils.deleteDirectory(keysDir);
-        log.warn("Delete key analysis dir");
+        synchronized (dbLock) {
+            if (isStopped || db == null) {
+                return;
+            }
+            db.close();
+            db = null;
+            log.warn("Close key analysis db");
+            FileUtils.deleteDirectory(keysDir);
+            log.warn("Delete key analysis dir");
 
-        createDB();
-        this.innerTask = new KeyAnalysisTask(this, db, this.innerTask);
+            createDB();
+            this.innerTask = new KeyAnalysisTask(this, db, this.innerTask);
 
-        addCount = 0;
+            addCount = 0;
 
-        isKeyAnalysisNumberFull = false;
+            isKeyAnalysisNumberFull = false;
+        }
     }
 
     /**
@@ -305,17 +334,22 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
      */
     public CompletableFuture<Void> iterateKeys(byte[] beginKeyBytes, int batchSize, boolean isIncludeBeginKey, @NotNull BiConsumer<byte[], Integer> consumer) {
         return eventloop.submit(() -> {
-            try (var iterator = db.newIterator()) {
-                seekIterator(beginKeyBytes, iterator, isIncludeBeginKey);
+            synchronized (dbLock) {
+                if (isStopped || db == null) {
+                    return;
+                }
+                try (var iterator = db.newIterator()) {
+                    seekIterator(beginKeyBytes, iterator, isIncludeBeginKey);
 
-                int count = 0;
-                while (iterator.isValid() && count < batchSize) {
-                    var keyBytes = iterator.key();
-                    var valueBytes = iterator.value();
-                    var valueLengthAsInt = ByteBuffer.wrap(valueBytes).getInt();
-                    consumer.accept(keyBytes, valueLengthAsInt);
-                    iterator.next();
-                    count++;
+                    int count = 0;
+                    while (iterator.isValid() && count < batchSize) {
+                        var keyBytes = iterator.key();
+                        var valueBytes = iterator.value();
+                        var valueLengthAsInt = ByteBuffer.wrap(valueBytes).getInt();
+                        consumer.accept(keyBytes, valueLengthAsInt);
+                        iterator.next();
+                        count++;
+                    }
                 }
             }
         });
@@ -337,36 +371,41 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
                                                            @Nullable Predicate<Integer> valueBytesAsIntFilter) {
         return eventloop.submit(AsyncComputation.of(() -> {
             var result = new ArrayList<String>();
-            try (var iterator = db.newIterator()) {
-                seekIterator(beginKeyBytes, iterator, false);
-
-                while (iterator.isValid() && result.size() < expectedCount) {
-                    boolean isKeyMatch = true;
-                    boolean isValueMatch = true;
-
-                    var keyBytes = iterator.key();
-                    var key = Wal.keyString(keyBytes);
-
-                    if (keyFilter != null) {
-                        isKeyMatch = keyFilter.test(key);
-                    }
-
-                    if (isKeyMatch) {
-                        if (valueBytesAsIntFilter != null) {
-                            var valueBytes = iterator.value();
-                            var valueLengthAsInt = ByteBuffer.wrap(valueBytes).getInt();
-                            isValueMatch = valueBytesAsIntFilter.test(valueLengthAsInt);
-                        }
-                    }
-
-                    if (isKeyMatch && isValueMatch) {
-                        result.add(key);
-                    }
-
-                    iterator.next();
+            synchronized (dbLock) {
+                if (isStopped || db == null) {
+                    return result;
                 }
+                try (var iterator = db.newIterator()) {
+                    seekIterator(beginKeyBytes, iterator, false);
 
-                return result;
+                    while (iterator.isValid() && result.size() < expectedCount) {
+                        boolean isKeyMatch = true;
+                        boolean isValueMatch = true;
+
+                        var keyBytes = iterator.key();
+                        var key = Wal.keyString(keyBytes);
+
+                        if (keyFilter != null) {
+                            isKeyMatch = keyFilter.test(key);
+                        }
+
+                        if (isKeyMatch) {
+                            if (valueBytesAsIntFilter != null) {
+                                var valueBytes = iterator.value();
+                                var valueLengthAsInt = ByteBuffer.wrap(valueBytes).getInt();
+                                isValueMatch = valueBytesAsIntFilter.test(valueLengthAsInt);
+                            }
+                        }
+
+                        if (isKeyMatch && isValueMatch) {
+                            result.add(key);
+                        }
+
+                        iterator.next();
+                    }
+
+                    return result;
+                }
             }
         }));
     }
@@ -380,26 +419,31 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
      * @param maxCount the maximum number of matching keys to return
      * @return a future completing with the list of matching keys
      */
-    public CompletableFuture<ArrayList<String>> prefixMatch(@NotNull String prefix, Pattern pattern, int maxCount) {
+    public CompletableFuture<ArrayList<String>> prefixMatch(@NotNull String prefix, @Nullable Pattern pattern, int maxCount) {
         return eventloop.submit(AsyncComputation.of(() -> {
             var result = new ArrayList<String>();
-            try (var iterator = db.newIterator()) {
-                iterator.seek(Wal.keyBytes(prefix));
-
-                while (iterator.isValid() && result.size() < maxCount) {
-                    var keyBytes = iterator.key();
-                    var key = Wal.keyString(keyBytes);
-                    if (key.startsWith(prefix)) {
-                        if (pattern.matcher(key).matches()) {
-                            result.add(key);
-                        }
-                    } else {
-                        break;
-                    }
-                    iterator.next();
+            synchronized (dbLock) {
+                if (isStopped || db == null) {
+                    return result;
                 }
+                try (var iterator = db.newIterator()) {
+                    iterator.seek(Wal.keyBytes(prefix));
 
-                return result;
+                    while (iterator.isValid() && result.size() < maxCount) {
+                        var keyBytes = iterator.key();
+                        var key = Wal.keyString(keyBytes);
+                        if (key.startsWith(prefix)) {
+                            if (pattern == null || pattern.matcher(key).matches()) {
+                                result.add(key);
+                            }
+                        } else {
+                            break;
+                        }
+                        iterator.next();
+                    }
+
+                    return result;
+                }
             }
         }));
     }
@@ -411,13 +455,18 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
     @Override
     public void run() {
         loopCount++;
-        if (innerTask != null) {
-            var isEnd = innerTask.run(loopCount);
-            if (isEnd) {
-                try {
-                    clearAllKeysAfterAnalysis();
-                } catch (Exception e) {
-                    log.error("Key analysis clear all keys after analysis failed", e);
+        synchronized (dbLock) {
+            if (isStopped || db == null) {
+                return;
+            }
+            if (innerTask != null) {
+                var isEnd = innerTask.run(loopCount);
+                if (isEnd) {
+                    try {
+                        clearAllKeysAfterAnalysis();
+                    } catch (Exception e) {
+                        log.error("Key analysis clear all keys after analysis failed", e);
+                    }
                 }
             }
         }
@@ -463,13 +512,26 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
 
     @Override
     public void cleanUp() {
-        isStopped = true;
-        System.out.println("Key analysis handler scheduler stopped");
-        if (metricsUnregister != null) {
-            metricsUnregister.run();
-        }
+        synchronized (dbLock) {
+            if (isStopped && db == null && initOptions == null) {
+                return;
+            }
+            isStopped = true;
+            System.out.println("Key analysis handler scheduler stopped");
+            if (metricsUnregister != null) {
+                metricsUnregister.run();
+                metricsUnregister = null;
+            }
 
-        db.close();
-        System.out.println("Close key analysis db");
+            if (db != null) {
+                db.close();
+                db = null;
+                System.out.println("Close key analysis db");
+            }
+            if (initOptions != null) {
+                initOptions.close();
+                initOptions = null;
+            }
+        }
     }
 }
