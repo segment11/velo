@@ -1,5 +1,6 @@
 package io.velo.repl.cluster.watch
 
+import com.fasterxml.jackson.annotation.JsonIgnore
 import groovy.transform.CompileStatic
 
 /**
@@ -71,10 +72,40 @@ class OneEndpointStatus {
     }
 
     /**
+     * Returns a snapshot copy of the status record ring buffer for JSON serialization.
+     *
+     * @return a copy of the status records array
+     */
+    synchronized StatusRecord[] getStatusRecordArray() {
+        statusRecordArray.clone()
+    }
+
+    /**
+     * Populates the status record ring buffer during JSON deserialization.
+     *
+     * @param records the status records to copy into the ring buffer
+     */
+    synchronized void setStatusRecordArray(StatusRecord[] records) {
+        if (records == null || records.length == 0) {
+            return
+        }
+        int copyLen = Math.min(records.length, statusRecordArray.length)
+        int srcStart = records.length - copyLen
+        int dstStart = statusRecordArray.length - copyLen
+        for (int i = 0; i < copyLen; i++) {
+            def rec = records[srcStart + i]
+            if (rec != null && rec.status() != null) {
+                statusRecordArray[dstStart + i] = rec
+            }
+        }
+    }
+
+    /**
      * Checks if any of the status records indicate a PING_OK status.
      *
      * @return true if at least one status is PING_OK, false otherwise.
      */
+    @JsonIgnore
     synchronized boolean isPingOk() {
         // any one is ok
         for (statusRecord in statusRecordArray) {

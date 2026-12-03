@@ -23,7 +23,7 @@ public final class HostAndPort {
      * @param host the hostname or IP address literal
      * @param port the TCP port number
      */
-    @JsonCreator
+    @JsonCreator(mode = JsonCreator.Mode.PROPERTIES)
     public HostAndPort(@JsonProperty("host") String host, @JsonProperty("port") int port) {
         this.host = host;
         this.port = port;
@@ -54,6 +54,7 @@ public final class HostAndPort {
      * @return the HostAndPort, or {@code null} if the input is {@code null}
      * @throws IllegalArgumentException if the format is invalid
      */
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
     public static HostAndPort parse(String hostAndPort) {
         if (hostAndPort == null) {
             return null;
