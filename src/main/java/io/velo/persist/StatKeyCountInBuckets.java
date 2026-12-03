@@ -283,7 +283,7 @@ public class StatKeyCountInBuckets implements InMemoryEstimate, NeedCleanUp {
     public void cleanUp() {
         try {
             raf.close();
-            System.out.println("Stat key count in buckets file closed");
+            log.info("Stat key count in buckets file closed");
         } catch (IOException e) {
             throw new RuntimeException(e);
         }

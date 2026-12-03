@@ -517,7 +517,7 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
                 return;
             }
             isStopped = true;
-            System.out.println("Key analysis handler scheduler stopped");
+            log.info("Key analysis handler scheduler stopped");
             if (metricsUnregister != null) {
                 metricsUnregister.run();
                 metricsUnregister = null;
@@ -526,7 +526,7 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
             if (db != null) {
                 db.close();
                 db = null;
-                System.out.println("Close key analysis db");
+                log.info("Close key analysis db");
             }
             if (initOptions != null) {
                 initOptions.close();

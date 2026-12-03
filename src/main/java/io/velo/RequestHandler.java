@@ -86,7 +86,7 @@ public class RequestHandler {
      * Stops the request handler.
      */
     public void stop() {
-        System.out.println("Worker " + workerId + " stopped callback");
+        log.info("Worker {} stopped callback", workerId);
         isStopped = true;
         if (metricsUnregister != null) {
             metricsUnregister.run();

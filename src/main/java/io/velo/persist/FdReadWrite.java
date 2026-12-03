@@ -413,7 +413,7 @@ public class FdReadWrite implements InMemoryEstimate, InSlotMetricCollector, Nee
         var pageManager = PageManager.getInstance();
         if (oneInnerAddress != 0) {
             pageManager.freePages(oneInnerAddress, npagesOneInner);
-            System.out.println("Clean up fd read, name=" + name + ", one inner address=" + oneInnerAddress);
+            log.info("Clean up fd read, name={}, one inner address={}", name, oneInnerAddress);
 
             oneInnerAddress = 0;
             oneInnerBuffer = null;
@@ -422,7 +422,7 @@ public class FdReadWrite implements InMemoryEstimate, InSlotMetricCollector, Nee
         if (writeSegmentBatchAddress != 0) {
             var npagesWriteSegmentBatch = npagesOneInner * BATCH_ONCE_SEGMENT_COUNT_WRITE;
             pageManager.freePages(writeSegmentBatchAddress, npagesWriteSegmentBatch);
-            System.out.println("Clean up fd write, name=" + name + ", write segment batch address=" + writeSegmentBatchAddress);
+            log.info("Clean up fd write, name={}, write segment batch address={}", name, writeSegmentBatchAddress);
 
             writeSegmentBatchAddress = 0;
             writeSegmentBatchBuffer = null;
@@ -431,7 +431,7 @@ public class FdReadWrite implements InMemoryEstimate, InSlotMetricCollector, Nee
         if (forReplAddress != 0) {
             var npagesRepl = npagesOneInner * ConfForSlot.global.confChunk.onceReadSegmentCountWhenRepl;
             pageManager.freePages(forReplAddress, npagesRepl);
-            System.out.println("Clean up fd read, name=" + name + ", for repl address=" + forReplAddress);
+            log.info("Clean up fd read, name={}, for repl address={}", name, forReplAddress);
 
             forReplAddress = 0;
             forReplBuffer = null;
@@ -440,7 +440,7 @@ public class FdReadWrite implements InMemoryEstimate, InSlotMetricCollector, Nee
         if (readForMergeBatchAddress != 0) {
             var npagesMerge = npagesOneInner * BATCH_ONCE_SEGMENT_COUNT_FOR_MERGE;
             pageManager.freePages(readForMergeBatchAddress, npagesMerge);
-            System.out.println("Clean up fd read, name=" + name + ", read for merge batch address=" + readForMergeBatchAddress);
+            log.info("Clean up fd read, name={}, read for merge batch address={}", name, readForMergeBatchAddress);
 
             readForMergeBatchAddress = 0;
             readForMergeBatchBuffer = null;
@@ -449,7 +449,7 @@ public class FdReadWrite implements InMemoryEstimate, InSlotMetricCollector, Nee
         if (forOneWalGroupBatchAddress != 0) {
             var npagesOneWalGroup = ConfForSlot.global.confWal.oneChargeBucketNumber;
             pageManager.freePages(forOneWalGroupBatchAddress, npagesOneWalGroup);
-            System.out.println("Clean up fd read, name=" + name + ", for one wal group address=" + forOneWalGroupBatchAddress);
+            log.info("Clean up fd read, name={}, for one wal group address={}", name, forOneWalGroupBatchAddress);
 
             forOneWalGroupBatchAddress = 0;
             forOneWalGroupBatchBuffer = null;
@@ -458,9 +458,9 @@ public class FdReadWrite implements InMemoryEstimate, InSlotMetricCollector, Nee
         if (raf != null) {
             try {
                 raf.close();
-                System.out.println("Closed raf, name=" + name);
+                log.info("Closed raf, name={}", name);
             } catch (IOException e) {
-                System.err.println("Close raf error=" + e.getMessage() + ", name=" + name);
+                log.error("Close raf error, name={}", name, e);
             }
         }
     }

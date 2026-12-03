@@ -72,6 +72,6 @@ public class PrimaryTaskRunnable implements Runnable {
     /** Stops the task from rescheduling. */
     public void stop() {
         isStopped = true;
-        System.out.println("Task delay stopped for primary eventloop");
+        log.info("Task delay stopped for primary eventloop");
     }
 }

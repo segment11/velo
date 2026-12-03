@@ -155,14 +155,14 @@ public class MetaChunkSegmentIndex implements NeedCleanUp {
 
     void clear() {
         setAll(0, 0L, 0L);
-        System.out.println("Meta chunk segment index clear done, set 0 from the beginning. Clear upstream checkpoint.");
+        log.info("Meta chunk segment index clear done, set 0 from the beginning. Clear upstream checkpoint.");
     }
 
     @Override
     public void cleanUp() {
         try {
             raf.close();
-            System.out.println("Meta chunk segment index file closed");
+            log.info("Meta chunk segment index file closed");
         } catch (IOException e) {
             throw new RuntimeException(e);
         }

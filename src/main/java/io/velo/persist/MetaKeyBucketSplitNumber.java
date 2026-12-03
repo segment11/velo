@@ -157,7 +157,7 @@ public class MetaKeyBucketSplitNumber implements InMemoryEstimate, NeedCleanUp {
     public void cleanUp() {
         try {
             raf.close();
-            System.out.println("Meta key bucket split number file closed");
+            log.info("Meta key bucket split number file closed");
         } catch (IOException e) {
             throw new RuntimeException(e);
         }

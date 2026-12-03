@@ -843,8 +843,8 @@ public class KeyBucket {
                 break;
             } else {
                 // hash conflict, just continue
-                System.err.println("Key hash conflict, key hash=" + keyHash + ", target cell index=" + cellIndex
-                        + ", key=" + key + ", slot=" + slot + ", bucket index=" + bucketIndex);
+                log.warn("Key hash conflict, key hash={}, target cell index={}, key={}, slot={}, bucket index={}",
+                        keyHash, cellIndex, key, slot, bucketIndex);
             }
         }
 

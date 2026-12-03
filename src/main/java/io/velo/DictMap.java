@@ -301,7 +301,7 @@ public class DictMap implements NeedCleanUp {
         // truncate file
         try {
             fos.getChannel().truncate(0);
-            System.out.println("Truncate dict file");
+            log.info("Truncate dict file");
         } catch (IOException e) {
             throw new RuntimeException("Truncate dict file error", e);
         }

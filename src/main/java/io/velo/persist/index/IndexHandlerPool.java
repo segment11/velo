@@ -141,7 +141,7 @@ public class IndexHandlerPool implements NeedCleanUp {
         var i = 0;
         for (var eventloop : workerEventloopArray) {
             eventloop.execute(() -> {
-                System.out.println("Index worker eventloop stopping");
+                log.info("Index worker eventloop stopping");
             });
             eventloop.breakEventloop();
             log.warn("Index worker eventloop stopped, worker index={}", i);

@@ -2637,18 +2637,18 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         if (raf != null) {
             try {
                 raf.close();
-                System.out.println("Close wal raf success, slot=" + slot);
+                log.info("Close wal raf success, slot={}", slot);
             } catch (IOException e) {
-                System.err.println("Close wal raf error, slot=" + slot);
+                log.error("Close wal raf error, slot={}", slot, e);
             }
         }
 
         if (rafShortValue != null) {
             try {
                 rafShortValue.close();
-                System.out.println("Close wal short value raf success, slot=" + slot);
+                log.info("Close wal short value raf success, slot={}", slot);
             } catch (IOException e) {
-                System.err.println("Close wal short raf error, slot=" + slot);
+                log.error("Close wal short raf error, slot={}", slot, e);
             }
         }
 

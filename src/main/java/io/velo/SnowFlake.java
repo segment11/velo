@@ -2,12 +2,15 @@ package io.velo;
 
 import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Generates unique IDs using the Snowflake algorithm.
  * This class provides methods to generate unique IDs based on a combination of timestamp, datacenter ID, machine ID, and sequence number.
  */
 public class SnowFlake {
+    private static final Logger log = LoggerFactory.getLogger(SnowFlake.class);
     /**
      * Start timestamp for the Snowflake algorithm.
      */
@@ -62,18 +65,12 @@ public class SnowFlake {
     public final static long TIMESTAMP_LEFT = DATACENTER_LEFT + DATACENTER_BIT;
 
     static {
-        // println static variables
-        System.out.println("SnowFlake config:");
-        System.out.println("START_STAMP=" + START_STAMP);
-        System.out.println("SEQUENCE_BIT=" + SEQUENCE_BIT);
-        System.out.println("MACHINE_BIT=" + MACHINE_BIT);
-        System.out.println("DATACENTER_BIT=" + DATACENTER_BIT);
-        System.out.println("MAX_DATACENTER_NUM=" + MAX_DATACENTER_NUM);
-        System.out.println("MAX_MACHINE_NUM=" + MAX_MACHINE_NUM);
-        System.out.println("MAX_SEQUENCE=" + MAX_SEQUENCE);
-        System.out.println("MACHINE_LEFT=" + MACHINE_LEFT);
-        System.out.println("DATACENTER_LEFT=" + DATACENTER_LEFT);
-        System.out.println("TIMESTAMP_LEFT=" + TIMESTAMP_LEFT);
+        log.info("SnowFlake config: START_STAMP={}, SEQUENCE_BIT={}, MACHINE_BIT={}, DATACENTER_BIT={}, "
+                        + "MAX_DATACENTER_NUM={}, MAX_MACHINE_NUM={}, MAX_SEQUENCE={}, "
+                        + "MACHINE_LEFT={}, DATACENTER_LEFT={}, TIMESTAMP_LEFT={}",
+                START_STAMP, SEQUENCE_BIT, MACHINE_BIT, DATACENTER_BIT,
+                MAX_DATACENTER_NUM, MAX_MACHINE_NUM, MAX_SEQUENCE,
+                MACHINE_LEFT, DATACENTER_LEFT, TIMESTAMP_LEFT);
     }
 
     /**

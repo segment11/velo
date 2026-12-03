@@ -719,7 +719,7 @@ public class MetaChunkSegmentFlagSeq implements InMemoryEstimate, NeedCleanUp, I
             checkFdIndex = 0;
             check1KSegmentsGroupIndex = 0;
             canTruncateFdIndex = -1;
-            System.out.println("Meta chunk segment flag seq clear done, set init flags.");
+            log.info("Meta chunk segment flag seq clear done, set init flags.");
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
@@ -729,7 +729,7 @@ public class MetaChunkSegmentFlagSeq implements InMemoryEstimate, NeedCleanUp, I
     public void cleanUp() {
         try {
             raf.close();
-            System.out.println("Meta chunk segment flag seq file closed.");
+            log.info("Meta chunk segment flag seq file closed.");
         } catch (IOException e) {
             throw new RuntimeException(e);
         }

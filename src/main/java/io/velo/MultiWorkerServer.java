@@ -1248,7 +1248,7 @@ public class MultiWorkerServer extends Launcher {
                 socketInspector.socketMap.values().forEach(socket -> {
                     socket.getReactor().submit(() -> {
                         socket.close();
-                        System.out.println("Close connected socket=" + socket.getRemoteAddress());
+                        log.info("Close connected socket={}", socket.getRemoteAddress());
                     });
                 });
             }
@@ -1268,10 +1268,10 @@ public class MultiWorkerServer extends Launcher {
                     var slotWorkerEventloop = slotWorkerEventloopArray[i];
                     slotWorkerEventloop.breakEventloop();
 
-                    System.out.println("Slot worker " + i + " eventloop wake up");
+                    log.info("Slot worker {} eventloop wake up", i);
                     int finalI = i;
                     slotWorkerEventloop.execute(() -> {
-                        System.out.println("Slot worker " + finalI + " eventloop stopping");
+                        log.info("Slot worker {} eventloop stopping", finalI);
                     });
                 }
             }
@@ -1283,23 +1283,22 @@ public class MultiWorkerServer extends Launcher {
                     continue;
                 }
 
-                System.out.println("Net worker " + i + " eventloop wake up");
+                log.info("Net worker {} eventloop wake up", i);
                 int finalI = i;
                 netWorkerEventloop.execute(() -> {
-                    System.out.println("Net worker " + finalI + " eventloop stopping");
+                    log.info("Net worker {} eventloop stopping", finalI);
                 });
             }
 
-            System.out.println("Primary eventloop wake up");
+            log.info("Primary eventloop wake up");
 //            primaryEventloop.breakEventloop();
             primaryEventloop.execute(() -> {
-                System.out.println("Primary eventloop stopping");
+                log.info("Primary eventloop stopping");
             });
 
             RuntimeCpuCollector.close();
         } catch (Exception e) {
-            System.err.println("Stop error=" + e.getMessage());
-            e.printStackTrace();
+            log.error("Stop error", e);
             throw e;
         } finally {
             // release file lock
@@ -1308,10 +1307,10 @@ public class MultiWorkerServer extends Launcher {
                     pidFileLock.release();
                     pidFileChannel.close();
                     if (!pidFile.delete()) {
-                        System.err.println("Delete pid file failed, file=" + pidFile.getAbsolutePath());
+                        log.error("Delete pid file failed, file={}", pidFile.getAbsolutePath());
                     }
                 } catch (IOException e) {
-                    System.err.println("Release file lock error=" + e.getMessage());
+                    log.error("Release file lock error", e);
                 }
             }
         }

@@ -156,7 +156,6 @@ public class TaskRunnable implements Runnable {
     /** Stops the task and prints a message. */
     public void stop() {
         isStopped = true;
-        System.out.println(
-                "Task delay stopped for slot worker eventloop, slot worker id=" + slotWorkerId);
+        log.info("Task delay stopped for slot worker eventloop, slot worker id={}", slotWorkerId);
     }
 }
