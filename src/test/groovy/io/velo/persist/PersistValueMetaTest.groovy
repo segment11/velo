@@ -11,6 +11,9 @@ class PersistValueMetaTest extends Specification {
         expect:
         PersistValueMeta.isPvm(bytes)
         !PersistValueMeta.isPvm(new byte[10])
+        !PersistValueMeta.isPvm(null)
+        !PersistValueMeta.isPvm(new byte[0])
+        !PersistValueMeta.isPvm(new byte[1])
 
         when:
         bytes[0] = -1

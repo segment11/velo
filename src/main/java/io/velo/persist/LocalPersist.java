@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.function.Function;
 
 import static io.activej.config.converter.ConfigConverters.ofBoolean;
@@ -206,6 +207,7 @@ public class LocalPersist implements NeedCleanUp {
         }
         // release files / fds (runs on this slot's worker thread)
         existing.cleanUp();
+        LRUPrepareBytesStats.removeBySlot(slot);
 
         // publish the null (copy-on-write) — restores "unowned == null" that lazy-init readers already tolerate
         var newSlots = oneSlots.clone();
@@ -531,17 +533,9 @@ public class LocalPersist implements NeedCleanUp {
         }
 
         log.info("Wait for all slots wal read from file done");
-        CompletableFuture.allOf(fArray).join();
+        var isEveryOk = awaitAllFutures(fArray, "wal read from file");
         var endT = System.currentTimeMillis();
-        log.info("All slots wal read from file done, cost={}ms", endT - beginT);
-
-        var isEveryOk = true;
-        for (var f : fArray) {
-            if (f.isCompletedExceptionally()) {
-                isEveryOk = false;
-                break;
-            }
-        }
+        log.info("All slots wal read from file done, cost={}ms, ok={}", endT - beginT, isEveryOk);
         return isEveryOk;
     }
 
@@ -558,17 +552,9 @@ public class LocalPersist implements NeedCleanUp {
         }
 
         log.info("Wait for all slots init check");
-        CompletableFuture.allOf(fArray).join();
+        var isEveryOk = awaitAllFutures(fArray, "init check");
         var endT = System.currentTimeMillis();
-        log.info("All slots init check done, cost={}ms", endT - beginT);
-
-        var isEveryOk = true;
-        for (var f : fArray) {
-            if (f.isCompletedExceptionally()) {
-                isEveryOk = false;
-                break;
-            }
-        }
+        log.info("All slots init check done, cost={}ms, ok={}", endT - beginT, isEveryOk);
         return isEveryOk;
     }
 
@@ -585,18 +571,25 @@ public class LocalPersist implements NeedCleanUp {
         }
 
         log.info("Wait for all slots key buckets read from file done");
-        CompletableFuture.allOf(fArray).join();
+        var isEveryOk = awaitAllFutures(fArray, "key buckets warm up");
         var endT = System.currentTimeMillis();
-        log.info("All slots key buckets read from file done, cost={}ms", endT - beginT);
+        log.info("All slots key buckets read from file done, cost={}ms, ok={}", endT - beginT, isEveryOk);
+        return isEveryOk;
+    }
 
-        var isEveryOk = true;
+    static boolean awaitAllFutures(CompletableFuture<?>[] fArray, String opName) {
+        try {
+            CompletableFuture.allOf(fArray).join();
+        } catch (CompletionException e) {
+            log.error("Slot {} failed", opName, e);
+        }
+
         for (var f : fArray) {
             if (f.isCompletedExceptionally()) {
-                isEveryOk = false;
-                break;
+                return false;
             }
         }
-        return isEveryOk;
+        return true;
     }
 
     private boolean isHashSaveMemberTogether;

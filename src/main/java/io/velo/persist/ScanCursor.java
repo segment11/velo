@@ -14,7 +14,7 @@ public record ScanCursor(short slot, int walGroupIndex, short walSkipCount, shor
     /**
      * Sentinel cursor indicating the entire scan has finished.
      */
-    public static ScanCursor END = new ScanCursor((short) 0, 0, ONE_WAL_SKIP_COUNT_ITERATE_END, (short) 0, (byte) 0, (byte) 0);
+    public static final ScanCursor END = new ScanCursor((short) 0, 0, ONE_WAL_SKIP_COUNT_ITERATE_END, (short) 0, (byte) 0, (byte) 0);
 
     /**
      * Returns whether the current WAL group iteration has reached its end sentinel.

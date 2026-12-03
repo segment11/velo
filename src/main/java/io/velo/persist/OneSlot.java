@@ -1696,6 +1696,11 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             kvLRUHitTotal++;
             kvLRUCvEncodedLengthTotal += cvEncodedBytesFromLRU.length;
 
+            var expireAt = CompressedValue.onlyReadExpireAt(cvEncodedBytesFromLRU);
+            if (expireAt != CompressedValue.NO_EXPIRE && expireAt < System.currentTimeMillis()) {
+                lru.remove(key);
+                return -1;
+            }
             var spType = CompressedValue.onlyReadSpType(cvEncodedBytesFromLRU);
             return KeyLoader.transferToShortType(spType);
         }

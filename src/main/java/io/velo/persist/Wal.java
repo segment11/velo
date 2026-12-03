@@ -626,6 +626,7 @@ public class Wal implements InMemoryEstimate {
             raf.write(EMPTY_BYTES_FOR_ONE_GROUP);
         } catch (IOException e) {
             log.error("Truncate wal group error", e);
+            throw new RuntimeException("Truncate wal group error", e);
         }
 
         resetWritePositionsOnly(isShortValue);

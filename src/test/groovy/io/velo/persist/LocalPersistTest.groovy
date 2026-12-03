@@ -670,4 +670,16 @@ class LocalPersistTest extends Specification {
         localPersist.resetForTest()
         Consts.persistDir.deleteDir()
     }
+
+    def 'test awaitAllFutures returns false on failed future and ScanCursor.END is final'() {
+        given:
+        def ok = java.util.concurrent.CompletableFuture.completedFuture(1)
+        def failed = new java.util.concurrent.CompletableFuture<Integer>()
+        failed.completeExceptionally(new RuntimeException('boom'))
+
+        expect:
+        java.lang.reflect.Modifier.isFinal(ScanCursor.getDeclaredField('END').modifiers)
+        LocalPersist.awaitAllFutures([ok] as java.util.concurrent.CompletableFuture[], 'test-ok')
+        !LocalPersist.awaitAllFutures([ok, failed] as java.util.concurrent.CompletableFuture[], 'test-fail')
+    }
 }

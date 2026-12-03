@@ -33,7 +33,7 @@ public class PersistValueMeta {
      * @return true if the byte array represents a PersistValueMeta
      */
     public static boolean isPvm(byte[] bytes) {
-        return bytes[0] == 0 && bytes[1] == 0 && (bytes.length == ENCODED_LENGTH);
+        return bytes != null && bytes.length == ENCODED_LENGTH && bytes[0] == 0 && bytes[1] == 0;
     }
 
     /** Redis type for scan filter. */

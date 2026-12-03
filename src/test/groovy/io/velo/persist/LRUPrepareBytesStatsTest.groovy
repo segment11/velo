@@ -23,4 +23,21 @@ class LRUPrepareBytesStatsTest extends Specification {
         then:
         LRUPrepareBytesStats.list.size() == 1
     }
+
+    def 'test list is thread-safe CopyOnWriteArrayList and removeBySlot purges slot entries'() {
+        given:
+        LRUPrepareBytesStats.list.clear()
+        LRUPrepareBytesStats.add(LRUPrepareBytesStats.Type.big_string, '2', 3, false)
+        LRUPrepareBytesStats.add(LRUPrepareBytesStats.Type.fd_key_bucket, 'key_bucket_split_0_slot_2', 4, false)
+        LRUPrepareBytesStats.add(LRUPrepareBytesStats.Type.fd_chunk_data, 'chunk_data_index_0_slot_2', 5, true)
+        LRUPrepareBytesStats.add(LRUPrepareBytesStats.Type.big_string, '12', 9, false)
+
+        when:
+        LRUPrepareBytesStats.removeBySlot((short) 2)
+
+        then:
+        LRUPrepareBytesStats.list instanceof java.util.concurrent.CopyOnWriteArrayList
+        LRUPrepareBytesStats.list.size() == 1
+        LRUPrepareBytesStats.sum() == 9
+    }
 }

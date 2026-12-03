@@ -2,7 +2,7 @@ package io.velo.persist;
 
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Tracks memory usage statistics for LRU cache data structures.
@@ -24,7 +24,7 @@ public class LRUPrepareBytesStats {
     private record One(Type type, String key, int lruMemoryRequireMB, boolean isExact) {
     }
 
-    static ArrayList<One> list = new ArrayList<>();
+    static final CopyOnWriteArrayList<One> list = new CopyOnWriteArrayList<>();
 
     /**
      * @param type               the data structure type
@@ -42,6 +42,17 @@ public class LRUPrepareBytesStats {
      */
     static void removeOne(@NotNull Type type, @NotNull String key) {
         list.removeIf(one -> one.type == type && one.key.equals(key));
+    }
+
+    /**
+     * Removes all LRU prepare stats associated with the given slot.
+     *
+     * @param slot the slot index being released
+     */
+    static void removeBySlot(short slot) {
+        var slotStr = String.valueOf(slot);
+        var slotSuffix = "_slot_" + slotStr;
+        list.removeIf(one -> one.key.equals(slotStr) || one.key.endsWith(slotSuffix));
     }
 
     /**
