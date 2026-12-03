@@ -67,7 +67,11 @@ public class MyRDBVisitorEventListener implements EventListener {
                 for (var elementBytes : list) {
                     rl.addLast(elementBytes);
                 }
-                LGroup.saveRedisList(rl, slotWithKeyHash, lGroup, dictMap);
+                // the whole save must run on the slot owner: set() resolves the owner's services (snow flake etc.)
+                // before the ownership guard in OneSlot.put
+                oneSlot.asyncRun(() -> {
+                    LGroup.saveRedisList(rl, slotWithKeyHash, lGroup, dictMap);
+                });
             } else if (event instanceof BatchedKeyStringValueHash h) {
                 if (hGroup.isUseHH(keyBytes)) {
                     var rhh = new RedisHH();

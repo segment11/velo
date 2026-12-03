@@ -21,6 +21,7 @@ import spock.lang.Specification
 import java.nio.file.Files
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -1272,7 +1273,54 @@ class LGroupTest extends Specification {
     }
 
     def 'test load rdb'() {
+        given: 'bug 97.1: two slot workers and the list key hashes to the slot owned by the other worker'
         ConfForGlobal.isOnDynTrainDictForCompression = false
+
+        LocalPersistTest.prepareLocalPersist((byte) 2, (short) 2)
+        def handOffLocalPersist = LocalPersist.instance
+        def foreignSlotLoop = Eventloop.builder().withIdleInterval(Duration.ofMillis(10)).build()
+        foreignSlotLoop.keepAlive(true)
+        def foreignSlotThread = new Thread({ foreignSlotLoop.run() }, 'test-load-rdb-slot1')
+        foreignSlotThread.start()
+        // the loading worker is the current thread and owns slot 0; the eventloop thread owns slot 1
+        def slot1Tid = new CompletableFuture<Long>()
+        foreignSlotLoop.execute { slot1Tid.complete(Thread.currentThread().threadId()) }
+        handOffLocalPersist.initSlotRuntimeBindings([null, foreignSlotLoop] as Eventloop[], null,
+                [Thread.currentThread().threadId(), slot1Tid.get(5, TimeUnit.SECONDS)] as long[])
+
+        def handOffLGroup = new LGroup(null, null, null)
+        handOffLGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 2))
+        String foreignListKey = (0..100).collect { "load-rdb-list-${it}" }.find { BaseCommand.slot(it, 2).slot() == (short) 1 }
+        def listRdb = File.createTempFile('velo-load-rdb-list-', '.rdb')
+        listRdb.bytes = buildListRdb(foreignListKey, ['a', 'b', 'c'], 0L)
+
+        when: 'load-rdb runs on the worker that does not own the list key slot'
+        def handOffReply = handOffLGroup.execute('load-rdb ' + listRdb.absolutePath)
+        then: 'the list write is handed off to the slot owner, so the key exists after the load'
+        handOffReply instanceof IntegerReply
+        // the eventloop is fifo, so when the barrier task runs the handed-off write has already run
+        def barrier = new CountDownLatch(1)
+        foreignSlotLoop.execute { barrier.countDown() }
+        barrier.await(5, TimeUnit.SECONDS)
+        def rangeDone = new CompletableFuture<Reply>()
+        foreignSlotLoop.execute {
+            rangeDone.complete(handOffLGroup.execute('lrange ' + foreignListKey + ' 0 -1') as Reply)
+        }
+        def foreignReply = rangeDone.get(5, TimeUnit.SECONDS)
+        foreignReply instanceof MultiBulkReply
+        (foreignReply as MultiBulkReply).replies.length == 3
+        ((foreignReply as MultiBulkReply).replies[0] as BulkReply).asString() == 'a'
+        ((foreignReply as MultiBulkReply).replies[1] as BulkReply).asString() == 'b'
+        ((foreignReply as MultiBulkReply).replies[2] as BulkReply).asString() == 'c'
+        (handOffReply as IntegerReply).integer == 1
+
+        when: 'a dump from a real redis-server is bulk loaded into a fresh single slot instance'
+        foreignSlotLoop.execute { foreignSlotLoop.breakEventloop() }
+        foreignSlotThread.join(5000)
+        listRdb.delete()
+        handOffLocalPersist.cleanUp()
+        handOffLocalPersist.resetForTest()
+        Consts.persistDir.deleteDir()
 
         // check redis-server bin file and generate rdb file
         final String redisServerBin = '/usr/local/bin/redis-server'
@@ -1282,12 +1330,8 @@ class LGroupTest extends Specification {
 
         int mockDataNum = 100
         int tmpPort = 16999
-        if (!new File(rdbFilePath).exists()) {
-            if (!new File(redisServerBin).exists()) {
-                println 'skip test load rdb as redis-server bin file not exists: ' + redisServerBin
-                return
-            }
-
+        final boolean canBulkLoad = new File(rdbFilePath).exists() || new File(redisServerBin).exists()
+        if (canBulkLoad && !new File(rdbFilePath).exists()) {
             new File('/tmp/redis_tmp.conf').text = """
 cluster-enabled no
 dir /tmp
@@ -1344,11 +1388,13 @@ port ${tmpPort}
             process.waitFor()
             process = null
             println 'generate rdb file done'
-        } else {
+        } else if (canBulkLoad) {
             println 'use exist rdb file to test load rdb: ' + rdbFilePath
+        } else {
+            println 'skip the dump based load rdb as neither the dump file nor redis-server exists: ' + redisServerBin
         }
 
-        given:
+        and:
         def inMemoryGetSet = new InMemoryGetSet()
 
         def lGroup = new LGroup(null, null, null)
@@ -1360,11 +1406,10 @@ port ${tmpPort}
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
 
-        when:
         def reply = lGroup.execute('load-rdb ' + rdbFilePath)
         then:
-        reply instanceof IntegerReply
-        (reply as IntegerReply).integer == mockDataNum * 5
+        canBulkLoad || reply == ErrorReply.NO_SUCH_FILE
+        !canBulkLoad || (reply as IntegerReply).integer == mockDataNum * 5
 
         when: 'P1 regression: load-rdb closes RedisRdbReplicator file handle even on corrupt RDB failure'
         def corruptRdb = File.createTempFile('velo-corrupt-', '.rdb')
@@ -1702,5 +1747,75 @@ port ${tmpPort}
         (((poppedReply as MultiBulkReply).replies[1] as MultiBulkReply).replies[0] as BulkReply).asString() == 'x1'
         emptyCrossReply == NilReply.INSTANCE
         wrongTypeCrossReply == ErrorReply.WRONG_TYPE
+    }
+
+    /**
+     * Builds a minimal RDB (version 11) that holds one list key encoded as RDB_TYPE_LIST_ZIPLIST.
+     * The trailing CRC64 is not verified by redis-replicator.
+     *
+     * @param key            the list key
+     * @param elements       the list elements in order, each one must be shorter than 64 bytes
+     * @param expireAtMillis the absolute expire time in millis, 0 for no expire
+     * @return the RDB file bytes
+     */
+    private static byte[] buildListRdb(String key, List<String> elements, long expireAtMillis) {
+        def out = new ByteArrayOutputStream()
+        out.write('REDIS0011'.bytes)
+        out.write(0xFE) // OP_SELECTDB
+        writeRdbLen(out, 0)
+
+        if (expireAtMillis > 0) {
+            out.write(0xFC) // OP_EXPIRETIME_MS, 8 bytes little endian
+            for (int i = 0; i < 8; i++) {
+                out.write((int) ((expireAtMillis >> (i * 8)) & 0xff))
+            }
+        }
+        out.write(0x0A) // RDB_TYPE_LIST_ZIPLIST
+        writeRdbString(out, key.bytes)
+
+        def entries = new ByteArrayOutputStream()
+        int prevEntryLen = 0
+        for (element in elements) {
+            def e = element.bytes
+            entries.write(prevEntryLen)
+            entries.write(e.length) // string encoding 00xxxxxx
+            entries.write(e)
+            prevEntryLen = 1 + 1 + e.length
+        }
+        entries.write(0xFF) // zlend
+        def entryBytes = entries.toByteArray()
+
+        // | zlbytes(4) | zltail(4) | zllen(2) | entries | zlend |
+        def ziplist = new ByteArrayOutputStream()
+        writeIntLE(ziplist, 10 + entryBytes.length)
+        writeIntLE(ziplist, 10 + entryBytes.length - 1 - prevEntryLen)
+        ziplist.write(elements.size() & 0xff)
+        ziplist.write((elements.size() >> 8) & 0xff)
+        ziplist.write(entryBytes)
+        writeRdbString(out, ziplist.toByteArray())
+
+        out.write(0xFF) // OP_EOF
+        out.write(new byte[8]) // checksum
+        return out.toByteArray()
+    }
+
+    private static void writeRdbString(ByteArrayOutputStream out, byte[] bytes) {
+        writeRdbLen(out, bytes.length)
+        out.write(bytes)
+    }
+
+    private static void writeRdbLen(ByteArrayOutputStream out, int len) {
+        if (len < 64) {
+            out.write(len)
+        } else {
+            out.write(0x40 | (len >> 8))
+            out.write(len & 0xff)
+        }
+    }
+
+    private static void writeIntLE(ByteArrayOutputStream out, int v) {
+        for (int i = 0; i < 4; i++) {
+            out.write((v >> (i * 8)) & 0xff)
+        }
     }
 }
