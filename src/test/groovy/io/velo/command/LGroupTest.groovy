@@ -1331,6 +1331,26 @@ class LGroupTest extends Specification {
         restoredTtl >= 590 && restoredTtl <= 600
         ttlRdb.delete()
 
+        when: 'a list longer than the 10 000 element batch size is loaded'
+        String foreignBigListKey = (0..100).collect { "load-rdb-big-${it}" }.findAll { BaseCommand.slot(it, 2).slot() == (short) 1 }[0]
+        def bigListRdb = File.createTempFile('velo-load-rdb-big-', '.rdb')
+        bigListRdb.bytes = buildListRdb(foreignBigListKey, (0..10_000).collect { "e${it}" }, 0L)
+        def bigReply = handOffLGroup.execute('load-rdb ' + bigListRdb.absolutePath)
+        then: 'all elements are kept, not only the last batch, and the key is counted once'
+        def lenDone = new CompletableFuture<Reply>()
+        def bigRangeDone = new CompletableFuture<Reply>()
+        foreignSlotLoop.execute {
+            lenDone.complete(handOffLGroup.execute('llen ' + foreignBigListKey) as Reply)
+            bigRangeDone.complete(handOffLGroup.execute('lrange ' + foreignBigListKey + ' 0 -1') as Reply)
+        }
+        (lenDone.get(5, TimeUnit.SECONDS) as IntegerReply).integer == 10_001
+        (bigReply as IntegerReply).integer == 1
+        def bigRange = bigRangeDone.get(5, TimeUnit.SECONDS) as MultiBulkReply
+        (bigRange.replies[0] as BulkReply).asString() == 'e0'
+        (bigRange.replies[9_999] as BulkReply).asString() == 'e9999'
+        (bigRange.replies[10_000] as BulkReply).asString() == 'e10000'
+        bigListRdb.delete()
+
         when: 'a dump from a real redis-server is bulk loaded into a fresh single slot instance'
         foreignSlotLoop.execute { foreignSlotLoop.breakEventloop() }
         foreignSlotThread.join(5000)
@@ -1453,6 +1473,7 @@ port ${tmpPort}
         corruptRdb?.delete()
         listRdb?.delete()
         ttlRdb?.delete()
+        bigListRdb?.delete()
         // the hand-off harness is normally torn down in the method body, this covers an earlier failure
         if (foreignSlotLoop != null) {
             foreignSlotLoop.execute { foreignSlotLoop.breakEventloop() }
@@ -1831,8 +1852,14 @@ port ${tmpPort}
     private static void writeRdbLen(ByteArrayOutputStream out, int len) {
         if (len < 64) {
             out.write(len)
-        } else {
+        } else if (len < 16_384) {
             out.write(0x40 | (len >> 8))
+            out.write(len & 0xff)
+        } else {
+            out.write(0x80) // 32 bit big endian length
+            out.write((len >> 24) & 0xff)
+            out.write((len >> 16) & 0xff)
+            out.write((len >> 8) & 0xff)
             out.write(len & 0xff)
         }
     }

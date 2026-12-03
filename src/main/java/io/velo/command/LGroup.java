@@ -1210,7 +1210,7 @@ public class LGroup extends BaseCommand {
         try {
             r.setRdbVisitor(new ValueIterableRdbVisitor(r));
 
-            // as big as need, todo, because batch is append not replace
+            // the listener accumulates the consecutive batches of one list key and saves it on the last batch
             final int batchSize = 10_000;
             var eventListener = new MyRDBVisitorEventListener(this);
             r.addEventListener(new ValueIterableEventListener(batchSize, eventListener));

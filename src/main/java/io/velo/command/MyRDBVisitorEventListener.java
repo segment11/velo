@@ -29,6 +29,9 @@ public class MyRDBVisitorEventListener implements EventListener {
     int updateKeyCount;
     int skipKeyCount;
 
+    // the batches of one list key are delivered consecutively, they are accumulated here until the last batch
+    private RedisList listAccumulator;
+
     /**
      * @param lGroup the list command group
      */
@@ -57,21 +60,30 @@ public class MyRDBVisitorEventListener implements EventListener {
             var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
 
             var isSkip = false;
+            var isListPending = false;
             if (event instanceof BatchedKeyStringValueString s) {
                 oneSlot.asyncExecute(() -> {
                     lGroup.set(s.getValue(), slotWithKeyHash, 0, ttl);
                 });
             } else if (event instanceof BatchedKeyStringValueList l) {
-                var rl = new RedisList();
-                var list = l.getValue();
-                for (var elementBytes : list) {
-                    rl.addLast(elementBytes);
+                // saveRedisList replaces the key value, so accumulate all batches of the key
+                // and save once when the last batch arrives
+                if (l.getBatch() == 0) {
+                    listAccumulator = new RedisList();
                 }
-                // the whole save must run on the slot owner: set() resolves the owner's services (snow flake etc.)
-                // before the ownership guard in OneSlot.put
-                oneSlot.asyncRun(() -> {
-                    LGroup.saveRedisList(rl, slotWithKeyHash, lGroup, dictMap, ttl);
-                });
+                for (var elementBytes : l.getValue()) {
+                    listAccumulator.addLast(elementBytes);
+                }
+                isListPending = !l.isLast();
+                if (!isListPending) {
+                    // the whole save must run on the slot owner: set() resolves the owner's services (snow flake etc.)
+                    // before the ownership guard in OneSlot.put
+                    var rl = listAccumulator;
+                    listAccumulator = null;
+                    oneSlot.asyncRun(() -> {
+                        LGroup.saveRedisList(rl, slotWithKeyHash, lGroup, dictMap, ttl);
+                    });
+                }
             } else if (event instanceof BatchedKeyStringValueHash h) {
                 if (hGroup.isUseHH(keyBytes)) {
                     var rhh = new RedisHH();
@@ -144,6 +156,10 @@ public class MyRDBVisitorEventListener implements EventListener {
                 isSkip = true;
             }
 
+            if (isListPending) {
+                // counted when the last batch of this list arrives
+                return;
+            }
             if (isSkip) {
                 skipKeyCount++;
             } else {
