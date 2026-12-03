@@ -2,6 +2,8 @@ package io.velo.metric;
 
 import io.prometheus.client.Collector;
 import org.jetbrains.annotations.TestOnly;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -13,6 +15,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * Prometheus gauge collector with support for raw getters.
  */
 public class SimpleGauge extends Collector {
+    private static final Logger log = LoggerFactory.getLogger(SimpleGauge.class);
+
+    private record GaugeKey(String name, List<String> labelValues) {
+    }
 
     /**
      * @param value       the gauge value
@@ -54,7 +60,7 @@ public class SimpleGauge extends Collector {
         rawGetterList.clear();
     }
 
-    private final Map<String, ValueWithLabelValues> gauges = new ConcurrentHashMap<>();
+    private final Map<GaugeKey, Double> gauges = new ConcurrentHashMap<>();
 
     private final List<String> labels;
 
@@ -83,7 +89,7 @@ public class SimpleGauge extends Collector {
      * @param labelValues the label values for the gauge.
      */
     public void set(String name, double value, String... labelValues) {
-        gauges.put(name, new ValueWithLabelValues(value, List.of(labelValues)));
+        gauges.put(new GaugeKey(name, List.of(labelValues)), value);
     }
 
     /**
@@ -100,19 +106,28 @@ public class SimpleGauge extends Collector {
         list.add(dsMfs);
 
         for (var entry : gauges.entrySet()) {
-            var entryValue = entry.getValue();
-            samples.add(new MetricFamilySamples.Sample(entry.getKey(), labels, entryValue.labelValues, entryValue.value));
+            var gaugeKey = entry.getKey();
+            samples.add(new MetricFamilySamples.Sample(gaugeKey.name(), labels, gaugeKey.labelValues(), entry.getValue()));
         }
 
         for (var rawGetter : rawGetterList) {
-            var raw = rawGetter.get();
+            Map<String, ValueWithLabelValues> raw;
+            try {
+                raw = rawGetter.get();
+            } catch (RuntimeException e) {
+                log.warn("Collect raw gauge error, family={}", familyName, e);
+                continue;
+            }
             if (raw == null) {
                 continue;
             }
 
             for (var entry : raw.entrySet()) {
                 var entryValue = entry.getValue();
-                samples.add(new MetricFamilySamples.Sample(entry.getKey(), labels, entryValue.labelValues, entryValue.value));
+                if (entryValue == null || entryValue.value() == null) {
+                    continue;
+                }
+                samples.add(new MetricFamilySamples.Sample(entry.getKey(), labels, entryValue.labelValues(), entryValue.value()));
             }
         }
 

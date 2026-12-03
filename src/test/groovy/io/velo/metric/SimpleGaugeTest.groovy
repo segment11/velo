@@ -128,4 +128,30 @@ class SimpleGaugeTest extends Specification {
         sample.labelNames == []
         sample.labelValues == ['-1']
     }
+
+    def 'collect isolates throwing raw getter and preserves distinct label series in set'() {
+        given:
+        def g = new SimpleGauge('isolated_metrics', 'Isolated metrics.', 'slot')
+        g.set('slot_keys', 10.0, '0')
+        g.set('slot_keys', 20.0, '1')
+        g.set('slot_keys', 25.0, '1')
+        g.addRawGetter {
+            throw new IllegalStateException('boom during scrape')
+        }
+        g.addRawGetter {
+            Map<String, SimpleGauge.ValueWithLabelValues> map = new HashMap<>()
+            map.put('healthy_metric', new SimpleGauge.ValueWithLabelValues(7.0, ['0']))
+            map
+        }
+
+        when:
+        def mfsList = g.collect()
+        def samples = mfsList[0].samples
+
+        then:
+        samples.size() == 3
+        samples.find { it.name == 'slot_keys' && it.labelValues == ['0'] }?.value == 10.0d
+        samples.find { it.name == 'slot_keys' && it.labelValues == ['1'] }?.value == 25.0d
+        samples.find { it.name == 'healthy_metric' && it.labelValues == ['0'] }?.value == 7.0d
+    }
 }
