@@ -1,6 +1,12 @@
 package io.velo.persist;
 
-import io.velo.*;
+import io.velo.CompressedValue;
+import io.velo.ConfForSlot;
+import io.velo.KeyHash;
+import io.velo.NeedCleanUp;
+import io.velo.Slice;
+import io.velo.SnowFlake;
+import io.velo.Utils;
 import io.velo.metric.InSlotMetricCollector;
 import io.velo.task.ITask;
 import org.jetbrains.annotations.NotNull;
@@ -13,7 +19,12 @@ import org.slf4j.LoggerFactory;
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 
 /**
  * Manages key-value storage in a specific slot.

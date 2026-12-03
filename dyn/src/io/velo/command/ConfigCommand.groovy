@@ -3,7 +3,12 @@ package io.velo.command
 import groovy.transform.CompileStatic
 import io.velo.BaseCommand
 import io.velo.MultiWorkerServer
-import io.velo.reply.*
+import io.velo.reply.BulkReply
+import io.velo.reply.ErrorReply
+import io.velo.reply.MultiBulkReply
+import io.velo.reply.NilReply
+import io.velo.reply.OKReply
+import io.velo.reply.Reply
 
 /**
  * Implements the CONFIG command, supporting runtime get/set of configuration parameters.
