@@ -1,14 +1,11 @@
 package io.velo.type;
 
 import io.velo.Dict;
-import io.velo.KeyHash;
 import org.jetbrains.annotations.VisibleForTesting;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.LinkedList;
-
-import static io.velo.DictMap.TO_COMPRESS_MIN_DATA_LENGTH;
 
 /**
  * List with Zstd compression support.
@@ -23,7 +20,7 @@ public class RedisList {
      * <p>
      * See doc/design/03_type_system_design.md (Type Limits).
      */
-    public static short LIST_MAX_SIZE = Short.MAX_VALUE;
+    public static volatile short LIST_MAX_SIZE = Short.MAX_VALUE;
 
     /** Header length: size short + dict seq int + body length int + crc int */
     @VisibleForTesting
@@ -145,32 +142,13 @@ public class RedisList {
             throw new IllegalStateException("List size " + size + " exceeds Short.MAX_VALUE");
         }
 
-        var buffer = ByteBuffer.allocate(bodyBytesLength + HEADER_LENGTH);
-        buffer.putShort((short) size);
-        buffer.putInt(0);
-        buffer.putInt(bodyBytesLength);
-        buffer.putInt(0);
+        var buffer = TypeValueCodec.allocateWithHeader((short) size, bodyBytesLength);
         for (var e : list) {
             buffer.putShort((short) e.length);
             buffer.put(e);
         }
 
-        int crc = 0;
-        if (bodyBytesLength > 0) {
-            var hb = buffer.array();
-            crc = KeyHash.hash32Offset(hb, HEADER_LENGTH, hb.length - HEADER_LENGTH);
-            buffer.putInt(HEADER_LENGTH - 4, crc);
-        }
-
-        var rawBytesWithHeader = buffer.array();
-        if (bodyBytesLength > TO_COMPRESS_MIN_DATA_LENGTH && dict != null) {
-            var compressedBytes = RedisHH.compressIfBytesLengthIsLong(
-                    dict, bodyBytesLength, rawBytesWithHeader, (short) size, crc);
-            if (compressedBytes != null) {
-                return compressedBytes;
-            }
-        }
-        return rawBytesWithHeader;
+        return TypeValueCodec.finishEncode(buffer, (short) size, bodyBytesLength, dict);
     }
 
     /**
@@ -196,23 +174,9 @@ public class RedisList {
      * @return decoded RedisList
      */
     public static RedisList decode(byte[] data, boolean doCheckCrc32) {
-        var buffer = ByteBuffer.wrap(data);
-        var size = buffer.getShort();
-        var dictSeq = buffer.getInt();
-        var bodyBytesLength = buffer.getInt();
-        var crc = buffer.getInt();
-
-        if (dictSeq > 0) {
-            buffer = RedisHH.decompressIfUseDict(dictSeq, bodyBytesLength, data);
-        }
-
-        if (size > 0 && doCheckCrc32) {
-            int crcCompare = KeyHash.hash32Offset(
-                    buffer.array(), buffer.position(), buffer.remaining());
-            if (crc != crcCompare) {
-                throw new IllegalStateException("CRC check failed");
-            }
-        }
+        var decoded = TypeValueCodec.decodeHeaderAndBody(data, doCheckCrc32);
+        var size = decoded.size();
+        var buffer = decoded.buffer();
 
         var r = new RedisList();
         for (int i = 0; i < size; i++) {
@@ -250,23 +214,9 @@ public class RedisList {
      * @param callback     callback for each element
      */
     public static void iterate(byte[] data, boolean doCheckCrc32, IterateCallback callback) {
-        var buffer = ByteBuffer.wrap(data);
-        var size = buffer.getShort();
-        var dictSeq = buffer.getInt();
-        var bodyBytesLength = buffer.getInt();
-        var crc = buffer.getInt();
-
-        if (dictSeq > 0) {
-            buffer = RedisHH.decompressIfUseDict(dictSeq, bodyBytesLength, data);
-        }
-
-        if (size > 0 && doCheckCrc32) {
-            int crcCompare = KeyHash.hash32Offset(
-                    buffer.array(), buffer.position(), buffer.remaining());
-            if (crc != crcCompare) {
-                throw new IllegalStateException("CRC check failed");
-            }
-        }
+        var decoded = TypeValueCodec.decodeHeaderAndBody(data, doCheckCrc32);
+        var size = decoded.size();
+        var buffer = decoded.buffer();
 
         for (int i = 0; i < size; i++) {
             int len = buffer.getShort();

@@ -2,7 +2,6 @@ package io.velo.type;
 
 import io.velo.CompressedValue;
 import io.velo.Dict;
-import io.velo.KeyHash;
 import io.velo.persist.Wal;
 import org.jetbrains.annotations.VisibleForTesting;
 
@@ -10,8 +9,6 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.TreeSet;
-
-import static io.velo.DictMap.TO_COMPRESS_MIN_DATA_LENGTH;
 
 /**
  * Hash keys set with Zstd compression support.
@@ -26,7 +23,7 @@ public class RedisHashKeys {
      * <p>
      * See doc/design/03_type_system_design.md (Type Limits).
      */
-    public static short HASH_MAX_SIZE = 4096;
+    public static volatile short HASH_MAX_SIZE = 4096;
 
     /**
      * Maximum length of a set member (255).
@@ -36,7 +33,7 @@ public class RedisHashKeys {
      * <p>
      * See doc/design/03_type_system_design.md (Type Limits).
      */
-    public static short SET_MEMBER_MAX_LENGTH = 255;
+    public static volatile short SET_MEMBER_MAX_LENGTH = 255;
 
     /**
      * Header length: size short + dict seq int + body length int + crc int
@@ -189,46 +186,35 @@ public class RedisHashKeys {
      * @return encoded byte array, possibly compressed
      */
     public byte[] encode(Dict dict) {
-        int bodyBytesLength = 0;
-        for (var field : set) {
-            var expireAt = expireAtByField.get(field);
-            bodyBytesLength += 8 + 2 + Wal.keyBytes(field).length; // expireAt + fieldLen + fieldBytes
-        }
-
         int size = set.size();
         if (size > Short.MAX_VALUE) {
             throw new IllegalStateException("HashKeys size " + size + " exceeds Short.MAX_VALUE");
         }
 
-        var buffer = ByteBuffer.allocate(bodyBytesLength + HEADER_LENGTH);
-        buffer.putShort((short) size);
-        buffer.putInt(0);
-        buffer.putInt(bodyBytesLength);
-        buffer.putInt(0);
+        // Encode fields once to avoid double UTF-8 conversion
+        var encodedFields = new byte[size][];
+        int bodyBytesLength = 0;
+        int idx = 0;
+        for (var field : set) {
+            var fieldBytes = Wal.keyBytes(field);
+            if (fieldBytes.length > Short.MAX_VALUE) {
+                throw new IllegalStateException("HashKeys field length " + fieldBytes.length + " exceeds Short.MAX_VALUE");
+            }
+            encodedFields[idx++] = fieldBytes;
+            bodyBytesLength += 8 + 2 + fieldBytes.length; // expireAt + fieldLen + fieldBytes
+        }
+
+        var buffer = TypeValueCodec.allocateWithHeader((short) size, bodyBytesLength);
+        idx = 0;
         for (var field : set) {
             var expireAt = expireAtByField.get(field);
             buffer.putLong(expireAt == null ? CompressedValue.NO_EXPIRE : expireAt);
-            var fieldBytes = Wal.keyBytes(field);
+            var fieldBytes = encodedFields[idx++];
             buffer.putShort((short) fieldBytes.length);
             buffer.put(fieldBytes);
         }
 
-        int crc = 0;
-        if (bodyBytesLength > 0) {
-            var hb = buffer.array();
-            crc = KeyHash.hash32Offset(hb, HEADER_LENGTH, hb.length - HEADER_LENGTH);
-            buffer.putInt(HEADER_LENGTH - 4, crc);
-        }
-
-        var rawBytesWithHeader = buffer.array();
-        if (bodyBytesLength > TO_COMPRESS_MIN_DATA_LENGTH && dict != null) {
-            var compressedBytes = RedisHH.compressIfBytesLengthIsLong(
-                    dict, bodyBytesLength, rawBytesWithHeader, (short) size, crc);
-            if (compressedBytes != null) {
-                return compressedBytes;
-            }
-        }
-        return rawBytesWithHeader;
+        return TypeValueCodec.finishEncode(buffer, (short) size, bodyBytesLength, dict);
     }
 
     /**
@@ -254,23 +240,9 @@ public class RedisHashKeys {
      * @return decoded RedisHashKeys
      */
     public static RedisHashKeys decode(byte[] data, boolean doCheckCrc32) {
-        var buffer = ByteBuffer.wrap(data);
-        var size = buffer.getShort();
-        var dictSeq = buffer.getInt();
-        var bodyBytesLength = buffer.getInt();
-        var crc = buffer.getInt();
-
-        if (dictSeq > 0) {
-            buffer = RedisHH.decompressIfUseDict(dictSeq, bodyBytesLength, data);
-        }
-
-        if (size > 0 && doCheckCrc32) {
-            int crcCompare = KeyHash.hash32Offset(
-                    buffer.array(), buffer.position(), buffer.remaining());
-            if (crc != crcCompare) {
-                throw new IllegalStateException("CRC check failed");
-            }
-        }
+        var decoded = TypeValueCodec.decodeHeaderAndBody(data, doCheckCrc32);
+        var size = decoded.size();
+        var buffer = decoded.buffer();
 
         var r = new RedisHashKeys();
         for (int i = 0; i < size; i++) {
@@ -316,23 +288,9 @@ public class RedisHashKeys {
      * @param callback     callback for each element
      */
     public static void iterate(byte[] data, boolean doCheckCrc32, IterateCallback callback) {
-        var buffer = ByteBuffer.wrap(data);
-        var size = buffer.getShort();
-        var dictSeq = buffer.getInt();
-        var bodyBytesLength = buffer.getInt();
-        var crc = buffer.getInt();
-
-        if (dictSeq > 0) {
-            buffer = RedisHH.decompressIfUseDict(dictSeq, bodyBytesLength, data);
-        }
-
-        if (size > 0 && doCheckCrc32) {
-            int crcCompare = KeyHash.hash32Offset(
-                    buffer.array(), buffer.position(), buffer.remaining());
-            if (crc != crcCompare) {
-                throw new IllegalStateException("CRC check failed");
-            }
-        }
+        var decoded = TypeValueCodec.decodeHeaderAndBody(data, doCheckCrc32);
+        var size = decoded.size();
+        var buffer = decoded.buffer();
 
         for (int i = 0; i < size; i++) {
             var expireAt = buffer.getLong();

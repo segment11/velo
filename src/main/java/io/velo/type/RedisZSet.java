@@ -1,8 +1,6 @@
 package io.velo.type;
 
 import io.velo.Dict;
-import io.velo.DictMap;
-import io.velo.KeyHash;
 import io.velo.persist.Wal;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.VisibleForTesting;
@@ -25,7 +23,7 @@ public class RedisZSet {
      * <p>
      * See doc/design/03_type_system_design.md (Type Limits).
      */
-    public static short ZSET_MAX_SIZE = 4096;
+    public static volatile short ZSET_MAX_SIZE = 4096;
 
     /**
      * Maximum length of a sorted set member (255).
@@ -35,7 +33,7 @@ public class RedisZSet {
      * <p>
      * See doc/design/03_type_system_design.md (Type Limits).
      */
-    public static short ZSET_MEMBER_MAX_LENGTH = 255;
+    public static volatile short ZSET_MEMBER_MAX_LENGTH = 255;
 
     /** Header length: size short + dict seq int + body length int + crc int */
     @VisibleForTesting
@@ -331,44 +329,34 @@ public class RedisZSet {
      * @return encoded byte array, possibly compressed
      */
     public byte[] encode(Dict dict) {
-        int bodyBytesLength = 0;
-        for (var member : set) {
-            bodyBytesLength += 2 + member.length();
-        }
-
         int size = set.size();
         if (size > Short.MAX_VALUE) {
             throw new IllegalStateException("ZSet size " + size + " exceeds Short.MAX_VALUE");
         }
 
-        var buffer = ByteBuffer.allocate(bodyBytesLength + HEADER_LENGTH);
-        buffer.putShort((short) size);
-        buffer.putInt(0);
-        buffer.putInt(bodyBytesLength);
-        buffer.putInt(0);
+        // Encode member bytes once to avoid double UTF-8 conversion
+        var encodedMembers = new byte[size][];
+        int bodyBytesLength = 0;
+        int idx = 0;
         for (var e : set) {
             var memberBytes = Wal.keyBytes(e.member());
+            if (memberBytes.length > Short.MAX_VALUE) {
+                throw new IllegalStateException("ZSet member length " + memberBytes.length + " exceeds Short.MAX_VALUE");
+            }
+            encodedMembers[idx++] = memberBytes;
+            bodyBytesLength += 2 + 8 + memberBytes.length;
+        }
+
+        var buffer = TypeValueCodec.allocateWithHeader((short) size, bodyBytesLength);
+        idx = 0;
+        for (var e : set) {
+            var memberBytes = encodedMembers[idx++];
             buffer.putShort((short) memberBytes.length);
             buffer.putDouble(e.score());
             buffer.put(memberBytes);
         }
 
-        int crc = 0;
-        if (bodyBytesLength > 0) {
-            var hb = buffer.array();
-            crc = KeyHash.hash32Offset(hb, HEADER_LENGTH, hb.length - HEADER_LENGTH);
-            buffer.putInt(HEADER_LENGTH - 4, crc);
-        }
-
-        var rawBytesWithHeader = buffer.array();
-        if (bodyBytesLength > DictMap.TO_COMPRESS_MIN_DATA_LENGTH && dict != null) {
-            var compressedBytes = RedisHH.compressIfBytesLengthIsLong(
-                    dict, bodyBytesLength, rawBytesWithHeader, (short) size, crc);
-            if (compressedBytes != null) {
-                return compressedBytes;
-            }
-        }
-        return rawBytesWithHeader;
+        return TypeValueCodec.finishEncode(buffer, (short) size, bodyBytesLength, dict);
     }
 
     /**
@@ -394,23 +382,9 @@ public class RedisZSet {
      * @return decoded RedisZSet
      */
     public static RedisZSet decode(byte[] data, boolean doCheckCrc32) {
-        var buffer = ByteBuffer.wrap(data);
-        int size = buffer.getShort();
-        var dictSeq = buffer.getInt();
-        var bodyBytesLength = buffer.getInt();
-        var crc = buffer.getInt();
-
-        if (dictSeq > 0) {
-            buffer = RedisHH.decompressIfUseDict(dictSeq, bodyBytesLength, data);
-        }
-
-        if (size > 0 && doCheckCrc32) {
-            int crcCompare = KeyHash.hash32Offset(
-                    buffer.array(), buffer.position(), buffer.remaining());
-            if (crc != crcCompare) {
-                throw new IllegalStateException("CRC check failed");
-            }
-        }
+        var decoded = TypeValueCodec.decodeHeaderAndBody(data, doCheckCrc32);
+        int size = decoded.size();
+        var buffer = decoded.buffer();
 
         var r = new RedisZSet();
         int rank = 0;
@@ -458,23 +432,9 @@ public class RedisZSet {
      * @param callback     callback for each member
      */
     public static void iterate(byte[] data, boolean doCheckCrc32, IterateCallback callback) {
-        var buffer = ByteBuffer.wrap(data);
-        int size = buffer.getShort();
-        var dictSeq = buffer.getInt();
-        var bodyBytesLength = buffer.getInt();
-        var crc = buffer.getInt();
-
-        if (dictSeq > 0) {
-            buffer = RedisHH.decompressIfUseDict(dictSeq, bodyBytesLength, data);
-        }
-
-        if (size > 0 && doCheckCrc32) {
-            int crcCompare = KeyHash.hash32Offset(
-                    buffer.array(), buffer.position(), buffer.remaining());
-            if (crc != crcCompare) {
-                throw new IllegalStateException("CRC check failed");
-            }
-        }
+        var decoded = TypeValueCodec.decodeHeaderAndBody(data, doCheckCrc32);
+        int size = decoded.size();
+        var buffer = decoded.buffer();
 
         for (int i = 0; i < size; i++) {
             int len = buffer.getShort();
