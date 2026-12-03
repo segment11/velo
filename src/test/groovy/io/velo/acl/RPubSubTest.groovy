@@ -36,5 +36,13 @@ class RPubSubTest extends Specification {
         }
         then:
         exception
+
+        when: 'channel pattern must start with & and have non-empty pattern'
+        RPubSub.fromLiteral(bad)
+        then:
+        thrown(IllegalArgumentException)
+
+        where:
+        bad << ['foo&bar', '&']
     }
 }

@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 import static io.velo.acl.U.CheckCmdAndKeyResult.FALSE_WHEN_CHECK_CMD;
 import static io.velo.acl.U.CheckCmdAndKeyResult.FALSE_WHEN_CHECK_KEY;
@@ -597,6 +598,12 @@ public class U {
         public static final CheckCmdAndKeyResult TRUE = new CheckCmdAndKeyResult(true, false);
     }
 
+    private static String resolveFirstArg(byte[][] data) {
+        return (data != null && data.length > 1 && data[1] != null)
+                ? new String(data[1], StandardCharsets.UTF_8).toLowerCase(Locale.ROOT)
+                : null;
+    }
+
     /**
      * @param cmd                 the command
      * @param data                the command arguments
@@ -608,45 +615,65 @@ public class U {
             return FALSE_WHEN_CHECK_CMD;
         }
 
-        var firstArg = data.length > 1 ? new String(data[1]).toLowerCase() : null;
-        var isAllowCmdAnyOk = rCmdList.stream().anyMatch(rCmd -> rCmd.match(cmd, firstArg));
-        if (!isAllowCmdAnyOk) {
+        String firstArg = null;
+        boolean firstArgResolved = false;
+
+        boolean allowMatched = false;
+        for (int i = 0, n = rCmdList.size(); i < n; i++) {
+            var rCmd = rCmdList.get(i);
+            if (rCmd.type == RCmd.Type.cmd_with_first_arg && !firstArgResolved) {
+                firstArg = resolveFirstArg(data);
+                firstArgResolved = true;
+            }
+            if (rCmd.match(cmd, firstArg)) {
+                allowMatched = true;
+                break;
+            }
+        }
+        if (!allowMatched) {
             return FALSE_WHEN_CHECK_CMD;
         }
 
-        var isDisallowCmdEveryOk = rCmdDisallowList.stream().noneMatch(rCmd -> rCmd.match(cmd, firstArg));
-        if (!isDisallowCmdEveryOk) {
-            return FALSE_WHEN_CHECK_CMD;
+        for (int i = 0, n = rCmdDisallowList.size(); i < n; i++) {
+            var rCmd = rCmdDisallowList.get(i);
+            if (rCmd.type == RCmd.Type.cmd_with_first_arg && !firstArgResolved) {
+                firstArg = resolveFirstArg(data);
+                firstArgResolved = true;
+            }
+            if (rCmd.match(cmd, firstArg)) {
+                return FALSE_WHEN_CHECK_CMD;
+            }
         }
 
         if (slotWithKeyHashList != null && !slotWithKeyHashList.isEmpty()) {
             if (rKeyList.isEmpty()) {
                 // skip check, just use to fix event loop
-                var onlyEventLoopEntries = slotWithKeyHashList.stream().allMatch(slotWithKeyHash ->
-                        slotWithKeyHash == BaseCommand.SlotWithKeyHash.TO_FIX_FIRST_SLOT || slotWithKeyHash.rawKey() == null);
-                if (onlyEventLoopEntries) {
-                    return CheckCmdAndKeyResult.TRUE;
+                for (int i = 0, n = slotWithKeyHashList.size(); i < n; i++) {
+                    var slotWithKeyHash = slotWithKeyHashList.get(i);
+                    if (slotWithKeyHash != BaseCommand.SlotWithKeyHash.TO_FIX_FIRST_SLOT
+                            && slotWithKeyHash.rawKey() != null) {
+                        return FALSE_WHEN_CHECK_KEY;
+                    }
                 }
-                return FALSE_WHEN_CHECK_KEY;
+                return CheckCmdAndKeyResult.TRUE;
             }
 
-            for (var slotWithKeyHash : slotWithKeyHashList) {
-                if (slotWithKeyHash == BaseCommand.SlotWithKeyHash.TO_FIX_FIRST_SLOT) {
+            // Hoist command read/write classification once outside the per-key loop
+            boolean isWrite = Category.isWriteCmd(cmd);
+            boolean isReadWrite = Category.isReadWriteCmd(cmd, data);
+            boolean cmdRead = !isWrite;
+            boolean cmdWrite = isWrite;
+
+            for (int i = 0, n = slotWithKeyHashList.size(); i < n; i++) {
+                var slotWithKeyHash = slotWithKeyHashList.get(i);
+                if (slotWithKeyHash == BaseCommand.SlotWithKeyHash.TO_FIX_FIRST_SLOT
+                        || slotWithKeyHash.rawKey() == null) {
                     continue;
                 }
 
-                // slot-only entries without a raw key are used to pin the event loop, no key to check
-                if (slotWithKeyHash.rawKey() == null) {
-                    continue;
-                }
-
-                boolean isWrite = Category.isWriteCmd(cmd);
-                boolean isReadWrite = Category.isReadWriteCmd(cmd, data);
-                boolean cmdRead = !isWrite;
-                boolean cmdWrite = isWrite;
                 boolean matched = false;
-                for (var rKey : rKeyList) {
-                    if (rKey.match(slotWithKeyHash.rawKey(), cmdRead, cmdWrite, isReadWrite)) {
+                for (int j = 0, m = rKeyList.size(); j < m; j++) {
+                    if (rKeyList.get(j).match(slotWithKeyHash.rawKey(), cmdRead, cmdWrite, isReadWrite)) {
                         matched = true;
                         break;
                     }

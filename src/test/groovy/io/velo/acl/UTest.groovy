@@ -907,4 +907,17 @@ class UTest extends Specification {
         !U.INIT_DEFAULT_U.rKeyList.isEmpty()
         !U.INIT_DEFAULT_U.rPubSubList.isEmpty()
     }
+
+    def 'test checkCmdAndKey with allow first-arg rule and missing arg'() {
+        given:
+        def u = U.fromLiteral('user subcmd on nopass +config|get -config|set ~*')
+        byte[][] getData = ['config'.bytes, 'GET'.bytes] as byte[][]
+        byte[][] setData = ['config'.bytes, 'set'.bytes] as byte[][]
+        byte[][] noArgData = ['config'.bytes] as byte[][]
+
+        expect:
+        u.checkCmdAndKey('config', getData, null) == U.CheckCmdAndKeyResult.TRUE
+        u.checkCmdAndKey('config', setData, null) == U.CheckCmdAndKeyResult.FALSE_WHEN_CHECK_CMD
+        u.checkCmdAndKey('config', noArgData, null) == U.CheckCmdAndKeyResult.FALSE_WHEN_CHECK_CMD
+    }
 }

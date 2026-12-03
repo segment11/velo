@@ -52,7 +52,7 @@ public class RPubSub {
             return rPubSub;
         }
 
-        if (!str.contains(LITERAL_PREFIX)) {
+        if (!str.startsWith(LITERAL_PREFIX) || str.length() <= 1) {
             throw new IllegalArgumentException("Invalid literal: " + str);
         }
 

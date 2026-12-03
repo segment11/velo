@@ -247,8 +247,8 @@ public class AclUsers {
         entry.timestampCreated = System.currentTimeMillis();
         entry.timestampLastUpdated = entry.timestampCreated;
 
-        aclLogBuffer[aclLogIndex % ACL_LOG_MAX_SIZE] = entry;
-        aclLogIndex++;
+        aclLogBuffer[aclLogIndex] = entry;
+        aclLogIndex = (aclLogIndex + 1) % ACL_LOG_MAX_SIZE;
         aclLogTotalCount++;
         if (aclLogCount < ACL_LOG_MAX_SIZE) {
             aclLogCount++;
@@ -260,12 +260,12 @@ public class AclUsers {
      * @return array of ACL log entries
      */
     public static synchronized LogRow[] getAclLogs(int count) {
-        int size = Math.min(count, aclLogCount);
-        if (size == 0) {
+        if (count <= 0 || aclLogCount == 0) {
             return new LogRow[0];
         }
+        int size = Math.min(count, aclLogCount);
         var result = new LogRow[size];
-        int startIndex = aclLogIndex - aclLogCount;
+        int startIndex = (aclLogIndex - aclLogCount + ACL_LOG_MAX_SIZE) % ACL_LOG_MAX_SIZE;
         long now = System.currentTimeMillis();
         for (int i = 0; i < size; i++) {
             int bufferIndex = (startIndex + i) % ACL_LOG_MAX_SIZE;

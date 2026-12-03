@@ -143,11 +143,17 @@ public class RCmd {
             cmd = parts[0].substring(1).toLowerCase(Locale.ROOT);
             firstArg = parts[1].toLowerCase(Locale.ROOT);
         } else if (str.contains("@")) {
+            var parts = str.split("@", -1);
+            if (parts.length != 2 || parts[0].length() != 1 || parts[1].isEmpty()) {
+                throw new IllegalArgumentException("Invalid literal: " + str);
+            }
             type = Type.category;
-            var parts = str.split("@");
             category = parts[1].equals("*") ? Category.all : Category.valueOf(parts[1].toLowerCase(Locale.ROOT));
         } else {
             var cmdPart = str.substring(1);
+            if (cmdPart.isEmpty()) {
+                throw new IllegalArgumentException("Invalid literal: " + str);
+            }
             if ("*".equals(cmdPart)) {
                 type = Type.all;
                 cmd = cmdPart;

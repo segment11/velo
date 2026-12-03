@@ -236,4 +236,15 @@ class RCmdTest extends Specification {
         '+Config|GET'      | 'config' | 'get'    | '+config|get'
         '-CONFIG|Set'      | 'config' | 'set'    | '-config|set'
     }
+
+    def 'test from literal rejects malformed category and empty command tokens'() {
+        when:
+        RCmd.fromLiteral(literal)
+
+        then:
+        thrown(IllegalArgumentException)
+
+        where:
+        literal << ['+@', '-@', '+foo@admin', '-foo@admin', '+@admin@extra', '+', '-']
+    }
 }

@@ -603,4 +603,27 @@ class AclUsersTest extends Specification {
         cleanup:
         aclUsers.initForTest()
     }
+
+    def 'test getAclLogs handles non-positive count and ring buffer wrap cleanly'() {
+        given:
+        AclUsers.resetAclLogs()
+
+        when:
+        for (int i = 0; i < 150; i++) {
+            AclUsers.recordAclLog('command', 'toplevel', 'set', 'alice', 'id=' + i)
+        }
+        def negLogs = AclUsers.getAclLogs(-5)
+        def zeroLogs = AclUsers.getAclLogs(0)
+        def wrappedLogs = AclUsers.getAclLogs(128)
+
+        then:
+        negLogs.length == 0
+        zeroLogs.length == 0
+        wrappedLogs.length == 128
+        wrappedLogs[0].clientInfo == 'id=22'
+        wrappedLogs[127].clientInfo == 'id=149'
+
+        cleanup:
+        AclUsers.resetAclLogs()
+    }
 }
