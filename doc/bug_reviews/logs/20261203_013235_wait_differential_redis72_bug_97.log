@@ -1,0 +1,149 @@
+# Bug 97.4 (WAIT) — live Velo vs Redis 7.2.14 differential
+
+Date: 2026-12-03 01:32:35 -0800
+Velo build: build/libs/velo-1.2.0.jar (branch main, commit 144d240b)
+Velo server: port 7390, dir /tmp/opencode/bug97-velo/data, slotNumber=1 slotWorkers=1 netWorkers=1
+Oracle: redis-server 7.2.14 (/home/kerry/ws/redis/src/redis-server), port 6390, save "" appendonly no
+
+## script (/tmp/opencode/bug97-velo/wait_diff.sh)
+#!/bin/bash
+# Bug 97.4 differential: WAIT replies of Velo vs Redis 7.2.14
+CLI=/home/kerry/ws/redis/src/redis-cli
+port=$1
+run() {
+  echo "### $*"
+  $CLI -p "$port" "$@" 2>&1
+}
+run ping
+run wait 1 100
+run wait 0 100
+run set diffkey diffvalue
+run get diffkey
+run wait 1 100
+run wait 0 100
+run del diffkey
+run exists diffkey
+run wait 1 100
+run set diffkey2 v2
+run mget diffkey diffkey2
+run wait 2 100
+run wait 1 100
+
+## script (/tmp/opencode/bug97-velo/wait_diff_err.sh)
+#!/bin/bash
+CLI=/home/kerry/ws/redis/src/redis-cli
+port=$1
+run() { echo "### $*"; $CLI -p "$port" "$@" 2>&1; }
+run wait
+run wait 1
+run wait a 0
+run wait 1 a
+run wait 1 -1
+run wait -1 100
+
+## velo transcript (port 7390)
+### ping
+PONG
+### wait 1 100
+0
+### wait 0 100
+0
+### set diffkey diffvalue
+OK
+### get diffkey
+diffvalue
+### wait 1 100
+0
+### wait 0 100
+0
+### del diffkey
+1
+### exists diffkey
+0
+### wait 1 100
+0
+### set diffkey2 v2
+OK
+### mget diffkey diffkey2
+
+v2
+### wait 2 100
+0
+### wait 1 100
+0
+### wait
+ERR wrong number of arguments for 'wait' command
+
+### wait 1
+ERR wrong number of arguments for 'wait' command
+
+### wait a 0
+ERR value is not an integer or out of range
+
+### wait 1 a
+ERR timeout is not an integer or out of range
+
+### wait 1 -1
+ERR timeout is negative
+
+### wait -1 100
+0
+
+## redis transcript (port 6390)
+### ping
+PONG
+### wait 1 100
+0
+### wait 0 100
+0
+### set diffkey diffvalue
+OK
+### get diffkey
+diffvalue
+### wait 1 100
+0
+### wait 0 100
+0
+### del diffkey
+1
+### exists diffkey
+0
+### wait 1 100
+0
+### set diffkey2 v2
+OK
+### mget diffkey diffkey2
+
+v2
+### wait 2 100
+0
+### wait 1 100
+0
+### wait
+ERR wrong number of arguments for 'wait' command
+
+### wait 1
+ERR wrong number of arguments for 'wait' command
+
+### wait a 0
+ERR value is not an integer or out of range
+
+### wait 1 a
+ERR timeout is not an integer or out of range
+
+### wait 1 -1
+ERR timeout is negative
+
+### wait -1 100
+0
+
+## diff velo.out redis.out
+(no differences)
+
+## diff velo_err.out redis_err.out
+(no differences)
+
+## result
+All WAIT replies are byte-identical between Velo and Redis 7.2.14 (success replies and error replies).
+Note: the WAIT semantics of a session with writes are covered by the unit tests (WGroupTest), a live
+differential needs a replica, which this single node setup does not have.
