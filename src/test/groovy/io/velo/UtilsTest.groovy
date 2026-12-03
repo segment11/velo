@@ -2,6 +2,9 @@ package io.velo
 
 import spock.lang.Specification
 
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+
 class UtilsTest extends Specification {
     def 'test base'() {
         given:
@@ -30,5 +33,31 @@ class UtilsTest extends Specification {
         def n = Utils.nearestPowerOfTwo(10)
         expect:
         n == 16
+    }
+
+    def 'test writeAtomically creates parents, replaces target, and leaves no tmp file'() {
+        given:
+        def baseDir = Files.createTempDirectory('velo-utils-atomic').toFile()
+        def targetFile = new File(new File(baseDir, 'nested/sub'), 'meta.json')
+        def tmpFile = new File(targetFile.parentFile, 'meta.json.tmp')
+
+        when: 'initial write creates missing parent directories'
+        Utils.writeAtomically(targetFile, '{"v":1}'.getBytes(StandardCharsets.UTF_8))
+
+        then:
+        targetFile.exists()
+        !tmpFile.exists()
+        targetFile.getText('UTF-8') == '{"v":1}'
+
+        when: 'second write atomically replaces existing content'
+        Utils.writeAtomically(targetFile, '{"v":2}'.getBytes(StandardCharsets.UTF_8))
+
+        then:
+        targetFile.exists()
+        !tmpFile.exists()
+        targetFile.getText('UTF-8') == '{"v":2}'
+
+        cleanup:
+        baseDir.deleteDir()
     }
 }

@@ -1,6 +1,13 @@
 package io.velo;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.Random;
 
 /**
@@ -141,5 +148,45 @@ public class Utils {
             n >>= 1;
         }
         return 1 << power;
+    }
+
+    /**
+     * Atomically writes {@code bytes} to {@code targetFile} by writing and fsyncing a sibling
+     * {@code .tmp} file and moving it into place. Creates missing parent directories automatically.
+     *
+     * @param targetFile destination file
+     * @param bytes      content to write
+     * @throws IOException if writing, fsyncing, or renaming fails
+     */
+    public static void writeAtomically(File targetFile, byte[] bytes) throws IOException {
+        var parentDir = targetFile.getParentFile();
+        if (parentDir != null && !parentDir.exists()) {
+            Files.createDirectories(parentDir.toPath());
+        }
+        var tmpFile = new File(parentDir, targetFile.getName() + ".tmp");
+        var tmpPath = tmpFile.toPath();
+        var targetPath = targetFile.toPath();
+        try {
+            try (var ch = FileChannel.open(tmpPath,
+                    StandardOpenOption.WRITE, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                var buf = ByteBuffer.wrap(bytes);
+                while (buf.hasRemaining()) {
+                    ch.write(buf);
+                }
+                ch.force(true);
+            }
+            try {
+                Files.move(tmpPath, targetPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmpPath, targetPath, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            try {
+                Files.deleteIfExists(tmpPath);
+            } catch (IOException ignored) {
+                // preserve original IOException
+            }
+            throw e;
+        }
     }
 }

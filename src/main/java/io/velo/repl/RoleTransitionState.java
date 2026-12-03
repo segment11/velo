@@ -1,6 +1,7 @@
 package io.velo.repl;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.velo.Utils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
@@ -8,7 +9,6 @@ import org.jetbrains.annotations.TestOnly;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -190,14 +190,7 @@ public record RoleTransitionState(long epoch,
                 failSavePhaseForTest = null;
                 throw new IOException("Role transition save forced failure for phase=" + state.phase());
             }
-            Files.createDirectories(stateFile.toPath().getParent());
-            objectMapper.writeValue(tempFile, state);
-            try {
-                Files.move(tempFile.toPath(), stateFile.toPath(), StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING);
-            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
-                Files.move(tempFile.toPath(), stateFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            }
+            Utils.writeAtomically(stateFile, objectMapper.writeValueAsBytes(state));
         }
 
         /**

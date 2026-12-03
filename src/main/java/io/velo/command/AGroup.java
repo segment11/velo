@@ -11,9 +11,8 @@ import io.velo.reply.*;
 import org.apache.commons.io.FileUtils;
 
 import java.io.IOException;
-import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -365,15 +364,14 @@ public class AGroup extends BaseCommand {
             }
 
             var uList = aclUsers.getUList();
-            var lines = new ArrayList<String>();
+            var sb = new StringBuilder();
+            var lineSeparator = System.lineSeparator();
             for (var u : uList) {
-                lines.add(u.literal());
+                sb.append(u.literal()).append(lineSeparator);
             }
 
             try {
-                var tmpFile = new java.io.File(aclFile.getParent(), aclFile.getName() + ".tmp");
-                FileUtils.writeLines(tmpFile, "UTF-8", lines);
-                Files.move(tmpFile.toPath(), aclFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                Utils.writeAtomically(aclFile, sb.toString().getBytes(StandardCharsets.UTF_8));
 
                 return appendAclUpdateBinlog(OKReply.INSTANCE);
             } catch (IOException e) {

@@ -2,6 +2,7 @@ package io.velo.repl.cluster;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.velo.ConfForGlobal;
+import io.velo.Utils;
 import io.velo.persist.LocalPersist;
 import org.apache.commons.io.FileUtils;
 import org.jetbrains.annotations.NotNull;
@@ -12,13 +13,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 
 /**
@@ -284,35 +279,12 @@ vars currentEpoch 0 lastVoteEpoch 0
 
         var metaBytes = OBJECT_MAPPER.writeValueAsBytes(tmp);
         var metaFile = new File(persistDir, metaFileName);
-        writeAtomically(metaFile, metaBytes);
+        Utils.writeAtomically(metaFile, metaBytes);
         clusterMyEpoch = nextMyEpoch;
         log.warn("Repl clusterx meta saved, shards size={}", shards.size());
 
         var localPersist = LocalPersist.getInstance();
         localPersist.initSlotsAgainAfterMultiShardLoadedOrChanged();
-    }
-
-    private static void writeAtomically(File targetFile, byte[] bytes) throws IOException {
-        var parentDir = targetFile.getParentFile();
-        if (parentDir != null && !parentDir.exists()) {
-            Files.createDirectories(parentDir.toPath());
-        }
-        var tmpFile = new File(parentDir, targetFile.getName() + ".tmp");
-        var tmpPath = tmpFile.toPath();
-        var targetPath = targetFile.toPath();
-        try (var ch = FileChannel.open(tmpPath,
-                StandardOpenOption.WRITE, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
-            var buf = ByteBuffer.wrap(bytes);
-            while (buf.hasRemaining()) {
-                ch.write(buf);
-            }
-            ch.force(true);
-        }
-        try {
-            Files.move(tmpPath, targetPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(tmpPath, targetPath, StandardCopyOption.REPLACE_EXISTING);
-        }
     }
 
     /**

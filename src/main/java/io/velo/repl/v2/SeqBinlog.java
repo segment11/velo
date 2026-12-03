@@ -9,10 +9,8 @@ import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -28,6 +26,7 @@ import org.slf4j.LoggerFactory;
 
 import io.velo.ConfForSlot;
 import io.velo.NeedCleanUp;
+import io.velo.Utils;
 
 /**
  * Sequential append-only binary log for Velo Replication v2.
@@ -807,18 +806,7 @@ public class SeqBinlog implements NeedCleanUp {
         System.arraycopy(META_MAGIC, 0, metaBytes, 0, META_MAGIC.length);
         ByteBuffer.wrap(metaBytes, META_MAGIC.length, Long.BYTES).putLong(id);
 
-        Path tmpPath = new File(binlogDir, META_FILE_NAME + ".tmp").toPath();
-        Path targetPath = new File(binlogDir, META_FILE_NAME).toPath();
-        try (var ch = FileChannel.open(tmpPath,
-                StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-            writeFullyAt(ch, ByteBuffer.wrap(metaBytes), 0L);
-            ch.force(true);
-        }
-        try {
-            Files.move(tmpPath, targetPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(tmpPath, targetPath, StandardCopyOption.REPLACE_EXISTING);
-        }
+        Utils.writeAtomically(new File(binlogDir, META_FILE_NAME), metaBytes);
     }
 
     private static long generateReplId() {

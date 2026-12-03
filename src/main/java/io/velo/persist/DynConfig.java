@@ -5,6 +5,7 @@ import io.velo.ConfForGlobal;
 import io.velo.MultiWorkerServer;
 import io.velo.SocketInspector;
 import io.velo.TrainSampleJob;
+import io.velo.Utils;
 import io.velo.monitor.BigKeyTopK;
 import io.velo.type.RedisHashKeys;
 import io.velo.type.RedisList;
@@ -16,13 +17,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -431,7 +426,7 @@ public class DynConfig {
         this.afterUpdateCallback = new AfterUpdateCallbackInner(slot, oneSlot);
 
         if (!dynConfigFile.exists()) {
-            writeAtomically(dynConfigFile, "{}".getBytes(StandardCharsets.UTF_8));
+            Utils.writeAtomically(dynConfigFile, "{}".getBytes(StandardCharsets.UTF_8));
             this.data = new ConcurrentHashMap<>();
             log.info("Init dyn config, data={}, slot={}", data, slot);
         } else {
@@ -448,29 +443,6 @@ public class DynConfig {
                 entry.setValue(value);
                 applyUpdate(entry.getKey(), value);
             }
-        }
-    }
-
-    private static void writeAtomically(File targetFile, byte[] bytes) throws IOException {
-        var parentDir = targetFile.getParentFile();
-        if (parentDir != null && !parentDir.exists()) {
-            Files.createDirectories(parentDir.toPath());
-        }
-        var tmpFile = new File(parentDir, targetFile.getName() + ".tmp");
-        var tmpPath = tmpFile.toPath();
-        var targetPath = targetFile.toPath();
-        try (var ch = FileChannel.open(tmpPath,
-                StandardOpenOption.WRITE, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
-            var buf = ByteBuffer.wrap(bytes);
-            while (buf.hasRemaining()) {
-                ch.write(buf);
-            }
-            ch.force(true);
-        }
-        try {
-            Files.move(tmpPath, targetPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(tmpPath, targetPath, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -504,7 +476,7 @@ public class DynConfig {
         var nextData = new HashMap<>(data);
         nextData.put(key, valueToUpdate);
         var bytes = OBJECT_MAPPER.writeValueAsBytes(nextData);
-        writeAtomically(dynConfigFile, bytes);
+        Utils.writeAtomically(dynConfigFile, bytes);
 
         data.put(key, valueToUpdate);
         log.info("Update dyn config, key={}, value={}, slot={}", key, valueToUpdate, slot);
