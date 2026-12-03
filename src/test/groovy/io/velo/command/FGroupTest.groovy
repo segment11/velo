@@ -303,6 +303,37 @@ class FGroupTest extends Specification {
         (reply as AsyncReply).future.join() == OKReply.INSTANCE
         countingHandler.flushdbCalls == 1
 
+        when: '97.7: the key analysis clear is still running, the flush reply must wait for it'
+        def pendingKeyDir = new File(Consts.persistDir, 'keys-for-analysis-fgroup-pending')
+        if (!pendingKeyDir.exists()) {
+            pendingKeyDir.mkdirs()
+        }
+        def pendingHandler = new PendingKeyAnalysisHandler(pendingKeyDir, analysisEventloop, Config.create())
+        pool.countingHandler = pendingHandler
+        reply = fGroup.execute('flushdb')
+        then: 'the reply is not completed while the index clear is pending'
+        reply instanceof AsyncReply
+        !((reply as AsyncReply).future).isDone()
+        pendingHandler.flushdbCalls == 1
+
+        when: 'the index clear completes'
+        pendingHandler.completeClear()
+        then: 'the reply completes with OK'
+        (reply as AsyncReply).future.join() == OKReply.INSTANCE
+
+        when: 'the index clear fails, the failure must be reported'
+        def failingKeyDir = new File(Consts.persistDir, 'keys-for-analysis-fgroup-failing')
+        if (!failingKeyDir.exists()) {
+            failingKeyDir.mkdirs()
+        }
+        def failingHandler = new FailingKeyAnalysisHandler(failingKeyDir, analysisEventloop, Config.create())
+        pool.countingHandler = failingHandler
+        reply = fGroup.execute('flushdb')
+        then:
+        reply instanceof AsyncReply
+        ((reply as AsyncReply).future).isCompletedExceptionally()
+        failingHandler.flushdbCalls == 1
+
         cleanup:
         ConfForGlobal.clusterEnabled = false
         localPersist.setRoleTransitionWriteFenced(false)
@@ -310,10 +341,46 @@ class FGroupTest extends Specification {
         if (countingHandler != null) {
             countingHandler.cleanUp()
         }
+        if (pendingHandler != null) {
+            pendingHandler.cleanUp()
+        }
+        if (failingHandler != null) {
+            failingHandler.cleanUp()
+        }
         if (analysisEventloop) {
             analysisEventloop.breakEventloop()
         }
         localPersist.cleanUp()
+    }
+
+    static class FailingKeyAnalysisHandler extends CountingKeyAnalysisHandler {
+        FailingKeyAnalysisHandler(File keyDir, Eventloop eventloop, Config config) throws Exception {
+            super(keyDir, eventloop, config)
+        }
+
+        @Override
+        CompletableFuture<Void> flushdb() {
+            flushdbCalls++
+            return CompletableFuture.failedFuture(new RuntimeException('index clear failed'))
+        }
+    }
+
+    static class PendingKeyAnalysisHandler extends CountingKeyAnalysisHandler {
+        private final CompletableFuture<Void> pendingClear = new CompletableFuture<>()
+
+        PendingKeyAnalysisHandler(File keyDir, Eventloop eventloop, Config config) throws Exception {
+            super(keyDir, eventloop, config)
+        }
+
+        @Override
+        CompletableFuture<Void> flushdb() {
+            flushdbCalls++
+            return pendingClear
+        }
+
+        void completeClear() {
+            pendingClear.complete(null)
+        }
     }
 
     static class CountingKeyAnalysisHandler extends KeyAnalysisHandler {
@@ -331,7 +398,7 @@ class FGroupTest extends Specification {
     }
 
     static class FlushCountingPool extends IndexHandlerPool {
-        final CountingKeyAnalysisHandler countingHandler
+        CountingKeyAnalysisHandler countingHandler
 
         FlushCountingPool(CountingKeyAnalysisHandler handler, byte indexWorkers, File persistDir, Config config) throws IOException {
             super(indexWorkers, persistDir, config)

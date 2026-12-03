@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Handles Redis commands starting with letter 'F'.
@@ -221,17 +222,40 @@ public class FGroup extends BaseCommand {
             }
         }
 
-        return localPersist.doSthInSlots(oneSlot -> {
+        // key analysis store is process-wide, clear it exactly once here;
+        // must not depend on firstOneSlot(), which resolves to another node's slot (null) in cluster mode
+        var indexClear = new CompletableFuture<Void>();
+        var slotsFlushed = localPersist.doSthInSlots(oneSlot -> {
             oneSlot.flush();
             return true;
         }, resultList -> {
-            // key analysis store is process-wide, clear it exactly once here;
-            // must not depend on firstOneSlot(), which resolves to another node's slot (null) in cluster mode
             var indexHandlerPool = localPersist.getIndexHandlerPool();
-            if (indexHandlerPool != null) {
-                indexHandlerPool.getKeyAnalysisHandler().flushdb();
+            if (indexHandlerPool == null) {
+                indexClear.complete(null);
+            } else {
+                // the clear runs on the index event loop
+                indexHandlerPool.getKeyAnalysisHandler().flushdb().whenComplete((cleared, clearError) -> {
+                    if (clearError != null) {
+                        log.error("Flush db key analysis clear failed", clearError);
+                        indexClear.completeExceptionally(clearError);
+                        return;
+                    }
+                    indexClear.complete(null);
+                });
             }
             return OKReply.INSTANCE;
         });
+
+        // the reply must wait for the clear, otherwise the keys of the flushed slots are still listed by
+        // CLUSTER GETKEYSINSLOT and a failed clear is never reported
+        var asyncReply = new AsyncReply();
+        CompletableFuture.allOf(slotsFlushed.getFuture(), indexClear).whenComplete((r, e) -> {
+            if (e != null) {
+                asyncReply.completeExceptionally(e);
+                return;
+            }
+            asyncReply.complete(OKReply.INSTANCE);
+        });
+        return asyncReply;
     }
 }
