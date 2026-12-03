@@ -28,6 +28,9 @@ public class ParquetGroupToValue {
      * @return the field value converted to the corresponding Java type
      */
     public static Object getFieldValue(Group group, String fieldName, Type fieldType) {
+        if (group.getFieldRepetitionCount(fieldName) == 0) {
+            return null;
+        }
         var primitiveTypeName = fieldType.asPrimitiveType().getPrimitiveTypeName();
         return switch (primitiveTypeName) {
             case INT32 -> group.getInteger(fieldName, 0);
