@@ -3,11 +3,14 @@ package io.velo.repl.cluster.watch
 import groovy.transform.CompileStatic
 import groovy.util.logging.Slf4j
 import io.velo.ConfForGlobal
+import io.velo.HostAndPort
 import org.apache.curator.framework.CuratorFramework
 import org.apache.curator.framework.CuratorFrameworkFactory
 import org.apache.curator.framework.recipes.leader.LeaderLatch
 import org.apache.curator.framework.state.ConnectionState
 import org.apache.curator.retry.ExponentialBackoffRetry
+
+import java.util.concurrent.TimeUnit
 
 /**
  * Self-contained ZooKeeper / Curator leader-latch client used solely by the standalone
@@ -30,10 +33,33 @@ class ClusterWatchZkClient {
     int zookeeperSessionTimeoutMs = 30000
     int zookeeperConnectionTimeoutMs = 10000
 
-    private CuratorFramework client
-    private LeaderLatch leaderLatch
+    private volatile CuratorFramework client
+    private volatile LeaderLatch leaderLatch
     private volatile boolean isConnected = false
     private volatile String lastGetMasterListenAddressAsSlave
+
+    /**
+     * Parses a ZooKeeper connect string (single host, comma-separated ensemble, optional {@code /chroot})
+     * into individual {@link HostAndPort} endpoints.
+     *
+     * @param connectString ZooKeeper connect string
+     * @return list of parsed endpoints
+     */
+    static List<HostAndPort> parseConnectEndpoints(String connectString) {
+        if (connectString == null || connectString.trim().isEmpty()) {
+            return []
+        }
+        int slashIdx = connectString.indexOf('/')
+        String hostList = slashIdx >= 0 ? connectString.substring(0, slashIdx) : connectString
+        List<HostAndPort> endpoints = []
+        for (String token : hostList.split(',')) {
+            String trimmed = token.trim()
+            if (!trimmed.isEmpty()) {
+                endpoints.add(HostAndPort.parse(trimmed))
+            }
+        }
+        return endpoints
+    }
 
     CuratorFramework getClient() {
         return client
@@ -43,11 +69,12 @@ class ClusterWatchZkClient {
         return lastGetMasterListenAddressAsSlave
     }
 
-    synchronized boolean hasLeadership() {
-        if (leaderLatch == null) {
+    boolean hasLeadership() {
+        def latch = leaderLatch
+        if (latch == null) {
             return false
         }
-        return leaderLatch.hasLeadership()
+        return latch.hasLeadership()
     }
 
     synchronized String tryConnectAndGetMasterListenAddress(boolean doStartLeaderLatch) {
@@ -57,20 +84,25 @@ class ClusterWatchZkClient {
 
         if (client == null) {
             def retryPolicy = new ExponentialBackoffRetry(1000, 3)
-            client = CuratorFrameworkFactory.builder()
+            def newClient = CuratorFrameworkFactory.builder()
                     .connectString(zookeeperConnectString)
                     .sessionTimeoutMs(zookeeperSessionTimeoutMs)
                     .connectionTimeoutMs(zookeeperConnectionTimeoutMs)
                     .retryPolicy(retryPolicy)
                     .build()
-            client.getConnectionStateListenable().addListener { CuratorFramework c, ConnectionState newState ->
+            newClient.getConnectionStateListenable().addListener { CuratorFramework c, ConnectionState newState ->
                 isConnected = (newState == ConnectionState.CONNECTED || newState == ConnectionState.RECONNECTED)
                 log.info 'cluster watch zk connection state changed: {}', newState
             }
-            client.start()
+            newClient.start()
+            client = newClient
             try {
-                client.blockUntilConnected()
-                isConnected = true
+                boolean connected = newClient.blockUntilConnected(zookeeperConnectionTimeoutMs, TimeUnit.MILLISECONDS)
+                isConnected = connected
+                if (!connected) {
+                    log.warn 'cluster watch zk connect timed out after {}ms', zookeeperConnectionTimeoutMs
+                    return null
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt()
                 log.error 'cluster watch zk connect interrupted', e
@@ -85,12 +117,17 @@ class ClusterWatchZkClient {
         if (doStartLeaderLatch && leaderLatch == null) {
             def latchPath = zookeeperRootPath + LEADER_LATCH_PATH
             def id = ConfForGlobal.announcedHostPortString() ?: ConfForGlobal.netListenAddress
-            leaderLatch = new LeaderLatch(client, latchPath, id)
+            def newLatch = new LeaderLatch(client, latchPath, id)
             try {
-                leaderLatch.start()
+                newLatch.start()
+                leaderLatch = newLatch
             } catch (Exception e) {
                 log.error 'cluster watch zk start leader latch error', e
-                leaderLatch = null
+                try {
+                    newLatch.close()
+                } catch (Exception closeEx) {
+                    log.warn 'cluster watch zk close failed leader latch error', closeEx
+                }
                 return null
             }
         }

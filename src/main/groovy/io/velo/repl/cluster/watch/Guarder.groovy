@@ -51,11 +51,9 @@ if (zookeeperConnectString == null) {
     log.error 'config zookeeperConnectString is null'
     return
 }
-def zookeeperListenHost = zookeeperConnectString.split(':')[0]
-def zookeeperListenPort = zookeeperConnectString.split(':')[1] as int
-
-if (Utils.isPortListenAvailable(zookeeperListenPort, zookeeperListenHost)) {
-    log.error 'zookeeper is not available'
+def zkEndpoints = ClusterWatchZkClient.parseConnectEndpoints(zookeeperConnectString)
+if (zkEndpoints.isEmpty() || zkEndpoints.every { Utils.isPortListenAvailable(it.port, it.host) }) {
+    log.error 'zookeeper is not available: {}', zookeeperConnectString
     return
 }
 ClusterWatchZkClient.instance.zookeeperConnectString = zookeeperConnectString
@@ -68,12 +66,12 @@ def schedulePeriodSeconds = c.getInt('schedulePeriodSeconds', 5)
 
 def singleThreadScheduledExecutor = Executors.newSingleThreadScheduledExecutor()
 singleThreadScheduledExecutor.scheduleAtFixedRate(() -> {
-    def zkClient = ClusterWatchZkClient.instance
-    zkClient.tryConnectAndGetMasterListenAddress(true)
     try {
+        def zkClient = ClusterWatchZkClient.instance
+        zkClient.tryConnectAndGetMasterListenAddress(true)
         FailoverManager.instance.checkFailover()
-    } catch (Exception e) {
-        log.error 'failover manager check failover error', e
+    } catch (Throwable t) {
+        log.error 'failover manager scheduled tick error', t
     }
 }, schedulePeriodSeconds, schedulePeriodSeconds, TimeUnit.SECONDS)
 log.info 'leader selector and failover manager scheduled'
@@ -101,14 +99,35 @@ def metricsServer = new HTTPServer.Builder().
 log.info 'velo guarder prometheus metrics server started - {}', listenPort + 10000
 
 def stopCl = {
-    singleThreadScheduledExecutor.shutdown()
-    log.info 'leader selector and failover manager scheduled stopped'
-    ClusterWatchZkClient.instance.cleanUp()
-    JedisPoolHolder.instance.cleanUp()
-    log.info 'jedis pool holder clean up'
-    metricsServer.close()
-    log.info 'velo guarder prometheus metrics server stopped'
-    server.stop()
-    log.info 'velo guarder server stopped'
+    try {
+        singleThreadScheduledExecutor.shutdown()
+        singleThreadScheduledExecutor.awaitTermination(5, TimeUnit.SECONDS)
+        log.info 'leader selector and failover manager scheduled stopped'
+    } catch (Throwable t) {
+        log.warn 'stop failover scheduler error', t
+    }
+    try {
+        ClusterWatchZkClient.instance.cleanUp()
+    } catch (Throwable t) {
+        log.warn 'cluster watch zk clean up error', t
+    }
+    try {
+        JedisPoolHolder.instance.cleanUp()
+        log.info 'jedis pool holder clean up'
+    } catch (Throwable t) {
+        log.warn 'jedis pool holder clean up error', t
+    }
+    try {
+        metricsServer.close()
+        log.info 'velo guarder prometheus metrics server stopped'
+    } catch (Throwable t) {
+        log.warn 'metrics server close error', t
+    }
+    try {
+        server.stop()
+        log.info 'velo guarder server stopped'
+    } catch (Throwable t) {
+        log.warn 'guarder http server stop error', t
+    }
 }
 Runtime.addShutdownHook stopCl
