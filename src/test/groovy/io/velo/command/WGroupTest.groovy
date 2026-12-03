@@ -177,6 +177,7 @@ class WGroupTest extends Specification {
         runOnLoop {
             oneSlot.downstreamRegistry.handleFetch(1L, new ReplPayloads.FetchPayload(targetLsn, 1024, 0), noOpTimer)
         }
+        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
         reply = wGroup.execute('wait 2 100')
         resolved = awaitReply(reply)
         then:
@@ -189,6 +190,7 @@ class WGroupTest extends Specification {
             oneSlot.downstreamRegistry.handleHello(2L,
                     new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6381', replId, targetLsn))
         }
+        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
         long beginMillis = System.currentTimeMillis()
         reply = wGroup.execute('wait 2 500')
         resolved = awaitReply(reply)
@@ -202,6 +204,7 @@ class WGroupTest extends Specification {
             oneSlot.downstreamRegistry.handleHello(3L,
                     new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6382', replId, 0L))
         }
+        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
         long beginWake = System.currentTimeMillis()
         reply = wGroup.execute('wait 3 500')
         then:
@@ -223,6 +226,7 @@ class WGroupTest extends Specification {
             oneSlot.downstreamRegistry.handleHello(4L,
                     new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6383', replId, 0L))
         }
+        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
         reply = wGroup.execute('wait 4 0')
         then:
         reply instanceof AsyncReply
@@ -239,6 +243,7 @@ class WGroupTest extends Specification {
         (resolved as IntegerReply).integer == 4L
 
         when: 'numreplicas <= 0 answers immediately with current ack count'
+        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
         resolved = awaitReply(wGroup.execute('wait 0 0'))
         def resolvedNeg = awaitReply(wGroup.execute('wait -1 100'))
         then:
@@ -248,7 +253,9 @@ class WGroupTest extends Specification {
         when: 'inline slot-owned thread execution path (immediate + deferred)'
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         oneSlot.slotWorkerEventloop = null
+        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
         def inlineImmediate = wGroup.execute('wait 4 100')
+        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
         def inlineDeferred = wGroup.execute('wait 5 0')
         oneSlot.downstreamRegistry.handleHello(5L,
                 new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6384', replId, 0L))
@@ -278,6 +285,100 @@ class WGroupTest extends Specification {
         RoleController.resetForTest()
         eventloop.breakEventloop()
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test wait counts the replicas caught up in every written slot'() {
+        given: 'two slots, the client wrote on both of them'
+        def socket = SocketInspectorTest.mockTcpSocket()
+        def wGroup = new WGroup(null, null, socket)
+        wGroup.from(BaseCommand.mockAGroup())
+
+        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
+        def localPersist = LocalPersist.instance
+        def oneSlot0 = localPersist.oneSlot((short) 0)
+        def oneSlot1 = localPersist.oneSlot((short) 1)
+        def bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot
+
+        and: 'the slots run on their own event loop, the registry of a slot belongs to its worker thread'
+        def eventloop = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(20))
+                .build()
+        eventloop.keepAlive(true)
+        def started = new CountDownLatch(1)
+        Thread.start {
+            started.countDown()
+            eventloop.run()
+        }
+        assert started.await(2, TimeUnit.SECONDS)
+        Thread.sleep(50)
+        localPersist.fixSlotThreadId((short) 0, eventloop.eventloopThread.threadId())
+        localPersist.fixSlotThreadId((short) 1, eventloop.eventloopThread.threadId())
+        oneSlot0.slotWorkerEventloop = eventloop
+        oneSlot1.slotWorkerEventloop = eventloop
+
+        def runOnLoop = { Runnable task ->
+            def latch = new CountDownLatch(1)
+            eventloop.execute {
+                try {
+                    task.run()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            assert latch.await(2, TimeUnit.SECONDS)
+        }
+
+        and: 'binlog on, so the writes of the session have an lsn'
+        oneSlot0.dynConfig.setBinlogOn(true)
+        oneSlot1.dynConfig.setBinlogOn(true)
+
+        and: 'the writes of the session, one per slot'
+        long lsn0 = oneSlot0.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(1L, 0L).toRecord())
+        long lsn1Behind = oneSlot1.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(2L, 0L).toRecord())
+        long lsn1 = oneSlot1.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(3L, 0L).toRecord())
+
+        and: 'one replica, caught up on slot 0 but one record behind on slot 1'
+        runOnLoop {
+            oneSlot0.downstreamRegistry.handleHello(1L,
+                    new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, '127.0.0.1:6380', oneSlot0.seqBinlog.replId(), lsn0))
+            oneSlot1.downstreamRegistry.handleHello(2L,
+                    new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, '127.0.0.1:6380', oneSlot1.seqBinlog.replId(), lsn1Behind))
+        }
+
+        when: 'the client waits, the last write of the session was on slot 0'
+        SocketInspector.updateLastSetLsn(socket, lsn1, (short) 1)
+        SocketInspector.updateLastSetLsn(socket, lsn0, (short) 0)
+        def reply = wGroup.execute('wait 1 100')
+        def resolved = awaitReply(reply)
+        then: 'the replica is not caught up on slot 1, so it does not count'
+        (resolved as IntegerReply).integer == 0L
+
+        when: 'the replica catches up on slot 1 as well'
+        DownstreamRegistry.TimerScheduler noOpTimer = { long d, Runnable r -> ({ -> } as DownstreamRegistry.Cancellable) }
+        runOnLoop {
+            oneSlot1.downstreamRegistry.handleFetch(2L, new ReplPayloads.FetchPayload(lsn1, 1024, 0), noOpTimer)
+        }
+        SocketInspector.updateLastSetLsn(socket, lsn1, (short) 1)
+        SocketInspector.updateLastSetLsn(socket, lsn0, (short) 0)
+        def reply2 = wGroup.execute('wait 1 500')
+        def resolved2 = awaitReply(reply2)
+        then: 'now the replica is caught up in both slots, so it counts'
+        (resolved2 as IntegerReply).integer == 1L
+
+        when: 'the written slot was released, there is nothing to wait for'
+        runOnLoop {
+            localPersist.releaseOneSlot((short) 1)
+        }
+        SocketInspector.updateLastSetLsn(socket, lsn1, (short) 1)
+        def releasedReply = awaitReply(wGroup.execute('wait 1 100'))
+        then: 'the reply is 0, the released slot has no replicas to wait for'
+        releasedReply == IntegerReply.REPLY_0
+
+        cleanup:
+        RoleController.resetForTest()
+        eventloop.breakEventloop()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }

@@ -35,9 +35,8 @@ class VeloUserDataInSocketTest extends Specification {
         one.lastSendCommandTimeMillis > 0L
         one.lastSendCommand == null
         one.sendCommandCount == 0L
-        one.lastSetSeq == 0L
-        one.lastSetLsn == 0L
-        one.lastSetSlot == (short) 0
+        one.lastLsnBySlot.isEmpty()
+        one.getLastLsnBySlot() == [:]
         one.netInBytesLength == 0L
         one.netOutBytesLength == 0L
         one.authUser == null
@@ -102,9 +101,6 @@ class VeloUserDataInSocketTest extends Specification {
                 'lastSendCommandTimeMillis',
                 'lastSendCommand',
                 'sendCommandCount',
-                'lastSetSeq',
-                'lastSetLsn',
-                'lastSetSlot',
                 'netInBytesLength',
                 'netOutBytesLength',
                 'authUser',
@@ -124,5 +120,9 @@ class VeloUserDataInSocketTest extends Specification {
         ].every { String name ->
             Modifier.isVolatile(VeloUserDataInSocket.getDeclaredField(name).modifiers)
         }
+
+        and: 'the per slot write table of WAIT is a concurrent map, written by several slot workers'
+        Modifier.isFinal(VeloUserDataInSocket.getDeclaredField('lastLsnBySlot').modifiers)
+        VeloUserDataInSocket.getDeclaredField('lastLsnBySlot').getType() == java.util.concurrent.ConcurrentHashMap
     }
 }

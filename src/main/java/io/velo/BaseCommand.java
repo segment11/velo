@@ -1238,7 +1238,6 @@ public abstract class BaseCommand {
 
             // Big-string file is already written above; OneSlot.put detects cv.isBigString() and appends BIG_STRING_REF.
             oneSlot.put(key, slotWithKeyHash.bucketIndex, cvAsBigString);
-            SocketInspector.updateLastSetSeq(socket, cvAsBigString.getSeq(), slot);
             updateLastSetLsnIfPresent(oneSlot, slot);
 
             if (byPassGetSet == null) {
@@ -1362,7 +1361,6 @@ public abstract class BaseCommand {
             localPersist.oneSlot(slotWithKeyHash.slot).monitorBigKeyByValueLength(slotWithKeyHash.rawKey, valueBytes.length);
         }
 
-        SocketInspector.updateLastSetSeq(socket, seq, slot);
     }
 
     /**

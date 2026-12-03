@@ -5,9 +5,11 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -254,6 +256,8 @@ public class DownstreamRegistry implements NeedCleanUp {
     private volatile List<DownstreamSession> sessionsSnapshotCache = List.of();
     private final HashMap<Long, PendingFetch> pendingFetches = new HashMap<>();
     private final LinkedHashMap<Long, WaitListener> waitListeners = new LinkedHashMap<>();
+    private final LinkedHashMap<Long, Runnable> ackListeners = new LinkedHashMap<>();
+    private final LinkedHashMap<Long, Runnable> closeListeners = new LinkedHashMap<>();
     private long nextWaitListenerId = 1L;
 
     /**
@@ -560,6 +564,71 @@ public class DownstreamRegistry implements NeedCleanUp {
     }
 
     /**
+     * Returns the identities of the connected replicas that have acknowledged at least {@code targetLsn}.
+     * <p>
+     * The identity is the announced {@code host:port}, so a replica with more than one session counts once.
+     * The immutable session snapshot is read, so the call is safe from any thread.
+     *
+     * @param targetLsn minimum acknowledged LSN required
+     * @return the set of replica identities at or above {@code targetLsn}
+     */
+    public @NotNull Set<String> replicasAtOrAbove(long targetLsn) {
+        var identities = new HashSet<String>();
+        for (var session : sessionsSnapshotCache) {
+            if (!session.isInSnapshot() && session.ackedLsn() >= targetLsn) {
+                identities.add(replicaIdentity(session));
+            }
+        }
+        return identities;
+    }
+
+    /**
+     * The identity of the replica of a downstream session: the announced {@code host:port}, or the session id
+     * when the replica did not announce an address.
+     *
+     * @param session the downstream session
+     * @return the identity of the replica behind that session
+     */
+    public static @NotNull String replicaIdentity(@NotNull DownstreamSession session) {
+        String addr = session.announceAddr();
+        return (addr != null && !addr.isEmpty()) ? addr : ("session:" + session.sessionId());
+    }
+
+    /**
+     * Registers a listener that is invoked on every acknowledgement of the slot, so a waiter can re-evaluate
+     * its replica count whenever a replica makes progress.
+     * <p>
+     * The listener runs on the slot's worker thread, the same thread that owns the registry.
+     *
+     * @param onAck the callback invoked on every ack
+     * @return a handle to cancel the listener
+     */
+    public @NotNull Cancellable registerAckListener(@NotNull Runnable onAck) {
+        Objects.requireNonNull(onAck, "onAck must not be null");
+
+        long id = nextWaitListenerId++;
+        ackListeners.put(id, onAck);
+        return () -> ackListeners.remove(id);
+    }
+
+    /**
+     * Registers a listener that is invoked when the registry is closed, ie. on demotion or failover, so a waiter
+     * can answer with the current replica count instead of blocking until its timeout.
+     * <p>
+     * The listener runs on the slot's worker thread, the same thread that owns the registry.
+     *
+     * @param onClose the callback invoked when the registry is closed
+     * @return a handle to cancel the listener
+     */
+    public @NotNull Cancellable registerCloseListener(@NotNull Runnable onClose) {
+        Objects.requireNonNull(onClose, "onClose must not be null");
+
+        long id = nextWaitListenerId++;
+        closeListeners.put(id, onClose);
+        return () -> closeListeners.remove(id);
+    }
+
+    /**
      * Registers a one-shot {@code WAIT} callback triggered once at least {@code numReplicas} connected
      * replicas have acknowledged {@code targetLsn}.
      *
@@ -707,6 +776,24 @@ public class DownstreamRegistry implements NeedCleanUp {
                         oneSlot.slot(), listener.targetLsn, e);
             }
         }
+        var pendingAckListeners = new ArrayList<>(ackListeners.values());
+        ackListeners.clear();
+        for (var listener : pendingAckListeners) {
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                log.warn("WAIT ack listener callback failed on closeAll for slot {}", oneSlot.slot(), e);
+            }
+        }
+        var pendingCloseListeners = new ArrayList<>(closeListeners.values());
+        closeListeners.clear();
+        for (var listener : pendingCloseListeners) {
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                log.warn("WAIT close listener callback failed on closeAll for slot {}", oneSlot.slot(), e);
+            }
+        }
     }
 
     @Override
@@ -792,22 +879,32 @@ public class DownstreamRegistry implements NeedCleanUp {
     }
 
     private void notifyWaitListeners() {
-        if (waitListeners.isEmpty()) {
-            return;
-        }
-        var snapshot = new ArrayList<>(waitListeners.values());
-        for (var listener : snapshot) {
-            if (listener.done) {
-                continue;
+        if (!waitListeners.isEmpty()) {
+            var snapshot = new ArrayList<>(waitListeners.values());
+            for (var listener : snapshot) {
+                if (listener.done) {
+                    continue;
+                }
+                if (countReplicasAtOrAbove(listener.targetLsn) >= listener.numReplicas) {
+                    listener.done = true;
+                    waitListeners.remove(listener.id);
+                    try {
+                        listener.onSatisfied.run();
+                    } catch (RuntimeException e) {
+                        log.warn("WAIT listener callback failed for slot {}, targetLsn={}",
+                                oneSlot.slot(), listener.targetLsn, e);
+                    }
+                }
             }
-            if (countReplicasAtOrAbove(listener.targetLsn) >= listener.numReplicas) {
-                listener.done = true;
-                waitListeners.remove(listener.id);
+        }
+
+        if (!ackListeners.isEmpty()) {
+            var ackSnapshot = new ArrayList<>(ackListeners.values());
+            for (var listener : ackSnapshot) {
                 try {
-                    listener.onSatisfied.run();
+                    listener.run();
                 } catch (RuntimeException e) {
-                    log.warn("WAIT listener callback failed for slot {}, targetLsn={}",
-                            oneSlot.slot(), listener.targetLsn, e);
+                    log.warn("WAIT ack listener callback failed for slot {}", oneSlot.slot(), e);
                 }
             }
         }

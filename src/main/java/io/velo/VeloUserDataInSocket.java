@@ -2,8 +2,12 @@ package io.velo;
 
 import io.activej.eventloop.Eventloop;
 import io.velo.repl.v2.UpstreamSession;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
+
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A class to store user-specific data for a socket connection in the Velo system.
@@ -59,45 +63,36 @@ public class VeloUserDataInSocket {
     volatile long sendCommandCount = 0;
 
     /**
-     * The last sequence number set by the client.
+     * The last binlog LSN written by the client per slot, used by {@code WAIT}.
+     * <p>
+     * A cross slot write is done by several slot workers at the same time and the writes complete in
+     * completion order, not in pipeline order, so the table is written concurrently and keeps the highest
+     * LSN of every slot.
      */
-    volatile long lastSetSeq;
+    private final ConcurrentHashMap<Short, Long> lastLsnBySlot = new ConcurrentHashMap<>();
 
     /**
-     * Returns the last sequence number set by the client.
-     *
-     * @return the last sequence number set by the client
+     * @return an immutable snapshot of the last written LSN per slot
      */
-    public long getLastSetSeq() {
-        return lastSetSeq;
+    public @NotNull Map<Short, Long> getLastLsnBySlot() {
+        return Map.copyOf(lastLsnBySlot);
     }
 
     /**
-     * The last binlog LSN written by the client on {@link #lastSetSlot}, used by {@code WAIT}.
-     */
-    volatile long lastSetLsn;
-
-    /**
-     * Returns the last binlog LSN written by the client.
+     * Records the LSN written on the given slot, keeping the highest LSN of every slot.
      *
-     * @return the last binlog LSN written by the client, or {@code 0} if none
+     * @param slot the slot the write happened on
+     * @param lsn  the binlog LSN after the write
      */
-    public long getLastSetLsn() {
-        return lastSetLsn;
+    public void recordLastLsn(short slot, long lsn) {
+        lastLsnBySlot.merge(slot, lsn, Math::max);
     }
 
     /**
-     * The slot index of the last set command execute by the client.
+     * Drops the recorded write LSNs, the {@code WAIT} reply was produced for them.
      */
-    volatile short lastSetSlot;
-
-    /**
-     * Returns the slot index of the last set command execute by the client.
-     *
-     * @return the slot index of the last set command execute by the client
-     */
-    public short getLastSetSlot() {
-        return lastSetSlot;
+    public void clearLastLsnBySlot() {
+        lastLsnBySlot.clear();
     }
 
     /**

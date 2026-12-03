@@ -1095,9 +1095,9 @@ class DownstreamRegistryTest extends Specification {
                 { true } as BooleanSupplier, { clock.get() } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
         int buckets = oneSlot.getBucketsPerSlot()
 
-        expect: 'VeloUserDataInSocket lastSetLsn and lastSetSlot are volatile for cross-thread WAIT visibility'
-        Modifier.isVolatile(VeloUserDataInSocket.getDeclaredField('lastSetLsn').modifiers)
-        Modifier.isVolatile(VeloUserDataInSocket.getDeclaredField('lastSetSlot').modifiers)
+        expect: 'the WAIT write table of VeloUserDataInSocket is a concurrent map for cross-thread visibility'
+        Modifier.isFinal(VeloUserDataInSocket.getDeclaredField('lastLsnBySlot').modifiers)
+        VeloUserDataInSocket.getDeclaredField('lastLsnBySlot').getType() == java.util.concurrent.ConcurrentHashMap
         registry.sessionsSnapshot().isEmpty()
 
         when: 'attempting to mutate returned snapshot throws UnsupportedOperationException'

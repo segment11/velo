@@ -75,26 +75,10 @@ public class SocketInspector implements TcpSocket.Inspector {
     }
 
     /**
-     * Updates the last set sequence number for a socket.
-     *
-     * @param socket      the socket to update
-     * @param lastSetSeq  the last set sequence number
-     * @param lastSetSlot the last set slot
-     */
-    public static void updateLastSetSeq(ITcpSocket socket, long lastSetSeq, short lastSetSlot) {
-        // for unit test
-        if (socket == null) {
-            return;
-        }
-
-        var veloUserData = (VeloUserDataInSocket) ((TcpSocket) socket).getUserData();
-        assert veloUserData != null;
-        veloUserData.lastSetSeq = lastSetSeq;
-        veloUserData.lastSetSlot = lastSetSlot;
-    }
-
-    /**
      * Updates the last binlog LSN written by a client socket for {@code WAIT}.
+     * <p>
+     * The write may happen on any slot worker and the writes complete in completion order, so the highest
+     * LSN of a slot wins.
      *
      * @param socket      the socket to update
      * @param lastSetLsn  the binlog head LSN after the write
@@ -109,8 +93,7 @@ public class SocketInspector implements TcpSocket.Inspector {
         if (veloUserData == null) {
             return;
         }
-        veloUserData.lastSetLsn = lastSetLsn;
-        veloUserData.lastSetSlot = lastSetSlot;
+        veloUserData.recordLastLsn(lastSetSlot, lastSetLsn);
     }
 
     /**

@@ -35,7 +35,7 @@ class SocketInspectorTest extends Specification {
         def socket = mockTcpSocket()
         SocketInspector.createUserDataIfNotSet(socket)
         SocketInspector.updateLastSendCommand(socket, "", 1)
-        SocketInspector.updateLastSetSeq(socket, 1L, (short) 0)
+        SocketInspector.updateLastSetLsn(socket, 1L, (short) 0)
 
         expect:
         !SocketInspector.isResp3(null)
@@ -91,6 +91,34 @@ class SocketInspectorTest extends Specification {
         def inspector = new SocketInspector()
         !inspector.isSubscribed(socket)
         !inspector.isSubscribed(null)
+    }
+
+    def 'test updateLastSetLsn keeps the highest lsn of every slot'() {
+        given:
+        def socket = mockTcpSocket()
+
+        when: 'the same slot is written twice and the second write has a lower lsn'
+        SocketInspector.updateLastSetLsn(socket, 100L, (short) 1)
+        SocketInspector.updateLastSetLsn(socket, 50L, (short) 1)
+        SocketInspector.updateLastSetLsn(socket, 200L, (short) 2)
+
+        then: 'the per slot table holds the highest lsn of every slot'
+        def table = SocketInspector.createUserDataIfNotSet(socket).getLastLsnBySlot()
+        table.size() == 2
+        table.get((short) 1) == 100L
+        table.get((short) 2) == 200L
+
+        when: 'the recorded writes are answered by a wait reply'
+        SocketInspector.createUserDataIfNotSet(socket).clearLastLsnBySlot()
+
+        then:
+        SocketInspector.createUserDataIfNotSet(socket).getLastLsnBySlot() == [:]
+
+        when: 'there is no socket to attribute the write to'
+        SocketInspector.updateLastSetLsn(null, 1L, (short) 0)
+
+        then: 'the write is ignored'
+        noExceptionThrown()
     }
 
     def 'test isSubscribed'() {

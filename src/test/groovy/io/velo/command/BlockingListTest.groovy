@@ -303,25 +303,30 @@ class BlockingListTest extends Specification {
         def pusherSockLeft = SocketInspectorTest.mockTcpSocket(moveLoop, 46432)
         def waiterSockRight = SocketInspectorTest.mockTcpSocket(moveLoop, 46433)
         def pusherSockRight = SocketInspectorTest.mockTcpSocket(moveLoop, 46434)
+        // the write attribution of WAIT is the per slot lsn table, so the binlog has to be on and the
+        // delivery has to reach the real slot instead of the in memory bypass
+        localPersist.oneSlot((short) 0).dynConfig.setBinlogOn(true)
+        def realBGroup = new BGroup(null, null, null)
+        realBGroup.from(BaseCommand.mockAGroup())
         BlockingList.clearBlockingListPromisesForAllKeys()
         def asyncMoveLeft = new AsyncReply()
         BlockingList.addBlockingListPromiseByKey('a', asyncMoveLeft, waiterSockLeft, true, xx)
-        bGroup.socket = pusherSockLeft
-        BlockingList.setReplyIfBlockingListExist('a', true, ['lv'.bytes] as byte[][], bGroup)
+        realBGroup.socket = pusherSockLeft
+        BlockingList.setReplyIfBlockingListExist('a', true, ['lv'.bytes] as byte[][], realBGroup)
 
         BlockingList.clearBlockingListPromisesForAllKeys()
         def asyncMoveRight = new AsyncReply()
         BlockingList.addBlockingListPromiseByKey('a', asyncMoveRight, waiterSockRight, false, xx)
-        bGroup.socket = pusherSockRight
-        BlockingList.setReplyIfBlockingListExist('a', true, ['rv'.bytes] as byte[][], bGroup)
-        bGroup.socket = null
+        realBGroup.socket = pusherSockRight
+        BlockingList.setReplyIfBlockingListExist('a', true, ['rv'.bytes] as byte[][], realBGroup)
+        realBGroup.socket = null
         then:
         asyncMoveLeft.isDone()
         asyncMoveRight.isDone()
-        SocketInspector.createUserDataIfNotSet(waiterSockLeft).getLastSetSeq() > 0
-        SocketInspector.createUserDataIfNotSet(pusherSockLeft).getLastSetSeq() == 0
-        SocketInspector.createUserDataIfNotSet(waiterSockRight).getLastSetSeq() > 0
-        SocketInspector.createUserDataIfNotSet(pusherSockRight).getLastSetSeq() == 0
+        SocketInspector.createUserDataIfNotSet(waiterSockLeft).getLastLsnBySlot().get((short) 0) > 0L
+        SocketInspector.createUserDataIfNotSet(pusherSockLeft).getLastLsnBySlot().isEmpty()
+        SocketInspector.createUserDataIfNotSet(waiterSockRight).getLastLsnBySlot().get((short) 0) > 0L
+        SocketInspector.createUserDataIfNotSet(pusherSockRight).getLastLsnBySlot().isEmpty()
 
         when:
         def one = BlockingList.addBlockingListPromiseByKey('a', asyncReply8, null, true)
