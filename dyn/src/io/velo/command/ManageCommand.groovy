@@ -184,6 +184,9 @@ class ManageCommand extends BaseCommand {
         int subSubCmdIndex = 3
         def isInspectBucket = 'bucket' == new String(data[3]).toLowerCase()
         if (isInspectBucket) {
+            if (data.length < 5) {
+                return ErrorReply.FORMAT
+            }
             def bucketIndexBytes = data[4]
 
             try {
@@ -192,11 +195,10 @@ class ManageCommand extends BaseCommand {
                 return ErrorReply.INVALID_INTEGER
             }
 
-            subSubCmdIndex = 5
-
             if (data.length < 6) {
                 return ErrorReply.FORMAT
             }
+            subSubCmdIndex = 5
         }
 
         def oneSlot = localPersist.oneSlot(slot)

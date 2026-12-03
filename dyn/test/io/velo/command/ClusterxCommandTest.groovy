@@ -2363,4 +2363,43 @@ slots
         localPersist?.resetForTest()
         Consts.persistDir.deleteDir()
     }
+
+    def 'test addslots rejects invalid integers and out-of-range or inverted slot ranges'() {
+        given:
+        def savedClusterEnabled = ConfForGlobal.clusterEnabled
+        ConfForGlobal.clusterEnabled = true
+        def cGroup = new CGroup('cluster', new byte[1][], null)
+        cGroup.from(BaseCommand.mockAGroup())
+        def clusterx = new ClusterxCommand(cGroup)
+
+        when:
+        clusterx.data = ['cluster'.bytes, 'addslots'.bytes, 'abc'.bytes] as byte[][]
+        def rBadInt = clusterx.handle()
+
+        clusterx.data = ['cluster'.bytes, 'addslots'.bytes, '-1'.bytes] as byte[][]
+        def rNeg = clusterx.handle()
+
+        clusterx.data = ['cluster'.bytes, 'addslots'.bytes, '16384'.bytes] as byte[][]
+        def rHigh = clusterx.handle()
+
+        clusterx.data = ['cluster'.bytes, 'addslotsrange'.bytes, '10'.bytes, '5'.bytes] as byte[][]
+        def rInverted = clusterx.handle()
+
+        clusterx.data = ['cluster'.bytes, 'addslotsrange'.bytes, '0'.bytes, '99999999'.bytes] as byte[][]
+        def rHuge = clusterx.handle()
+
+        clusterx.data = ['cluster'.bytes, 'addslotsrange'.bytes, 'abc'.bytes, '5'.bytes] as byte[][]
+        def rRangeBadInt = clusterx.handle()
+
+        then:
+        rBadInt == ErrorReply.INVALID_INTEGER
+        rNeg == ErrorReply.INVALID_INTEGER
+        rHigh == ErrorReply.INVALID_INTEGER
+        rInverted == ErrorReply.INVALID_INTEGER
+        rHuge == ErrorReply.INVALID_INTEGER
+        rRangeBadInt == ErrorReply.INVALID_INTEGER
+
+        cleanup:
+        ConfForGlobal.clusterEnabled = savedClusterEnabled
+    }
 }

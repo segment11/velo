@@ -1212,4 +1212,19 @@ class ManageCommandTest extends Specification {
         localPersist.resetForTest()
         Consts.persistDir.deleteDir()
     }
+
+    def 'test manage slot bucket with missing args returns FORMAT instead of AIOOBE'() {
+        given:
+        def data4 = ['manage'.bytes, 'slot'.bytes, '0'.bytes, 'bucket'.bytes] as byte[][]
+        def mGroup = new MGroup('manage', data4, null)
+        mGroup.from(BaseCommand.mockAGroup())
+        def manage = new ManageCommand(mGroup)
+        manage.from(mGroup)
+
+        when:
+        def reply = manage.manageInOneSlot()
+
+        then:
+        reply == ErrorReply.FORMAT
+    }
 }

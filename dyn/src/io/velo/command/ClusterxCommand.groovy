@@ -218,15 +218,33 @@ migrating_state:ok
         TreeSet<Integer> toClientSlots = []
         if (isRange) {
             for (int i = 2; i < data.length - 1; i += 2) {
-                def begin = Integer.parseInt(new String(data[i]))
-                def end = Integer.parseInt(new String(data[i + 1]))
-                for (slot in begin..end) {
+                int begin
+                int end
+                try {
+                    begin = Integer.parseInt(new String(data[i]))
+                    end = Integer.parseInt(new String(data[i + 1]))
+                } catch (NumberFormatException ignored) {
+                    return ErrorReply.INVALID_INTEGER
+                }
+                if (begin < 0 || end >= MultiShard.TO_CLIENT_SLOT_NUMBER || begin > end) {
+                    return ErrorReply.INVALID_INTEGER
+                }
+                for (int slot = begin; slot <= end; slot++) {
                     toClientSlots << slot
                 }
             }
         } else {
-            for (i in 2..data.length - 1) {
-                toClientSlots << Integer.parseInt(new String(data[i]))
+            for (int i = 2; i < data.length; i++) {
+                int slot
+                try {
+                    slot = Integer.parseInt(new String(data[i]))
+                } catch (NumberFormatException ignored) {
+                    return ErrorReply.INVALID_INTEGER
+                }
+                if (slot < 0 || slot >= MultiShard.TO_CLIENT_SLOT_NUMBER) {
+                    return ErrorReply.INVALID_INTEGER
+                }
+                toClientSlots << slot
             }
         }
 
@@ -342,6 +360,9 @@ migrating_state:ok
             for (toClientSLot in slotRange.begin..slotRange.end) {
                 def innerSlot = MultiShard.asInnerSlotByToClientSlot(toClientSLot)
                 def oneSlot = localPersist.oneSlot(innerSlot)
+                if (oneSlot == null) {
+                    continue
+                }
                 // thread not safe, but is ok
                 if (oneSlot.getAllKeyCount() > 0) {
                     return new ErrorReply('there are data in slot: ' + toClientSLot + ', inner slot: ' + innerSlot)

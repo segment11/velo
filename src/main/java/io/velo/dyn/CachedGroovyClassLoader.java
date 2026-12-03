@@ -13,6 +13,8 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -119,9 +121,17 @@ public class CachedGroovyClassLoader {
         }
 
         private static final Logger log = LoggerFactory.getLogger(Loader.class);
+        private static final int MAX_SCRIPT_CACHE_SIZE = 256;
 
         private final Map<String, Long> lastModified = new ConcurrentHashMap<>();
-        private final Map<String, Class<?>> classLoaded = new ConcurrentHashMap<>();
+        private final Map<String, Class<?>> fileClassLoaded = new ConcurrentHashMap<>();
+        private final Map<String, Class<?>> scriptClassLoaded = Collections.synchronizedMap(
+                new LinkedHashMap<>(64, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<String, Class<?>> eldest) {
+                        return size() > MAX_SCRIPT_CACHE_SIZE;
+                    }
+                });
 
         private boolean isModified(File f) {
             var l = lastModified.get(f.getAbsolutePath());
@@ -135,7 +145,8 @@ public class CachedGroovyClassLoader {
         }
 
         private static boolean isFileMatchTargetClass(String filePath, String className) {
-            return filePath.replace(GROOVY_FILE_EXT, "").replaceAll("/", ".").endsWith(className);
+            var normalized = filePath.replace(GROOVY_FILE_EXT, "").replace('\\', '.').replace('/', '.');
+            return normalized.equals(className) || normalized.endsWith("." + className);
         }
 
         private Class<?> getFromCache(GroovyCodeSource source) {
@@ -160,14 +171,15 @@ public class CachedGroovyClassLoader {
                 logClassLoaded(classCache);
             }
 
-            Class r = null;
+            Class<?> r = null;
             var file = codeSource.getFile();
             var scriptText = codeSource.getScriptText();
             var name = codeSource.getName();
 
             if (file != null) {
-                if (!isModified(file)) {
-                    r = classLoaded.get(name);
+                boolean modified = isModified(file);
+                if (!modified) {
+                    r = fileClassLoaded.get(name);
                     if (r == null) {
                         r = getFromCache(codeSource);
                     }
@@ -175,17 +187,19 @@ public class CachedGroovyClassLoader {
 
                 if (r == null) {
                     r = super.parseClass(codeSource, false);
-                    classLoaded.put(name, r);
+                    fileClassLoaded.put(name, r);
                     lastModified.put(file.getAbsolutePath(), file.lastModified());
+                    // Invalidate cached wrapper scripts so @CompileStatic wrappers rebind to the reloaded class
+                    scriptClassLoaded.clear();
                     log.debug("recompile - {}", name);
                 } else {
                     log.debug("get from cached - {}", name);
                 }
             } else if (scriptText != null) {
-                r = classLoaded.get(scriptText);
+                r = scriptClassLoaded.get(scriptText);
                 if (r == null) {
                     r = super.parseClass(codeSource, false);
-                    classLoaded.put(scriptText, r);
+                    scriptClassLoaded.put(scriptText, r);
                     log.debug("recompile - {}", scriptText);
                 } else {
                     log.debug("get from cached - {}", scriptText);
