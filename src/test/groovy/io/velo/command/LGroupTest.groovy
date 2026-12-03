@@ -1314,6 +1314,23 @@ class LGroupTest extends Specification {
         ((foreignReply as MultiBulkReply).replies[2] as BulkReply).asString() == 'c'
         (handOffReply as IntegerReply).integer == 1
 
+        when: 'a list key in the rdb carries an expiry'
+        def tGroup = new TGroup(null, null, null)
+        tGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 2))
+        String foreignTtlKey = (0..100).collect { "load-rdb-ttl-${it}" }.findAll { BaseCommand.slot(it, 2).slot() == (short) 1 }[0]
+        def ttlRdb = File.createTempFile('velo-load-rdb-ttl-', '.rdb')
+        ttlRdb.bytes = buildListRdb(foreignTtlKey, ['x', 'y'], System.currentTimeMillis() + 600_000L)
+        def ttlReply = handOffLGroup.execute('load-rdb ' + ttlRdb.absolutePath)
+        then: 'the expiry is restored together with the list'
+        (ttlReply as IntegerReply).integer == 1
+        def ttlDone = new CompletableFuture<Reply>()
+        foreignSlotLoop.execute {
+            ttlDone.complete(tGroup.execute('ttl ' + foreignTtlKey) as Reply)
+        }
+        def restoredTtl = (ttlDone.get(5, TimeUnit.SECONDS) as IntegerReply).integer
+        restoredTtl >= 590 && restoredTtl <= 600
+        ttlRdb.delete()
+
         when: 'a dump from a real redis-server is bulk loaded into a fresh single slot instance'
         foreignSlotLoop.execute { foreignSlotLoop.breakEventloop() }
         foreignSlotThread.join(5000)
@@ -1434,10 +1451,17 @@ port ${tmpPort}
 
         cleanup:
         corruptRdb?.delete()
+        listRdb?.delete()
+        ttlRdb?.delete()
+        // the hand-off harness is normally torn down in the method body, this covers an earlier failure
+        if (foreignSlotLoop != null) {
+            foreignSlotLoop.execute { foreignSlotLoop.breakEventloop() }
+            foreignSlotThread?.join(5000)
+        }
         if (process != null) {
             process.destroy()
         }
-        localPersist.cleanUp()
+        (localPersist ?: handOffLocalPersist)?.cleanUp()
         Consts.persistDir.deleteDir()
     }
 

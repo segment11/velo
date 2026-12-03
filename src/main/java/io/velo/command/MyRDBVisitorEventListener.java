@@ -70,7 +70,7 @@ public class MyRDBVisitorEventListener implements EventListener {
                 // the whole save must run on the slot owner: set() resolves the owner's services (snow flake etc.)
                 // before the ownership guard in OneSlot.put
                 oneSlot.asyncRun(() -> {
-                    LGroup.saveRedisList(rl, slotWithKeyHash, lGroup, dictMap);
+                    LGroup.saveRedisList(rl, slotWithKeyHash, lGroup, dictMap, ttl);
                 });
             } else if (event instanceof BatchedKeyStringValueHash h) {
                 if (hGroup.isUseHH(keyBytes)) {
