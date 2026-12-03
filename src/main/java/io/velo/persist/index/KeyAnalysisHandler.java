@@ -31,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -91,7 +92,8 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
         this.innerTask = new KeyAnalysisTask(this, db, persistConfig);
     }
 
-    long addLoopCount = 0;
+    // incremented from every slot worker, must be atomic to keep the sampling ratio
+    private final AtomicLong addLoopCount = new AtomicLong();
     volatile long addCount = 0;
 
     volatile boolean isKeyAnalysisNumberFull = false;
@@ -183,13 +185,10 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
             return;
         }
 
-        if (addLoopCount % doAddWhenAddLoopIncreaseCount != 0) {
-            addLoopCount++;
+        if (addLoopCount.getAndIncrement() % doAddWhenAddLoopIncreaseCount != 0) {
             // skip
             return;
         }
-        addLoopCount++;
-
         var bytes = new byte[4];
         ByteBuffer.wrap(bytes).putInt(valueLengthHigh24WithShortTypeLow8);
         eventloop.submit(() -> {

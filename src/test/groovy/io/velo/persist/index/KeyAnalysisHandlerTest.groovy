@@ -9,6 +9,7 @@ import spock.lang.Specification
 
 import java.nio.ByteBuffer
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class KeyAnalysisHandlerTest extends Specification {
@@ -95,6 +96,56 @@ class KeyAnalysisHandlerTest extends Specification {
         keyAnalysisHandler.cleanUp()
         Thread.sleep(1000)
         KeyAnalysisHandler.keyAnalysisGauge.clearRawGetterList()
+        eventloop.breakEventloop()
+    }
+
+    def 'test addKey sampling counter loses no increment across slot workers'() {
+        given: '1% sampling with a budget far above the expected sample count'
+        def keyDir = new File(Consts.persistDir, 'keys-for-analysis')
+        if (!keyDir.exists()) {
+            keyDir.mkdirs()
+        }
+
+        def eventloop = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        eventloop.keepAlive(true)
+        Thread.start {
+            eventloop.run()
+        }
+
+        ConfForGlobal.keyAnalysisNumberPercent = 1
+        ConfForGlobal.estimateKeyNumber = 1_000_000L
+        def keyAnalysisHandler = new KeyAnalysisHandler(keyDir, eventloop, Config.create())
+
+        when: '4 slot workers call addKey 100 000 times each'
+        int callsPerThread = 100_000
+        def workers = (1..4).collect {
+            Thread.start {
+                callsPerThread.times {
+                    keyAnalysisHandler.addKey('hot:key', 10 << 8)
+                }
+            }
+        }
+        workers*.join()
+        // the eventloop is fifo, when the barrier ran every submitted write ran too
+        // the eventloop is fifo, when the barrier ran every submitted write ran too
+        def barrier = new CountDownLatch(1)
+        eventloop.execute { barrier.countDown() }
+        barrier.await(30, TimeUnit.SECONDS)
+
+        then: 'exactly 1% of the calls are sampled, no increment of the sampling counter is lost'
+        keyAnalysisHandler.addCount == 4 * callsPerThread / 100
+        !keyAnalysisHandler.isKeyAnalysisNumberFull
+
+        cleanup:
+        keyAnalysisHandler.flushdb()
+        Thread.sleep(1000)
+        keyAnalysisHandler.cleanUp()
+        Thread.sleep(1000)
+        KeyAnalysisHandler.keyAnalysisGauge.clearRawGetterList()
+        ConfForGlobal.keyAnalysisNumberPercent = 1
+        ConfForGlobal.estimateKeyNumber = 1_000_000L
         eventloop.breakEventloop()
     }
 
