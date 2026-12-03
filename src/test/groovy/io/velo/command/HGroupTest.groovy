@@ -1622,6 +1622,59 @@ httl
         reply = hGroup.execute('hrandfield wrongTypeKey')
         then:
         reply == ErrorReply.WRONG_TYPE
+
+        when: 'negative count larger than hash size preserves all duplicates without null replies (split mode)'
+        LocalPersist.instance.hashSaveMemberTogether = false
+        reply = hGroup.execute('hrandfield a -20')
+        def replyWithVals = hGroup.execute('hrandfield a -20 withvalues')
+        then:
+        reply instanceof MultiBulkReply
+        (reply as MultiBulkReply).replies.length == 20
+        (reply as MultiBulkReply).replies.every { it instanceof BulkReply }
+        (reply as MultiBulkReply).buffer() != null
+        replyWithVals instanceof MultiBulkReply
+        (replyWithVals as MultiBulkReply).replies.length == 40
+        (replyWithVals as MultiBulkReply).replies.every { it != null }
+        (replyWithVals as MultiBulkReply).buffer() != null
+
+        when: 'negative count larger than hash size preserves all duplicates without null replies (HH mode)'
+        LocalPersist.instance.hashSaveMemberTogether = true
+        reply = hGroup.execute('hrandfield a -20')
+        replyWithVals = hGroup.execute('hrandfield a -20 withvalues')
+        then:
+        reply instanceof MultiBulkReply
+        (reply as MultiBulkReply).replies.length == 20
+        (reply as MultiBulkReply).replies.every { it instanceof BulkReply }
+        (reply as MultiBulkReply).buffer() != null
+        replyWithVals instanceof MultiBulkReply
+        (replyWithVals as MultiBulkReply).replies.length == 40
+        (replyWithVals as MultiBulkReply).replies.every { it != null }
+        (replyWithVals as MultiBulkReply).buffer() != null
+
+        when: 'count is zero or Integer.MIN_VALUE and single field in HH mode'
+        def rSingleHh = hGroup.execute('hrandfield a')
+        def rZeroHh = hGroup.execute('hrandfield a 0')
+        LocalPersist.instance.hashSaveMemberTogether = false
+        def rZeroSplit = hGroup.execute('hrandfield a 0')
+        def rMinInt = hGroup.execute("hrandfield a ${Integer.MIN_VALUE}")
+        then:
+        rSingleHh instanceof BulkReply
+        rZeroHh == MultiBulkReply.EMPTY
+        rZeroSplit == MultiBulkReply.EMPTY
+        rMinInt == ErrorReply.INVALID_INTEGER
+
+        when: 'positive count near size returns distinct indices'
+        def highDensity = HGroup.getRandIndex(8, 10, 8)
+        def lowDensity = HGroup.getRandIndex(2, 10, 2)
+        def zeroDensity = HGroup.getRandIndex(0, 10, 0)
+        then:
+        highDensity.size() == 8
+        highDensity.toSet().size() == 8
+        highDensity.every { it >= 0 && it < 10 }
+        lowDensity.size() == 2
+        lowDensity.toSet().size() == 2
+        lowDensity.every { it >= 0 && it < 10 }
+        zeroDensity.isEmpty()
     }
 
     def 'test hscan'() {

@@ -15,9 +15,10 @@ import org.jetbrains.annotations.VisibleForTesting;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Handles Redis commands starting with letter 'H'.
@@ -2163,6 +2164,9 @@ public class HGroup extends BaseCommand {
             } catch (NumberFormatException e) {
                 return ErrorReply.INVALID_INTEGER;
             }
+            if (count == Integer.MIN_VALUE) {
+                return ErrorReply.INVALID_INTEGER;
+            }
             hasCount = true;
 
             if (data.length == 4) {
@@ -2201,6 +2205,9 @@ public class HGroup extends BaseCommand {
             count = size;
         }
         int absCount = Math.abs(count);
+        if (absCount == 0) {
+            return MultiBulkReply.EMPTY;
+        }
 
         ArrayList<Integer> indexes = getRandIndex(count, size, absCount);
 
@@ -2211,17 +2218,14 @@ public class HGroup extends BaseCommand {
 
         var replies = new Reply[withValues ? absCount * 2 : absCount];
         int i = 0;
-        int j = 0;
-        for (var field : liveFields) {
-            if (indexes.contains(j)) {
-                replies[i++] = new BulkReply(field);
-                if (withValues) {
-                    var fieldKey = RedisHashKeys.fieldKey(key, field);
-                    var fieldValueBytes = get(slot(fieldKey));
-                    replies[i++] = fieldValueBytes == null ? NilReply.INSTANCE : new BulkReply(fieldValueBytes);
-                }
+        for (int index : indexes) {
+            var field = liveFields.get(index);
+            replies[i++] = new BulkReply(field);
+            if (withValues) {
+                var fieldKey = RedisHashKeys.fieldKey(key, field);
+                var fieldValueBytes = get(slot(fieldKey));
+                replies[i++] = fieldValueBytes == null ? NilReply.INSTANCE : new BulkReply(fieldValueBytes);
             }
-            j++;
         }
         return new MultiBulkReply(replies);
     }
@@ -2244,35 +2248,36 @@ public class HGroup extends BaseCommand {
             count = size;
         }
         int absCount = Math.abs(count);
+        if (absCount == 0) {
+            return MultiBulkReply.EMPTY;
+        }
 
         ArrayList<Integer> indexes = getRandIndex(count, size, absCount);
 
+        var entries = new ArrayList<>(map.entrySet());
         if (!hasCount) {
             // without a count redis replies with the field itself
-            var fields = new ArrayList<String>(map.keySet());
-            return new BulkReply(fields.get(indexes.getFirst()));
+            return new BulkReply(entries.get(indexes.getFirst()).getKey());
         }
 
         var replies = new Reply[withValues ? absCount * 2 : absCount];
         int i = 0;
-        int j = 0;
-        for (var entry : map.entrySet()) {
-            if (indexes.contains(j)) {
-                var field = entry.getKey();
-                var fieldValueBytes = entry.getValue();
-                replies[i++] = new BulkReply(field);
-                if (withValues) {
-                    replies[i++] = new BulkReply(fieldValueBytes);
-                }
+        for (int index : indexes) {
+            var entry = entries.get(index);
+            replies[i++] = new BulkReply(entry.getKey());
+            if (withValues) {
+                replies[i++] = new BulkReply(entry.getValue());
             }
-            j++;
         }
         return new MultiBulkReply(replies);
     }
 
     @NotNull
     static ArrayList<Integer> getRandIndex(int count, int size, int absCount) {
-        ArrayList<Integer> indexes = new ArrayList<>();
+        ArrayList<Integer> indexes = new ArrayList<>(absCount);
+        if (absCount == 0) {
+            return indexes;
+        }
         if (count == size) {
             // need not random, return all fields
             for (int i = 0; i < size; i++) {
@@ -2280,13 +2285,31 @@ public class HGroup extends BaseCommand {
             }
         } else {
             boolean canUseSameField = count < 0;
-            var rand = new Random();
-            for (int i = 0; i < absCount; i++) {
-                int index;
-                do {
-                    index = rand.nextInt(size);
-                } while (!canUseSameField && indexes.contains(index));
-                indexes.add(index);
+            var rand = ThreadLocalRandom.current();
+            if (canUseSameField) {
+                for (int i = 0; i < absCount; i++) {
+                    indexes.add(rand.nextInt(size));
+                }
+            } else if (absCount * 2 >= size) {
+                // partial Fisher-Yates avoids O(N^2) collision retries when sampling most of the collection
+                var pool = new int[size];
+                for (int i = 0; i < size; i++) {
+                    pool[i] = i;
+                }
+                for (int i = 0; i < absCount; i++) {
+                    int pick = i + rand.nextInt(size - i);
+                    int chosen = pool[pick];
+                    pool[pick] = pool[i];
+                    indexes.add(chosen);
+                }
+            } else {
+                var seen = new HashSet<Integer>(absCount * 2);
+                while (indexes.size() < absCount) {
+                    int index = rand.nextInt(size);
+                    if (seen.add(index)) {
+                        indexes.add(index);
+                    }
+                }
             }
         }
         return indexes;
