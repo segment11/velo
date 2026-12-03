@@ -963,4 +963,26 @@ class RequestHandlerTest extends Specification {
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
+
+    def 'test malformed slave_with_zone and empty command byte array do not crash'() {
+        given:
+        def requestHandler = new RequestHandler((byte) 0, (byte) 1, (short) 1, new SnowFlake(1, 1), Config.create())
+        def socket = SocketInspectorTest.mockTcpSocket()
+
+        when: 'HTTP query is bare slave_with_zone without =zone'
+        def bareZoneReq = new Request(['slave_with_zone'.bytes] as byte[][], true, false)
+        def bareZoneReply = requestHandler.handle(bareZoneReq, socket)
+
+        and: 'empty command token passed to parseSlots and handle'
+        def emptyCmdReq = new Request([new byte[0]] as byte[][], false, false)
+        requestHandler.parseSlots(emptyCmdReq)
+        def emptyCmdReply = requestHandler.handle(emptyCmdReq, socket)
+
+        then:
+        bareZoneReply instanceof ErrorReply
+        emptyCmdReply == ErrorReply.FORMAT
+
+        cleanup:
+        requestHandler.stop()
+    }
 }

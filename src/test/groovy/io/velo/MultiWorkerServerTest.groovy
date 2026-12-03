@@ -2675,4 +2675,55 @@ class MultiWorkerServerTest extends Specification {
         }
         netThread.join(5_000)
     }
+
+    def 'test single-worker CLIENT REPLY OFF still executes commands and recovers on CLIENT REPLY ON'() {
+        given:
+        def oldPassword = ConfForGlobal.PASSWORD
+        def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
+        def eventloopCurrent = Eventloop.builder().withCurrentThread().build()
+        def m = new MultiWorkerServer()
+        m.isReuseNetWorkerEventloop = true
+        m.slotWorkerEventloopArray = [eventloopCurrent] as Eventloop[]
+        def requestHandler = new RequestHandler((byte) 0, (byte) 1, (short) 1, new SnowFlake(1, 1), Config.create())
+        m.requestHandlerArray = [requestHandler] as RequestHandler[]
+        def socketInspector = new SocketInspector()
+        m.socketInspector = socketInspector
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = socketInspector
+
+        def socket = SocketInspectorTest.mockTcpSocket(eventloopCurrent, 46401)
+        def userData = SocketInspector.createUserDataIfNotSet(socket)
+        ConfForGlobal.PASSWORD = null
+        userData.setReplyMode(VeloUserDataInSocket.ReplyMode.off)
+
+        when: 'CLIENT SETNAME runs while reply mode is OFF in single-worker mode'
+        def setNameReq = new Request(['client'.bytes, 'setname'.bytes, 'myconn'.bytes] as byte[][], false, false)
+        setNameReq.slotNumber = (short) 1
+        requestHandler.parseSlots(setNameReq)
+        def setNameBuf = m.handleRequest(setNameReq, socket).getResult()
+
+        then: 'command actually executed while reply was suppressed'
+        setNameBuf.readRemaining() == 0
+        userData.getClientName() == 'myconn'
+
+        when: 'CLIENT REPLY ON runs while reply mode is OFF in single-worker mode'
+        def replyOnReq = new Request(['client'.bytes, 'reply'.bytes, 'on'.bytes] as byte[][], false, false)
+        replyOnReq.slotNumber = (short) 1
+        requestHandler.parseSlots(replyOnReq)
+        def replyOnBuf = m.handleRequest(replyOnReq, socket).getResult()
+
+        then: 'reply mode is restored to ON and +OK is returned'
+        userData.getReplyMode() == VeloUserDataInSocket.ReplyMode.on
+        new String(replyOnBuf.array(), replyOnBuf.head(), replyOnBuf.readRemaining(), StandardCharsets.UTF_8) == "+OK\r\n"
+
+        and: 'StaticGlobalV cross-thread fields are volatile'
+        java.lang.reflect.Modifier.isVolatile(MultiWorkerServer.StaticGlobalV.getDeclaredField('socketInspector').modifiers)
+        java.lang.reflect.Modifier.isVolatile(MultiWorkerServer.StaticGlobalV.getDeclaredField('slotWorkerThreadIds').modifiers)
+        java.lang.reflect.Modifier.isVolatile(MultiWorkerServer.StaticGlobalV.getDeclaredField('netWorkerThreadIds').modifiers)
+        java.lang.reflect.Modifier.isVolatile(MultiWorkerServer.StaticGlobalV.getDeclaredField('infoServerList').modifiers)
+
+        cleanup:
+        requestHandler.stop()
+        ConfForGlobal.PASSWORD = oldPassword
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector
+    }
 }

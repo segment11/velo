@@ -251,6 +251,9 @@ public class RequestHandler {
         }
 
         var data = request.getData();
+        if (data == null || data.length == 0 || data[0] == null || data[0].length == 0) {
+            return;
+        }
         var firstByte = request.isRepl() ? 'x' : data[0][0];
         if (firstByte >= 'A' && firstByte <= 'Z') {
             firstByte += 32;
@@ -429,7 +432,7 @@ public class RequestHandler {
                 }
             }
 
-            if (firstDataString.startsWith(URL_QUERY_FOR_HAPROXY_FILTER_SLAVE_WITH_ZONE)) {
+            if (firstDataString.startsWith(URL_QUERY_FOR_HAPROXY_FILTER_SLAVE_WITH_ZONE + "=")) {
                 // eg. slave_with_zone=zone1
                 var targetZone = firstDataString.substring(URL_QUERY_FOR_HAPROXY_FILTER_SLAVE_WITH_ZONE.length() + 1);
                 var isMaster = roleController.isMaster();
@@ -536,7 +539,7 @@ public class RequestHandler {
                         return xGroup.handle();
                     } catch (Exception e) {
                         log.error("XGroup handle error", e);
-                        return new ErrorReply(e.getMessage());
+                        return errorReplyFrom(e);
                     }
                 }
 
@@ -554,7 +557,7 @@ public class RequestHandler {
                     return ErrorReply.DICT_MISSING;
                 } catch (Exception e) {
                     log.error("Get error, key={}", Wal.keyString(keyBytes), e);
-                    return new ErrorReply(e.getMessage());
+                    return errorReplyFrom(e);
                 }
             }
 
@@ -581,7 +584,7 @@ public class RequestHandler {
                     return ErrorReply.READONLY;
                 } catch (Exception e) {
                     log.error("Set error, key={}", Wal.keyString(keyBytes), e);
-                    return new ErrorReply(e.getMessage());
+                    return errorReplyFrom(e);
                 } finally {
                     reuseSGroup.bigStringNoMemoryCopy = null;
                 }
@@ -590,6 +593,9 @@ public class RequestHandler {
             }
 
             // else, use enum better
+            if (data[0] == null || data[0].length == 0) {
+                return ErrorReply.FORMAT;
+            }
             var firstByte = data[0][0];
             if (firstByte >= 'A' && firstByte <= 'Z') {
                 firstByte += 32;
@@ -620,9 +626,14 @@ public class RequestHandler {
             } catch (Exception e) {
                 log.error("Request handle error.", e);
                 errorReplyCountTotal++;
-                return new ErrorReply(e.getMessage());
+                return errorReplyFrom(e);
             }
         }
+    }
+
+    private static ErrorReply errorReplyFrom(Exception e) {
+        var msg = e.getMessage();
+        return new ErrorReply(msg != null ? msg : e.getClass().getSimpleName());
     }
 
     @VisibleForTesting

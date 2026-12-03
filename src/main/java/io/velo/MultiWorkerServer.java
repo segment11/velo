@@ -73,8 +73,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Random;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -593,6 +593,12 @@ public class MultiWorkerServer extends Launcher {
 
         var firstSlot = request.getSingleSlot();
         if (isReuseNetWorkerEventloop) {
+            var targetHandler = requestHandlerArray[0];
+            var result = targetHandler.handle(request, socket);
+            if (result instanceof AsyncReply asyncReply) {
+                return transferAsyncReply(request, asyncReply, socket);
+            }
+
             if (veloUserData.replyMode != VeloUserDataInSocket.ReplyMode.on) {
                 // CLIENT REPLY OFF/SKIP: this command's reply is discarded, never written, so a
                 // pending CLIENT KILL self-close (Redis CLOSE_AFTER_REPLY) has nothing left to
@@ -603,18 +609,17 @@ public class MultiWorkerServer extends Launcher {
                 return Promise.of(ByteBuf.empty());
             }
 
-            var targetHandler = requestHandlerArray[0];
-            return switch (targetHandler.handle(request, socket)) {
+            return switch (result) {
                 case null -> Promise.of(null);
                 case Reply reply -> Promise.of(serializeReply(request, reply, veloUserData.isResp3));
-                case AsyncReply asyncReply -> transferAsyncReply(request, asyncReply, veloUserData.isResp3);
+                default -> throw new IllegalStateException("Unexpected command result: " + result);
             };
         }
 
         RequestHandler targetHandler;
         int i;
         if (firstSlot == Request.SLOT_CAN_HANDLE_BY_ANY_WORKER) {
-            i = new Random().nextInt(requestHandlerArray.length);
+            i = ThreadLocalRandom.current().nextInt(requestHandlerArray.length);
             targetHandler = requestHandlerArray[i];
         } else {
             i = firstSlot % requestHandlerArray.length;
@@ -690,6 +695,23 @@ public class MultiWorkerServer extends Launcher {
             }
 
             return serializeReply(request, reply, veloUserData.isResp3);
+        });
+    }
+
+    private Promise<ByteBuf> transferAsyncReply(Request request, AsyncReply reply, ITcpSocket socket) {
+        return reply.toPromiseOnCurrentReactor().map((r, e) -> {
+            var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
+            if (veloUserData.replyMode != VeloUserDataInSocket.ReplyMode.on) {
+                if (socketInspector != null && socket instanceof TcpSocket tcpSocket) {
+                    socketInspector.closeIfReplySuppressed(tcpSocket);
+                }
+                return ByteBuf.empty();
+            }
+            if (e != null) {
+                return serializeError(request, e);
+            }
+
+            return serializeReply(request, r, veloUserData.isResp3);
         });
     }
 
@@ -1668,19 +1690,19 @@ public class MultiWorkerServer extends Launcher {
         /**
          * The socket inspector for managing socket connections.
          */
-        public SocketInspector socketInspector;
+        public volatile SocketInspector socketInspector;
 
         /**
          * Array of slot worker thread IDs.
          * This array is immutable.
          */
-        public long[] slotWorkerThreadIds;
+        public volatile long[] slotWorkerThreadIds;
 
         /**
          * Array of network worker thread IDs.
          * This array is immutable.
          */
-        public long[] netWorkerThreadIds;
+        public volatile long[] netWorkerThreadIds;
 
         /**
          * Current failover state for {@code INFO replication} {@code master_failover_state}.
@@ -1693,7 +1715,7 @@ public class MultiWorkerServer extends Launcher {
         /**
          * List of information about the server.
          */
-        private final List<Tuple2<String, String>> infoServerList = new ArrayList<>();
+        private volatile List<Tuple2<String, String>> infoServerList = List.of();
 
         /**
          * Returns a copy of the server information list.
@@ -1711,35 +1733,36 @@ public class MultiWorkerServer extends Launcher {
          */
         @VisibleForTesting
         void resetInfoServer(Config config) {
-            infoServerList.clear();
-            infoServerList.add(new Tuple2<>("version", ConfForGlobal.VELO_VERSION));
-            infoServerList.add(new Tuple2<>("redis_mode", ConfForGlobal.clusterEnabled ? "cluster" : "standalone"));
+            var newList = new ArrayList<Tuple2<String, String>>();
+            newList.add(new Tuple2<>("version", ConfForGlobal.VELO_VERSION));
+            newList.add(new Tuple2<>("redis_mode", ConfForGlobal.clusterEnabled ? "cluster" : "standalone"));
 
             var platform = Platform.getNativePlatform();
             // Linux 5.19.0-50-generic x86_64
             var osLower = platform.getOS().toString();
             var osStr = osLower.substring(0, 1).toUpperCase() + osLower.substring(1) + " " +
                     platform.getVersion() + " " + platform.getCPU().name().toLowerCase();
-            infoServerList.add(new Tuple2<>("os", osStr));
-            infoServerList.add(new Tuple2<>("arch_bits", platform.is64Bit() ? "64" : "32"));
-            infoServerList.add(new Tuple2<>("multiplexing_api", "epoll"));
-            infoServerList.add(new Tuple2<>("java_version", System.getProperty("java.version")));
+            newList.add(new Tuple2<>("os", osStr));
+            newList.add(new Tuple2<>("arch_bits", platform.is64Bit() ? "64" : "32"));
+            newList.add(new Tuple2<>("multiplexing_api", "epoll"));
+            newList.add(new Tuple2<>("java_version", System.getProperty("java.version")));
 
             // INFO listener0 / tcp_port report the bound interface (the raw listen address),
             // not the externally-announced one — matching Redis INFO semantics. Use the
             // centralized parser instead of hand-rolled split(":") so malformed input
             // surfaces as a clear IllegalArgumentException instead of ArrayIndexOutOfBounds.
             var bindHp = HostAndPort.parse(ConfForGlobal.netListenAddress);
-            infoServerList.add(new Tuple2<>("tcp_port", Integer.toString(bindHp.port)));
-            infoServerList.add(new Tuple2<>("listener0", "name=tcp,bind=" + bindHp.host + ",port=" + bindHp.port));
-            infoServerList.add(new Tuple2<>("server_time_usec", String.valueOf(UP_TIME * 1000)));
+            newList.add(new Tuple2<>("tcp_port", Integer.toString(bindHp.port)));
+            newList.add(new Tuple2<>("listener0", "name=tcp,bind=" + bindHp.host + ",port=" + bindHp.port));
+            newList.add(new Tuple2<>("server_time_usec", String.valueOf(UP_TIME * 1000)));
 
             var slotWorkers = config.get(ofInteger(), "slotWorkers", 1);
-            infoServerList.add(new Tuple2<>("io_threads_active", slotWorkers.toString()));
+            newList.add(new Tuple2<>("io_threads_active", slotWorkers.toString()));
 
             long processId = ProcessHandle.current().pid();
-            infoServerList.add(new Tuple2<>("process_id", String.valueOf(processId)));
-            infoServerList.add(new Tuple2<>("process_supervised", "no"));
+            newList.add(new Tuple2<>("process_id", String.valueOf(processId)));
+            newList.add(new Tuple2<>("process_supervised", "no"));
+            this.infoServerList = List.copyOf(newList);
         }
 
         /**
