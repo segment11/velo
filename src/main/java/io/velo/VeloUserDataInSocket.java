@@ -15,7 +15,7 @@ public class VeloUserDataInSocket {
      * Defaults to 0 until stamping occurs. Unlike {@code socket.hashCode()} this is unique
      * for the lifetime of the server, so {@code CLIENT KILL ID <n>} cannot misfire on a hash collision.
      */
-    long clientId = 0L;
+    volatile long clientId = 0L;
 
     /**
      * @return the monotonic client id assigned at connect time, or 0 if not yet stamped.
@@ -34,7 +34,7 @@ public class VeloUserDataInSocket {
     /**
      * The time when the client was established.
      */
-    long connectedTimeMillis = System.currentTimeMillis();
+    final long connectedTimeMillis = System.currentTimeMillis();
 
     /**
      * @return the connect-time epoch millis, used by {@code CLIENT KILL MAXAGE}.
@@ -46,22 +46,22 @@ public class VeloUserDataInSocket {
     /**
      * The time when the last command was sent.
      */
-    long lastSendCommandTimeMillis = System.currentTimeMillis();
+    volatile long lastSendCommandTimeMillis = System.currentTimeMillis();
 
     /**
      * The last command sent by the client.
      */
-    String lastSendCommand = null;
+    volatile String lastSendCommand = null;
 
     /**
      * The number of commands sent by the client.
      */
-    long sendCommandCount = 0;
+    volatile long sendCommandCount = 0;
 
     /**
      * The last sequence number set by the client.
      */
-    long lastSetSeq;
+    volatile long lastSetSeq;
 
     /**
      * Returns the last sequence number set by the client.
@@ -103,26 +103,26 @@ public class VeloUserDataInSocket {
     /**
      * The number of bytes sent from the client.
      */
-    long netInBytesLength = 0;
+    volatile long netInBytesLength = 0;
     /**
      * The number of bytes sent to the client.
      */
-    long netOutBytesLength = 0;
+    volatile long netOutBytesLength = 0;
 
     /**
      * The authenticated user associated with the socket connection.
      */
-    String authUser = null;
+    volatile String authUser = null;
 
     /**
      * Indicates whether the connection uses RESP3 protocol.
      */
-    boolean isResp3 = false;
+    volatile boolean isResp3 = false;
 
     /**
      * The name of the library used by the client.
      */
-    String libName = null;
+    volatile String libName = null;
 
     /**
      * Sets the name of the library used by the client.
@@ -136,7 +136,7 @@ public class VeloUserDataInSocket {
     /**
      * The version of the library used by the client.
      */
-    String libVer = null;
+    volatile String libVer = null;
 
     /**
      * Sets the version of the library used by the client.
@@ -150,7 +150,7 @@ public class VeloUserDataInSocket {
     /**
      * Indicates whether the connection is read-only.
      */
-    boolean isConnectionReadonly = false;
+    volatile boolean isConnectionReadonly = false;
 
     /**
      * Whether the socket should be closed after the next reply is written — the Velo
@@ -203,7 +203,7 @@ public class VeloUserDataInSocket {
     /**
      * The current reply mode for the socket connection.
      */
-    ReplyMode replyMode = ReplyMode.on;
+    volatile ReplyMode replyMode = ReplyMode.on;
 
     /**
      * Sets the reply mode for the socket connection.
@@ -227,7 +227,7 @@ public class VeloUserDataInSocket {
     /**
      * The last scan assign cursor used in the socket connection.
      */
-    private long lastScanAssignCursor = 0;
+    private volatile long lastScanAssignCursor = 0;
 
     /**
      * Returns the last scan assign cursor.
@@ -250,7 +250,7 @@ public class VeloUserDataInSocket {
     /**
      * The beginning scan sequence for the socket connection.
      */
-    private long beginScanSeq = 0;
+    private volatile long beginScanSeq = 0;
 
     /**
      * Returns the beginning scan sequence.
@@ -273,7 +273,7 @@ public class VeloUserDataInSocket {
     /**
      * The name of the client associated with the socket connection.
      */
-    private String clientName;
+    private volatile String clientName;
 
     /**
      * Returns the name of the client.
@@ -297,7 +297,7 @@ public class VeloUserDataInSocket {
      * The {@link UpstreamSession} owning this outbound slave-to-master TCP client socket, or {@code null}.
      */
     @Nullable
-    UpstreamSession upstreamSessionInTcpClient = null;
+    volatile UpstreamSession upstreamSessionInTcpClient = null;
 
     /**
      * @return the {@link UpstreamSession} for an outbound slave TCP client socket, or {@code null} for normal client sockets
@@ -344,7 +344,7 @@ public class VeloUserDataInSocket {
         this.downstreamSlot = downstreamSlot;
     }
 
-    Eventloop netWorkerEventloop;
+    volatile Eventloop netWorkerEventloop;
 
     /**
      * Constructs a new instance of VeloUserDataInSocket with default values.

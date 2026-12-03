@@ -8,6 +8,8 @@ import io.velo.repl.v2.UpstreamSession
 import io.velo.repl.v2.UpstreamTransport
 import spock.lang.Specification
 
+import java.lang.reflect.Modifier
+
 class VeloUserDataInSocketTest extends Specification {
     def 'test base'() {
         given:
@@ -90,5 +92,37 @@ class VeloUserDataInSocketTest extends Specification {
 
         cleanup:
         tempDir.deleteDir()
+    }
+
+    def 'test cross-thread mutable fields are volatile and connectedTimeMillis is final'() {
+        expect:
+        Modifier.isFinal(VeloUserDataInSocket.getDeclaredField('connectedTimeMillis').modifiers)
+        [
+                'clientId',
+                'lastSendCommandTimeMillis',
+                'lastSendCommand',
+                'sendCommandCount',
+                'lastSetSeq',
+                'lastSetLsn',
+                'lastSetSlot',
+                'netInBytesLength',
+                'netOutBytesLength',
+                'authUser',
+                'isResp3',
+                'libName',
+                'libVer',
+                'isConnectionReadonly',
+                'closeAfterReply',
+                'replyMode',
+                'lastScanAssignCursor',
+                'beginScanSeq',
+                'clientName',
+                'upstreamSessionInTcpClient',
+                'downstreamSessionId',
+                'downstreamSlot',
+                'netWorkerEventloop'
+        ].every { String name ->
+            Modifier.isVolatile(VeloUserDataInSocket.getDeclaredField(name).modifiers)
+        }
     }
 }
