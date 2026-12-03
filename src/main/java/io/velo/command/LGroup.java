@@ -6,6 +6,7 @@ import com.moilioncircle.redis.replicator.rdb.iterable.ValueIterableEventListene
 import com.moilioncircle.redis.replicator.rdb.iterable.ValueIterableRdbVisitor;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
+import io.activej.promise.Promises;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.Dict;
@@ -13,6 +14,7 @@ import io.velo.DictMap;
 import io.velo.SocketInspector;
 import io.velo.TrainSampleJob;
 import io.velo.Utils;
+import io.velo.persist.ReadonlyException;
 import io.velo.persist.Wal;
 import io.velo.reply.AsyncReply;
 import io.velo.reply.BulkReply;
@@ -24,6 +26,8 @@ import io.velo.reply.NilReply;
 import io.velo.reply.OKReply;
 import io.velo.reply.Reply;
 import io.velo.type.RedisList;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.VisibleForTesting;
 
 import java.io.File;
 import java.io.IOException;
@@ -1190,7 +1194,7 @@ public class LGroup extends BaseCommand {
         return OKReply.INSTANCE;
     }
 
-    Reply loadRdb() throws IOException {
+    CommandResult loadRdb() throws IOException {
         if (data.length != 2) {
             return ErrorReply.FORMAT;
         }
@@ -1207,20 +1211,49 @@ public class LGroup extends BaseCommand {
         }
 
         var r = new RedisRdbReplicator(file, Configuration.defaultSetting());
+        MyRDBVisitorEventListener eventListener;
         try {
             r.setRdbVisitor(new ValueIterableRdbVisitor(r));
 
             // the listener accumulates the consecutive batches of one list key and saves it on the last batch
             final int batchSize = 10_000;
-            var eventListener = new MyRDBVisitorEventListener(this);
+            eventListener = new MyRDBVisitorEventListener(this);
             r.addEventListener(new ValueIterableEventListener(batchSize, eventListener));
             r.open();
-
-            log.warn("Load rdb {}, skip key count={}, update key count={}", filePath,
-                    eventListener.skipKeyCount, eventListener.updateKeyCount);
-            return new IntegerReply(eventListener.updateKeyCount);
         } finally {
             r.close();
         }
+
+        // the parse loop above only submits the writes to the slot owners, reply after all of them completed
+        var asyncReply = new AsyncReply();
+        final int updateKeyCount = eventListener.updateKeyCount;
+        Promises.all(eventListener.getPromises()).whenComplete((result, e) -> {
+            if (e != null) {
+                log.error("Load rdb {} write failed", filePath, e);
+                asyncReply.complete(writeFailedReply(e));
+                return;
+            }
+
+            log.warn("Load rdb {}, skip key count={}, update key count={}", filePath,
+                    eventListener.skipKeyCount, updateKeyCount);
+            asyncReply.complete(new IntegerReply(updateKeyCount));
+        });
+        return asyncReply;
+    }
+
+    /**
+     * Maps a failed write on a slot owner to the load-rdb error reply. A readonly owner replies the standard
+     * READONLY error, anything else is reported instead of swallowed.
+     *
+     * @param e the exception of the failed write promise
+     * @return the error reply
+     */
+    @VisibleForTesting
+    static Reply writeFailedReply(@NotNull Throwable e) {
+        if (e instanceof ReadonlyException || e.getCause() instanceof ReadonlyException) {
+            return ErrorReply.READONLY;
+        }
+        var message = e.getMessage() == null ? e.toString() : e.getMessage();
+        return new ErrorReply(message);
     }
 }

@@ -11,6 +11,7 @@ import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyString
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueTTLHash;
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueZSet;
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyValuePair;
+import io.activej.promise.Promise;
 import io.velo.DictMap;
 import io.velo.persist.LocalPersist;
 import io.velo.persist.Wal;
@@ -18,9 +19,16 @@ import io.velo.type.RedisHH;
 import io.velo.type.RedisHashKeys;
 import io.velo.type.RedisList;
 import io.velo.type.RedisZSet;
+import org.jetbrains.annotations.NotNull;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Event listener for RDB visitor events.
+ * <p>
+ * Every write is handed off to the slot owner thread as a {@link Promise} and collected in {@link #getPromises()},
+ * so the caller replies only after all writes completed and a failure on any owner is reported instead of swallowed.
  */
 public class MyRDBVisitorEventListener implements EventListener {
     private final LGroup lGroup;
@@ -31,6 +39,16 @@ public class MyRDBVisitorEventListener implements EventListener {
 
     // the batches of one list key are delivered consecutively, they are accumulated here until the last batch
     private RedisList listAccumulator;
+
+    private final ArrayList<Promise<Void>> promises = new ArrayList<>();
+
+    /**
+     * @return the promise of every write submitted so far, in submission order; the list is only touched by the
+     * thread running the rdb parse loop
+     */
+    public @NotNull List<Promise<Void>> getPromises() {
+        return promises;
+    }
 
     /**
      * @param lGroup the list command group
@@ -62,9 +80,9 @@ public class MyRDBVisitorEventListener implements EventListener {
             var isSkip = false;
             var isListPending = false;
             if (event instanceof BatchedKeyStringValueString s) {
-                oneSlot.asyncExecute(() -> {
+                promises.add(oneSlot.asyncRun(() -> {
                     lGroup.set(s.getValue(), slotWithKeyHash, 0, ttl);
-                });
+                }));
             } else if (event instanceof BatchedKeyStringValueList l) {
                 // saveRedisList replaces the key value, so accumulate all batches of the key
                 // and save once when the last batch arrives
@@ -80,9 +98,9 @@ public class MyRDBVisitorEventListener implements EventListener {
                     // before the ownership guard in OneSlot.put
                     var rl = listAccumulator;
                     listAccumulator = null;
-                    oneSlot.asyncRun(() -> {
+                    promises.add(oneSlot.asyncRun(() -> {
                         LGroup.saveRedisList(rl, slotWithKeyHash, lGroup, dictMap, ttl);
-                    });
+                    }));
                 }
             } else if (event instanceof BatchedKeyStringValueHash h) {
                 if (hGroup.isUseHH(keyBytes)) {
@@ -91,9 +109,9 @@ public class MyRDBVisitorEventListener implements EventListener {
                         rhh.put(Wal.keyString(entry.getKey()), entry.getValue());
                     }
 
-                    oneSlot.asyncExecute(() -> {
+                    promises.add(oneSlot.asyncRun(() -> {
                         hGroup.saveRedisHH(rhh, slotWithKeyHash);
-                    });
+                    }));
                 } else {
                     var rhk = new RedisHashKeys();
                     for (var entry : h.getValue().entrySet()) {
@@ -101,13 +119,13 @@ public class MyRDBVisitorEventListener implements EventListener {
                         var fieldKey = RedisHashKeys.fieldKey(key, field);
 
                         var slotWithKeyHashThisField = lGroup.slot(fieldKey);
-                        oneSlot.asyncExecute(() -> {
+                        promises.add(oneSlot.asyncRun(() -> {
                             hGroup.set(entry.getValue(), slotWithKeyHashThisField, 0, 0);
-                        });
+                        }));
                     }
-                    oneSlot.asyncExecute(() -> {
+                    promises.add(oneSlot.asyncRun(() -> {
                         hGroup.saveRedisHashKeys(rhk, key);
-                    });
+                    }));
                 }
             } else if (event instanceof BatchedKeyStringValueTTLHash h) {
                 if (hGroup.isUseHH(keyBytes)) {
@@ -117,9 +135,9 @@ public class MyRDBVisitorEventListener implements EventListener {
                         rhh.put(Wal.keyString(entry.getKey()), ttlValue.getValue(), ttlValue.getExpires());
                     }
 
-                    oneSlot.asyncExecute(() -> {
+                    promises.add(oneSlot.asyncRun(() -> {
                         hGroup.saveRedisHH(rhh, slotWithKeyHash);
-                    });
+                    }));
                 } else {
                     var rhk = new RedisHashKeys();
                     for (var entry : h.getValue().entrySet()) {
@@ -127,31 +145,31 @@ public class MyRDBVisitorEventListener implements EventListener {
                         var fieldKey = RedisHashKeys.fieldKey(key, field);
 
                         var slotWithKeyHashThisField = lGroup.slot(fieldKey);
-                        oneSlot.asyncExecute(() -> {
+                        promises.add(oneSlot.asyncRun(() -> {
                             var ttlValue = entry.getValue();
                             hGroup.set(ttlValue.getValue(), slotWithKeyHashThisField, 0, ttlValue.getExpires());
-                        });
+                        }));
                     }
-                    oneSlot.asyncRun(() -> {
+                    promises.add(oneSlot.asyncRun(() -> {
                         hGroup.saveRedisHashKeys(rhk, key);
-                    });
+                    }));
                 }
             } else if (event instanceof BatchedKeyStringValueSet s) {
                 var rhk = new RedisHashKeys();
                 for (var memberBytes : s.getValue()) {
                     rhk.add(new String(memberBytes));
                 }
-                oneSlot.asyncExecute(() -> {
+                promises.add(oneSlot.asyncRun(() -> {
                     SGroup.saveRedisSet(rhk, slotWithKeyHash, lGroup, dictMap);
-                });
+                }));
             } else if (event instanceof BatchedKeyStringValueZSet z) {
                 var rz = new RedisZSet();
                 for (var entry : z.getValue()) {
                     rz.add(entry.getScore(), new String(entry.getElement()));
                 }
-                oneSlot.asyncRun(() -> {
+                promises.add(oneSlot.asyncRun(() -> {
                     ZGroup.saveRedisZSet(rz, slotWithKeyHash, lGroup, dictMap);
-                });
+                }));
             } else {
                 isSkip = true;
             }

@@ -1,6 +1,11 @@
 package io.velo.command
 
+import com.moilioncircle.redis.replicator.rdb.datatype.TTLValue
+import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueTTLHash
+import com.moilioncircle.redis.replicator.util.TTLByteArrayMap
 import io.activej.eventloop.Eventloop
+import io.activej.promise.Promises
+import io.activej.reactor.Reactor
 import io.velo.BaseCommand
 import io.velo.CompressedValue
 import io.velo.ConfForGlobal
@@ -13,6 +18,7 @@ import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
 import io.velo.persist.OneSlot
+import io.velo.persist.ReadonlyException
 import io.velo.reply.*
 import io.velo.type.RedisList
 import redis.clients.jedis.Jedis
@@ -21,7 +27,6 @@ import spock.lang.Specification
 import java.nio.file.Files
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -1278,6 +1283,10 @@ class LGroupTest extends Specification {
 
         LocalPersistTest.prepareLocalPersist((byte) 2, (short) 2)
         def handOffLocalPersist = LocalPersist.instance
+        def previousReactor = Reactor.getCurrentReactorOrNull()
+        // in production the loading worker is a reactor thread and the reply completes on it; an earlier test
+        // in this class may have left a stopped loop as the current reactor, so give this thread its own loop
+        def callerLoop = Eventloop.builder().withCurrentThread().build()
         def foreignSlotLoop = Eventloop.builder().withIdleInterval(Duration.ofMillis(10)).build()
         foreignSlotLoop.keepAlive(true)
         def foreignSlotThread = new Thread({ foreignSlotLoop.run() }, 'test-load-rdb-slot1')
@@ -1296,12 +1305,10 @@ class LGroupTest extends Specification {
 
         when: 'load-rdb runs on the worker that does not own the list key slot'
         def handOffReply = handOffLGroup.execute('load-rdb ' + listRdb.absolutePath)
-        then: 'the list write is handed off to the slot owner, so the key exists after the load'
-        handOffReply instanceof IntegerReply
-        // the eventloop is fifo, so when the barrier task runs the handed-off write has already run
-        def barrier = new CountDownLatch(1)
-        foreignSlotLoop.execute { barrier.countDown() }
-        barrier.await(5, TimeUnit.SECONDS)
+        then: 'the reply is async and completes only after the list write ran on the slot owner'
+        handOffReply instanceof AsyncReply
+        (resolveLoadRdb(handOffReply, callerLoop) as IntegerReply).integer == 1
+        // no barrier here: the completed reply already guarantees that the owner finished the write
         def rangeDone = new CompletableFuture<Reply>()
         foreignSlotLoop.execute {
             rangeDone.complete(handOffLGroup.execute('lrange ' + foreignListKey + ' 0 -1') as Reply)
@@ -1312,7 +1319,6 @@ class LGroupTest extends Specification {
         ((foreignReply as MultiBulkReply).replies[0] as BulkReply).asString() == 'a'
         ((foreignReply as MultiBulkReply).replies[1] as BulkReply).asString() == 'b'
         ((foreignReply as MultiBulkReply).replies[2] as BulkReply).asString() == 'c'
-        (handOffReply as IntegerReply).integer == 1
 
         when: 'a list key in the rdb carries an expiry'
         def tGroup = new TGroup(null, null, null)
@@ -1322,7 +1328,7 @@ class LGroupTest extends Specification {
         ttlRdb.bytes = buildListRdb(foreignTtlKey, ['x', 'y'], System.currentTimeMillis() + 600_000L)
         def ttlReply = handOffLGroup.execute('load-rdb ' + ttlRdb.absolutePath)
         then: 'the expiry is restored together with the list'
-        (ttlReply as IntegerReply).integer == 1
+        (resolveLoadRdb(ttlReply, callerLoop) as IntegerReply).integer == 1
         def ttlDone = new CompletableFuture<Reply>()
         foreignSlotLoop.execute {
             ttlDone.complete(tGroup.execute('ttl ' + foreignTtlKey) as Reply)
@@ -1331,29 +1337,87 @@ class LGroupTest extends Specification {
         restoredTtl >= 590 && restoredTtl <= 600
         ttlRdb.delete()
 
-        when: 'a list longer than the 10 000 element batch size is loaded'
+        when: 'a list of 25 000 elements is loaded'
         String foreignBigListKey = (0..100).collect { "load-rdb-big-${it}" }.findAll { BaseCommand.slot(it, 2).slot() == (short) 1 }[0]
         def bigListRdb = File.createTempFile('velo-load-rdb-big-', '.rdb')
-        bigListRdb.bytes = buildListRdb(foreignBigListKey, (0..10_000).collect { "e${it}" }, 0L)
+        bigListRdb.bytes = buildListRdb(foreignBigListKey, (0..24_999).collect { "e${it}" }, 0L)
         def bigReply = handOffLGroup.execute('load-rdb ' + bigListRdb.absolutePath)
-        then: 'all elements are kept, not only the last batch, and the key is counted once'
+        then: 'all elements across the batches are kept, not only the last batch, and the key is counted once'
+        (resolveLoadRdb(bigReply, callerLoop) as IntegerReply).integer == 1
         def lenDone = new CompletableFuture<Reply>()
         def bigRangeDone = new CompletableFuture<Reply>()
         foreignSlotLoop.execute {
             lenDone.complete(handOffLGroup.execute('llen ' + foreignBigListKey) as Reply)
             bigRangeDone.complete(handOffLGroup.execute('lrange ' + foreignBigListKey + ' 0 -1') as Reply)
         }
-        (lenDone.get(5, TimeUnit.SECONDS) as IntegerReply).integer == 10_001
-        (bigReply as IntegerReply).integer == 1
+        (lenDone.get(5, TimeUnit.SECONDS) as IntegerReply).integer == 25_000
         def bigRange = bigRangeDone.get(5, TimeUnit.SECONDS) as MultiBulkReply
         (bigRange.replies[0] as BulkReply).asString() == 'e0'
         (bigRange.replies[9_999] as BulkReply).asString() == 'e9999'
         (bigRange.replies[10_000] as BulkReply).asString() == 'e10000'
+        (bigRange.replies[19_999] as BulkReply).asString() == 'e19999'
+        (bigRange.replies[24_999] as BulkReply).asString() == 'e24999'
         bigListRdb.delete()
+
+        when: 'the rdb holds no key'
+        def emptyRdb = File.createTempFile('velo-load-rdb-empty-', '.rdb')
+        emptyRdb.bytes = buildEmptyRdb()
+        def emptyReply = handOffLGroup.execute('load-rdb ' + emptyRdb.absolutePath)
+        then: 'the reply is a completed count of 0'
+        (resolveLoadRdb(emptyReply, callerLoop) as IntegerReply).integer == 0
+        emptyRdb.delete()
+
+        when: 'a hash with a per field ttl is delivered to the listener directly, no fixture rdb carries this type'
+        def ttlHashListener = new MyRDBVisitorEventListener(handOffLGroup)
+        def ttlHashHGroup = new HGroup(null, null, null)
+        ttlHashHGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 2))
+        String ttlHashKey = (0..100).collect { "load-rdb-ttlhash-${it}" }.find { BaseCommand.slot(it, 2).slot() == (short) 0 }
+        String splitTtlHashKey = (0..100).collect { "h_not_hh_load-rdb-${it}" }.find { BaseCommand.slot(it, 2).slot() == (short) 0 }
+        def ttlHashEvents = [ttlHashKey, splitTtlHashKey].collect { key ->
+            def ttlHash = new BatchedKeyStringValueTTLHash()
+            ttlHash.key = key.bytes
+            def ttlHashValue = new TTLByteArrayMap()
+            ttlHashValue.put('f1'.bytes, new TTLValue(System.currentTimeMillis() + 600_000L, 'v1'.bytes))
+            ttlHash.value = ttlHashValue
+            ttlHash.batch = 0
+            ttlHash.last = true
+            ttlHash
+        }
+        def ttlHashFailure = new CompletableFuture<Throwable>()
+        ttlHashEvents.each { event -> ttlHashListener.onEvent(null, event) }
+        Promises.all(ttlHashListener.promises).whenComplete((result, e) -> ttlHashFailure.complete(e))
+        then: 'the member together hash is one handed-off write, the split hash is one per field plus the hash keys'
+        ttlHashFailure.get(5, TimeUnit.SECONDS) == null
+        ttlHashListener.promises.size() == 3
+        ttlHashListener.updateKeyCount == 2
+        (ttlHashHGroup.execute('hget ' + ttlHashKey + ' f1') as BulkReply).asString() == 'v1'
+        (ttlHashHGroup.execute('hget ' + splitTtlHashKey + ' f1') as BulkReply).asString() == 'v1'
+
+        when: 'the slot owning the list key is readonly'
+        def readonlyDone = new CompletableFuture<Void>()
+        foreignSlotLoop.execute {
+            handOffLocalPersist.oneSlot((short) 1).setReadonly(true)
+            readonlyDone.complete(null)
+        }
+        readonlyDone.get(5, TimeUnit.SECONDS)
+        def readonlyRdb = File.createTempFile('velo-load-rdb-readonly-', '.rdb')
+        readonlyRdb.bytes = buildListRdb(foreignListKey, ['p', 'q'], 0L)
+        def readonlyReply = handOffLGroup.execute('load-rdb ' + readonlyRdb.absolutePath)
+        then: 'the write failure on the owner is reported instead of swallowed'
+        readonlyReply instanceof AsyncReply
+        resolveLoadRdb(readonlyReply, callerLoop) == ErrorReply.READONLY
+        readonlyRdb.delete()
+
+        expect: 'a failed write maps to READONLY for a readonly owner (also when wrapped) and is reported for anything else'
+        LGroup.writeFailedReply(new ReadonlyException()) == ErrorReply.READONLY
+        LGroup.writeFailedReply(new RuntimeException(new ReadonlyException())) == ErrorReply.READONLY
+        (LGroup.writeFailedReply(new RuntimeException('boom')) as ErrorReply).message.contains('boom')
+        (LGroup.writeFailedReply(new NullPointerException()) as ErrorReply).message.contains('NullPointerException')
 
         when: 'a dump from a real redis-server is bulk loaded into a fresh single slot instance'
         foreignSlotLoop.execute { foreignSlotLoop.breakEventloop() }
         foreignSlotThread.join(5000)
+        Reactor.setCurrentReactor(previousReactor)
         listRdb.delete()
         handOffLocalPersist.cleanUp()
         handOffLocalPersist.resetForTest()
@@ -1446,7 +1510,7 @@ port ${tmpPort}
         def reply = lGroup.execute('load-rdb ' + rdbFilePath)
         then:
         canBulkLoad || reply == ErrorReply.NO_SUCH_FILE
-        !canBulkLoad || (reply as IntegerReply).integer == mockDataNum * 5
+        !canBulkLoad || (resolveLoadRdb(reply, callerLoop) as IntegerReply).integer == mockDataNum * 5
 
         when: 'P1 regression: load-rdb closes RedisRdbReplicator file handle even on corrupt RDB failure'
         def corruptRdb = File.createTempFile('velo-corrupt-', '.rdb')
@@ -1469,11 +1533,28 @@ port ${tmpPort}
         corruptReply instanceof ErrorReply
         leakedFds == 0
 
+        when: 'the same dump is loaded again with hash members stored separately from the hash key'
+        localPersist.setHashSaveMemberTogether(false)
+        def splitReply = lGroup.execute('load-rdb ' + rdbFilePath)
+        then: 'every field write is handed off to the owner and awaited'
+        canBulkLoad || splitReply == ErrorReply.NO_SUCH_FILE
+        !canBulkLoad || (resolveLoadRdb(splitReply, callerLoop) as IntegerReply).integer == mockDataNum * 5
+
+        when: 'the file path is invalid or the file is missing'
+        localPersist.setHashSaveMemberTogether(true)
+        def invalidReply = lGroup.execute('load-rdb dump.rdb')
+        def missingReply = lGroup.execute('load-rdb /tmp/velo-not-exist-' + UUID.randomUUID() + '.rdb')
+        then:
+        invalidReply == ErrorReply.INVALID_FILE
+        missingReply == ErrorReply.NO_SUCH_FILE
+
         cleanup:
         corruptRdb?.delete()
         listRdb?.delete()
         ttlRdb?.delete()
         bigListRdb?.delete()
+        emptyRdb?.delete()
+        readonlyRdb?.delete()
         // the hand-off harness is normally torn down in the method body, this covers an earlier failure
         if (foreignSlotLoop != null) {
             foreignSlotLoop.execute { foreignSlotLoop.breakEventloop() }
@@ -1842,6 +1923,32 @@ port ${tmpPort}
         out.write(0xFF) // OP_EOF
         out.write(new byte[8]) // checksum
         return out.toByteArray()
+    }
+
+    private static byte[] buildEmptyRdb() {
+        def out = new ByteArrayOutputStream()
+        out.write('REDIS0011'.bytes)
+        out.write(0xFE) // OP_SELECTDB
+        writeRdbLen(out, 0)
+        out.write(0xFF) // OP_EOF
+        out.write(new byte[8]) // checksum
+        return out.toByteArray()
+    }
+
+    /**
+     * load-rdb replies with an AsyncReply that completes once every slot owner finished its writes.
+     * The completion is posted to the calling reactor, so the loop of the calling thread is pumped while waiting.
+     */
+    private static Reply resolveLoadRdb(CommandResult result, Eventloop callerLoop) {
+        if (result instanceof AsyncReply) {
+            def future = (result as AsyncReply).future
+            long deadline = System.currentTimeMillis() + 5000
+            while (!future.isDone() && System.currentTimeMillis() < deadline) {
+                callerLoop.run()
+            }
+            return future.get(5, TimeUnit.SECONDS) as Reply
+        }
+        return result as Reply
     }
 
     private static void writeRdbString(ByteArrayOutputStream out, byte[] bytes) {
