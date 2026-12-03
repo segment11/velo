@@ -1630,15 +1630,14 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
-     * Warms up the key-bucket read cache by reading all key buckets from file on a dedicated thread.
+     * Warms up the key-bucket read cache by reading all key buckets from file on this slot's worker thread.
      *
      * @return a future completing with the number of key buckets read
      */
     public CompletableFuture<Integer> warmUp() {
         var waitF = new CompletableFuture<Integer>();
-        // just run once
-        new Thread(() -> {
-            log.info("Start a single thread to read all key buckets from file for better cache hit, slot={}", slot);
+        Runnable task = () -> {
+            log.info("Start slot warm up key buckets from file for better cache hit, slot={}", slot);
             try {
                 int n = keyLoader.warmUp();
                 waitF.complete(n);
@@ -1648,7 +1647,14 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             } finally {
                 log.info("End slot read all key buckets from file for better cache hit, slot={}", slot);
             }
-        }).start();
+        };
+
+        var loop = slotWorkerEventloop;
+        if (loop == null || Thread.currentThread().threadId() == threadIdProtectedForSafe) {
+            task.run();
+        } else {
+            loop.execute(task);
+        }
         return waitF;
     }
 

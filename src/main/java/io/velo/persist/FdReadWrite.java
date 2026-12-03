@@ -499,7 +499,6 @@ public class FdReadWrite implements InMemoryEstimate, InSlotMetricCollector, Nee
     /**
      * @return the number of buckets warmed up
      */
-    @TestOnly
     public int warmUp() {
         // only for key bucket fd
         if (isChunkFd) {

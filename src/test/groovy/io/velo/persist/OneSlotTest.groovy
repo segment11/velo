@@ -19,6 +19,7 @@ import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -2346,6 +2347,68 @@ class OneSlotTest extends Specification {
         oneSlot.upstreamSession.appliedLsn() == 7890L
 
         cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test warmUp runs on slot worker eventloop instead of spawning a racing thread'() {
+        given:
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        def oneSlot = localPersist.oneSlot(slot)
+
+        def slotEventloop = Eventloop.builder()
+                .withThreadName('test-slot-worker-warmup')
+                .withIdleInterval(Duration.ofMillis(20))
+                .build()
+        slotEventloop.keepAlive(true)
+
+        def startedLatch = new CountDownLatch(1)
+        long[] workerTid = new long[1]
+        def workerThread = Thread.start {
+            workerTid[0] = Thread.currentThread().threadId()
+            startedLatch.countDown()
+            slotEventloop.run()
+        }
+        assert startedLatch.await(5, TimeUnit.SECONDS)
+
+        oneSlot.setSlotWorkerEventloop(slotEventloop)
+        localPersist.fixSlotThreadId(slot, workerTid[0])
+
+        def inSlotWorker = new CountDownLatch(1)
+        def releaseSlotWorker = new CountDownLatch(1)
+        slotEventloop.execute {
+            inSlotWorker.countDown()
+            releaseSlotWorker.await(5, TimeUnit.SECONDS)
+        }
+        assert inSlotWorker.await(5, TimeUnit.SECONDS)
+
+        when: 'warmUp is triggered from a foreign thread while slot worker is busy'
+        def warmUpFuture = oneSlot.warmUp()
+        boolean timedOutWhileWorkerBusy = false
+        try {
+            warmUpFuture.get(200, TimeUnit.MILLISECONDS)
+        } catch (TimeoutException ignored) {
+            timedOutWhileWorkerBusy = true
+        }
+
+        then: 'warmUp waits for the slot worker instead of running concurrently on a new thread'
+        timedOutWhileWorkerBusy
+        !warmUpFuture.isDone()
+
+        when: 'slot worker finishes its current task'
+        releaseSlotWorker.countDown()
+        def warmedCount = warmUpFuture.get(5, TimeUnit.SECONDS)
+
+        then:
+        warmedCount >= 0
+
+        cleanup:
+        releaseSlotWorker.countDown()
+        slotEventloop.breakEventloop()
+        workerThread.join(5000)
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        oneSlot.setSlotWorkerEventloop(null)
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
