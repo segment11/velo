@@ -68,7 +68,7 @@ public class Slice {
         if (data == null) {
             throw new IllegalArgumentException("Data cannot be null");
         }
-        if (offset < 0 || length < 0 || offset + length > data.length) {
+        if (offset < 0 || length < 0 || offset > data.length - length) {
             throw new IllegalArgumentException("Invalid offset or length");
         }
         this.array = Arrays.copyOfRange(data, offset, offset + length);
@@ -83,12 +83,23 @@ public class Slice {
      * @param required the number of additional bytes needed
      */
     private void ensureCapacity(int required) {
-        if (writeIndex + required <= array.length) {
+        if (required <= 0) {
             return;
         }
-        int newCapacity = array.length;
-        while (newCapacity < writeIndex + required) {
-            newCapacity *= 2;
+        if (required > Integer.MAX_VALUE - writeIndex) {
+            throw new IllegalArgumentException("Required capacity overflows maximum buffer size");
+        }
+        int minCapacity = writeIndex + required;
+        if (minCapacity <= array.length) {
+            return;
+        }
+        int newCapacity = Math.max(array.length, DEFAULT_INITIAL_CAPACITY);
+        while (newCapacity < minCapacity) {
+            if (newCapacity > Integer.MAX_VALUE / 2) {
+                newCapacity = minCapacity;
+                break;
+            }
+            newCapacity <<= 1;
         }
         array = Arrays.copyOf(array, newCapacity);
     }
@@ -122,7 +133,7 @@ public class Slice {
         if (src == null) {
             throw new IllegalArgumentException("Source array cannot be null");
         }
-        if (srcIndex < 0 || len < 0 || srcIndex + len > src.length) {
+        if (srcIndex < 0 || len < 0 || srcIndex > src.length - len) {
             throw new IllegalArgumentException("Invalid source index or length");
         }
         ensureCapacity(len);
@@ -227,7 +238,7 @@ public class Slice {
      * @return true if at least 'size' bytes are readable
      */
     public boolean isReadable(int size) {
-        return readIndex + size <= writeIndex;
+        return size >= 0 && size <= writeIndex - readIndex;
     }
 
     /**
@@ -239,13 +250,20 @@ public class Slice {
         return readIndex < writeIndex;
     }
 
+    private void checkReadableBytes(int size) {
+        if (size > writeIndex - readIndex) {
+            throw new IndexOutOfBoundsException("Not enough readable bytes: need " + size + ", readable " + (writeIndex - readIndex));
+        }
+    }
+
     /**
      * Reads a single byte.
      *
      * @return the byte value (0-255)
-     * @throws ArrayIndexOutOfBoundsException if no bytes are readable
+     * @throws IndexOutOfBoundsException if no bytes are readable
      */
     public int readByte() {
+        checkReadableBytes(1);
         return array[readIndex++] & 0xFF;
     }
 
@@ -253,9 +271,10 @@ public class Slice {
      * Reads a 32-bit integer in big-endian byte order.
      *
      * @return the integer value
-     * @throws ArrayIndexOutOfBoundsException if not enough bytes are readable
+     * @throws IndexOutOfBoundsException if not enough bytes are readable
      */
     public int readInt() {
+        checkReadableBytes(4);
         int value = ((array[readIndex] & 0xFF) << 24)
                 | ((array[readIndex + 1] & 0xFF) << 16)
                 | ((array[readIndex + 2] & 0xFF) << 8)
@@ -268,9 +287,10 @@ public class Slice {
      * Reads a 64-bit long in big-endian byte order.
      *
      * @return the long value
-     * @throws ArrayIndexOutOfBoundsException if not enough bytes are readable
+     * @throws IndexOutOfBoundsException if not enough bytes are readable
      */
     public long readLong() {
+        checkReadableBytes(8);
         long value = ((long) (array[readIndex] & 0xFF) << 56)
                 | ((long) (array[readIndex + 1] & 0xFF) << 48)
                 | ((long) (array[readIndex + 2] & 0xFF) << 40)
@@ -290,6 +310,7 @@ public class Slice {
         if (dst == null) {
             throw new IllegalArgumentException("Destination array cannot be null");
         }
+        checkReadableBytes(dst.length);
         System.arraycopy(array, readIndex, dst, 0, dst.length);
         readIndex += dst.length;
     }

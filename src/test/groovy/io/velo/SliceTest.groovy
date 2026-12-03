@@ -1,9 +1,11 @@
 package io.velo
 
 import spock.lang.Specification
+import spock.lang.Timeout
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
 
 class SliceTest extends Specification {
 
@@ -216,5 +218,75 @@ class SliceTest extends Specification {
         growthReader.readInt() == 2
         growthReader.readInt() == 3
         growthReader.readInt() == 4
+    }
+
+    @Timeout(value = 2, unit = TimeUnit.SECONDS)
+    def 'test growing from empty backing array does not hang'() {
+        given:
+        def emptySlice = new Slice(new byte[0])
+
+        when:
+        emptySlice.writeBytes(new byte[0])
+        emptySlice.writeByte(0x42)
+        emptySlice.writeInt(0x01020304)
+        emptySlice.writeBytes(new byte[100])
+
+        then:
+        emptySlice.getWriteIndex() == 105
+        emptySlice.readByte() == 0x42
+        emptySlice.readInt() == 0x01020304
+        emptySlice.readableBytes() == 100
+    }
+
+    def 'test bounds overflow and read past writeIndex checks'() {
+        given:
+        def data = [1, 2, 3, 4] as byte[]
+
+        when: 'constructor offset + length overflows int'
+        new Slice(data, Integer.MAX_VALUE, 1)
+        then:
+        thrown(IllegalArgumentException)
+
+        when: 'writeBytes srcIndex + len overflows int'
+        new Slice().writeBytes(data, Integer.MAX_VALUE, 1)
+        then:
+        thrown(IllegalArgumentException)
+
+        when: 'isReadable rejects negative and overflow sizes'
+        def s = new Slice(data)
+        s.readByte()
+        then:
+        !s.isReadable(-1)
+        !s.isReadable(Integer.MAX_VALUE)
+        s.isReadable(0)
+        s.isReadable(3)
+        !s.isReadable(4)
+
+        when: 'readByte past writeIndex throws instead of reading backing array slack'
+        new Slice().readByte()
+        then:
+        thrown(IndexOutOfBoundsException)
+
+        when: 'readInt past writeIndex throws'
+        def s3 = new Slice()
+        s3.writeByte(1)
+        s3.writeByte(2)
+        s3.readInt()
+        then:
+        thrown(IndexOutOfBoundsException)
+
+        when: 'readLong past writeIndex throws'
+        def s4 = new Slice()
+        s4.writeInt(1)
+        s4.readLong()
+        then:
+        thrown(IndexOutOfBoundsException)
+
+        when: 'readBytes past writeIndex throws'
+        def s5 = new Slice()
+        s5.writeInt(1)
+        s5.readBytes(new byte[8])
+        then:
+        thrown(IndexOutOfBoundsException)
     }
 }
