@@ -163,18 +163,19 @@ public class BulkReply implements Reply {
 
     @Override
     public ByteBuf bufferAsResp3() {
+        if (raw == null) {
+            return NilReply.INSTANCE.bufferAsResp3();
+        }
         // check if is simple string
         var isAllSimpleChar = true;
-        if (raw != null) {
-            final int simpleStringMaxLength = 32;
-            if (raw.length > simpleStringMaxLength) {
-                isAllSimpleChar = false;
-            } else {
-                for (byte b : raw) {
-                    if (b < 0x20 || b > 0x7E) {
-                        isAllSimpleChar = false;
-                        break;
-                    }
+        final int simpleStringMaxLength = 32;
+        if (raw.length > simpleStringMaxLength) {
+            isAllSimpleChar = false;
+        } else {
+            for (byte b : raw) {
+                if (b < 0x20 || b > 0x7E) {
+                    isAllSimpleChar = false;
+                    break;
                 }
             }
         }
@@ -182,7 +183,7 @@ public class BulkReply implements Reply {
             return buffer();
         }
 
-        int size = raw != null ? raw.length : 0;
+        int size = raw.length;
 
         int len = 1 + size + 2;
         var bytes = new byte[len];
@@ -197,7 +198,9 @@ public class BulkReply implements Reply {
 
     @Override
     public ByteBuf bufferAsHttp() {
-        assert raw != null;
+        if (raw == null) {
+            return ByteBuf.empty();
+        }
         return ByteBuf.wrapForReading(raw);
     }
 

@@ -60,4 +60,9 @@ public class DoubleReply implements Reply {
         buf.put(BulkReply.CRLF);
         return buf;
     }
+
+    @Override
+    public ByteBuf bufferAsHttp() {
+        return ByteBuf.wrapForReading(toRedisFormat().getBytes());
+    }
 }

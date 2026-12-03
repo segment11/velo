@@ -120,7 +120,8 @@ class RESPReplyTest extends Specification {
         new BulkReply('bulk').buffer().asArray() == "\$4\r\nbulk\r\n".bytes
         new BulkReply('bulk').bufferAsResp3().asArray() == "+bulk\r\n".bytes
         new BulkReply('').bufferAsResp3().asArray() == "+\r\n".bytes
-        new BulkReply((byte[]) null).bufferAsResp3().asArray() == "+\r\n".bytes
+        new BulkReply((byte[]) null).bufferAsResp3().asArray() == "_\r\n".bytes
+        new BulkReply((byte[]) null).bufferAsHttp().asArray() == "".bytes
         // blob string as too long
         new BulkReply('12345678' * 5).bufferAsResp3().asArray()[0] == '$'.bytes[0]
         // blob string as has not printable char
@@ -175,5 +176,16 @@ class RESPReplyTest extends Specification {
         fromPromise instanceof CommandResult
         !(fromPromise instanceof Reply)
         fromPromise.getFuture().join() == OKReply.INSTANCE
+    }
+
+    def 'test http and resp3 edge cases and error newline sanitization'() {
+        expect:
+        new DoubleReply(BigDecimal.valueOf(1.1)).bufferAsHttp().asArray() == '1.1'.bytes
+        BoolReply.T.bufferAsHttp().asArray() == 'true'.bytes
+        BoolReply.F.bufferAsHttp().asArray() == 'false'.bytes
+        EmptyReply.INSTANCE.bufferAsHttp().asArray() == ''.bytes
+        new ErrorReply("line1\r\nline2\nline3").buffer().asArray() == "-ERR line1  line2 line3\r\n".bytes
+        new ErrorReply((String) null).buffer().asArray() == "-ERR \r\n".bytes
+        new ErrorReply((String) null).bufferAsHttp().asArray() == "".bytes
     }
 }

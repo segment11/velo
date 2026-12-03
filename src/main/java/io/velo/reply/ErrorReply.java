@@ -222,12 +222,16 @@ public class ErrorReply implements Reply {
 
     @Override
     public ByteBuf buffer() {
-        var bytes = ((rawErrorPrefix ? "-" : "-ERR ") + message + "\r\n").getBytes();
+        var safeMessage = message == null ? "" : message;
+        if (safeMessage.indexOf('\r') >= 0 || safeMessage.indexOf('\n') >= 0) {
+            safeMessage = safeMessage.replace('\r', ' ').replace('\n', ' ');
+        }
+        var bytes = ((rawErrorPrefix ? "-" : "-ERR ") + safeMessage + "\r\n").getBytes();
         return ByteBuf.wrapForReading(bytes);
     }
 
     @Override
     public ByteBuf bufferAsHttp() {
-        return ByteBuf.wrapForReading(message.getBytes());
+        return ByteBuf.wrapForReading((message == null ? "" : message).getBytes());
     }
 }

@@ -45,4 +45,9 @@ public enum BoolReply implements Reply {
         buf.put(BulkReply.CRLF);
         return buf;
     }
+
+    @Override
+    public ByteBuf bufferAsHttp() {
+        return ByteBuf.wrapForReading(value ? TRUE_BYTES : FALSE_BYTES);
+    }
 }

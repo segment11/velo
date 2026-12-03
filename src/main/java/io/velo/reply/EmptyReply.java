@@ -17,4 +17,9 @@ public class EmptyReply implements Reply {
     public ByteBuf buffer() {
         return ByteBuf.empty();
     }
+
+    @Override
+    public ByteBuf bufferAsHttp() {
+        return ByteBuf.empty();
+    }
 }
