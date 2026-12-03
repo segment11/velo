@@ -818,4 +818,46 @@ class SocketInspectorTest extends Specification {
         cleanup:
         inspector.clearAll()
     }
+
+    def 'test unsubscribe and onDisconnect prune empty pubsub entries'() {
+        given:
+        def eventloopCurrent = Eventloop.builder().withCurrentThread().build()
+        def inspector = new SocketInspector(1, 1)
+        inspector.initByNetWorkerEventloopArray([eventloopCurrent] as Eventloop[], [eventloopCurrent] as Eventloop[])
+        BlockingList.initBySlotWorkerEventloopArray([eventloopCurrent] as Eventloop[])
+        BlockingZSet.initBySlotWorkerEventloopArray([eventloopCurrent] as Eventloop[])
+        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [Thread.currentThread().threadId()] as long[]
+        def s1 = mockTcpSocket(eventloopCurrent, 46410)
+        def s2 = mockTcpSocket(eventloopCurrent, 46411)
+
+        when: 'unsubscribing from a channel never subscribed does not create an empty entry'
+        inspector.unsubscribe('ghost-ch', false, s1)
+        inspector.unsubscribe('ghost-*', true, s1)
+
+        then:
+        inspector.subscribeChannels(null).isEmpty()
+        inspector.subscribePatternCount() == 0
+
+        when: 'subscribing and unsubscribing removes the empty channel and pattern entries'
+        inspector.subscribe('ch1', false, s1)
+        inspector.subscribe('pat*', true, s1)
+        inspector.unsubscribe('ch1', false, s1)
+        inspector.unsubscribe('pat*', true, s1)
+
+        then:
+        inspector.subscribeChannels(null).isEmpty()
+        inspector.subscribePatternCount() == 0
+
+        when: 'disconnecting the last subscriber prunes the channel and pattern entries'
+        inspector.subscribe('ch2', false, s2)
+        inspector.subscribe('pat2*', true, s2)
+        inspector.onDisconnect(s2)
+
+        then:
+        inspector.subscribeChannels(null).isEmpty()
+        inspector.subscribePatternCount() == 0
+
+        cleanup:
+        inspector.clearAll()
+    }
 }

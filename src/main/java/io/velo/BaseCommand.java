@@ -26,6 +26,7 @@ import redis.clients.jedis.util.JedisClusterCRC16;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 
 import static io.velo.CompressedValue.KEY_MAX_LENGTH;
@@ -1476,7 +1477,8 @@ public abstract class BaseCommand {
         var removedSampleKVSeqList = trainSampleResult.removedSampleKVSeqList();
         if (!removedSampleKVSeqList.isEmpty()) {
             // remove sample already trained
-            targetSampleToTrainList.removeIf(kv -> removedSampleKVSeqList.contains(kv.seq()));
+            var removedSeqSet = new HashSet<>(removedSampleKVSeqList);
+            targetSampleToTrainList.removeIf(kv -> removedSeqSet.contains(kv.seq()));
         }
     }
 

@@ -112,10 +112,11 @@ class TrainSampleJobTest extends Specification {
         }
         sampleToTrainList << new TrainSampleJob.TrainSampleKV("key:11", null, snowFlake.nextId(), longSampleValueBytes)
         job.resetSampleToTrainList(sampleToTrainList)
-        // skip, dict already exists
+        // skip, dict already exists: do not re-emit previously trained dicts
         result = job.train()
         then:
-        result.cacheDict().size() == 1
+        result.cacheDict().isEmpty()
+        result.removedSampleKVSeqList().size() == 11
 
         when:
         job = new TrainSampleJob((byte) 0)

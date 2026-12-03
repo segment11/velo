@@ -262,6 +262,7 @@ public class TrainSampleJob {
             return keyPrefixOrSuffixGroup(key);
         }));
 
+        var newlyTrainedDicts = new HashMap<String, Dict>();
         for (var entry : groupByKeyPrefixOrSuffixMap.entrySet()) {
             var keyPrefixOrSuffix = entry.getKey();
             var list = entry.getValue();
@@ -282,6 +283,7 @@ public class TrainSampleJob {
             if (dict != null) {
                 // in one thread, no need lock
                 cacheDict.put(keyPrefixOrSuffix, dict);
+                newlyTrainedDicts.put(keyPrefixOrSuffix, dict);
 
                 // remove trained sample
                 for (var one : list) {
@@ -293,7 +295,7 @@ public class TrainSampleJob {
                 // need persist immediately, todo
             }
         }
-        return new TrainSampleResult(new HashMap<>(cacheDict), new ArrayList<>(removedSampleKVSeqList));
+        return new TrainSampleResult(newlyTrainedDicts, new ArrayList<>(removedSampleKVSeqList));
     }
 
     /**

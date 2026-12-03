@@ -623,8 +623,10 @@ public class SocketInspector implements TcpSocket.Inspector {
      */
     public int unsubscribe(@NotNull String channel, boolean isPattern, ITcpSocket socket) {
         var one = new ChannelAndIsPattern(channel, isPattern);
-        var sockets = subscribeByChannel.computeIfAbsent(one, k -> new ConcurrentHashMap<>());
-        sockets.remove(socket);
+        subscribeByChannel.computeIfPresent(one, (k, sockets) -> {
+            sockets.remove(socket);
+            return sockets.isEmpty() ? null : sockets;
+        });
 
         var subscriptions = subscriptionsBySocket.get(socket);
         if (subscriptions == null) {
@@ -632,6 +634,10 @@ public class SocketInspector implements TcpSocket.Inspector {
         }
 
         subscriptions.remove(one);
+        if (subscriptions.isEmpty()) {
+            subscriptionsBySocket.remove(socket, subscriptions);
+            return 0;
+        }
         int remaining = 0;
         for (var subscription : subscriptions) {
             if (subscription.isPattern() == isPattern) {
@@ -712,8 +718,8 @@ public class SocketInspector implements TcpSocket.Inspector {
      */
     public int subscribePatternCount() {
         int count = 0;
-        for (var one : subscribeByChannel.keySet()) {
-            if (one.isPattern()) {
+        for (var entry : subscribeByChannel.entrySet()) {
+            if (entry.getKey().isPattern() && !entry.getValue().isEmpty()) {
                 count++;
             }
         }
@@ -734,8 +740,9 @@ public class SocketInspector implements TcpSocket.Inspector {
         if (pattern != null) {
             matcher = new ChannelAndIsPattern(pattern, true);
         }
-        for (var one : subscribeByChannel.keySet()) {
-            if (one.isPattern()) {
+        for (var entry : subscribeByChannel.entrySet()) {
+            var one = entry.getKey();
+            if (one.isPattern() || entry.getValue().isEmpty()) {
                 continue;
             }
             if (matcher != null && !matcher.isMatch(one.getChannel())) {
@@ -1067,9 +1074,16 @@ public class SocketInspector implements TcpSocket.Inspector {
             connectionCount.decrementAndGet();
         }
 
-        // remove from subscribe by channel
-        subscribeByChannel.forEach((channel, sockets) -> sockets.remove(socket));
-        subscriptionsBySocket.remove(socket);
+        // remove from subscribe by channel and prune emptied channel/pattern maps
+        var subs = subscriptionsBySocket.remove(socket);
+        if (subs != null) {
+            for (var one : subs) {
+                subscribeByChannel.computeIfPresent(one, (k, sockets) -> {
+                    sockets.remove(socket);
+                    return sockets.isEmpty() ? null : sockets;
+                });
+            }
+        }
 
         // remove from blocking list
         BlockingList.removeBySocket(socket);
