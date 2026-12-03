@@ -758,4 +758,31 @@ class BlockingListTest extends Specification {
         cleanup:
         BlockingList.clearBlockingListPromisesForAllKeys()
     }
+
+    def 'test removeBySocket marks waiter delivered so racing push cannot pop for disconnected client'() {
+        given:
+        def eventloopCurrent = Eventloop.builder()
+                .withCurrentThread()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        Eventloop[] eventloopArray = [eventloopCurrent]
+        BlockingList.initBySlotWorkerEventloopArray(eventloopArray)
+
+        def socket = SocketInspectorTest.mockTcpSocket()
+        def reply = new AsyncReply()
+        def waiter = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(reply, socket, true, System.currentTimeMillis(), null, 0)
+        BlockingList.addOne('disconnect-key', waiter)
+
+        when:
+        BlockingList.removeBySocket(socket)
+        eventloopCurrent.run()
+
+        then:
+        BlockingList.blockingClientCount() == 0
+        BlockingList.blockingKeyCount() == 0
+        !waiter.tryMarkDelivered()
+
+        cleanup:
+        BlockingList.clearBlockingListPromisesForAllKeys()
+    }
 }

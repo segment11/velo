@@ -166,13 +166,13 @@ public class BlockingZSet {
      * Array of event loops, each associated with a network worker thread.
      */
     @ThreadNeedLocal
-    private static Eventloop[] slotWorkerEventloopArray;
+    private static volatile Eventloop[] slotWorkerEventloopArray;
 
     /**
      * Array of inner instances, each corresponding to a specific thread.
      */
     @ThreadNeedLocal
-    private static Inner[] inners;
+    private static volatile Inner[] inners;
 
     /**
      * All the blocked waiters, a multi key block registers the same waiter on every key and the
@@ -181,8 +181,9 @@ public class BlockingZSet {
     private static final Set<PromiseWithMinOrMaxAndCreatedTime> allWaiters = ConcurrentHashMap.newKeySet();
 
     static {
-        inners = new Inner[1];
-        inners[0] = new Inner(Thread.currentThread().threadId());
+        var initialInners = new Inner[1];
+        initialInners[0] = new Inner(Thread.currentThread().threadId());
+        inners = initialInners;
     }
 
     /**
@@ -191,14 +192,14 @@ public class BlockingZSet {
      * @param slotWorkerEventloopArray the event loop array, one entry per slot worker thread
      */
     public static void initBySlotWorkerEventloopArray(Eventloop[] slotWorkerEventloopArray) {
-        BlockingZSet.slotWorkerEventloopArray = slotWorkerEventloopArray;
-
-        inners = new Inner[slotWorkerEventloopArray.length];
+        var newInners = new Inner[slotWorkerEventloopArray.length];
         for (int i = 0; i < slotWorkerEventloopArray.length; i++) {
             var eventloop = slotWorkerEventloopArray[i];
             var eventloopThread = eventloop.getEventloopThread();
-            inners[i] = new Inner(eventloopThread != null ? eventloopThread.threadId() : Thread.currentThread().threadId());
+            newInners[i] = new Inner(eventloopThread != null ? eventloopThread.threadId() : Thread.currentThread().threadId());
         }
+        BlockingZSet.inners = newInners;
+        BlockingZSet.slotWorkerEventloopArray = slotWorkerEventloopArray;
 
         log.info("Blocking zset init by slot worker eventloop array");
     }
@@ -246,9 +247,8 @@ public class BlockingZSet {
         final long expectThreadId;
 
         final HashMap<String, List<PromiseWithMinOrMaxAndCreatedTime>> blockingZSetPromisesByKey = new HashMap<>();
-        // only the worker thread owning this Inner ever mutates them, plain int is enough
-        // it is diagnostics only (INFO and the prometheus gauge), a stale read is acceptable
-        private int keyCount;
+        // only the worker thread owning this Inner mutates keyCount; volatile ensures cross-thread visibility for diagnostics
+        private volatile int keyCount;
 
         void addOne(String key, PromiseWithMinOrMaxAndCreatedTime one) {
             var list = blockingZSetPromisesByKey.computeIfAbsent(key, k -> new LinkedList<>());
@@ -407,9 +407,16 @@ public class BlockingZSet {
      * @param socket the client socket
      */
     public static void removeBySocket(ITcpSocket socket) {
-        for (var eventloop : slotWorkerEventloopArray) {
+        var eventloops = slotWorkerEventloopArray;
+        if (eventloops == null) {
+            return;
+        }
+        for (var eventloop : eventloops) {
             eventloop.execute(() -> {
-                var inner = getInner();
+                var inner = getInnerOrNull();
+                if (inner == null) {
+                    return;
+                }
                 int totalRemoved = 0;
                 var iter = inner.blockingZSetPromisesByKey.values().iterator();
                 while (iter.hasNext()) {
@@ -417,6 +424,7 @@ public class BlockingZSet {
                     int before = list.size();
                     list.removeIf(one -> {
                         if (one.socket == socket) {
+                            one.tryMarkDelivered();
                             one.unregistered();
                             allWaiters.remove(one);
                             return true;

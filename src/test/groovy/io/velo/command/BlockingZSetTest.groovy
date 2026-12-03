@@ -518,4 +518,50 @@ class BlockingZSetTest extends Specification {
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
         localPersist.cleanUp()
     }
+
+    def 'test removeBySocket marks waiter delivered so queued wake-up does not pop zset members'() {
+        given:
+        def eventloopCurrent = Eventloop.builder()
+                .withCurrentThread()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        Eventloop[] eventloopArray = [eventloopCurrent]
+        BlockingZSet.initBySlotWorkerEventloopArray(eventloopArray)
+
+        final short slot = 0
+        def localPersist = LocalPersist.instance
+        LocalPersistTest.prepareLocalPersist()
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+
+        def inMemoryGetSet = new InMemoryGetSet()
+        def zGroup = new ZGroup(null, null, null)
+        zGroup.byPassGetSet = inMemoryGetSet
+        zGroup.from(BaseCommand.mockAGroup())
+
+        def slotKey = BaseCommand.slot('zdisconnect-key', (short) 1)
+        def rz = new RedisZSet()
+        rz.add(1.0, 'm1')
+        ZGroup.saveRedisZSet(rz, slotKey, zGroup, zGroup.dictMap)
+
+        def socket = SocketInspectorTest.mockTcpSocket()
+        def reply = new AsyncReply()
+        def waiter = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(reply, socket, true, System.currentTimeMillis(), 0)
+        BlockingZSet.addOne('zdisconnect-key', waiter)
+
+        when: 'socket disconnects before a queued wake-up runs'
+        BlockingZSet.removeBySocket(socket)
+        eventloopCurrent.run()
+        def won = BlockingZSet.completeIfZSetNotEmpty(slotKey, 'zdisconnect-key'.bytes, zGroup, zGroup.dictMap, waiter)
+
+        then:
+        BlockingZSet.blockingClientCount() == 0
+        BlockingZSet.blockingKeyCount() == 0
+        !won
+        !waiter.tryMarkDelivered()
+        ZGroup.getRedisZSet(slotKey, zGroup).size() == 1
+
+        cleanup:
+        BlockingZSet.clearBlockingZSetPromisesForAllKeys()
+        localPersist.cleanUp()
+    }
 }

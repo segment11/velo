@@ -205,13 +205,13 @@ public class BlockingList {
      * Array of event loops, each associated with a network worker thread.
      */
     @ThreadNeedLocal
-    private static Eventloop[] slotWorkerEventloopArray;
+    private static volatile Eventloop[] slotWorkerEventloopArray;
 
     /**
      * Array of inner instances, each corresponding to a specific thread.
      */
     @ThreadNeedLocal
-    private static Inner[] inners;
+    private static volatile Inner[] inners;
 
     /**
      * All the blocked waiters, a multi key block registers the same waiter on every key and the
@@ -220,8 +220,9 @@ public class BlockingList {
     private static final Set<PromiseWithLeftOrRightAndCreatedTime> allWaiters = ConcurrentHashMap.newKeySet();
 
     static {
-        inners = new Inner[1];
-        inners[0] = new Inner(Thread.currentThread().threadId());
+        var initialInners = new Inner[1];
+        initialInners[0] = new Inner(Thread.currentThread().threadId());
+        inners = initialInners;
     }
 
     /**
@@ -230,14 +231,14 @@ public class BlockingList {
      * @param slotWorkerEventloopArray the event loop array, one entry per slot worker thread
      */
     public static void initBySlotWorkerEventloopArray(Eventloop[] slotWorkerEventloopArray) {
-        BlockingList.slotWorkerEventloopArray = slotWorkerEventloopArray;
-
-        inners = new Inner[slotWorkerEventloopArray.length];
+        var newInners = new Inner[slotWorkerEventloopArray.length];
         for (int i = 0; i < slotWorkerEventloopArray.length; i++) {
             var eventloop = slotWorkerEventloopArray[i];
             var eventloopThread = eventloop.getEventloopThread();
-            inners[i] = new Inner(eventloopThread != null ? eventloopThread.threadId() : Thread.currentThread().threadId());
+            newInners[i] = new Inner(eventloopThread != null ? eventloopThread.threadId() : Thread.currentThread().threadId());
         }
+        BlockingList.inners = newInners;
+        BlockingList.slotWorkerEventloopArray = slotWorkerEventloopArray;
 
         log.info("Blocking list init by slot worker eventloop array");
     }
@@ -285,9 +286,8 @@ public class BlockingList {
         final long expectThreadId;
 
         final HashMap<String, List<PromiseWithLeftOrRightAndCreatedTime>> blockingListPromisesByKey = new HashMap<>();
-        // only the worker thread owning this Inner ever mutates them, plain int is enough
-        // they are diagnostics only (INFO and the prometheus gauge), a stale read is acceptable
-        private int keyCount;
+        // only the worker thread owning this Inner mutates keyCount; volatile ensures cross-thread visibility for diagnostics
+        private volatile int keyCount;
 
         void addOne(String key, PromiseWithLeftOrRightAndCreatedTime one) {
             var list = blockingListPromisesByKey.computeIfAbsent(key, k -> new LinkedList<>());
@@ -581,14 +581,7 @@ public class BlockingList {
     static PromiseWithLeftOrRightAndCreatedTime addBlockingListPromiseByKey(String key, AsyncReply asyncReply, ITcpSocket socket,
                                                                             boolean isLeft, DstKeyAndDstLeftWhenMove xx) {
         var one = new PromiseWithLeftOrRightAndCreatedTime(asyncReply, socket, isLeft, System.currentTimeMillis(), xx);
-        var inner = getInner();
-        var list = inner.blockingListPromisesByKey.computeIfAbsent(key, k -> new LinkedList<>());
-        if (list.isEmpty()) {
-            inner.keyCount++;
-        }
-        list.add(one);
-        one.registered();
-        allWaiters.add(one);
+        getInner().addOne(key, one);
         return one;
     }
 
@@ -599,21 +592,7 @@ public class BlockingList {
      * @param one promise with left or right and created time
      */
     static void removeBlockingListPromiseByKey(String key, PromiseWithLeftOrRightAndCreatedTime one) {
-        var inner = getInner();
-        var list = inner.blockingListPromisesByKey.get(key);
-        if (list == null) {
-            return;
-        }
-        if (list.remove(one)) {
-            if (one.unregistered()) {
-                allWaiters.remove(one);
-            }
-            if (list.isEmpty()) {
-                inner.keyCount--;
-                // the key has no waiter left, do not keep an empty entry
-                inner.blockingListPromisesByKey.remove(key);
-            }
-        }
+        getInner().removeOne(key, one);
     }
 
     /**
@@ -644,9 +623,16 @@ public class BlockingList {
      * @param socket the client socket
      */
     public static void removeBySocket(ITcpSocket socket) {
-        for (var eventloop : slotWorkerEventloopArray) {
+        var eventloops = slotWorkerEventloopArray;
+        if (eventloops == null) {
+            return;
+        }
+        for (var eventloop : eventloops) {
             eventloop.execute(() -> {
-                var inner = getInner();
+                var inner = getInnerOrNull();
+                if (inner == null) {
+                    return;
+                }
                 int totalRemoved = 0;
                 var iter = inner.blockingListPromisesByKey.values().iterator();
                 while (iter.hasNext()) {
@@ -654,6 +640,7 @@ public class BlockingList {
                     int before = list.size();
                     list.removeIf(one -> {
                         if (one.socket == socket) {
+                            one.tryMarkDelivered();
                             one.unregistered();
                             allWaiters.remove(one);
                             return true;
