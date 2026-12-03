@@ -28,17 +28,17 @@ public class Debug {
      * Flag to enable or disable command logging.
      * When {@code true}, commands are logged for debugging purposes.
      */
-    public boolean logCmd = false;
+    public volatile boolean logCmd = false;
 
     /**
      * Flag to enable or disable dictionary training logging.
      * When {@code true}, dictionary training operations are logged.
      */
-    public boolean logTrainDict = false;
+    public volatile boolean logTrainDict = false;
 
     /**
      * Flag to enable or disable restoration logging.
      * When {@code true}, restoration operations are logged.
      */
-    public boolean logRestore = false;
+    public volatile boolean logRestore = false;
 }
