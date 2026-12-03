@@ -752,7 +752,10 @@ public class MultiWorkerServer extends Launcher {
         return RequestHandler.AUTH_COMMAND.equals(cmd)
                 || "hello".equals(cmd)
                 || "readonly".equals(cmd)
-                || "readwrite".equals(cmd);
+                || "readwrite".equals(cmd)
+                // WAIT is a barrier: it has to run after the writes of the preceding pipelined commands,
+                // otherwise it snapshots an incomplete set of writes
+                || "wait".equals(cmd);
     }
 
     /**

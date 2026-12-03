@@ -690,6 +690,108 @@ class MultiWorkerServerTest extends Specification {
         }
     }
 
+    def 'test pipeline wait is a barrier after the preceding write'() {
+        given:
+        def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
+        def config = Config.create()
+                .with('doFileLock', "false")
+                .with('slotNumber', '1')
+                .with('slotWorkers', '2')
+                .with('netWorkers', '1')
+                .with("net.listenAddresses", "localhost:7379")
+
+        def eventloop0 = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        eventloop0.keepAlive(true)
+        def eventloop1 = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        eventloop1.keepAlive(true)
+        Thread.start {
+            eventloop0.run()
+        }
+        Thread.start {
+            eventloop1.run()
+        }
+        Thread.sleep(100)
+
+        def socket = SocketInspectorTest.mockTcpSocket(eventloop0)
+        def inspector = new SocketInspector()
+        inspector.initByNetWorkerEventloopArray([eventloop0] as Eventloop[], [eventloop0, eventloop1] as Eventloop[])
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = inspector
+
+        LocalPersistTest.prepareLocalPersist((byte) 2, (short) 1)
+        def localPersist = LocalPersist.instance
+        localPersist.initSlotRuntimeBindings([eventloop0, eventloop1] as Eventloop[], null,
+                [eventloop0.eventloopThread.threadId(), eventloop1.eventloopThread.threadId()] as long[])
+        // the write attribution of WAIT is the per slot lsn table, so the binlog has to be on
+        localPersist.oneSlot((short) 0).dynConfig.setBinlogOn(true)
+
+        def m = new MultiWorkerServer()
+        m.configInject = config
+        m.primaryReactor(config)
+        m.netWorkerEventloopArray = [eventloop0] as Eventloop[]
+        m.slotWorkerEventloopArray = [eventloop0, eventloop1] as Eventloop[]
+        m.isReuseNetWorkerEventloop = false
+        m.requestHandlerArray = new RequestHandler[2]
+        m.requestHandlerArray[0] = new RequestHandler((byte) 0, (byte) 2, (short) 1, new SnowFlake(1, 1), config)
+        m.requestHandlerArray[1] = new RequestHandler((byte) 1, (byte) 2, (short) 1, new SnowFlake(2, 1), config)
+        m.scheduleRunnableArray = new TaskRunnable[2]
+        m.scheduleRunnableArray[0] = new TaskRunnable((byte) 0, (byte) 2)
+        m.scheduleRunnableArray[1] = new TaskRunnable((byte) 1, (byte) 2)
+        m.socketInspector = inspector
+        m.onStart()
+
+        AclUsers.instance.initForTest()
+        ConfForGlobal.PASSWORD = null
+
+        def setData = new byte[3][]
+        setData[0] = 'set'.bytes
+        setData[1] = 'barrierkey'.bytes
+        setData[2] = 'v'.bytes
+        def setRequest = new Request(setData, false, false)
+
+        def waitData = new byte[3][]
+        waitData[0] = 'wait'.bytes
+        waitData[1] = '1'.bytes
+        waitData[2] = '50'.bytes
+        def waitRequest = new Request(waitData, false, false)
+
+        when: 'a pipeline of SET and WAIT is handled on the net worker, the WAIT has to run after the write'
+        int rounds = 10
+        List<String> responseTexts = []
+        List<Map<Short, Long>> writeTables = []
+        for (int i = 0; i < rounds; i++) {
+            ArrayList<Request> pipeline = [setRequest, waitRequest]
+            def done = new CountDownLatch(1)
+            String[] responseText = new String[1]
+            eventloop0.execute {
+                def p = m.handlePipeline(pipeline, socket, (short) 1)
+                p.whenResult { reply ->
+                    responseText[0] = new String(reply.array())
+                    done.countDown()
+                }
+            }
+            assert done.await(30, TimeUnit.SECONDS)
+            responseTexts.add(responseText[0])
+            writeTables.add(SocketInspector.createUserDataIfNotSet(socket).getLastLsnBySlot())
+        }
+
+        then: 'the WAIT consumed the writes of the session in every round'
+        responseTexts.every { it.startsWith('+OK\r\n') }
+        writeTables.every { it.isEmpty() }
+
+        cleanup:
+        ConfForGlobal.PASSWORD = null
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector
+        if (m?.primaryScheduleRunnable != null) {
+            m.onStop()
+        }
+        eventloop0.breakEventloop()
+        eventloop1.breakEventloop()
+    }
+
     def 'test pipeline connection state command at end'() {
         given:
         def oldClusterEnabled = ConfForGlobal.clusterEnabled
