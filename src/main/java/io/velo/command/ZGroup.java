@@ -13,6 +13,7 @@ import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.annotations.VisibleForTesting;
 
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -1006,8 +1007,10 @@ public class ZGroup extends BaseCommand {
 
         var minBytes = data[2];
         var maxBytes = data[3];
-        var minStr = new String(minBytes).toLowerCase();
-        var maxStr = new String(maxBytes).toLowerCase();
+        var minRaw = new String(minBytes, StandardCharsets.UTF_8);
+        var maxRaw = new String(maxBytes, StandardCharsets.UTF_8);
+        var minStr = minRaw.toLowerCase();
+        var maxStr = maxRaw.toLowerCase();
 
         String minLex = null;
         String maxLex = null;
@@ -1015,6 +1018,9 @@ public class ZGroup extends BaseCommand {
         boolean maxInclusive = true;
 
         if (byLex) {
+            if (minBytes.length == 0 || maxBytes.length == 0) {
+                return ErrorReply.SYNTAX;
+            }
             if (minBytes[0] == '-') {
                 minLex = RedisZSet.MEMBER_MIN;
             } else if (minBytes[0] == '+') {
@@ -1023,7 +1029,7 @@ public class ZGroup extends BaseCommand {
                 if (minBytes[0] != '(' && minBytes[0] != '[') {
                     return ErrorReply.SYNTAX;
                 }
-                minLex = minStr.substring(1);
+                minLex = minRaw.substring(1);
                 if (minBytes[0] == '(') {
                     minInclusive = false;
                 }
@@ -1036,7 +1042,7 @@ public class ZGroup extends BaseCommand {
                 if (maxBytes[0] != '(' && maxBytes[0] != '[') {
                     return ErrorReply.SYNTAX;
                 }
-                maxLex = maxStr.substring(1);
+                maxLex = maxRaw.substring(1);
                 if (maxBytes[0] == '(') {
                     maxInclusive = false;
                 }
@@ -1367,8 +1373,11 @@ public class ZGroup extends BaseCommand {
                         }
                         weights[j] = parsedWeight;
                     }
+                    i += numKeys;
                 } else if ("withscores".equals(tmp)) {
                     withScores = true;
+                } else {
+                    return ErrorReply.SYNTAX;
                 }
             }
         } else {
@@ -1930,8 +1939,10 @@ public class ZGroup extends BaseCommand {
 
         var minBytes = dd[2];
         var maxBytes = dd[3];
-        var minStr = new String(minBytes).toLowerCase();
-        var maxStr = new String(maxBytes).toLowerCase();
+        var minRaw = new String(minBytes, StandardCharsets.UTF_8);
+        var maxRaw = new String(maxBytes, StandardCharsets.UTF_8);
+        var minStr = minRaw.toLowerCase();
+        var maxStr = maxRaw.toLowerCase();
 
         boolean byIndex = true;
         boolean byScore = false;
@@ -1997,6 +2008,9 @@ public class ZGroup extends BaseCommand {
         boolean maxInclusive = true;
 
         if (byLex) {
+            if (minBytes.length == 0 || maxBytes.length == 0) {
+                return ErrorReply.SYNTAX;
+            }
             if (minBytes[0] == '-') {
                 minLex = RedisZSet.MEMBER_MIN;
                 minInclusive = false;
@@ -2010,7 +2024,7 @@ public class ZGroup extends BaseCommand {
                 if (minBytes.length == 1) {
                     return ErrorReply.SYNTAX;
                 }
-                minLex = minStr.substring(1);
+                minLex = minRaw.substring(1);
                 if (minBytes[0] == '(') {
                     minInclusive = false;
                 }
@@ -2028,7 +2042,7 @@ public class ZGroup extends BaseCommand {
                 if (maxBytes.length == 1) {
                     return ErrorReply.SYNTAX;
                 }
-                maxLex = maxStr.substring(1);
+                maxLex = maxRaw.substring(1);
                 if (maxBytes[0] == '(') {
                     maxInclusive = false;
                 }
@@ -2384,8 +2398,10 @@ public class ZGroup extends BaseCommand {
 
         var minBytes = data[2];
         var maxBytes = data[3];
-        var minStr = new String(minBytes).toLowerCase();
-        var maxStr = new String(maxBytes).toLowerCase();
+        var minRaw = new String(minBytes, StandardCharsets.UTF_8);
+        var maxRaw = new String(maxBytes, StandardCharsets.UTF_8);
+        var minStr = minRaw.toLowerCase();
+        var maxStr = maxRaw.toLowerCase();
 
         String minLex;
         String maxLex;
@@ -2393,6 +2409,9 @@ public class ZGroup extends BaseCommand {
         boolean maxInclusive = true;
 
         if (byLex) {
+            if (minBytes.length == 0 || maxBytes.length == 0) {
+                return ErrorReply.SYNTAX;
+            }
             if (minBytes[0] == '-') {
                 minLex = RedisZSet.MEMBER_MIN;
             } else if (minBytes[0] == '+') {
@@ -2401,7 +2420,7 @@ public class ZGroup extends BaseCommand {
                 if (minBytes[0] != '(' && minBytes[0] != '[') {
                     return ErrorReply.SYNTAX;
                 }
-                minLex = minStr.substring(1);
+                minLex = minRaw.substring(1);
                 if (minBytes[0] == '(') {
                     minInclusive = false;
                 }
@@ -2414,7 +2433,7 @@ public class ZGroup extends BaseCommand {
                 if (maxBytes[0] != '(' && maxBytes[0] != '[') {
                     return ErrorReply.SYNTAX;
                 }
-                maxLex = maxStr.substring(1);
+                maxLex = maxRaw.substring(1);
                 if (maxBytes[0] == '(') {
                     maxInclusive = false;
                 }
@@ -2850,8 +2869,19 @@ public class ZGroup extends BaseCommand {
                 // worker also owns this slot); on the non-reactor fallback path the callback
                 // runs on the last source's worker and asyncExecute submits to the owner.
                 var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
-                oneSlot.asyncExecute(() -> saveRedisZSet(rz, slotWithKeyHash));
-                asyncReply.complete(new MultiBulkReply(arr));
+                var resultReply = new MultiBulkReply(arr);
+                oneSlot.asyncRun(() -> saveRedisZSet(rz, slotWithKeyHash)).whenComplete((sr, se) -> {
+                    if (se != null) {
+                        if (se instanceof ReadonlyException || se.getCause() instanceof ReadonlyException) {
+                            asyncReply.complete(ErrorReply.READONLY);
+                        } else {
+                            log.error("zmpop save error={}", se.getMessage());
+                            asyncReply.completeExceptionally(Utils.wrapException("zmpop", se));
+                        }
+                        return;
+                    }
+                    asyncReply.complete(resultReply);
+                });
                 return;
             }
 

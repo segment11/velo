@@ -845,17 +845,21 @@ zunionstore
         data5[3] = 'b'.bytes
         data5[4] = 'withscores_'.bytes
 
-        // zinter/zunion
+        // zinter/zunion (without withscores)
+        def data9 = new byte[9][]
+        data9[1] = '2'.bytes
+        data9[2] = 'a'.bytes
+        data9[3] = 'b'.bytes
+        data9[4] = 'weights'.bytes
+        data9[5] = '1'.bytes
+        data9[6] = '2'.bytes
+        data9[7] = 'aggregate'.bytes
+        data9[8] = 'sum'.bytes
+
+        // zinter/zunion (with withscores)
         def data10 = new byte[10][]
-        data10[1] = '2'.bytes
-        data10[2] = 'a'.bytes
-        data10[3] = 'b'.bytes
-        data10[4] = 'weights'.bytes
-        data10[5] = '1'.bytes
-        data10[6] = '2'.bytes
-        data10[7] = 'aggregate'.bytes
-        data10[8] = 'sum'.bytes
-        data10[9] = 'withscores_'.bytes
+        System.arraycopy(data9, 0, data10, 0, 9)
+        data10[9] = 'withscores'.bytes
 
         def dstKeyBytes = 'dst'.bytes
 
@@ -879,7 +883,7 @@ zunionstore
         reply == IntegerReply.REPLY_0
 
         when:
-        zGroup.data = data10
+        zGroup.data = data9
         reply = zGroup.zdiff(true, false)
         then:
         reply == MultiBulkReply.EMPTY
@@ -891,7 +895,7 @@ zunionstore
         reply == IntegerReply.REPLY_0
 
         when:
-        zGroup.data = data10
+        zGroup.data = data9
         reply = zGroup.zdiff(false, true)
         then:
         reply == MultiBulkReply.EMPTY
@@ -916,12 +920,12 @@ zunionstore
 
         when:
         zGroup.addDstKeyBytesForStore(dstKeyBytes)
-        reply = zGroup.zdiffstore(false, true)
+        reply = zGroup.zdiffstore(false, false)
         then:
         reply == IntegerReply.REPLY_0
 
         when:
-        zGroup.data = data10
+        zGroup.data = data9
         reply = zGroup.zdiff(true, false)
         then:
         reply == MultiBulkReply.EMPTY
@@ -933,7 +937,7 @@ zunionstore
         reply == IntegerReply.REPLY_0
 
         when:
-        zGroup.data = data10
+        zGroup.data = data9
         reply = zGroup.zdiff(false, true)
         then:
         reply == MultiBulkReply.EMPTY
@@ -964,7 +968,7 @@ zunionstore
         (reply as IntegerReply).integer == 1
 
         when:
-        zGroup.data = data10
+        zGroup.data = data9
         reply = zGroup.zdiff(true, false)
         then:
         reply == MultiBulkReply.EMPTY
@@ -976,7 +980,7 @@ zunionstore
         reply == IntegerReply.REPLY_0
 
         when:
-        zGroup.data = data10
+        zGroup.data = data9
         reply = zGroup.zdiff(false, true)
         then:
         reply instanceof MultiBulkReply
@@ -1036,8 +1040,11 @@ zunionstore
         (reply as IntegerReply).integer == 1
 
         when:
+        def data4 = new byte[4][]
+        data4[1] = '2'.bytes
+        data4[2] = 'a'.bytes
+        data4[3] = 'b'.bytes
         data5[4] = 'withscores_'.bytes
-        data10[9] = 'withscores_'.bytes
         def cvB = cvList[1]
         cvB.dictSeqOrSpType = CompressedValue.SP_TYPE_ZSET
         def rzB = new RedisZSet()
@@ -1057,7 +1064,7 @@ zunionstore
         (reply as IntegerReply).integer == 1
 
         when:
-        zGroup.data = data10
+        zGroup.data = data9
         reply = zGroup.zdiff(true, false)
         then:
         reply == MultiBulkReply.EMPTY
@@ -1069,7 +1076,7 @@ zunionstore
         reply == IntegerReply.REPLY_0
 
         when:
-        zGroup.data = data10
+        zGroup.data = data9
         reply = zGroup.zdiff(false, true)
         then:
         reply instanceof MultiBulkReply
@@ -1098,7 +1105,7 @@ zunionstore
         reply == IntegerReply.REPLY_0
 
         when:
-        zGroup.data = data5
+        zGroup.data = data4
         reply = zGroup.zdiff(true, false)
         then:
         reply instanceof MultiBulkReply
@@ -1112,7 +1119,7 @@ zunionstore
         (reply as IntegerReply).integer == 1
 
         when:
-        zGroup.data = data5
+        zGroup.data = data4
         reply = zGroup.zdiff(false, true)
         then:
         reply instanceof MultiBulkReply
@@ -1126,7 +1133,7 @@ zunionstore
         (reply as IntegerReply).integer == 1
 
         when:
-        zGroup.data = data10
+        zGroup.data = data9
         reply = zGroup.zdiff(true, false)
         then:
         reply instanceof MultiBulkReply
@@ -1140,8 +1147,8 @@ zunionstore
         (reply as IntegerReply).integer == 1
 
         when:
-        data10[8] = 'min'.bytes
-        zGroup.data = data10
+        data9[8] = 'min'.bytes
+        zGroup.data = data9
         reply = zGroup.zdiff(true, false)
         then:
         reply instanceof MultiBulkReply
@@ -1155,8 +1162,8 @@ zunionstore
         (reply as IntegerReply).integer == 1
 
         when:
-        data10[8] = 'max'.bytes
-        zGroup.data = data10
+        data9[8] = 'max'.bytes
+        zGroup.data = data9
         reply = zGroup.zdiff(true, false)
         then:
         reply instanceof MultiBulkReply
@@ -1170,14 +1177,14 @@ zunionstore
         (reply as IntegerReply).integer == 1
 
         when:
-        data10[8] = 'xxx'.bytes
-        zGroup.data = data10
+        data9[8] = 'xxx'.bytes
+        zGroup.data = data9
         reply = zGroup.zdiff(true, false)
         then:
         reply == ErrorReply.SYNTAX
 
         when:
-        data10[8] = 'sum'.bytes
+        data9[8] = 'sum'.bytes
         reply = zGroup.zdiff(false, true)
         then:
         reply instanceof MultiBulkReply
@@ -1191,8 +1198,8 @@ zunionstore
         (reply as IntegerReply).integer == 1
 
         when:
-        data10[8] = 'min'.bytes
-        zGroup.data = data10
+        data9[8] = 'min'.bytes
+        zGroup.data = data9
         reply = zGroup.zdiff(false, true)
         then:
         reply instanceof MultiBulkReply
@@ -1206,8 +1213,8 @@ zunionstore
         (reply as IntegerReply).integer == 1
 
         when:
-        data10[8] = 'max'.bytes
-        zGroup.data = data10
+        data9[8] = 'max'.bytes
+        zGroup.data = data9
         reply = zGroup.zdiff(false, true)
         then:
         reply instanceof MultiBulkReply
@@ -1248,7 +1255,7 @@ zunionstore
         (reply as IntegerReply).integer == 5
 
         when:
-        zGroup.data = data10
+        zGroup.data = data9
         reply = zGroup.zdiff(true, false)
         then:
         reply instanceof MultiBulkReply
@@ -1262,7 +1269,7 @@ zunionstore
         (reply as IntegerReply).integer == 5
 
         when:
-        zGroup.data = data10
+        zGroup.data = data9
         reply = zGroup.zdiff(false, true)
         then:
         reply instanceof MultiBulkReply
@@ -1282,7 +1289,7 @@ zunionstore
         }
         cvB.compressedData = rzB.encode()
         inMemoryGetSet.put(slot, 'b', 0, cvB)
-        zGroup.data = data10
+        zGroup.data = data9
         def errorReply = zGroup.zdiff(false, true)
         then:
         errorReply == ErrorReply.ZSET_SIZE_TO_LONG
@@ -1324,7 +1331,7 @@ zunionstore
         }
         cvB.compressedData = rzB.encode()
         inMemoryGetSet.put(slot, 'b', 0, cvB)
-        zGroup.data = data10
+        zGroup.data = data9
         reply = zGroup.zdiff(false, true)
         eventloopCurrent.run()
         then:
@@ -2070,6 +2077,24 @@ zunionstore
         crossFailReply instanceof AsyncReply
         (crossFailReply as AsyncReply).future.isCompletedExceptionally()
 
+        when: 'cross-worker zmpop awaits save and surfaces readonly error when target slot is readonly'
+        def emptySlot0Key = keyOnSlot(0, 'zmpop-empty')
+        def zmpopReadonlyReply = zGroup.execute("zmpop 2 ${emptySlot0Key} ${dstKey} MIN")
+        Thread.sleep(500)
+        eventloopCurrent.run()
+        then:
+        zmpopReadonlyReply instanceof AsyncReply
+        (zmpopReadonlyReply as AsyncReply).future.getNow(null) == ErrorReply.READONLY
+
+        when: 'cross-worker zmpop completes with popped result once target slot is writable'
+        localPersist.oneSlot((short) 1).setReadonly(false)
+        def zmpopOkReply = zGroup.execute("zmpop 2 ${emptySlot0Key} ${dstKey} MIN")
+        Thread.sleep(500)
+        eventloopCurrent.run()
+        then:
+        zmpopOkReply instanceof AsyncReply
+        (zmpopOkReply as AsyncReply).future.getNow(null) instanceof MultiBulkReply
+
         cleanup:
         eventloopCurrent?.breakEventloop()
         localPersist.cleanUp()
@@ -2099,5 +2124,46 @@ zunionstore
             }
         })
         return future.get(5, TimeUnit.SECONDS)
+    }
+
+    def 'test lex bounds preserve case and reject empty args, weights rejects unknown options, and zmpop awaits save'() {
+        given:
+        def inMemoryGetSet = new InMemoryGetSet()
+        def zGroup = new ZGroup(null, null, null)
+        zGroup.byPassGetSet = inMemoryGetSet
+        zGroup.from(BaseCommand.mockAGroup())
+        zGroup.execute('zadd lexk 0 Alpha 0 Beta 0 alpha')
+
+        when: 'empty min/max bytes in BYLEX commands do not throw AIOOBE'
+        def runRaw = { String cmdName, byte[][] raw ->
+            zGroup.cmd = cmdName
+            zGroup.data = raw
+            zGroup.slotWithKeyHashListParsed = zGroup.parseSlots(cmdName, raw, (short) 1)
+            return zGroup.handle()
+        }
+        def emptyCount = runRaw('zlexcount', ['zlexcount'.bytes, 'lexk'.bytes, new byte[0], '+'.bytes] as byte[][])
+        def emptyRange = runRaw('zrange', ['zrange'.bytes, 'lexk'.bytes, new byte[0], '+'.bytes, 'bylex'.bytes] as byte[][])
+        def emptyRem = runRaw('zremrangebylex', ['zremrangebylex'.bytes, 'lexk'.bytes, new byte[0], '+'.bytes] as byte[][])
+
+        then:
+        emptyCount == ErrorReply.SYNTAX
+        emptyRange == ErrorReply.SYNTAX
+        emptyRem == ErrorReply.SYNTAX
+
+        when: 'BYLEX preserves uppercase member case instead of lowercasing bounds'
+        def upperCount = zGroup.execute('zlexcount lexk [Alpha [Beta')
+        def upperRange = zGroup.execute('zrange lexk [Alpha [Beta BYLEX')
+        def upperRem = zGroup.execute('zremrangebylex lexk [Alpha [Alpha')
+
+        then:
+        upperCount instanceof IntegerReply && (upperCount as IntegerReply).integer == 2L
+        upperRange instanceof MultiBulkReply && (upperRange as MultiBulkReply).replies.length == 2
+        upperRem instanceof IntegerReply && (upperRem as IntegerReply).integer == 1L
+
+        when: 'ZUNION WEIGHTS advances past weights and rejects trailing unknown options'
+        def badOpt = zGroup.execute('zunion 2 lexk lexk WEIGHTS 1 2 UNKNOWNOPT')
+
+        then:
+        badOpt == ErrorReply.SYNTAX
     }
 }

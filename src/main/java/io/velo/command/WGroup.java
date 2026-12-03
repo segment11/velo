@@ -13,6 +13,7 @@ import org.jetbrains.annotations.NotNull;
 
 import io.velo.BaseCommand;
 import io.velo.SocketInspector;
+import io.velo.Utils;
 import io.velo.persist.OneSlot;
 import io.velo.repl.v2.DownstreamRegistry;
 import io.velo.repl.v2.RoleController;
@@ -123,12 +124,16 @@ public class WGroup extends BaseCommand {
 
         var asyncReply = new AsyncReply();
         oneSlot.getSlotWorkerEventloop().execute(() -> {
-            int currentCount = registry.countReplicasAtOrAbove(lastSetLsn);
-            if (requiredReplicas == 0 || currentCount >= requiredReplicas) {
-                asyncReply.complete(new IntegerReply(currentCount));
-                return;
+            try {
+                int currentCount = registry.countReplicasAtOrAbove(lastSetLsn);
+                if (requiredReplicas == 0 || currentCount >= requiredReplicas) {
+                    asyncReply.complete(new IntegerReply(currentCount));
+                    return;
+                }
+                registerEventDrivenWait(oneSlot, registry, asyncReply, lastSetLsn, requiredReplicas, timeoutMillis);
+            } catch (Throwable t) {
+                asyncReply.completeExceptionally(t instanceof Exception ex ? Utils.wrapException("wait", ex) : t);
             }
-            registerEventDrivenWait(oneSlot, registry, asyncReply, lastSetLsn, requiredReplicas, timeoutMillis);
         });
         return asyncReply;
     }
