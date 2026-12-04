@@ -101,7 +101,6 @@ public class LocalPersist implements NeedCleanUp {
     // worker reactors (including slot-worker-0 during ClusterxCommand lazy init)
     private volatile Eventloop[] slotWorkerEventloopArray;
     private volatile RequestHandler[] requestHandlerArray;
-    private volatile long[] slotWorkerThreadIds;
     private volatile ShardOwner[] slotWorkerOwners;
     private volatile TaskRunnable[] slotTaskRunnables;
 
@@ -262,7 +261,6 @@ public class LocalPersist implements NeedCleanUp {
                                         @NotNull ShardOwner[] slotWorkerOwners) {
         this.slotWorkerEventloopArray = slotWorkerEventloopArray;
         this.requestHandlerArray = requestHandlerArray;
-        this.slotWorkerThreadIds = slotWorkerOwners == null ? null : threadIdsOf(slotWorkerOwners);
         this.slotWorkerOwners = slotWorkerOwners;
         for (var oneSlot : initializedOneSlots()) {
             bindOneSlotIfInitialized(oneSlot);
@@ -270,8 +268,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
-     * Store the worker runtime binding given as thread ids; each thread id becomes a test-only owner, so the slot
-     * worker owners array stays in step with the thread ids. Test-only bridge for the specs that bind by thread id.
+     * Store the worker runtime binding given as thread ids; each thread id becomes a test-only owner. Test-only
+     * bridge for the specs that bind by thread id.
      *
      * @param slotWorkerEventloopArray eventloop per slot worker
      * @param requestHandlerArray      request handler per slot worker
@@ -290,14 +288,6 @@ public class LocalPersist implements NeedCleanUp {
             owners[i] = ShardOwner.forTestThreadId(i, slotWorkerThreadIds[i]);
         }
         initSlotRuntimeBindings(slotWorkerEventloopArray, requestHandlerArray, owners);
-    }
-
-    private static long[] threadIdsOf(@NotNull ShardOwner[] owners) {
-        var threadIds = new long[owners.length];
-        for (int i = 0; i < owners.length; i++) {
-            threadIds[i] = owners[i].ownerThreadId();
-        }
-        return threadIds;
     }
 
     /**
@@ -858,7 +848,6 @@ public class LocalPersist implements NeedCleanUp {
         binlogOn = false;
         slotWorkerEventloopArray = null;
         requestHandlerArray = null;
-        slotWorkerThreadIds = null;
         slotWorkerOwners = null;
         slotTaskRunnables = null;
     }
