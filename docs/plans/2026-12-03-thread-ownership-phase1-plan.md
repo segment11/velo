@@ -3924,3 +3924,34 @@ Branch `feat/thread-ownership-phase1`, base `72c16ab0`:
   classes; every class this plan names was run in its own task step or in this regression set.
 
 <!-- appended post-execution -->
+
+## Amendment — drop the OQ3 legacy fallback (human ruling, 2026-12-04)
+
+After Task 11 the human ruled to **drop the fallback** that OQ3 had kept. `Dict` and `SocketInspector` now resolve the
+slot-worker index from `ShardOwner.current()` only, and `StaticGlobalV.slotWorkerThreadIds`,
+`MultiWorkerServer.slotWorkerThreadIds` and `getSlotThreadLocalIndexByCurrentThread()` are deleted
+(`getNetThreadLocalIndexByCurrentThread()` is untouched).
+
+- **No-owner behaviour** — the five `Dict` sites and the two `SocketInspector` slot-branch sites call a private
+  `slotWorkerIndex(String what)` that throws `OwnershipViolationException(what, -1, -1, currentThreadId)` when no owner
+  is bound on the calling thread. Every production caller of `Dict`'s ctx methods (`BaseCommand:970,1212,1295`,
+  `TypeValueCodec` via the type classes, `ManageCommand.groovy:732`) runs on a slot worker, and the `SocketInspector`
+  slot branch is only reached from slot workers (net-worker I/O resolves through the net index), so no production path
+  loses a legitimate call.
+- **TDD** — red: `DictTest.'test compress throws without a shard owner'` and
+  `SocketInspectorTest.'test on read and write without a shard owner throw'` failed with
+  `Expected exception of type 'io.velo.OwnershipViolationException', but got 'java.lang.NullPointerException'` (the
+  legacy scan over a null array); green after the change.
+- **Specs migrated** — the specs that used to publish `STATIC_GLOBAL_V.slotWorkerThreadIds` now bind an owner on the
+  thread that calls `Dict` / `SocketInspector` (`CompressedValueTest`, `TrainSampleJobTest`, `RedisHHTest`,
+  `BaseCommandTest`, `IGroupTest`, `CGroupTest`, `ManageCommandTest`); `MultiWorkerServerTest` lost the field assertions,
+  the `m.slotWorkerThreadIds` assignments, the `slotThreadLocalIndexByCurrentThread` half of `test static global v` and
+  the `slotWorkerThreadIds` volatile assertion; `MultiWorkerTestHarness` no longer publishes the array;
+  `SocketInspectorTest.'test on read and write from a legacy slot worker thread use the legacy scan'` was replaced by the
+  no-owner spec; `DictTest`'s owner spec was renamed to `test compress uses the shard owner index`.
+  `BaseCommandTest.'test regular Dict without initCtx fails with NPE'` now binds an owner first, so it still fails on the
+  missing ctx arrays instead of on the ownership check.
+- **Verification** — green: the 11 directly affected classes (158 tests) and the full Task 11 regression set
+  (27 classes, 551 tests) — 0 failures / 0 errors / 0 skipped. `scripts/jacoco_cover.py`: all five `Dict` and both
+  `SocketInspector` `slotWorkerIndex(...)` sites covered; the remaining `Dict` gaps are the pre-existing
+  `SELF_ZSTD_DICT` early returns.

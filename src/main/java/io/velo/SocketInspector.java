@@ -916,6 +916,21 @@ public class SocketInspector implements TcpSocket.Inspector {
 
     }
 
+    /**
+     * Resolves the slot worker index of the calling thread from its bound {@link ShardOwner}.
+     *
+     * @param what the checked operation, reported in the exception
+     * @return the owning slot worker's index
+     * @throws OwnershipViolationException when no owner is bound on the calling thread
+     */
+    private static int slotWorkerIndex(String what) {
+        var owner = ShardOwner.current();
+        if (owner == null) {
+            throw new OwnershipViolationException(what, -1, -1, Thread.currentThread().threadId());
+        }
+        return owner.workerId();
+    }
+
     @Override
     public void onRead(TcpSocket socket, ByteBuf buf) {
         var bytes = buf.readRemaining();
@@ -928,10 +943,7 @@ public class SocketInspector implements TcpSocket.Inspector {
             netInBytesLengthArray[threadIndex] += bytes;
         } else {
             // when do repl, slot eventloop trigger read
-            var owner = ShardOwner.current();
-            threadIndex = owner != null
-                    ? owner.workerId()
-                    : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+            threadIndex = slotWorkerIndex("SocketInspector.onRead");
             assert threadIndex != -1;
             netInBytesLengthArray[ConfForGlobal.netWorkers + threadIndex] += bytes;
         }
@@ -963,10 +975,7 @@ public class SocketInspector implements TcpSocket.Inspector {
             netOutBytesLengthArray[threadIndex] += bytes;
         } else {
             // when async reply, slot eventloop trigger write
-            var owner = ShardOwner.current();
-            threadIndex = owner != null
-                    ? owner.workerId()
-                    : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+            threadIndex = slotWorkerIndex("SocketInspector.onWrite");
             assert threadIndex != -1;
             netOutBytesLengthArray[ConfForGlobal.netWorkers + threadIndex] += bytes;
         }

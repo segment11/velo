@@ -176,7 +176,6 @@ class SocketInspectorTest extends Specification {
         BlockingZSet.initBySlotWorkerEventloopArray(eventloopArray)
 
         when:
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
         MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [Thread.currentThread().threadId()]
         inspector.connectedClientCountArray = [0]
         inspector.onConnect(socket)
@@ -332,7 +331,6 @@ class SocketInspectorTest extends Specification {
 
         cleanup:
         MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = null
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = null
     }
 
     def 'test publish dispatches to net worker eventloop not slot worker'() {
@@ -891,11 +889,9 @@ class SocketInspectorTest extends Specification {
 
     def 'test on write from a slot worker uses the shard owner index'() {
         given:
-        def savedSlotIds = MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds
         def savedNetIds = MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds
         def owner = new ShardOwner(0, null)
         ShardOwner.bindOnWorkerThread(owner)
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = new long[0]
         MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = new long[0]
 
         and: 'an inspector sized so the slot fallback index is in range'
@@ -905,25 +901,22 @@ class SocketInspectorTest extends Specification {
         assert ConfForGlobal.netWorkers + owner.workerId() < netWorkers + slotWorkers
         def socket = mockTcpSocket()
 
-        when: 'a slot worker writes while both legacy scans resolve nothing'
+        when: 'a slot worker writes'
         inspector.onWrite(socket, null, 10)
 
         then:
         inspector.netOutBytesLength() == 10
 
         cleanup:
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = savedSlotIds
         MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = savedNetIds
         ShardOwner.unbindForTest()
     }
 
     def 'test on read from a slot worker uses the shard owner index'() {
         given:
-        def savedSlotIds = MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds
         def savedNetIds = MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds
         def owner = new ShardOwner(0, null)
         ShardOwner.bindOnWorkerThread(owner)
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = new long[0]
         MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = new long[0]
 
         and: 'an inspector sized so the slot fallback index is in range'
@@ -933,42 +926,42 @@ class SocketInspectorTest extends Specification {
         assert ConfForGlobal.netWorkers + owner.workerId() < netWorkers + slotWorkers
         def socket = mockTcpSocket()
 
-        when: 'a slot worker reads while both legacy scans resolve nothing'
+        when: 'a slot worker reads'
         inspector.onRead(socket, ByteBuf.wrapForReading(new byte[10]))
 
         then:
         inspector.netInBytesLength() == 10
 
         cleanup:
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = savedSlotIds
         MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = savedNetIds
         ShardOwner.unbindForTest()
     }
 
-    def 'test on read and write from a legacy slot worker thread use the legacy scan'() {
-        given: 'no owner bound on this thread, and the legacy slot scan resolves it'
-        def savedSlotIds = MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds
+    def 'test on read and write without a shard owner throw'() {
+        given: 'no owner bound on this thread, and no net worker either'
         def savedNetIds = MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds
         ShardOwner.unbindForTest()
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()] as long[]
         MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = new long[0]
 
-        and: 'an inspector sized so the slot fallback index is in range'
+        and: 'an inspector sized so the slot fallback index would be in range'
         def netWorkers = ConfForGlobal.netWorkers
         def slotWorkers = 1
         def inspector = new SocketInspector(netWorkers, slotWorkers)
         def socket = mockTcpSocket()
 
-        when: 'a slot worker reads and writes without a shard owner'
+        when: 'a thread that owns no slot worker reads'
         inspector.onRead(socket, ByteBuf.wrapForReading(new byte[10]))
+
+        then:
+        thrown(OwnershipViolationException)
+
+        when: 'the same thread writes'
         inspector.onWrite(socket, null, 20)
 
         then:
-        inspector.netInBytesLength() == 10
-        inspector.netOutBytesLength() == 20
+        thrown(OwnershipViolationException)
 
         cleanup:
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = savedSlotIds
         MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = savedNetIds
     }
 }

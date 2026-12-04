@@ -836,7 +836,6 @@ class MultiWorkerServerTest extends Specification {
         MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners.length == 2
         MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners.eachWithIndex { owner, i ->
             assert owner.workerId() == i
-            assert owner.ownerThreadId() == MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds[i]
             def current = new AtomicReference<ShardOwner>()
             def latched = new CountDownLatch(1)
             m.slotWorkerEventloopArray[i].execute {
@@ -1324,7 +1323,6 @@ class MultiWorkerServerTest extends Specification {
         p != null
 
         when:
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
         // ping need not parse slots, any slot worker can handle it
         def pingData = new byte[1][]
         pingData[0] = 'ping'.bytes
@@ -1690,17 +1688,13 @@ class MultiWorkerServerTest extends Specification {
         def staticGlobalV = MultiWorkerServer.STATIC_GLOBAL_V
 
         when:
-        staticGlobalV.slotWorkerThreadIds = [-1L]
         staticGlobalV.netWorkerThreadIds = [-1L]
         then:
-        staticGlobalV.slotThreadLocalIndexByCurrentThread == -1
         staticGlobalV.netThreadLocalIndexByCurrentThread == -1
 
         when:
-        staticGlobalV.slotWorkerThreadIds = [Thread.currentThread().threadId()]
         staticGlobalV.netWorkerThreadIds = [Thread.currentThread().threadId()]
         then:
-        staticGlobalV.slotThreadLocalIndexByCurrentThread == 0
         staticGlobalV.netThreadLocalIndexByCurrentThread == 0
 
         when:
@@ -1732,12 +1726,10 @@ class MultiWorkerServerTest extends Specification {
         and:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
         def snowFlake = new SnowFlake(1, 1)
         def requestHandler = new RequestHandler(workerId0, netWorkers, slotNumber, snowFlake, Config.create())
         m.requestHandlerArray = new RequestHandler[1]
         m.requestHandlerArray[0] = requestHandler
-        m.slotWorkerThreadIds = MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds
 
         and:
         ConfForGlobal.netListenAddress = 'localhost:7379'
@@ -1833,12 +1825,10 @@ class MultiWorkerServerTest extends Specification {
         and:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
         def snowFlake = new SnowFlake(1, 1)
         def requestHandler = new RequestHandler(workerId0, netWorkers, slotNumber, snowFlake, Config.create())
         m.requestHandlerArray = new RequestHandler[1]
         m.requestHandlerArray[0] = requestHandler
-        m.slotWorkerThreadIds = MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds
 
         and:
         ConfForGlobal.netListenAddress = 'localhost:7379'
@@ -2883,7 +2873,6 @@ class MultiWorkerServerTest extends Specification {
 
         and: 'StaticGlobalV cross-thread fields are volatile'
         java.lang.reflect.Modifier.isVolatile(MultiWorkerServer.StaticGlobalV.getDeclaredField('socketInspector').modifiers)
-        java.lang.reflect.Modifier.isVolatile(MultiWorkerServer.StaticGlobalV.getDeclaredField('slotWorkerThreadIds').modifiers)
         java.lang.reflect.Modifier.isVolatile(MultiWorkerServer.StaticGlobalV.getDeclaredField('netWorkerThreadIds').modifiers)
         java.lang.reflect.Modifier.isVolatile(MultiWorkerServer.StaticGlobalV.getDeclaredField('infoServerList').modifiers)
 

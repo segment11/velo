@@ -1,5 +1,6 @@
 package io.velo.type
 
+import io.velo.ShardOwner
 import io.velo.*
 import io.velo.persist.Consts
 import spock.lang.Specification
@@ -259,7 +260,7 @@ class RedisHHTest extends Specification {
         dictMap.initDictMap(Consts.testDir)
         dictMap.putDict('key:', dictTrained)
 
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
         def encoded2 = rh.encode(dictTrained)
         def rh3 = RedisHH.decode(encoded2, false)
         then:

@@ -1080,9 +1080,6 @@ public class MultiWorkerServer extends Launcher {
     }
 
     @VisibleForTesting
-    long[] slotWorkerThreadIds;
-
-    @VisibleForTesting
     ShardOwner[] slotWorkerOwners;
 
     @VisibleForTesting
@@ -1107,7 +1104,6 @@ public class MultiWorkerServer extends Launcher {
         int netWorkers = configInject.get(ofInteger(), "netWorkers", 1);
 
         slotWorkerEventloopArray = new Eventloop[slotWorkers];
-        slotWorkerThreadIds = new long[slotWorkers];
         slotWorkerOwners = new ShardOwner[slotWorkers];
 
         // reuse networker thread
@@ -1123,7 +1119,6 @@ public class MultiWorkerServer extends Launcher {
             // bind synchronously on the reused loop thread, before any slot work is scheduled on it
             eventloop.submit(() -> ShardOwner.bindOnWorkerThread(owner)).get();
             slotWorkerOwners[0] = owner;
-            slotWorkerThreadIds[0] = owner.ownerThreadId();
 
             // start schedule
             eventloopAsScheduler(eventloop, 0);
@@ -1147,7 +1142,6 @@ public class MultiWorkerServer extends Launcher {
 
                 slotWorkerEventloopArray[i] = eventloop;
                 slotWorkerOwners[i] = owner;
-                slotWorkerThreadIds[i] = owner.ownerThreadId();
 
                 // start schedule
                 eventloopAsScheduler(eventloop, i);
@@ -1161,7 +1155,6 @@ public class MultiWorkerServer extends Launcher {
             netWorkerThreadIds[i] = eventloop.getEventloopThread().threadId();
         }
 
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = slotWorkerThreadIds;
         MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners = slotWorkerOwners;
         MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = netWorkerThreadIds;
 
@@ -1732,7 +1725,6 @@ public class MultiWorkerServer extends Launcher {
          * Array of slot worker thread IDs.
          * This array is immutable.
          */
-        public volatile long[] slotWorkerThreadIds;
         public volatile ShardOwner[] slotWorkerOwners;
 
         /**
@@ -1802,21 +1794,6 @@ public class MultiWorkerServer extends Launcher {
             this.infoServerList = List.copyOf(newList);
         }
 
-        /**
-         * Gets the index of the current thread in the slot worker thread IDs array.
-         * This method uses an array for performance reasons instead of a hashtable.
-         *
-         * @return the index of the current thread, or -1 if not found
-         */
-        public int getSlotThreadLocalIndexByCurrentThread() {
-            var currentThreadId = Thread.currentThread().threadId();
-            for (int i = 0; i < slotWorkerThreadIds.length; i++) {
-                if (currentThreadId == slotWorkerThreadIds[i]) {
-                    return i;
-                }
-            }
-            return -1;
-        }
 
         /**
          * Gets the index of the current thread in the network worker thread IDs array.

@@ -188,7 +188,7 @@ class DictTest extends Specification {
 
     def 'test init ctx'() {
         given:
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
         def dictMap = DictMap.instance
         dictMap.initDictMap(Consts.testDir)
 
@@ -289,6 +289,7 @@ class DictTest extends Specification {
         dictTrained.initCtx()
         dictTrained.closeCtx()
         dictMap.cleanUp()
+        ShardOwner.unbindForTest()
     }
 
     def 'test metrics'() {
@@ -306,34 +307,14 @@ class DictTest extends Specification {
         dict.compressedRatio() == 0.1
     }
 
-    def 'test compress uses the shard owner index when the legacy scan cannot resolve'() {
+    def 'test compress uses the shard owner index'() {
         given: 'a trained dict whose ctx arrays are already initialised'
-        def savedSlotIds = MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds
-        def savedNetIds = MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds
         assert ConfForGlobal.slotWorkers >= 1
-
-        def dictMap = DictMap.instance
-        dictMap.initDictMap(Consts.testDir)
-        def job = new TrainSampleJob((byte) 0)
-        job.dictSize = 512
-        job.trainSampleMinBodyLength = 1024
+        def dictTrained = trainedDictWithCtx('key:')
         def sampleValueBytes = ('xxxx' * 5 + 'yyyy' * 5 + 'zzzz' * 5).bytes
-        def snowFlake = new SnowFlake(0, 0)
-        def keyPrefix = 'key:'
-        TrainSampleJob.keyPrefixOrSuffixGroupList = [keyPrefix]
-        def sampleToTrainList = []
-        11.times {
-            sampleToTrainList << new TrainSampleJob.TrainSampleKV("key:$it", null, snowFlake.nextId(), sampleValueBytes)
-        }
-        job.resetSampleToTrainList(sampleToTrainList)
-        def dictTrained = job.train().cacheDict().get(keyPrefix)
-        dictMap.putDict(keyPrefix, dictTrained)
 
-        and: 'an owner bound on this thread while both legacy scans resolve nothing'
-        def owner = new ShardOwner(0, null)
-        ShardOwner.bindOnWorkerThread(owner)
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = new long[0]
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = new long[0]
+        and: 'an owner bound on this thread'
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
 
         when: 'compress resolves the slot worker index from the shard owner'
         def compressed = dictTrained.compressByteArray(sampleValueBytes)
@@ -360,10 +341,45 @@ class DictTest extends Specification {
         decompressedSize == sampleValueBytes.length
 
         cleanup:
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = savedSlotIds
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = savedNetIds
         ShardOwner.unbindForTest()
         dictTrained?.closeCtx()
-        dictMap.cleanUp()
+        DictMap.instance.cleanUp()
+    }
+
+    def 'test compress throws without a shard owner'() {
+        given: 'a trained dict whose ctx arrays are initialised, and no owner bound on this thread'
+        assert ConfForGlobal.slotWorkers >= 1
+        ShardOwner.unbindForTest()
+        def dictTrained = trainedDictWithCtx('key:')
+        def sampleValueBytes = ('xxxx' * 5 + 'yyyy' * 5 + 'zzzz' * 5).bytes
+
+        when: 'compress runs on a thread that owns no slot worker'
+        dictTrained.compressByteArray(sampleValueBytes)
+
+        then:
+        thrown(OwnershipViolationException)
+
+        cleanup:
+        dictTrained?.closeCtx()
+        DictMap.instance.cleanUp()
+    }
+
+    private static Dict trainedDictWithCtx(String keyPrefix) {
+        def dictMap = DictMap.instance
+        dictMap.initDictMap(Consts.testDir)
+        def job = new TrainSampleJob((byte) 0)
+        job.dictSize = 512
+        job.trainSampleMinBodyLength = 1024
+        def sampleValueBytes = ('xxxx' * 5 + 'yyyy' * 5 + 'zzzz' * 5).bytes
+        def snowFlake = new SnowFlake(0, 0)
+        TrainSampleJob.keyPrefixOrSuffixGroupList = [keyPrefix]
+        def sampleToTrainList = []
+        11.times {
+            sampleToTrainList << new TrainSampleJob.TrainSampleKV("key:$it", null, snowFlake.nextId(), sampleValueBytes)
+        }
+        job.resetSampleToTrainList(sampleToTrainList)
+        def dictTrained = job.train().cacheDict().get(keyPrefix)
+        dictMap.putDict(keyPrefix, dictTrained)
+        return dictTrained
     }
 }

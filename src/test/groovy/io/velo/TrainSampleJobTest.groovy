@@ -75,7 +75,7 @@ class TrainSampleJobTest extends Specification {
         when:
         def dict = result.cacheDict().get('key:')
         dict.initCtx()
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
         def cr = CompressedValue.compress(sampleValueBytes, dict)
         def cv = new CompressedValue()
         cv.dictSeqOrSpType = dict.seq

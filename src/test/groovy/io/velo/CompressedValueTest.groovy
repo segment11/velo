@@ -474,7 +474,7 @@ class CompressedValueTest extends Specification {
         def result = job.train()
         def dict = result.cacheDict().get('key:')
         dict.initCtx()
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
         def cr4 = CompressedValue.compress(rawBytes, dict)
         then:
         cr4.data().length < rawBytes.length

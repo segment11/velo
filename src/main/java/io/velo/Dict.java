@@ -231,14 +231,26 @@ public class Dict implements Serializable {
      * @param src the source byte array to compress
      * @return the compressed byte array
      */
+    /**
+     * Resolves the slot worker index of the calling thread from its bound {@link ShardOwner}.
+     *
+     * @param what the checked operation, reported in the exception
+     * @return the owning slot worker's index
+     * @throws OwnershipViolationException when no owner is bound on the calling thread
+     */
+    private static int slotWorkerIndex(String what) {
+        var owner = ShardOwner.current();
+        if (owner == null) {
+            throw new OwnershipViolationException(what, -1, -1, Thread.currentThread().threadId());
+        }
+        return owner.workerId();
+    }
+
     public byte[] compressByteArray(byte[] src) {
         if (this == SELF_ZSTD_DICT) {
             return Zstd.compress(src);
         }
-        var owner = ShardOwner.current();
-        var threadIndex = owner != null
-                ? owner.workerId()
-                : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+        var threadIndex = slotWorkerIndex("Dict.compressByteArray");
         var r = ctxCompressArray[threadIndex].compress(src);
         compressedCountTotal.add(1);
         compressBytesTotal.add(src.length);
@@ -260,10 +272,7 @@ public class Dict implements Serializable {
         if (this == SELF_ZSTD_DICT) {
             return (int) Zstd.compressByteArray(dst, dstOffset, dst.length - dstOffset, src, srcOffset, length, Zstd.defaultCompressionLevel());
         }
-        var owner = ShardOwner.current();
-        var threadIndex = owner != null
-                ? owner.workerId()
-                : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+        var threadIndex = slotWorkerIndex("Dict.compressByteArray");
         var n = ctxCompressArray[threadIndex].compressByteArray(dst, dstOffset, dst.length - dstOffset, src, srcOffset, length);
         compressedCountTotal.add(1);
         compressBytesTotal.add(length);
@@ -285,10 +294,7 @@ public class Dict implements Serializable {
         if (this == SELF_ZSTD_DICT) {
             return (int) Zstd.decompressByteArray(dst, dstOffset, dst.length - dstOffset, src, srcOffset, length);
         }
-        var owner = ShardOwner.current();
-        var threadIndex = owner != null
-                ? owner.workerId()
-                : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+        var threadIndex = slotWorkerIndex("Dict.decompressByteArray");
         return decompressCtxArray[threadIndex].decompressByteArray(dst, dstOffset, dst.length - dstOffset, src, srcOffset, length);
     }
 
@@ -307,10 +313,7 @@ public class Dict implements Serializable {
         if (this == SELF_ZSTD_DICT) {
             return (int) Zstd.compressDirectByteBuffer(dstBuffer, dstOffset, dstSize, srcBuffer, srcOffset, length, Zstd.defaultCompressionLevel());
         }
-        var owner = ShardOwner.current();
-        var threadIndex = owner != null
-                ? owner.workerId()
-                : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+        var threadIndex = slotWorkerIndex("Dict.compressByteBuffer");
         var n = ctxCompressArray[threadIndex].compressDirectByteBuffer(dstBuffer, dstOffset, dstSize, srcBuffer, srcOffset, length);
         compressedCountTotal.add(1);
         compressBytesTotal.add(length);
@@ -333,10 +336,7 @@ public class Dict implements Serializable {
         if (this == SELF_ZSTD_DICT) {
             return (int) Zstd.decompressDirectByteBuffer(dstBuffer, dstOffset, dstSize, srcBuffer, srcOffset, length);
         }
-        var owner = ShardOwner.current();
-        var threadIndex = owner != null
-                ? owner.workerId()
-                : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+        var threadIndex = slotWorkerIndex("Dict.decompressByteBuffer");
         return decompressCtxArray[threadIndex].decompressDirectByteBuffer(dstBuffer, dstOffset, dstSize, srcBuffer, srcOffset, length);
     }
 

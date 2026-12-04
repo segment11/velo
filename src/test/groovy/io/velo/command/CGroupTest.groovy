@@ -1,5 +1,6 @@
 package io.velo.command
 
+import io.velo.ShardOwner
 import io.activej.bytebuf.ByteBuf
 import io.activej.eventloop.Eventloop
 import io.activej.net.socket.tcp.ITcpSocket
@@ -72,7 +73,6 @@ class CGroupTest extends Specification {
         // cleanup blocks).
         def extras = []
         def eventloopsToBreak = []
-        def savedSlotThreadIds = MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds
 
         def reply
 
@@ -445,8 +445,7 @@ class CGroupTest extends Specification {
         def slotReply = slotCGroup.execute("client kill ${slotAddrStr}")
         // make the current thread look like THE slot worker (and NOT a net worker);
         // replacing (not appending) keeps the accounting arrays' indexing valid
-        savedSlotThreadIds = MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
         inspector.onWrite(slotWriteSocket, ByteBuf.empty(), 1)
         then:
         slotReply == OKReply.INSTANCE
@@ -692,7 +691,7 @@ class CGroupTest extends Specification {
         cleanup:
         extras.each { unregisterSocketOnInspector(inspector, fixtureEventloop, it) }
         eventloopsToBreak.each { it.breakEventloop() }
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = savedSlotThreadIds
+        ShardOwner.unbindForTest()
         fixture.cleanup()
     }
 
@@ -753,7 +752,6 @@ class CGroupTest extends Specification {
         inspector.initByNetWorkerEventloopArray(eventloopArray, eventloopArray)
         inspector.connectedClientCountArray = [0]
         BlockingList.initBySlotWorkerEventloopArray(eventloopArray)
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [eventloop.getEventloopThread().threadId()]
         MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [eventloop.getEventloopThread().threadId()]
 
         def socket = TcpSocket.wrapChannel(eventloop, SocketChannel.open(),

@@ -1,5 +1,6 @@
 package io.velo.command
 
+import io.velo.ShardOwner
 import io.activej.config.Config
 import io.velo.*
 import io.velo.persist.Consts
@@ -377,7 +378,7 @@ class ManageCommandTest extends Specification {
         reply instanceof BulkReply
 
         when:
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
         // train new dict
         def data15 = new byte[15][]
         data15[1] = 'dict'.bytes

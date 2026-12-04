@@ -1073,6 +1073,8 @@ class BaseCommandTest extends Specification {
     def 'test regular Dict without initCtx fails with NPE'() {
         given:
         // A regular Dict that never had initCtx() called — should fail loudly.
+        // The owner is bound first so the failure is the missing ctx arrays, not the ownership check.
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
         def dict = new Dict()
         dict.dictBytes = new byte[128]
         def data = ('a' * 100).bytes
@@ -1083,6 +1085,9 @@ class BaseCommandTest extends Specification {
 
         then:
         thrown(NullPointerException)
+
+        cleanup:
+        ShardOwner.unbindForTest()
     }
 
     def 'test SELF_ZSTD_DICT compressByteArray safe to call directly'() {
@@ -1117,7 +1122,7 @@ class BaseCommandTest extends Specification {
 
         and:
         FileUtils.forceMkdir(Consts.testDir)
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
         def dictMap = DictMap.instance
         dictMap.initDictMap(Consts.testDir)
         if (dictMap.dictSize() != 0) {
