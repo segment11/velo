@@ -724,7 +724,8 @@ class MultiWorkerServerTest extends Specification {
         LocalPersistTest.prepareLocalPersist((byte) 2, (short) 1)
         def localPersist = LocalPersist.instance
         localPersist.initSlotRuntimeBindings([eventloop0, eventloop1] as Eventloop[], null,
-                [eventloop0.eventloopThread.threadId(), eventloop1.eventloopThread.threadId()] as long[])
+                [ShardOwner.forTestThreadId(0, eventloop0.eventloopThread.threadId()),
+                 ShardOwner.forTestThreadId(1, eventloop1.eventloopThread.threadId())] as ShardOwner[])
         // the write attribution of WAIT is the per slot lsn table, so the binlog has to be on
         localPersist.oneSlot((short) 0).dynConfig.setBinlogOn(true)
 

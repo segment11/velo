@@ -3955,3 +3955,22 @@ slot-worker index from `ShardOwner.current()` only, and `StaticGlobalV.slotWorke
   (27 classes, 551 tests) — 0 failures / 0 errors / 0 skipped. `scripts/jacoco_cover.py`: all five `Dict` and both
   `SocketInspector` `slotWorkerIndex(...)` sites covered; the remaining `Dict` gaps are the pre-existing
   `SELF_ZSTD_DICT` early returns.
+
+### Follow-up — drop the `long[]` `initSlotRuntimeBindings` bridge (human ruling, 2026-12-04)
+
+The human then pointed out that `LocalPersist` still carried `slotWorkerThreadIds`: after the fallback was dropped the
+only remaining occurrence was the parameter of the `@TestOnly long[]` `initSlotRuntimeBindings` bridge, which no
+production code calls. The bridge is deleted, so `LocalPersist` now has a single
+`initSlotRuntimeBindings(Eventloop[], RequestHandler[], ShardOwner[])` entry point and zero `slotWorkerThreadIds`
+references anywhere in `src/main`, `src/test` or `dyn/test`.
+
+- **Call sites migrated (10, all tests)** — `LGroupTest:1297`, `RGroupTest:317, 439, 1142`, `BGroupTest:1724, 2170,
+  3010`, `MultiWorkerServerTest:726`, `LocalPersistTest:624, 688` now pass
+  `[ShardOwner.forTestThreadId(i, tid), …] as ShardOwner[]`, which is exactly what the bridge built internally, so
+  owner identity, `workerId` and null-tolerance are unchanged.
+- **Spec renamed** — `LocalPersistTest.'test slot runtime binding tolerates null thread ids'` →
+  `'test slot runtime binding tolerates null owners'`; it now calls the single overload with `(ShardOwner[]) null` and
+  still covers the null-tolerant path.
+- **Verification** — green: `LocalPersistTest` (20), `MultiWorkerServerTest` (31), `BGroupTest` (51), `RGroupTest` (27),
+  `LGroupTest` (41), `OwnershipViolationTest` (8), `OneSlotTest` (45) — 223 tests, 0 failures / 0 errors / 0 skipped.
+  `grep -rn slotWorkerThreadIds src/main src/test dyn` → no hits; `compileJava` green.

@@ -621,7 +621,8 @@ class LocalPersistTest extends Specification {
         def taskRunnable = new TaskRunnable((byte) 0, (byte) 1)
 
         when: 'startup-style runtime binding + scheduler registration for initialized slots'
-        localPersist.initSlotRuntimeBindings([eventloop] as Eventloop[], null, [tid] as long[])
+        localPersist.initSlotRuntimeBindings([eventloop] as Eventloop[], null,
+                [ShardOwner.forTestThreadId(0, tid)] as ShardOwner[])
         localPersist.initSlotTaskRunnables([taskRunnable] as TaskRunnable[])
 
         then: 'the initialized slot was bound to the worker thread through the long[] bridge and registered with its task runnable'
@@ -685,7 +686,7 @@ class LocalPersistTest extends Specification {
         localPersist.resetForTest()
         localPersist.initSlots((byte) 1, (short) 1, snowFlakes, Consts.persistDir, Config.create())
         def staleTid = 999999L
-        localPersist.initSlotRuntimeBindings(null, null, [staleTid] as long[])
+        localPersist.initSlotRuntimeBindings(null, null, [ShardOwner.forTestThreadId(0, staleTid)] as ShardOwner[])
         localPersist.cleanUp()
         localPersist.resetForTest()
 
@@ -703,7 +704,7 @@ class LocalPersistTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test slot runtime binding tolerates null thread ids'() {
+    def 'test slot runtime binding tolerates null owners'() {
         given: 'an initialized slot without any runtime binding'
         ConfForGlobal.netListenAddress = 'localhost:7379'
         def snowFlakes = [new SnowFlake(1, 1)] as SnowFlake[]
@@ -712,8 +713,8 @@ class LocalPersistTest extends Specification {
         localPersist.initSlots((byte) 1, (short) 1, snowFlakes, Consts.persistDir, Config.create())
         def slot0 = localPersist.ensureOneSlotInitialized((short) 0)
 
-        when: 'the thread id bridge is given null'
-        localPersist.initSlotRuntimeBindings(null, null, (long[]) null)
+        when: 'the owner binding is given null'
+        localPersist.initSlotRuntimeBindings(null, null, (ShardOwner[]) null)
 
         then: 'no owner is published and the slot stays unbound'
         slot0.owner() == null

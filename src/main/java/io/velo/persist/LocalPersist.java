@@ -270,29 +270,6 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
-     * Store the worker runtime binding given as thread ids; each thread id becomes a test-only owner. Test-only
-     * bridge for the specs that bind by thread id.
-     *
-     * @param slotWorkerEventloopArray eventloop per slot worker
-     * @param requestHandlerArray      request handler per slot worker
-     * @param slotWorkerThreadIds      thread id per slot worker
-     */
-    @TestOnly
-    public void initSlotRuntimeBindings(@NotNull Eventloop[] slotWorkerEventloopArray,
-                                        @NotNull RequestHandler[] requestHandlerArray,
-                                        @NotNull long[] slotWorkerThreadIds) {
-        if (slotWorkerThreadIds == null) {
-            initSlotRuntimeBindings(slotWorkerEventloopArray, requestHandlerArray, (ShardOwner[]) null);
-            return;
-        }
-        var owners = new ShardOwner[slotWorkerThreadIds.length];
-        for (int i = 0; i < owners.length; i++) {
-            owners[i] = ShardOwner.forTestThreadId(i, slotWorkerThreadIds[i]);
-        }
-        initSlotRuntimeBindings(slotWorkerEventloopArray, requestHandlerArray, owners);
-    }
-
-    /**
      * Store the per-worker task runnables and register every currently initialized slot with its
      * worker. Slots created later register themselves via {@link #ensureOneSlotInitialized(short)}.
      *
