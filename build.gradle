@@ -57,6 +57,12 @@ compileGroovy {
     groovyOptions.configurationScript = file("config.groovy")
 }
 
+// The Groovy compiler worker daemon defaults to -Xmx512m, which is too small for the @CompileStatic test tree:
+// :compileTestGroovy then fails with "Java heap space". Raise the worker heap for every Groovy compile task.
+tasks.withType(GroovyCompile).configureEach {
+    groovyOptions.forkOptions.memoryMaximumSize = '4g'
+}
+
 def activejVersion = '6.0-beta2'
 
 dependencies {

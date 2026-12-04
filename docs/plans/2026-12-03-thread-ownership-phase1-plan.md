@@ -4007,3 +4007,17 @@ the index is resolved by loop identity inside `SocketInspector`:
   `OneSlotTest.'test get short type'` at `OneSlotTest.groovy:2225` (an LRU-cache / timing assertion); the class passes on
   its own and the re-run of the full set was green (553/553). Not caused by this change, which touches only
   `SocketInspector` / `MultiWorkerServer` net indexing.
+
+### Follow-up 3 — permanent fix for the Gradle worker heap (human request, 2026-12-04)
+
+The environment deviation recorded at the top of this section said a permanent fix "belongs in `build.gradle` and is
+left to the human". The human asked for it, so it is now done:
+
+- **Root cause reproduced** — `./gradlew :compileTestGroovy --rerun` without the init script fails with
+  `> Java heap space` (the Groovy compiler worker daemon defaults to `-Xmx512m`).
+- **Fix** — `build.gradle` now sets `groovyOptions.forkOptions.memoryMaximumSize = '4g'` for every `GroovyCompile` task
+  (`tasks.withType(GroovyCompile).configureEach { … }`, right after the existing `compileGroovy { … }` block).
+- **Verification (no init script)** — `./gradlew :compileTestGroovy --rerun` → `BUILD SUCCESSFUL`;
+  `./gradlew :test --tests "io.velo.ShardOwnerTest"` → green; the full Task 11 regression set **without**
+  `-I /tmp/opencode/workerHeap.init.gradle` → 27 classes, 553 tests, 0 failures / 0 errors / 0 skipped.
+  The init script is therefore no longer needed for this repository.
