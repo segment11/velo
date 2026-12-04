@@ -4,6 +4,8 @@ import io.activej.eventloop.Eventloop;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.velo.BaseCommand;
 import io.velo.DictMap;
+import io.velo.OwnershipViolationException;
+import io.velo.ShardOwner;
 import io.velo.ThreadNeedLocal;
 import io.velo.persist.LocalPersist;
 import io.velo.persist.Wal;
@@ -182,55 +184,74 @@ public class BlockingZSet {
 
     static {
         var initialInners = new Inner[1];
-        initialInners[0] = new Inner(Thread.currentThread().threadId());
+        initialInners[0] = new Inner(ShardOwner.forCurrentThread(0));
         inners = initialInners;
     }
 
     /**
-     * Initializes the slot worker event loop array and creates one {@link Inner} instance per worker thread.
+     * Initializes one {@link Inner} per slot worker from the published owners, and takes the slot worker
+     * event loop array from the owners' event loops.
+     *
+     * @param owners the shard owner per slot worker
+     */
+    public static void initBySlotWorkerOwners(ShardOwner[] owners) {
+        var newInners = new Inner[owners.length];
+        var newEventloopArray = new Eventloop[owners.length];
+        for (int i = 0; i < owners.length; i++) {
+            newInners[i] = new Inner(owners[i]);
+            newEventloopArray[i] = owners[i].eventloop();
+        }
+        BlockingZSet.inners = newInners;
+        BlockingZSet.slotWorkerEventloopArray = newEventloopArray;
+
+        log.info("Blocking zset init by slot worker owners");
+    }
+
+    /**
+     * Test-only bridge: builds one test owner per loop thread and keeps the event loop array as passed.
      *
      * @param slotWorkerEventloopArray the event loop array, one entry per slot worker thread
      */
+    @TestOnly
     public static void initBySlotWorkerEventloopArray(Eventloop[] slotWorkerEventloopArray) {
-        var newInners = new Inner[slotWorkerEventloopArray.length];
-        for (int i = 0; i < slotWorkerEventloopArray.length; i++) {
+        var owners = new ShardOwner[slotWorkerEventloopArray.length];
+        for (int i = 0; i < owners.length; i++) {
             var eventloop = slotWorkerEventloopArray[i];
             var eventloopThread = eventloop.getEventloopThread();
-            newInners[i] = new Inner(eventloopThread != null ? eventloopThread.threadId() : Thread.currentThread().threadId());
+            owners[i] = ShardOwner.forTestThreadId(i, eventloopThread != null ? eventloopThread.threadId() : Thread.currentThread().threadId());
         }
-        BlockingZSet.inners = newInners;
+        initBySlotWorkerOwners(owners);
         BlockingZSet.slotWorkerEventloopArray = slotWorkerEventloopArray;
 
         log.info("Blocking zset init by slot worker eventloop array");
     }
 
     /**
-     * Returns the Inner instance associated with the current thread.
+     * Returns the Inner instance owned by the current thread.
      *
-     * @return the Inner instance, or null if no matching instance is found
+     * @return the Inner instance
+     * @throws OwnershipViolationException when no inner is owned by the current thread
      */
     private static Inner getInner() {
-        var currentThreadId = Thread.currentThread().threadId();
         for (var inner : inners) {
-            if (inner.expectThreadId == currentThreadId) {
+            if (inner.owner.isOwnerThread()) {
                 return inner;
             }
         }
 
-        throw new IllegalStateException("No inner instance found for thread ID: " + currentThreadId);
+        throw new OwnershipViolationException("BlockingZSet inner not found for thread", -1, -1, Thread.currentThread().threadId());
     }
 
     /**
-     * Returns the Inner instance associated with the current thread, or null when the thread is not a
+     * Returns the Inner instance owned by the current thread, or null when the thread is not a
      * registered slot worker. An unregistered thread can not hold waiters, so a notification from it
      * has nothing to do.
      *
      * @return the Inner instance, or null if no matching instance is found
      */
     private static Inner getInnerOrNull() {
-        var currentThreadId = Thread.currentThread().threadId();
         for (var inner : inners) {
-            if (inner.expectThreadId == currentThreadId) {
+            if (inner.owner.isOwnerThread()) {
                 return inner;
             }
         }
@@ -239,18 +260,19 @@ public class BlockingZSet {
     }
 
     @ThreadNeedLocal
-    private static class Inner {
-        public Inner(long expectThreadId) {
-            this.expectThreadId = expectThreadId;
+    static class Inner {
+        Inner(ShardOwner owner) {
+            this.owner = owner;
         }
 
-        final long expectThreadId;
+        final ShardOwner owner;
 
         final HashMap<String, List<PromiseWithMinOrMaxAndCreatedTime>> blockingZSetPromisesByKey = new HashMap<>();
         // only the worker thread owning this Inner mutates keyCount; volatile ensures cross-thread visibility for diagnostics
         private volatile int keyCount;
 
         void addOne(String key, PromiseWithMinOrMaxAndCreatedTime one) {
+            owner.check("BlockingZSet.Inner.addOne");
             var list = blockingZSetPromisesByKey.computeIfAbsent(key, k -> new LinkedList<>());
             if (list.isEmpty()) {
                 keyCount++;
@@ -261,6 +283,7 @@ public class BlockingZSet {
         }
 
         void removeOne(String key, PromiseWithMinOrMaxAndCreatedTime one) {
+            owner.check("BlockingZSet.Inner.removeOne");
             var list = blockingZSetPromisesByKey.get(key);
             if (list == null) {
                 return;

@@ -3,6 +3,8 @@ package io.velo.command
 import io.activej.eventloop.Eventloop
 import io.velo.BaseCommand
 import io.velo.CompressedValue
+import io.velo.OwnershipViolationException
+import io.velo.ShardOwner
 import io.velo.SocketInspectorTest
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.LocalPersist
@@ -563,5 +565,103 @@ class BlockingZSetTest extends Specification {
         cleanup:
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
         localPersist.cleanUp()
+    }
+
+    def 'test inner add one throws on a foreign thread'() {
+        given: 'one inner per slot worker, bound on the slot worker loop thread'
+        def slotWorker = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        slotWorker.keepAlive(true)
+        Thread.start { slotWorker.run() }
+        Thread.sleep(200)
+        BlockingZSet.initBySlotWorkerEventloopArray([slotWorker] as Eventloop[])
+
+        and: 'a waiter registered through the public static entry point on the owner loop'
+        def registered = new CountDownLatch(1)
+        slotWorker.execute {
+            def one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(new AsyncReply(), null, true, System.currentTimeMillis(), 0)
+            BlockingZSet.addOne('key_a', one)
+            registered.countDown()
+        }
+        assert registered.await(2, TimeUnit.SECONDS)
+
+        when: 'the same static entry point runs on the test thread, which is not a slot worker'
+        def foreign = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(new AsyncReply(), null, true, System.currentTimeMillis(), 0)
+        BlockingZSet.addOne('key_b', foreign)
+
+        then:
+        thrown(OwnershipViolationException)
+
+        cleanup:
+        BlockingZSet.clearBlockingZSetPromisesForAllKeys()
+        slotWorker.breakEventloop()
+    }
+
+    def 'test remove by socket from a net worker stays null tolerant'() {
+        given: 'one inner per slot worker, none of them owned by this thread'
+        def slotWorker = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        slotWorker.keepAlive(true)
+        Thread.start { slotWorker.run() }
+        Thread.sleep(200)
+        BlockingZSet.initBySlotWorkerEventloopArray([slotWorker] as Eventloop[])
+
+        when: 'a foreign thread removes by socket'
+        BlockingZSet.removeBySocket(null)
+
+        then:
+        noExceptionThrown()
+
+        cleanup:
+        BlockingZSet.clearBlockingZSetPromisesForAllKeys()
+        slotWorker.breakEventloop()
+    }
+
+    def 'test inner self check throws on a foreign thread'() {
+        given: 'an inner whose owner is bound on a real worker thread'
+        def owner = new ShardOwner(0, null)
+        def bound = new CountDownLatch(1)
+        new Thread({
+            ShardOwner.bindOnWorkerThread(owner)
+            bound.countDown()
+        }).start()
+        assert bound.await(2, TimeUnit.SECONDS)
+        def inner = new BlockingZSet.Inner(owner)
+        def one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(new AsyncReply(), null, true, System.currentTimeMillis(), 0)
+
+        when:
+        inner.addOne('key_a', one)
+
+        then:
+        thrown(OwnershipViolationException)
+
+        when:
+        inner.removeOne('key_a', one)
+
+        then:
+        thrown(OwnershipViolationException)
+    }
+
+    def 'test inner self check passes on the owner thread'() {
+        given: 'an inner whose owner is bound on this thread'
+        def owner = new ShardOwner(0, null)
+        ShardOwner.bindOnWorkerThread(owner)
+        def inner = new BlockingZSet.Inner(owner)
+        def one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(new AsyncReply(), null, true, System.currentTimeMillis(), 0)
+
+        when:
+        inner.addOne('key_a', one)
+        def notRegistered = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(new AsyncReply(), null, true, System.currentTimeMillis(), 0)
+        inner.removeOne('key_a', notRegistered)
+        inner.removeOne('key_a', one)
+
+        then:
+        noExceptionThrown()
+
+        cleanup:
+        ShardOwner.unbindForTest()
+        BlockingZSet.clearBlockingZSetPromisesForAllKeys()
     }
 }

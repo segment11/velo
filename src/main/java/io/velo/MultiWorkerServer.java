@@ -1169,8 +1169,8 @@ public class MultiWorkerServer extends Launcher {
         aclUsers.initBySlotWorkerEventloopArray(slotWorkerEventloopArray);
         aclUsers.loadAclFile();
 
-        BlockingList.initBySlotWorkerEventloopArray(slotWorkerEventloopArray);
-        BlockingZSet.initBySlotWorkerEventloopArray(slotWorkerEventloopArray);
+        BlockingList.initBySlotWorkerOwners(slotWorkerOwners);
+        BlockingZSet.initBySlotWorkerOwners(slotWorkerOwners);
 
         // start primary schedule
         primaryScheduleRunnable = new PrimaryTaskRunnable(loopCount -> {
