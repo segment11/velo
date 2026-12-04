@@ -119,7 +119,6 @@ class MultiWorkerTestHarness {
 
         MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = socketInspector
         MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners = owners
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = new long[0]
     }
 
     /**

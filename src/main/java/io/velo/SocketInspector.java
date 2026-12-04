@@ -1,5 +1,6 @@
 package io.velo;
 
+import io.activej.reactor.Reactor;
 import io.activej.bytebuf.ByteBuf;
 import io.activej.eventloop.Eventloop;
 import io.activej.net.socket.tcp.ITcpSocket;
@@ -903,8 +904,10 @@ public class SocketInspector implements TcpSocket.Inspector {
         log.info("Inspector on connect, remote address={}, clientId={}", remoteAddress, veloUserData.getClientId());
         socketMap.put(remoteAddress, socket);
 
-        var threadIndex = MultiWorkerServer.STATIC_GLOBAL_V.getNetThreadLocalIndexByCurrentThread();
-        connectedClientCountArray[threadIndex]++;
+        var threadIndex = netWorkerIndex();
+        if (threadIndex != -1) {
+            connectedClientCountArray[threadIndex]++;
+        }
 
         if (netWorkerEventloopArray != null && threadIndex >= 0 && threadIndex < netWorkerEventloopArray.length) {
             veloUserData.netWorkerEventloop = netWorkerEventloopArray[threadIndex];
@@ -914,6 +917,25 @@ public class SocketInspector implements TcpSocket.Inspector {
     @Override
     public void onReadTimeout(TcpSocket socket) {
 
+    }
+
+    /**
+     * Resolves the net worker index of the calling thread by looking its reactor up in this inspector's net
+     * worker event loop array.
+     *
+     * @return the net worker index, or -1 when the calling thread does not run one of the net worker loops
+     */
+    private int netWorkerIndex() {
+        var reactor = Reactor.getCurrentReactorOrNull();
+        if (reactor == null || netWorkerEventloopArray == null) {
+            return -1;
+        }
+        for (int i = 0; i < netWorkerEventloopArray.length; i++) {
+            if (netWorkerEventloopArray[i] == reactor) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /**
@@ -938,7 +960,7 @@ public class SocketInspector implements TcpSocket.Inspector {
         assert veloUserData != null;
         veloUserData.netInBytesLength += bytes;
 
-        var threadIndex = MultiWorkerServer.STATIC_GLOBAL_V.getNetThreadLocalIndexByCurrentThread();
+        var threadIndex = netWorkerIndex();
         if (threadIndex != -1) {
             netInBytesLengthArray[threadIndex] += bytes;
         } else {
@@ -970,7 +992,7 @@ public class SocketInspector implements TcpSocket.Inspector {
         assert veloUserData != null;
         veloUserData.netOutBytesLength += bytes;
 
-        var threadIndex = MultiWorkerServer.STATIC_GLOBAL_V.getNetThreadLocalIndexByCurrentThread();
+        var threadIndex = netWorkerIndex();
         if (threadIndex != -1) {
             netOutBytesLengthArray[threadIndex] += bytes;
         } else {
@@ -1095,7 +1117,7 @@ public class SocketInspector implements TcpSocket.Inspector {
         // The guard only matters for a caller that closes a socket from elsewhere (a test, a
         // tool, a future code path): without it connectedClientCountArray[-1]-- throws
         // ArrayIndexOutOfBoundsException and the per-worker client count drifts.
-        var threadIndex = MultiWorkerServer.STATIC_GLOBAL_V.getNetThreadLocalIndexByCurrentThread();
+        var threadIndex = netWorkerIndex();
         if (threadIndex != -1) {
             connectedClientCountArray[threadIndex]--;
         }

@@ -600,11 +600,10 @@ class CGroupTest extends Specification {
         Thread.sleep(200)
         // Make the second net worker visible to the inspector + STATIC_GLOBAL_V
         // so onConnect running on the other reactor finds its thread index.
+        // re-init so the inspector's net loop array holds both loops and loop identity resolves the index
+        inspector.initByNetWorkerEventloopArray([fixtureEventloop] as Eventloop[],
+                [fixtureEventloop, netWorkerEventloop] as Eventloop[])
         inspector.connectedClientCountArray = [0, 0]
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [
-                fixtureEventloop.getEventloopThread().threadId(),
-                netWorkerEventloop.getEventloopThread().threadId()
-        ]
         eventloopsToBreak << netWorkerEventloop
         def otherSocket = SocketInspectorTest.mockTcpSocket(netWorkerEventloop, 46415)
         otherSocket.setInspector(inspector)
@@ -752,7 +751,6 @@ class CGroupTest extends Specification {
         inspector.initByNetWorkerEventloopArray(eventloopArray, eventloopArray)
         inspector.connectedClientCountArray = [0]
         BlockingList.initBySlotWorkerEventloopArray(eventloopArray)
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [eventloop.getEventloopThread().threadId()]
 
         def socket = TcpSocket.wrapChannel(eventloop, SocketChannel.open(),
                 new InetSocketAddress(InetAddress.getByName('127.0.0.1'), 46379), null)

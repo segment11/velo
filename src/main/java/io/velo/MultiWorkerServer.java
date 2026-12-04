@@ -1083,9 +1083,6 @@ public class MultiWorkerServer extends Launcher {
     ShardOwner[] slotWorkerOwners;
 
     @VisibleForTesting
-    long[] netWorkerThreadIds;
-
-    @VisibleForTesting
     boolean isReuseNetWorkerEventloop = false;
 
     @TestOnly
@@ -1149,14 +1146,7 @@ public class MultiWorkerServer extends Launcher {
         }
         logger.info("Slot worker eventloop scheduler started");
 
-        netWorkerThreadIds = new long[netWorkers];
-        for (int i = 0; i < netWorkers; i++) {
-            var eventloop = netWorkerEventloopArray[i];
-            netWorkerThreadIds[i] = eventloop.getEventloopThread().threadId();
-        }
-
         MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners = slotWorkerOwners;
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = netWorkerThreadIds;
 
         var aclUsers = AclUsers.getInstance();
         aclUsers.initBySlotWorkerEventloopArray(slotWorkerEventloopArray);
@@ -1728,12 +1718,6 @@ public class MultiWorkerServer extends Launcher {
         public volatile ShardOwner[] slotWorkerOwners;
 
         /**
-         * Array of network worker thread IDs.
-         * This array is immutable.
-         */
-        public volatile long[] netWorkerThreadIds;
-
-        /**
          * Current failover state for {@code INFO replication} {@code master_failover_state}.
          * Defaults to {@code no-failover}. Set to {@code waiting-for-promotion} or
          * {@code promotion-in-progress} from {@code RoleController} during role transitions
@@ -1795,21 +1779,6 @@ public class MultiWorkerServer extends Launcher {
         }
 
 
-        /**
-         * Gets the index of the current thread in the network worker thread IDs array.
-         * This method uses an array for performance reasons instead of a hashtable.
-         *
-         * @return the index of the current thread, or -1 if not found
-         */
-        public int getNetThreadLocalIndexByCurrentThread() {
-            var currentThreadId = Thread.currentThread().threadId();
-            for (int i = 0; i < netWorkerThreadIds.length; i++) {
-                if (currentThreadId == netWorkerThreadIds[i]) {
-                    return i;
-                }
-            }
-            return -1;
-        }
     }
 
     /**

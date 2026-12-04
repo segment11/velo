@@ -176,7 +176,6 @@ class SocketInspectorTest extends Specification {
         BlockingZSet.initBySlotWorkerEventloopArray(eventloopArray)
 
         when:
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [Thread.currentThread().threadId()]
         inspector.connectedClientCountArray = [0]
         inspector.onConnect(socket)
         inspector.onDisconnect(socket)
@@ -268,9 +267,7 @@ class SocketInspectorTest extends Specification {
         BlockingList.initBySlotWorkerEventloopArray(oneEventloop)
         BlockingZSet.initBySlotWorkerEventloopArray(oneEventloop)
 
-        and: 'stand in for a non-net-worker thread (impossible in production, see the javadoc)'
-        def savedNetWorkerThreadIds = MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [Long.MAX_VALUE] as long[]
+        and: 'the inspector was never inited, so the calling thread is not a net worker (see the javadoc)'
 
         when:
         inspector.onDisconnect(socket)
@@ -279,7 +276,6 @@ class SocketInspectorTest extends Specification {
         noExceptionThrown()
 
         cleanup:
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = savedNetWorkerThreadIds
         inspector.clearAll()
     }
 
@@ -293,9 +289,8 @@ class SocketInspectorTest extends Specification {
      */
     def 'test freshly constructed inspector counts without init (bug 66 regression)'() {
         given:
-        // onConnect runs on a net worker thread; onStart sets the thread-id array before the server accepts.
-        // Simulate one net worker mapped to the current thread.
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [Thread.currentThread().threadId()] as long[]
+        // without init no loop array exists, so bind an owner for the slot branch
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
         def eventloopCurrent = Eventloop.builder()
                 .withCurrentThread()
                 .withIdleInterval(Duration.ofMillis(100))
@@ -330,7 +325,7 @@ class SocketInspectorTest extends Specification {
         dflt.connectionCount.get() == 1
 
         cleanup:
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = null
+        ShardOwner.unbindForTest()
     }
 
     def 'test publish dispatches to net worker eventloop not slot worker'() {
@@ -358,7 +353,6 @@ class SocketInspectorTest extends Specification {
         // Create a socket that is "owned" by the net worker eventloop
         // onConnect sets the netWorkerEventloop in VeloUserDataInSocket
         def socket = mockTcpSocket(netWorkerEventloop)
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [netWorkerEventloop.getEventloopThread().threadId()]
         inspector.connectedClientCountArray = [0]
         // onConnect must run on the net worker eventloop thread (as in production)
         def connectDone = new CountDownLatch(1)
@@ -403,7 +397,6 @@ class SocketInspectorTest extends Specification {
         netWorkerEventloop.breakEventloop()
         slotWorkerEventloop.breakEventloop()
         inspector.clearAll()
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = null
     }
 
     def 'test concurrent subscribe and publish do not throw ConcurrentModificationException'() {
@@ -426,7 +419,6 @@ class SocketInspectorTest extends Specification {
         Eventloop[] netWorkerEventloopArray = [netWorkerEventloop]
         inspector.initByNetWorkerEventloopArray(slotWorkerEventloopArray, netWorkerEventloopArray)
 
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [netWorkerEventloop.getEventloopThread().threadId()]
         inspector.connectedClientCountArray = [0]
 
         def channel = 'concurrent_test'
@@ -497,7 +489,6 @@ class SocketInspectorTest extends Specification {
         netWorkerEventloop.breakEventloop()
         slotWorkerEventloop.breakEventloop()
         inspector.clearAll()
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = null
     }
 
     def 'test subscribe'() {
@@ -732,7 +723,6 @@ class SocketInspectorTest extends Specification {
         BlockingList.initBySlotWorkerEventloopArray(eventloopArray)
         BlockingZSet.initBySlotWorkerEventloopArray(eventloopArray)
 
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [Thread.currentThread().threadId()]
         inspector.connectedClientCountArray = [0]
 
         expect:
@@ -813,7 +803,6 @@ class SocketInspectorTest extends Specification {
         BlockingList.initBySlotWorkerEventloopArray(eventloopArray)
         BlockingZSet.initBySlotWorkerEventloopArray(eventloopArray)
 
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [Thread.currentThread().threadId()]
         inspector.connectedClientCountArray = [0]
 
         when:
@@ -852,7 +841,6 @@ class SocketInspectorTest extends Specification {
         inspector.initByNetWorkerEventloopArray([eventloopCurrent] as Eventloop[], [eventloopCurrent] as Eventloop[])
         BlockingList.initBySlotWorkerEventloopArray([eventloopCurrent] as Eventloop[])
         BlockingZSet.initBySlotWorkerEventloopArray([eventloopCurrent] as Eventloop[])
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = [Thread.currentThread().threadId()] as long[]
         def s1 = mockTcpSocket(eventloopCurrent, 46410)
         def s2 = mockTcpSocket(eventloopCurrent, 46411)
 
@@ -889,10 +877,8 @@ class SocketInspectorTest extends Specification {
 
     def 'test on write from a slot worker uses the shard owner index'() {
         given:
-        def savedNetIds = MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds
         def owner = new ShardOwner(0, null)
         ShardOwner.bindOnWorkerThread(owner)
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = new long[0]
 
         and: 'an inspector sized so the slot fallback index is in range'
         def netWorkers = ConfForGlobal.netWorkers
@@ -908,16 +894,13 @@ class SocketInspectorTest extends Specification {
         inspector.netOutBytesLength() == 10
 
         cleanup:
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = savedNetIds
         ShardOwner.unbindForTest()
     }
 
     def 'test on read from a slot worker uses the shard owner index'() {
         given:
-        def savedNetIds = MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds
         def owner = new ShardOwner(0, null)
         ShardOwner.bindOnWorkerThread(owner)
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = new long[0]
 
         and: 'an inspector sized so the slot fallback index is in range'
         def netWorkers = ConfForGlobal.netWorkers
@@ -933,15 +916,12 @@ class SocketInspectorTest extends Specification {
         inspector.netInBytesLength() == 10
 
         cleanup:
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = savedNetIds
         ShardOwner.unbindForTest()
     }
 
     def 'test on read and write without a shard owner throw'() {
         given: 'no owner bound on this thread, and no net worker either'
-        def savedNetIds = MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds
         ShardOwner.unbindForTest()
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = new long[0]
 
         and: 'an inspector sized so the slot fallback index would be in range'
         def netWorkers = ConfForGlobal.netWorkers
@@ -960,8 +940,57 @@ class SocketInspectorTest extends Specification {
 
         then:
         thrown(OwnershipViolationException)
+    }
+
+    def 'test on connect from a non net worker thread does not throw'() {
+        given: 'an inspector that was never initialised, so the calling thread is not a net worker'
+        def inspector = new SocketInspector(1, 1)
+        def socket = mockTcpSocket()
+
+        when:
+        inspector.onConnect(socket)
+
+        then:
+        noExceptionThrown()
+        inspector.connectionCount.get() == 1
 
         cleanup:
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = savedNetIds
+        inspector.onDisconnect(socket)
+        inspector.clearAll()
+    }
+
+    def 'test on read on a net worker loop resolves by loop identity'() {
+        given: 'an inspector whose net loop array holds the loop the call runs on'
+        def netLoop = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        netLoop.keepAlive(true)
+        Thread.start { netLoop.run() }
+        Thread.sleep(200)
+        def inspector = new SocketInspector(1, 1)
+        inspector.initByNetWorkerEventloopArray([netLoop] as Eventloop[], [netLoop] as Eventloop[])
+        def socket = mockTcpSocket(netLoop)
+
+        when: 'onRead runs on that loop'
+        def done = new CountDownLatch(1)
+        def error = new AtomicReference<Throwable>()
+        netLoop.execute {
+            try {
+                inspector.onRead(socket, ByteBuf.wrapForReading(new byte[10]))
+            } catch (Throwable t) {
+                error.set(t)
+            } finally {
+                done.countDown()
+            }
+        }
+        assert done.await(5, TimeUnit.SECONDS)
+
+        then:
+        error.get() == null
+        inspector.netInBytesLength() == 10
+
+        cleanup:
+        netLoop.breakEventloop()
+        inspector.clearAll()
     }
 }

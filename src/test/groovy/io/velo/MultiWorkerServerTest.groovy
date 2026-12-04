@@ -1689,16 +1689,6 @@ class MultiWorkerServerTest extends Specification {
         def staticGlobalV = MultiWorkerServer.STATIC_GLOBAL_V
 
         when:
-        staticGlobalV.netWorkerThreadIds = [-1L]
-        then:
-        staticGlobalV.netThreadLocalIndexByCurrentThread == -1
-
-        when:
-        staticGlobalV.netWorkerThreadIds = [Thread.currentThread().threadId()]
-        then:
-        staticGlobalV.netThreadLocalIndexByCurrentThread == 0
-
-        when:
         ConfForGlobal.netListenAddress = 'localhost:7379'
         def config = Config.create()
         staticGlobalV.resetInfoServer(config)
@@ -2874,7 +2864,6 @@ class MultiWorkerServerTest extends Specification {
 
         and: 'StaticGlobalV cross-thread fields are volatile'
         java.lang.reflect.Modifier.isVolatile(MultiWorkerServer.StaticGlobalV.getDeclaredField('socketInspector').modifiers)
-        java.lang.reflect.Modifier.isVolatile(MultiWorkerServer.StaticGlobalV.getDeclaredField('netWorkerThreadIds').modifiers)
         java.lang.reflect.Modifier.isVolatile(MultiWorkerServer.StaticGlobalV.getDeclaredField('infoServerList').modifiers)
 
         cleanup:

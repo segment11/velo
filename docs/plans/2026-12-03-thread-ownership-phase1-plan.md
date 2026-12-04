@@ -3974,3 +3974,36 @@ references anywhere in `src/main`, `src/test` or `dyn/test`.
 - **Verification** — green: `LocalPersistTest` (20), `MultiWorkerServerTest` (31), `BGroupTest` (51), `RGroupTest` (27),
   `LGroupTest` (41), `OwnershipViolationTest` (8), `OneSlotTest` (45) — 223 tests, 0 failures / 0 errors / 0 skipped.
   `grep -rn slotWorkerThreadIds src/main src/test dyn` → no hits; `compileJava` green.
+
+### Follow-up 2 — resolve the net worker index by loop identity (human ruling, 2026-12-04)
+
+The human then asked whether `netWorkerThreadIds` could be simplified. Analysis: `MultiWorkerServer` built and published
+a thread-id array only for `StaticGlobalV.getNetThreadLocalIndexByCurrentThread()`, whose sole production reader was
+`SocketInspector` — which already holds the authoritative `netWorkerEventloopArray`. The array is therefore deleted and
+the index is resolved by loop identity inside `SocketInspector`:
+
+- **Production** — new `private int netWorkerIndex()` compares `Reactor.getCurrentReactorOrNull()` with
+  `netWorkerEventloopArray[i]` and returns `-1` when the calling thread runs none of the net loops (same `-1` semantics as
+  before). The four call sites (`onConnect`, `onRead`, `onWrite`, `onDisconnect`) use it, and `onConnect` gained the
+  `if (threadIndex != -1)` guard the other three already had, so a connect from a non-net thread no longer indexes
+  `connectedClientCountArray[-1]`. Deleted: `MultiWorkerServer.netWorkerThreadIds` (field / build / publish),
+  `StaticGlobalV.netWorkerThreadIds` and `getNetThreadLocalIndexByCurrentThread()`.
+- **TDD** — red: `SocketInspectorTest.'test on connect from a non net worker thread does not throw'` failed with
+  `ArrayIndexOutOfBoundsException` and `'test on read on a net worker loop resolves by loop identity'` failed with
+  `OwnershipViolationException: SocketInspector.onRead` (the empty thread-id array pushed the call into the slot branch);
+  both green after the change.
+- **Specs migrated (28 references, 4 files)** — `SocketInspectorTest` drops every `netWorkerThreadIds` write; the
+  "not a net worker" specs now rely on a never-inited inspector (`netWorkerEventloopArray == null`); the bug-66
+  "freshly constructed inspector" spec binds a `ShardOwner` so its `onRead` / `onWrite` still count through the slot
+  branch without any init; `CGroupTest`'s second net worker now re-inits the inspector with both loops;
+  `MultiWorkerServerTest.'test static global v'` lost its net-index half and the volatile assertion;
+  `MultiWorkerTestHarness` no longer publishes the array.
+- **Verification** — green: `SocketInspectorTest` (19), `CGroupTest` (11), `MultiWorkerServerTest` (31),
+  `OwnershipViolationTest` (8), `RequestHandlerTest` (10), `BaseCommandTest` (25) — 104 tests; and the full Task 11
+  regression set — 27 classes, 553 tests, 0 failures / 0 errors / 0 skipped. `scripts/jacoco_cover.py
+  io.velo.SocketInspector`: all four `netWorkerIndex()` sites covered and the new `onConnect` guard's both branches
+  covered; the remaining partials are the pre-existing asserts.
+- **Flake observed once** — the first full regression run after this change failed
+  `OneSlotTest.'test get short type'` at `OneSlotTest.groovy:2225` (an LRU-cache / timing assertion); the class passes on
+  its own and the re-run of the full set was green (553/553). Not caused by this change, which touches only
+  `SocketInspector` / `MultiWorkerServer` net indexing.
