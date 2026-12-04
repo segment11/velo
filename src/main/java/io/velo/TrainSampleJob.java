@@ -23,6 +23,20 @@ public class TrainSampleJob {
     private final byte workerId;
 
     /**
+     * The slot worker that owns this job, or null when it is unbound (per-request instances and fixtures).
+     */
+    private volatile ShardOwner owner;
+
+    /**
+     * Binds this job to its owning slot worker. Called once during startup, after the owners are bound.
+     *
+     * @param owner the owning slot worker's owner
+     */
+    public void bindOwner(ShardOwner owner) {
+        this.owner = owner;
+    }
+
+    /**
      * The number of train operations performed. This field is visible for testing purposes.
      */
     @VisibleForTesting
@@ -68,6 +82,10 @@ public class TrainSampleJob {
      * @param list the new list of samples
      */
     public void resetSampleToTrainList(List<TrainSampleKV> list) {
+        var o = owner;
+        if (o != null) {
+            o.check("TrainSampleJob.resetSampleToTrainList");
+        }
         sampleToTrainListCopy = new ArrayList<>(list);
         removedSampleKVSeqList.clear();
     }
@@ -241,8 +259,13 @@ public class TrainSampleJob {
 
     /**
      * @return the result of the training process
+     * @throws OwnershipViolationException when bound and the calling thread is not the owner thread
      */
     public TrainSampleResult train() {
+        var o = owner;
+        if (o != null) {
+            o.check("TrainSampleJob.train");
+        }
         trainCount++;
         if (trainCount % 100 == 0 || debug.logTrainDict) {
             log.info("Train sample, worker {} train sample list size={}, dict size={}, i am alive",

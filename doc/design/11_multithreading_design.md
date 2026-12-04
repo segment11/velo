@@ -70,7 +70,7 @@ Net workers are ActiveJ worker reactors (thread name `net-worker-<id>`). They:
   readonly connections, cluster `MOVED`, cross-worker detection
 - **resolve the slot list** for every request in a pipeline, via
   `RequestHandler.parseSlots(...)` on the command groups owned by `requestHandlerArray[0]`
-  (`MultiWorkerServer.java:703-706`). This is safe on the net worker only because slot parsing is pure
+  (`MultiWorkerServer.java:772-775`). This is safe on the net worker only because slot parsing is pure
   computation over the request bytes — it never touches slot-owned state
 - forward requests to the owning slot worker
 - encode and write replies
@@ -91,7 +91,7 @@ not drift.
 ### Slot Workers
 
 Slot workers execute command logic (thread name `slot-worker-<i>`). `RequestHandler` instances are created one per
-slot worker (`MultiWorkerServer.java:1711-1713`) and are marked with `@ThreadNeedLocal` because each owns
+slot worker (`MultiWorkerServer.java:1639-1648`) and are marked with `@ThreadNeedLocal` because each owns
 unsynchronized per-worker services (`SnowFlake`, `CompressStats`, `TrainSampleJob`) and dedicated private synchronous
 fast-path instances (`reuseGGroup` for single-key `GET`, `reuseSGroup` for 3-arg `SET`).
 
@@ -108,25 +108,49 @@ is strictly a read-only parser table (never mutated by `handle()`), and `parseSl
 before the handoff.
 
 When `slotWorkers == 1 && netWorkers == 1`, `MultiWorkerServer` sets `isReuseNetWorkerEventloop = true`
-(`MultiWorkerServer.java:1041-1052`) and the slot worker eventloop *is* the net worker eventloop, so
-`RequestHandler.handle` runs inline on the net worker thread instead of being submitted.
+(`MultiWorkerServer.java:1110-1112`) and the slot worker eventloop *is* the net worker eventloop, so
+`RequestHandler.handle` runs inline on the net worker thread instead of being submitted
+(`MultiWorkerServer.java:611-633`).
 
-`OneSlot` protects slot-owned state with `threadIdProtectedForSafe`, and exposes `OneSlot.getRequestHandler()` so any
-cross-slot command closure running on a target slot worker resolves the **target slot worker's** own `SnowFlake`,
-`CompressStats`, `TrainSampleJob`, and `sampleToTrainList` rather than mutating the origin worker's services. Direct
-calls into `OneSlot` must happen on the owning slot worker; cross-slot command paths use `OneSlot.asyncCall()`,
-`OneSlot.asyncRun()`, or `OneSlot.asyncExecute()` to schedule work onto the target slot eventloop.
+`OneSlot` protects slot-owned state with a `ShardOwner` (`OneSlot.owner()`): every owner-checked method starts with
+`owner.check(...)`, which throws `OwnershipViolationException` when it runs on any thread other than the slot's owning
+slot worker (it replaced the former `OneSlot.threadIdProtectedForSafe` thread-id guard). `OneSlot` also exposes `OneSlot.getRequestHandler()` so any cross-slot command closure running on a target
+slot worker resolves the **target slot worker's** own `SnowFlake`, `CompressStats`, `TrainSampleJob`, and
+`sampleToTrainList` rather than mutating the origin worker's services. Direct calls into `OneSlot` must happen on the
+owning slot worker; cross-slot command paths use `OneSlot.asyncCall()`, `OneSlot.asyncRun()`, or
+`OneSlot.asyncExecute()` to schedule work onto the target slot eventloop.
+
+### Shard Owner
+
+There is exactly one `ShardOwner` per slot worker. It is created in `MultiWorkerServer.onStart()` and bound **on the
+worker thread** before the event loop runs (never from a constructor or from the launcher thread), then published to
+`StaticGlobalV.slotWorkerOwners` and `LocalPersist.slotWorkerOwners` before any request is handled.
+
+- `ShardOwner.current()` is the `ThreadLocal` view of the owner; it serves deep call paths that carry no owner
+  parameter, such as the `Dict` zstd-context lookup and the slot-worker counters in `SocketInspector`, in O(1) instead
+  of the former thread-id scan.
+- `ShardOwner.check(what)` is one `long` compare. On a foreign thread it throws `OwnershipViolationException` (a
+  `RuntimeException` carrying `what`, `workerId`, `ownerThreadId` and `currentThreadId`).
+- The worker-owned services (`SnowFlake`, `TrainSampleJob`, the encapsulated `CompressStats`, and every
+  `BlockingList`/`BlockingZSet.Inner`) hold the worker's `ShardOwner` and call `check()` at every mutating entry point,
+  so an off-owner mutation fails loudly instead of corrupting unsynchronized state. A service with **no** owner bound
+  (the per-request `TrainSampleJob` in `ManageCommand`, the `mockAGroup` fixtures) is not worker-owned and stays
+  unchecked, while an unbound `OneSlot` throws.
+- `@ThreadNeedLocal` stays `@Retention(SOURCE)` and advisory; the runtime guarantee comes from the explicit checks,
+  and `MultiWorkerTestHarness` makes a foreign-thread access reachable from tests.
 
 ### Index Workers
 
 Index workers are separate from the net/slot ActiveJ worker pools. They are created inside the persistence subsystem
-through `IndexHandlerPool` and are used for index-oriented or background work. Index handler state is also protected by
-an owner-thread guard and should be accessed through the index worker eventloop APIs.
+through `IndexHandlerPool` and are used for index-oriented or background work. `IndexHandler` keeps its own separate
+owner-thread guard and is out of scope of the `ShardOwner` model (it is a `@BetaExtend` example); it should be accessed
+through the index worker eventloop APIs.
 
 ## Thread-Local And Shared-State Rules
 
 `RequestHandler` is marked `@ThreadNeedLocal`: its `SnowFlake`, `CompressStats`, and `TrainSampleJob` are unsynchronized
-and must only be mutated by the owning slot worker thread. Storage read/write helpers on `BaseCommand` (`set`, `setCv`,
+and must only be mutated by the owning slot worker thread — a rule each of them now enforces itself through its
+`ShardOwner` `check()`. Storage read/write helpers on `BaseCommand` (`set`, `setCv`,
 `getValueBytesByCv`, `handleTrainSampleResult`) and direct callers in command groups look up the owning worker's
 `RequestHandler` via `OneSlot.getRequestHandler()` for the target `slot`, keeping every worker's services lock-free
 even during cross-slot fan-outs (`MSET`, `INGEST`, `RENAME`, `BLMOVE`, etc.).
@@ -142,7 +166,8 @@ Not all shared runtime state is thread-local:
 - `TrainSampleJob` prefix/suffix groups are published as immutable `List` snapshots through an `AtomicReference`.
 - `SocketInspector` uses concurrent maps and atomic counters for cross-worker socket accounting.
 - `BlockingList` and `BlockingZSet` are global state coordinated across slot workers via slot-worker eventloop handoffs
-  and thread-safe completion (`AsyncReply`).
+  and thread-safe completion (`AsyncReply`); their per-worker `Inner` registries are owner-checked, and only the
+  diagnostic counters and socket-close cleanup read them without a check.
 
 When adding new shared state, prefer one of these explicit patterns:
 
@@ -167,7 +192,7 @@ The net-to-slot handoff submits a callback-based computation to the owning slot 
 `Reply` and deferred `AsyncReply` (`CompletableFuture`-backed) results back to the net-worker reactor in a single hop:
 
 ```java
-// MultiWorkerServer.java:666-676
+// MultiWorkerServer.java:687-697
 var p = Promise.ofFuture(targetEventloop.<Reply>submit(cb -> {
     try {
         switch (targetHandler.handle(request, socket)) {
@@ -211,9 +236,10 @@ Velo intentionally trades cross-slot linearizability for lock-free throughput:
 ### Pipeline Barriers
 
 One decode produces a pipeline of `Request` objects, and `handlePipelineSegmented`
-(`MultiWorkerServer.java:731`) splits it at connection-state commands — `auth`, `hello`, `readonly`, `readwrite`
-(`isConnectionStateCommand`, `MultiWorkerServer.java:685`). The barrier's reply is awaited before later requests in
-the pipeline run, so a connection-state change is visible to everything after it.
+(`MultiWorkerServer.java:800-853`) splits it at connection-state commands — `auth`, `hello`, `readonly`, `readwrite`,
+and `wait` (a barrier since the per-slot `WAIT` table has to be snapshotted after the writes of the preceding pipelined
+commands) (`isConnectionStateCommand`, `MultiWorkerServer.java:751-759`). The barrier's reply is awaited before later
+requests in the pipeline run, so a connection-state change is visible to everything after it.
 
 This is a narrow guarantee, not a general atomicity one. Protocol mode and reply mode remain socket-level state
 outside those barriers, so a pipeline is **not** an atomic snapshot of those fields, and replies already in flight may
@@ -258,12 +284,20 @@ During bootstrap:
 - `LocalPersist.initSlots(...)` creates slot-owned persistence state.
 - `AclUsers.initBySlotWorkerEventloopArray(...)` is kept as an API-compatible no-op because ACL now uses one global
   snapshot.
-- `BlockingList.initBySlotWorkerEventloopArray(...)` still records slot worker eventloops for blocking list
+- one `ShardOwner` per slot worker is bound **on the worker thread** before its event loop runs, and
+  `LocalPersist.initSlotRuntimeBindings(..., ShardOwner[])` publishes the owners to every initialized `OneSlot` before
+  the server accepts connections.
+- `BlockingList` / `BlockingZSet` take the same owners through `initBySlotWorkerOwners(ShardOwner[])` for blocking
   coordination.
 
 ## Invariants For New Multithreaded Code
 
-- Do not bypass `OneSlot` owner-thread checks by rewriting `threadIdProtectedForSafe` in production code.
+- Do not rebind a `ShardOwner` in production code, and never bind one from a constructor or from the launcher thread;
+  the owner is bound once, on the worker thread, at startup. An owner-checked service (`OneSlot`, `SnowFlake`,
+  `TrainSampleJob`, `CompressStats`, `BlockingList`/`BlockingZSet.Inner`) is mutated on its owner thread only — use the
+  target slot's `asyncCall`/`asyncRun` instead of touching it directly.
+- Do not swallow `OwnershipViolationException` and never use it as a control-flow signal for an expected condition; a
+  production path that can see it either logs it or converts it into an error reply.
 - Do not close slot-owned resources from a non-owner thread; submit cleanup to the owner eventloop and wait for it.
 - Do not use global flags to change durability behavior for slot-owned WALs.
 - Do not publish mutable shared collections to net/slot workers.

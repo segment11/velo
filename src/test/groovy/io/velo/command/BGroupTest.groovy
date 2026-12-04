@@ -1,5 +1,6 @@
 package io.velo.command
 
+import io.velo.ShardOwner
 import io.activej.eventloop.Eventloop
 import io.activej.bytebuf.ByteBuf
 import io.activej.promise.Promise
@@ -1722,7 +1723,8 @@ class BGroupTest extends Specification {
         def loop2 = workers[1][0]
         LocalPersistTest.prepareLocalPersist(2 as byte, 2 as short)
         localPersist.initSlotRuntimeBindings([loop1, loop2] as Eventloop[], new RequestHandler[2],
-                [workers[0][1] as long, workers[1][1] as long] as long[])
+                [ShardOwner.forTestThreadId(0, workers[0][1] as long),
+                 ShardOwner.forTestThreadId(1, workers[1][1] as long)] as ShardOwner[])
         localPersist.oneSlot(0 as short)
         localPersist.oneSlot(1 as short)
         BlockingList.initBySlotWorkerEventloopArray([loop1, loop2] as Eventloop[])
@@ -2168,7 +2170,8 @@ class BGroupTest extends Specification {
         def mpopLoop2 = workersMpop[1][0]
         LocalPersistTest.prepareLocalPersist(2 as byte, 2 as short)
         localPersist.initSlotRuntimeBindings([mpopLoop1, mpopLoop2] as Eventloop[], new io.velo.RequestHandler[2],
-                [workersMpop[0][1] as long, workersMpop[1][1] as long] as long[])
+                [ShardOwner.forTestThreadId(0, workersMpop[0][1] as long),
+                 ShardOwner.forTestThreadId(1, workersMpop[1][1] as long)] as ShardOwner[])
         localPersist.oneSlot(0 as short)
         localPersist.oneSlot(1 as short)
         BlockingList.initBySlotWorkerEventloopArray([mpopLoop1, mpopLoop2] as Eventloop[])
@@ -3008,7 +3011,8 @@ class BGroupTest extends Specification {
             lpZ.cleanUp()
             LocalPersistTest.prepareLocalPersist(2 as byte, 2 as short)
             lpZ.initSlotRuntimeBindings([zLoop1, zLoop2] as Eventloop[], new RequestHandler[2],
-                    [workersZ[0][1] as long, workersZ[1][1] as long] as long[])
+                    [ShardOwner.forTestThreadId(0, workersZ[0][1] as long),
+                     ShardOwner.forTestThreadId(1, workersZ[1][1] as long)] as ShardOwner[])
             lpZ.oneSlot(0 as short)
             lpZ.oneSlot(1 as short)
             BlockingZSet.initBySlotWorkerEventloopArray([zLoop1, zLoop2] as Eventloop[])

@@ -75,7 +75,7 @@ class TrainSampleJobTest extends Specification {
         when:
         def dict = result.cacheDict().get('key:')
         dict.initCtx()
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
         def cr = CompressedValue.compress(sampleValueBytes, dict)
         def cv = new CompressedValue()
         cv.dictSeqOrSpType = dict.seq
@@ -167,6 +167,99 @@ class TrainSampleJobTest extends Specification {
         then:
         completed
         errors.isEmpty()
+
+        cleanup:
+        TrainSampleJob.keyPrefixOrSuffixGroupList = []
+    }
+
+    def 'test train throws on a foreign thread'() {
+        given: 'a job whose owner is bound on a real worker thread'
+        def job = new TrainSampleJob((byte) 0)
+        def owner = new ShardOwner(0, null)
+        def bound = new CountDownLatch(1)
+        new Thread({
+            ShardOwner.bindOnWorkerThread(owner)
+            bound.countDown()
+        }).start()
+        assert bound.await(2, TimeUnit.SECONDS)
+        job.bindOwner(owner)
+
+        when: 'the test thread, which is not the owner, trains'
+        job.train()
+
+        then:
+        thrown(OwnershipViolationException)
+    }
+
+    def 'test reset sample to train list throws on a foreign thread'() {
+        given: 'a job whose owner is bound on a real worker thread'
+        def job = new TrainSampleJob((byte) 0)
+        def owner = new ShardOwner(0, null)
+        def bound = new CountDownLatch(1)
+        new Thread({
+            ShardOwner.bindOnWorkerThread(owner)
+            bound.countDown()
+        }).start()
+        assert bound.await(2, TimeUnit.SECONDS)
+        job.bindOwner(owner)
+
+        when: 'the test thread, which is not the owner, resets the sample list'
+        job.resetSampleToTrainList([])
+
+        then:
+        thrown(OwnershipViolationException)
+    }
+
+    def 'test owner thread passes the ownership check'() {
+        given: 'an owner bound on this thread'
+        TrainSampleJob.keyPrefixOrSuffixGroupList = ['key:']
+        TrainSampleJob.setDictKeyPrefixEndIndex(5)
+        def job = new TrainSampleJob((byte) 0)
+        job.dictSize = 512
+        job.trainSampleMinBodyLength = 1024
+        def owner = new ShardOwner(0, null)
+        ShardOwner.bindOnWorkerThread(owner)
+        job.bindOwner(owner)
+
+        def sampleValueBytes = ('xxxx' * 5 + 'yyyy' * 5 + 'zzzz' * 5).bytes
+        def snowFlake = new SnowFlake(0, 0)
+        def sampleToTrainList = []
+        11.times {
+            sampleToTrainList << new TrainSampleJob.TrainSampleKV("key:$it", null, snowFlake.nextId(), sampleValueBytes)
+        }
+
+        when: 'the owner thread resets the sample list and trains'
+        job.resetSampleToTrainList(sampleToTrainList)
+        def result = job.train()
+
+        then:
+        result.cacheDict().size() == 1
+
+        cleanup:
+        ShardOwner.unbindForTest()
+        TrainSampleJob.keyPrefixOrSuffixGroupList = []
+    }
+
+    def 'test unbound train sample job is unchecked'() {
+        given: 'a job without an owner, as the per-request instances and the fixtures rely on'
+        TrainSampleJob.keyPrefixOrSuffixGroupList = ['key:']
+        TrainSampleJob.setDictKeyPrefixEndIndex(5)
+        def job = new TrainSampleJob((byte) 0)
+        job.dictSize = 512
+        job.trainSampleMinBodyLength = 1024
+        def sampleValueBytes = ('xxxx' * 5 + 'yyyy' * 5 + 'zzzz' * 5).bytes
+        def snowFlake = new SnowFlake(0, 0)
+        def sampleToTrainList = []
+        11.times {
+            sampleToTrainList << new TrainSampleJob.TrainSampleKV("key:$it", null, snowFlake.nextId(), sampleValueBytes)
+        }
+        job.resetSampleToTrainList(sampleToTrainList)
+
+        when:
+        def result = job.train()
+
+        then:
+        result.cacheDict().size() == 1
 
         cleanup:
         TrainSampleJob.keyPrefixOrSuffixGroupList = []

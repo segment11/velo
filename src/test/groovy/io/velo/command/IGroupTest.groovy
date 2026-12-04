@@ -1,5 +1,6 @@
 package io.velo.command
 
+import io.velo.ShardOwner
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.velo.BaseCommand
 import io.velo.CompressedValue
@@ -684,7 +685,7 @@ class IGroupTest extends Specification {
         when:
         def dictMap = DictMap.instance
         dictMap.initDictMap(Consts.testDir)
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
         // parquet format
         new File(dir, 'test.parquet').bytes = new File('src/test/groovy/sample.parquet').bytes
         new File(dir, 'test.schema').bytes = new File('src/test/groovy/sample.schema').bytes

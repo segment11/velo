@@ -188,7 +188,7 @@ class DictTest extends Specification {
 
     def 'test init ctx'() {
         given:
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = [Thread.currentThread().threadId()]
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
         def dictMap = DictMap.instance
         dictMap.initDictMap(Consts.testDir)
 
@@ -289,6 +289,7 @@ class DictTest extends Specification {
         dictTrained.initCtx()
         dictTrained.closeCtx()
         dictMap.cleanUp()
+        ShardOwner.unbindForTest()
     }
 
     def 'test metrics'() {
@@ -304,5 +305,81 @@ class DictTest extends Specification {
         dict.compressBytesTotal.add(100)
         then:
         dict.compressedRatio() == 0.1
+    }
+
+    def 'test compress uses the shard owner index'() {
+        given: 'a trained dict whose ctx arrays are already initialised'
+        assert ConfForGlobal.slotWorkers >= 1
+        def dictTrained = trainedDictWithCtx('key:')
+        def sampleValueBytes = ('xxxx' * 5 + 'yyyy' * 5 + 'zzzz' * 5).bytes
+
+        and: 'an owner bound on this thread'
+        ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
+
+        when: 'compress resolves the slot worker index from the shard owner'
+        def compressed = dictTrained.compressByteArray(sampleValueBytes)
+
+        then:
+        compressed.length < sampleValueBytes.length
+
+        when: 'the other four entry points resolve it the same way'
+        def dst = new byte[(int) Zstd.compressBound(sampleValueBytes.length)]
+        def compressedSize = dictTrained.compressByteArray(dst, 0, sampleValueBytes, 0, sampleValueBytes.length)
+        def dst2 = new byte[sampleValueBytes.length]
+        dictTrained.decompressByteArray(dst2, 0, compressed, 0, compressed.length)
+        def srcBuffer = ByteBuffer.allocateDirect(1024)
+        srcBuffer.put(sampleValueBytes)
+        def dstBuffer = ByteBuffer.allocateDirect(1024 * 1024)
+        def boundDstSize = (int) Zstd.compressBound(sampleValueBytes.length)
+        def n = dictTrained.compressByteBuffer(dstBuffer, 0, boundDstSize, srcBuffer, 0, sampleValueBytes.length)
+        def src2Buffer = ByteBuffer.allocateDirect(1024)
+        def decompressedSize = dictTrained.decompressByteBuffer(src2Buffer, 0, sampleValueBytes.length, dstBuffer, 0, n)
+
+        then:
+        compressedSize == compressed.length
+        dst2 == sampleValueBytes
+        decompressedSize == sampleValueBytes.length
+
+        cleanup:
+        ShardOwner.unbindForTest()
+        dictTrained?.closeCtx()
+        DictMap.instance.cleanUp()
+    }
+
+    def 'test compress throws without a shard owner'() {
+        given: 'a trained dict whose ctx arrays are initialised, and no owner bound on this thread'
+        assert ConfForGlobal.slotWorkers >= 1
+        ShardOwner.unbindForTest()
+        def dictTrained = trainedDictWithCtx('key:')
+        def sampleValueBytes = ('xxxx' * 5 + 'yyyy' * 5 + 'zzzz' * 5).bytes
+
+        when: 'compress runs on a thread that owns no slot worker'
+        dictTrained.compressByteArray(sampleValueBytes)
+
+        then:
+        thrown(OwnershipViolationException)
+
+        cleanup:
+        dictTrained?.closeCtx()
+        DictMap.instance.cleanUp()
+    }
+
+    private static Dict trainedDictWithCtx(String keyPrefix) {
+        def dictMap = DictMap.instance
+        dictMap.initDictMap(Consts.testDir)
+        def job = new TrainSampleJob((byte) 0)
+        job.dictSize = 512
+        job.trainSampleMinBodyLength = 1024
+        def sampleValueBytes = ('xxxx' * 5 + 'yyyy' * 5 + 'zzzz' * 5).bytes
+        def snowFlake = new SnowFlake(0, 0)
+        TrainSampleJob.keyPrefixOrSuffixGroupList = [keyPrefix]
+        def sampleToTrainList = []
+        11.times {
+            sampleToTrainList << new TrainSampleJob.TrainSampleKV("key:$it", null, snowFlake.nextId(), sampleValueBytes)
+        }
+        job.resetSampleToTrainList(sampleToTrainList)
+        def dictTrained = job.train().cacheDict().get(keyPrefix)
+        dictMap.putDict(keyPrefix, dictTrained)
+        return dictTrained
     }
 }

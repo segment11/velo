@@ -652,10 +652,10 @@ class PGroupTest extends Specification {
         (countReply as IntegerReply).integer == 2
         sf1.lastNextId > 0
         sf0.lastNextId == 0
-        h1.getCompressStats().compressedCount == 1
-        h1.getCompressStats().decompressedCount == 1
-        h0.getCompressStats().compressedCount == 0
-        h0.getCompressStats().decompressedCount == 0
+        h1.getCompressStats().compressedCount() == 1
+        h1.getCompressStats().decompressedCount() == 1
+        h0.getCompressStats().compressedCount() == 0
+        h0.getCompressStats().decompressedCount() == 0
 
         cleanup:
         h0?.stop()

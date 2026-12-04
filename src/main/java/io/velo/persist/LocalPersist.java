@@ -10,6 +10,7 @@ import io.velo.ConfForGlobal;
 import io.velo.ConfVolumeDirsForSlot;
 import io.velo.NeedCleanUp;
 import io.velo.RequestHandler;
+import io.velo.ShardOwner;
 import io.velo.SnowFlake;
 import io.velo.SocketInspector;
 import io.velo.persist.index.IndexHandlerPool;
@@ -90,7 +91,9 @@ public class LocalPersist implements NeedCleanUp {
     private volatile OneSlot[] oneSlots;
 
     // saved by initSlots(...) so ensureOneSlotInitialized(short) can construct slots lazily later
+    // netWorkers is write-only: it is kept for the 5-arg initSlots delegate and its legacy call sites
     private byte netWorkers;
+    private byte slotWorkersForSnowFlake;
     private short slotNumber;
     private SnowFlake[] snowFlakes;
     private boolean binlogOn;
@@ -100,7 +103,7 @@ public class LocalPersist implements NeedCleanUp {
     // worker reactors (including slot-worker-0 during ClusterxCommand lazy init)
     private volatile Eventloop[] slotWorkerEventloopArray;
     private volatile RequestHandler[] requestHandlerArray;
-    private volatile long[] slotWorkerThreadIds;
+    private volatile ShardOwner[] slotWorkerOwners;
     private volatile TaskRunnable[] slotTaskRunnables;
 
     /**
@@ -161,7 +164,7 @@ public class LocalPersist implements NeedCleanUp {
             return existing;
         }
 
-        var i = slot % netWorkers;
+        var i = slot % slotWorkersForSnowFlake;
         var oneSlot = new OneSlot(slot, slotNumber, snowFlakes[i], persistDir, binlogOn);
         oneSlot.initFds();
         if (isDebugMode) {
@@ -222,11 +225,11 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     private void bindOneSlotIfInitialized(@NotNull OneSlot oneSlot) {
-        if (slotWorkerThreadIds == null) {
+        if (slotWorkerOwners == null) {
             return;
         }
-        int i = oneSlot.slot() % slotWorkerThreadIds.length;
-        oneSlot.threadIdProtectedForSafe = slotWorkerThreadIds[i];
+        int i = oneSlot.slot() % slotWorkerOwners.length;
+        oneSlot.setOwner(slotWorkerOwners[i]);
         if (slotWorkerEventloopArray != null) {
             oneSlot.setSlotWorkerEventloop(slotWorkerEventloopArray[i]);
         }
@@ -253,14 +256,14 @@ public class LocalPersist implements NeedCleanUp {
      *
      * @param slotWorkerEventloopArray eventloop per slot worker
      * @param requestHandlerArray      request handler per slot worker
-     * @param slotWorkerThreadIds      thread id per slot worker
+     * @param slotWorkerOwners         shard owner per slot worker
      */
     public void initSlotRuntimeBindings(@NotNull Eventloop[] slotWorkerEventloopArray,
                                         @NotNull RequestHandler[] requestHandlerArray,
-                                        @NotNull long[] slotWorkerThreadIds) {
+                                        @NotNull ShardOwner[] slotWorkerOwners) {
         this.slotWorkerEventloopArray = slotWorkerEventloopArray;
         this.requestHandlerArray = requestHandlerArray;
-        this.slotWorkerThreadIds = slotWorkerThreadIds;
+        this.slotWorkerOwners = slotWorkerOwners;
         for (var oneSlot : initializedOneSlots()) {
             bindOneSlotIfInitialized(oneSlot);
         }
@@ -329,7 +332,7 @@ public class LocalPersist implements NeedCleanUp {
 
         var oneSlot = new OneSlot(slot, eventloop);
         assert eventloop.getEventloopThread() != null;
-        oneSlot.threadIdProtectedForSafe = eventloop.getEventloopThread().threadId();
+        oneSlot.setOwner(ShardOwner.forTestThreadId(0, eventloop.getEventloopThread().threadId()));
 
         if (oneSlots == null || slot >= oneSlots.length) {
             var newSlots = new OneSlot[slot + 1];
@@ -406,6 +409,23 @@ public class LocalPersist implements NeedCleanUp {
                           @NotNull SnowFlake[] snowFlakes,
                           @NotNull File persistDir,
                           @NotNull Config persistConfig) throws IOException {
+        initSlots(netWorkers, slotNumber, snowFlakes, persistDir, persistConfig, netWorkers);
+    }
+
+    /**
+     * @param netWorkers              the number of network workers
+     * @param slotNumber              the number of slots to initialize
+     * @param snowFlakes              the array of SnowFlake instances, one per slot worker
+     * @param persistDir              the directory for persistence storage
+     * @param persistConfig           the configuration for persistence
+     * @param slotWorkersForSnowFlake the number of slot workers, i.e. the modulus for slot -> snow flake
+     * @throws IOException if an I/O error occurs during initialization
+     */
+    public void initSlots(byte netWorkers, short slotNumber,
+                          @NotNull SnowFlake[] snowFlakes,
+                          @NotNull File persistDir,
+                          @NotNull Config persistConfig,
+                          byte slotWorkersForSnowFlake) throws IOException {
         this.persistDir = persistDir;
         this.persistConfig = persistConfig;
 
@@ -416,6 +436,7 @@ public class LocalPersist implements NeedCleanUp {
                 && pendingRoleTransition.phase() != RoleTransitionState.Phase.ABORTED;
 
         this.netWorkers = netWorkers;
+        this.slotWorkersForSnowFlake = slotWorkersForSnowFlake;
         this.slotNumber = slotNumber;
         this.snowFlakes = snowFlakes;
 
@@ -634,11 +655,14 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Rebinds a slot's ownership guard to the given thread ID. Test only; production binds owners at startup.
+     *
      * @param slot     the index of the slot
      * @param threadId the new thread ID to set
      */
+    @TestOnly
     public void fixSlotThreadId(short slot, long threadId) {
-        oneSlots[slot].threadIdProtectedForSafe = threadId;
+        oneSlots[slot].setOwner(ShardOwner.forTestThreadId(0, threadId));
         log.warn("Fix slot thread id, s={}, tid={}", slot, threadId);
     }
 
@@ -648,7 +672,7 @@ public class LocalPersist implements NeedCleanUp {
      */
     public OneSlot currentThreadFirstOneSlot() {
         for (var oneSlot : initializedOneSlots()) {
-            if (oneSlot.threadIdProtectedForSafe == Thread.currentThread().threadId()) {
+            if (oneSlot.isOwnedByCurrentThread()) {
                 return oneSlot;
             }
         }
@@ -662,9 +686,8 @@ public class LocalPersist implements NeedCleanUp {
      */
     public ArrayList<OneSlot> currentThreadSlots() {
         var list = new ArrayList<OneSlot>();
-        var threadId = Thread.currentThread().threadId();
         for (var oneSlot : initializedOneSlots()) {
-            if (oneSlot.threadIdProtectedForSafe == threadId) {
+            if (oneSlot.isOwnedByCurrentThread()) {
                 list.add(oneSlot);
             }
         }
@@ -792,7 +815,7 @@ public class LocalPersist implements NeedCleanUp {
     public void cleanUp() {
         roleTransitionWriteFenced = false;
         for (var oneSlot : initializedOneSlots()) {
-            oneSlot.threadIdProtectedForSafe = Thread.currentThread().threadId();
+            oneSlot.setOwner(ShardOwner.forCurrentThread(0));
             oneSlot.cleanUp();
         }
 
@@ -817,12 +840,13 @@ public class LocalPersist implements NeedCleanUp {
         // lazy-init cached state — must be cleared so a later test session does not construct
         // slots with stale worker bindings / task runnables from a previous session
         netWorkers = 0;
+        slotWorkersForSnowFlake = 0;
         slotNumber = 0;
         snowFlakes = null;
         binlogOn = false;
         slotWorkerEventloopArray = null;
         requestHandlerArray = null;
-        slotWorkerThreadIds = null;
+        slotWorkerOwners = null;
         slotTaskRunnables = null;
     }
 
@@ -837,7 +861,7 @@ public class LocalPersist implements NeedCleanUp {
     /**
      * Asynchronously cleans up all slot-owned persistence resources by submitting
      * cleanup work to each slot's owning eventloop thread. This avoids rewriting
-     * {@code threadIdProtectedForSafe} and ensures resources are closed only after
+     * {@code ShardOwner} and ensures resources are closed only after
      * the owning slot worker has drained in-flight work.
      *
      * @return a {@link CompletableFuture} that completes when all slot cleanups are done

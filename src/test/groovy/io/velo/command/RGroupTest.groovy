@@ -1,5 +1,6 @@
 package io.velo.command
 
+import io.velo.ShardOwner
 import io.activej.eventloop.Eventloop
 import io.velo.*
 import io.velo.decode.Request
@@ -316,7 +317,8 @@ class RGroupTest extends Specification {
         LocalPersistTest.prepareLocalPersist(2 as byte, 2 as short)
         LocalPersist.instance.initSlotRuntimeBindings([randomKeyLoop1, randomKeyLoop2] as Eventloop[],
                 new io.velo.RequestHandler[2],
-                [randomKeyWorkers[0].threadId, randomKeyWorkers[1].threadId] as long[])
+                [ShardOwner.forTestThreadId(0, randomKeyWorkers[0].threadId),
+                 ShardOwner.forTestThreadId(1, randomKeyWorkers[1].threadId)] as ShardOwner[])
 
         and: 'only the slot of the second worker holds keys'
         def otherWorkerCvList = Mock.prepareCompressedValueList(10)
@@ -437,7 +439,8 @@ class RGroupTest extends Specification {
         Eventloop loop2 = workers[1].eventloop
         LocalPersistTest.prepareLocalPersist(2 as byte, 2 as short)
         LocalPersist.instance.initSlotRuntimeBindings([loop1, loop2] as Eventloop[], new RequestHandler[2],
-                [workers[0].threadId, workers[1].threadId] as long[])
+                [ShardOwner.forTestThreadId(0, workers[0].threadId),
+                 ShardOwner.forTestThreadId(1, workers[1].threadId)] as ShardOwner[])
 
         and: 'a source key on worker 1 and a destination key on worker 2'
         def renameGroup = new RGroup(null, null, null)
@@ -1140,7 +1143,8 @@ class RGroupTest extends Specification {
         Eventloop moveLoop2 = moveWorkers[1].eventloop
         LocalPersistTest.prepareLocalPersist(2 as byte, 2 as short)
         LocalPersist.instance.initSlotRuntimeBindings([moveLoop1, moveLoop2] as Eventloop[], new io.velo.RequestHandler[2],
-                [moveWorkers[0].threadId, moveWorkers[1].threadId] as long[])
+                [ShardOwner.forTestThreadId(0, moveWorkers[0].threadId),
+                 ShardOwner.forTestThreadId(1, moveWorkers[1].threadId)] as ShardOwner[])
 
         and: 'a source list on worker 1 and a destination key on worker 2'
         def moveGroup = new RGroup(null, null, null)

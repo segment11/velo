@@ -1,5 +1,6 @@
 package io.velo.command
 
+import io.velo.ShardOwner
 import com.moilioncircle.redis.replicator.rdb.datatype.TTLValue
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueTTLHash
 import com.moilioncircle.redis.replicator.util.TTLByteArrayMap
@@ -1295,7 +1296,8 @@ class LGroupTest extends Specification {
         def slot1Tid = new CompletableFuture<Long>()
         foreignSlotLoop.execute { slot1Tid.complete(Thread.currentThread().threadId()) }
         handOffLocalPersist.initSlotRuntimeBindings([null, foreignSlotLoop] as Eventloop[], null,
-                [Thread.currentThread().threadId(), slot1Tid.get(5, TimeUnit.SECONDS)] as long[])
+                [ShardOwner.forTestThreadId(0, Thread.currentThread().threadId()),
+                 ShardOwner.forTestThreadId(1, slot1Tid.get(5, TimeUnit.SECONDS))] as ShardOwner[])
 
         def handOffLGroup = new LGroup(null, null, null)
         handOffLGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 2))

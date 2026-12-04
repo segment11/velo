@@ -5,6 +5,7 @@ import io.activej.config.Config
 import io.activej.eventloop.Eventloop
 import io.velo.ConfForGlobal
 import io.velo.ConfForSlot
+import io.velo.ShardOwner
 import io.velo.SnowFlake
 import io.velo.repl.RoleTransitionState
 import io.velo.repl.v2.ReplPayloads
@@ -19,7 +20,9 @@ import spock.lang.Specification
 import java.lang.reflect.Modifier
 
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class LocalPersistTest extends Specification {
     static void prepareLocalPersist(byte netWorkers = 1, short slotNumber = 1) {
@@ -45,7 +48,7 @@ class LocalPersistTest extends Specification {
         Modifier.isVolatile(LocalPersist.getDeclaredField('slotTaskRunnables').modifiers)
         Modifier.isVolatile(LocalPersist.getDeclaredField('slotWorkerEventloopArray').modifiers)
         Modifier.isVolatile(LocalPersist.getDeclaredField('requestHandlerArray').modifiers)
-        Modifier.isVolatile(LocalPersist.getDeclaredField('slotWorkerThreadIds').modifiers)
+        Modifier.isVolatile(LocalPersist.getDeclaredField('slotWorkerOwners').modifiers)
     }
 
     def 'test all'() {
@@ -618,11 +621,40 @@ class LocalPersistTest extends Specification {
         def taskRunnable = new TaskRunnable((byte) 0, (byte) 1)
 
         when: 'startup-style runtime binding + scheduler registration for initialized slots'
-        localPersist.initSlotRuntimeBindings([eventloop] as Eventloop[], null, [tid] as long[])
+        localPersist.initSlotRuntimeBindings([eventloop] as Eventloop[], null,
+                [ShardOwner.forTestThreadId(0, tid)] as ShardOwner[])
         localPersist.initSlotTaskRunnables([taskRunnable] as TaskRunnable[])
 
-        then: 'the initialized slot was bound to the worker thread and registered with its task runnable'
-        slot0.threadIdProtectedForSafe == tid
+        then: 'the initialized slot was bound to the worker thread through the long[] bridge and registered with its task runnable'
+        slot0.owner().ownerThreadId() == tid
+        slot0.isOwnedByCurrentThread()
+
+        when: 'the same binding through the shard owner overload, with the owner bound on the loop thread'
+        def owner = new ShardOwner(0, eventloop)
+        def bound = new CountDownLatch(1)
+        eventloop.execute {
+            ShardOwner.bindOnWorkerThread(owner)
+            bound.countDown()
+        }
+        assert bound.await(2, TimeUnit.SECONDS)
+        localPersist.initSlotRuntimeBindings([eventloop] as Eventloop[], null, [owner] as ShardOwner[])
+
+        then: 'the slot is owned by the loop thread, not by the test thread'
+        slot0.owner().is(owner)
+        slot0.slotWorkerEventloop.is(eventloop)
+        !slot0.isOwnedByCurrentThread()
+
+        when: 'the ownership predicate on the owner thread'
+        def ownedInLoop = new AtomicReference<Boolean>()
+        def checked = new CountDownLatch(1)
+        eventloop.execute {
+            ownedInLoop.set(slot0.isOwnedByCurrentThread())
+            checked.countDown()
+        }
+        assert checked.await(2, TimeUnit.SECONDS)
+
+        then:
+        ownedInLoop.get()
 
         when: 'ensureOneSlotInitialized returns the already-initialized slot (no rebuild)'
         def same = localPersist.ensureOneSlotInitialized((short) 0)
@@ -654,7 +686,7 @@ class LocalPersistTest extends Specification {
         localPersist.resetForTest()
         localPersist.initSlots((byte) 1, (short) 1, snowFlakes, Consts.persistDir, Config.create())
         def staleTid = 999999L
-        localPersist.initSlotRuntimeBindings(null, null, [staleTid] as long[])
+        localPersist.initSlotRuntimeBindings(null, null, [ShardOwner.forTestThreadId(0, staleTid)] as ShardOwner[])
         localPersist.cleanUp()
         localPersist.resetForTest()
 
@@ -662,8 +694,31 @@ class LocalPersistTest extends Specification {
         localPersist.initSlots((byte) 1, (short) 1, snowFlakes, Consts.persistDir, Config.create())
         def slot0 = localPersist.ensureOneSlotInitialized((short) 0)
 
-        then: 'the slot must not inherit the stale thread id leaked from the first session'
-        slot0.threadIdProtectedForSafe != staleTid
+        then: 'the slot must not inherit the stale owner leaked from the first session'
+        slot0.owner() == null || !slot0.owner().isBound()
+        !slot0.isOwnedByCurrentThread()
+
+        cleanup:
+        localPersist.cleanUp()
+        localPersist.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test slot runtime binding tolerates null owners'() {
+        given: 'an initialized slot without any runtime binding'
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def snowFlakes = [new SnowFlake(1, 1)] as SnowFlake[]
+        def localPersist = LocalPersist.instance
+        localPersist.resetForTest()
+        localPersist.initSlots((byte) 1, (short) 1, snowFlakes, Consts.persistDir, Config.create())
+        def slot0 = localPersist.ensureOneSlotInitialized((short) 0)
+
+        when: 'the owner binding is given null'
+        localPersist.initSlotRuntimeBindings(null, null, (ShardOwner[]) null)
+
+        then: 'no owner is published and the slot stays unbound'
+        slot0.owner() == null
+        !slot0.isOwnedByCurrentThread()
 
         cleanup:
         localPersist.cleanUp()
@@ -681,5 +736,27 @@ class LocalPersistTest extends Specification {
         java.lang.reflect.Modifier.isFinal(ScanCursor.getDeclaredField('END').modifiers)
         LocalPersist.awaitAllFutures([ok] as java.util.concurrent.CompletableFuture[], 'test-ok')
         !LocalPersist.awaitAllFutures([ok, failed] as java.util.concurrent.CompletableFuture[], 'test-fail')
+    }
+
+    def 'test slots owned by different workers never share a snow flake instance'() {
+        given: 'netWorkers = 2, slotWorkers = 4, slotNumber = 8 via the 6-arg initSlots; snowFlakes = new SnowFlake[4]'
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def localPersist = LocalPersist.instance
+        localPersist.resetForTest()
+        def snowFlakes = new SnowFlake[4]
+        for (int i = 0; i < snowFlakes.length; i++) {
+            snowFlakes[i] = new SnowFlake(1, 1)
+        }
+        localPersist.initSlots((byte) 2, (short) 8, snowFlakes, Consts.persistDir, Config.create(), (byte) 4)
+
+        expect: 'one instance per owner worker (slot % slotWorkers) — not per net worker, not per slot'
+        localPersist.oneSlot((short) 1).getSnowFlake() != localPersist.oneSlot((short) 3).getSnowFlake()
+        localPersist.oneSlot((short) 5).getSnowFlake() != localPersist.oneSlot((short) 7).getSnowFlake()
+        localPersist.oneSlot((short) 1).getSnowFlake() == localPersist.oneSlot((short) 5).getSnowFlake()
+
+        cleanup:
+        localPersist.cleanUp()
+        localPersist.resetForTest()
+        Consts.persistDir.deleteDir()
     }
 }

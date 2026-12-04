@@ -1000,10 +1000,10 @@ public class MultiWorkerServer extends Launcher {
      */
     @Provides
     SnowFlake[] snowFlakes(ConfForSlot confForSlot, Config config) {
-        int slotNumber = config.get(ofInteger(), "slotNumber", (int) LocalPersist.DEFAULT_SLOT_NUMBER);
-        var snowFlakes = new SnowFlake[slotNumber];
+        int slotWorkers = config.get(ofInteger(), "slotWorkers", 1);
+        var snowFlakes = new SnowFlake[slotWorkers];
 
-        for (int i = 0; i < slotNumber; i++) {
+        for (int i = 0; i < slotWorkers; i++) {
             snowFlakes[i] = new SnowFlake(ConfForGlobal.datacenterId, ConfForGlobal.machineId);
         }
         return snowFlakes;
@@ -1080,10 +1080,7 @@ public class MultiWorkerServer extends Launcher {
     }
 
     @VisibleForTesting
-    long[] slotWorkerThreadIds;
-
-    @VisibleForTesting
-    long[] netWorkerThreadIds;
+    ShardOwner[] slotWorkerOwners;
 
     @VisibleForTesting
     boolean isReuseNetWorkerEventloop = false;
@@ -1104,7 +1101,7 @@ public class MultiWorkerServer extends Launcher {
         int netWorkers = configInject.get(ofInteger(), "netWorkers", 1);
 
         slotWorkerEventloopArray = new Eventloop[slotWorkers];
-        slotWorkerThreadIds = new long[slotWorkers];
+        slotWorkerOwners = new ShardOwner[slotWorkers];
 
         // reuse networker thread
         if (slotWorkers == 1 && netWorkers == 1) {
@@ -1115,7 +1112,10 @@ public class MultiWorkerServer extends Launcher {
             slotWorkerEventloopArray[0] = eventloop;
             // networker eventloop is already running
             assert eventloop != null && eventloop.getEventloopThread() != null;
-            slotWorkerThreadIds[0] = eventloop.getEventloopThread().threadId();
+            var owner = new ShardOwner(0, eventloop);
+            // bind synchronously on the reused loop thread, before any slot work is scheduled on it
+            eventloop.submit(() -> ShardOwner.bindOnWorkerThread(owner)).get();
+            slotWorkerOwners[0] = owner;
 
             // start schedule
             eventloopAsScheduler(eventloop, 0);
@@ -1127,18 +1127,18 @@ public class MultiWorkerServer extends Launcher {
                         .build();
                 eventloop.keepAlive(true);
 
+                var owner = new ShardOwner(i, eventloop);
                 var waitLatch = new CountDownLatch(1);
-                final long[] threadIdArray = new long[1];
                 new Thread(() -> {
-                    threadIdArray[0] = Thread.currentThread().threadId();
-                    logger.info("Slot worker eventloop thread created, thread id={}", threadIdArray[0]);
+                    ShardOwner.bindOnWorkerThread(owner);
+                    logger.info("Slot worker eventloop thread created, thread id={}", owner.ownerThreadId());
                     waitLatch.countDown();
                     eventloop.run();
                 }).start();
                 waitLatch.await();
 
                 slotWorkerEventloopArray[i] = eventloop;
-                slotWorkerThreadIds[i] = threadIdArray[0];
+                slotWorkerOwners[i] = owner;
 
                 // start schedule
                 eventloopAsScheduler(eventloop, i);
@@ -1146,21 +1146,14 @@ public class MultiWorkerServer extends Launcher {
         }
         logger.info("Slot worker eventloop scheduler started");
 
-        netWorkerThreadIds = new long[netWorkers];
-        for (int i = 0; i < netWorkers; i++) {
-            var eventloop = netWorkerEventloopArray[i];
-            netWorkerThreadIds[i] = eventloop.getEventloopThread().threadId();
-        }
-
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = slotWorkerThreadIds;
-        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = netWorkerThreadIds;
+        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners = slotWorkerOwners;
 
         var aclUsers = AclUsers.getInstance();
         aclUsers.initBySlotWorkerEventloopArray(slotWorkerEventloopArray);
         aclUsers.loadAclFile();
 
-        BlockingList.initBySlotWorkerEventloopArray(slotWorkerEventloopArray);
-        BlockingZSet.initBySlotWorkerEventloopArray(slotWorkerEventloopArray);
+        BlockingList.initBySlotWorkerOwners(slotWorkerOwners);
+        BlockingZSet.initBySlotWorkerOwners(slotWorkerOwners);
 
         // start primary schedule
         primaryScheduleRunnable = new PrimaryTaskRunnable(loopCount -> {
@@ -1174,10 +1167,18 @@ public class MultiWorkerServer extends Launcher {
         // interval 1s
         primaryScheduleRunnable.arm(1000L);
 
-        // bind slot worker runtime state (eventloop / handler / thread id) and register scheduler
+        // bind each slot worker's snow flake, train sample job and compress stats to its owner, after the owners
+        // are bound on their worker threads and before any slot work is scheduled
+        for (int i = 0; i < slotWorkers; i++) {
+            requestHandlerArray[i].snowFlake.bindOwner(slotWorkerOwners[i]);
+            requestHandlerArray[i].trainSampleJob.bindOwner(slotWorkerOwners[i]);
+            requestHandlerArray[i].compressStats.bindOwner(slotWorkerOwners[i]);
+        }
+
+        // bind slot worker runtime state (eventloop / handler / shard owner) and register scheduler
         // task runnables. replaces the old per-slot fixSlotThreadId loop; lazy slots created later
         // bind themselves via LocalPersist.ensureOneSlotInitialized(short).
-        localPersist.initSlotRuntimeBindings(slotWorkerEventloopArray, requestHandlerArray, slotWorkerThreadIds);
+        localPersist.initSlotRuntimeBindings(slotWorkerEventloopArray, requestHandlerArray, slotWorkerOwners);
         localPersist.initSlotTaskRunnables(scheduleRunnableArray);
 
         localPersist.startIndexHandlerPool();
@@ -1617,7 +1618,7 @@ public class MultiWorkerServer extends Launcher {
             var persistDir = new File(dirFile, "persist");
             var localPersist = LocalPersist.getInstance();
             localPersist.initSlots((byte) netWorkers, (short) slotNumber, snowFlakes, persistDir,
-                    config.getChild("persist"));
+                    config.getChild("persist"), (byte) slotWorkers);
 
             boolean debugMode = config.get(ofBoolean(), "debugMode", false);
             if (debugMode) {
@@ -1714,13 +1715,7 @@ public class MultiWorkerServer extends Launcher {
          * Array of slot worker thread IDs.
          * This array is immutable.
          */
-        public volatile long[] slotWorkerThreadIds;
-
-        /**
-         * Array of network worker thread IDs.
-         * This array is immutable.
-         */
-        public volatile long[] netWorkerThreadIds;
+        public volatile ShardOwner[] slotWorkerOwners;
 
         /**
          * Current failover state for {@code INFO replication} {@code master_failover_state}.
@@ -1783,37 +1778,7 @@ public class MultiWorkerServer extends Launcher {
             this.infoServerList = List.copyOf(newList);
         }
 
-        /**
-         * Gets the index of the current thread in the slot worker thread IDs array.
-         * This method uses an array for performance reasons instead of a hashtable.
-         *
-         * @return the index of the current thread, or -1 if not found
-         */
-        public int getSlotThreadLocalIndexByCurrentThread() {
-            var currentThreadId = Thread.currentThread().threadId();
-            for (int i = 0; i < slotWorkerThreadIds.length; i++) {
-                if (currentThreadId == slotWorkerThreadIds[i]) {
-                    return i;
-                }
-            }
-            return -1;
-        }
 
-        /**
-         * Gets the index of the current thread in the network worker thread IDs array.
-         * This method uses an array for performance reasons instead of a hashtable.
-         *
-         * @return the index of the current thread, or -1 if not found
-         */
-        public int getNetThreadLocalIndexByCurrentThread() {
-            var currentThreadId = Thread.currentThread().threadId();
-            for (int i = 0; i < netWorkerThreadIds.length; i++) {
-                if (currentThreadId == netWorkerThreadIds[i]) {
-                    return i;
-                }
-            }
-            return -1;
-        }
     }
 
     /**

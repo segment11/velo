@@ -2,6 +2,9 @@ package io.velo
 
 import spock.lang.Specification
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
 class SnowFlakeTest extends Specification {
     def 'test all'() {
         given:
@@ -125,5 +128,73 @@ class SnowFlakeTest extends Specification {
         Thread.sleep(2)
         then:
         SnowFlake.asBeginScanSeqEpoch() > epoch
+    }
+
+    def 'test next id throws on a foreign thread'() {
+        given: 'a snow flake whose owner is bound on a real worker thread'
+        def snowFlake = new SnowFlake(1, 1)
+        def owner = new ShardOwner(0, null)
+        def bound = new CountDownLatch(1)
+        new Thread({
+            ShardOwner.bindOnWorkerThread(owner)
+            bound.countDown()
+        }).start()
+        assert bound.await(2, TimeUnit.SECONDS)
+        snowFlake.bindOwner(owner)
+
+        when: 'the test thread, which is not the owner, asks for the next id'
+        snowFlake.nextId()
+
+        then:
+        thrown(OwnershipViolationException)
+    }
+
+    def 'test get last next id throws on a foreign thread'() {
+        given: 'a snow flake whose owner is bound on a real worker thread'
+        def snowFlake = new SnowFlake(1, 1)
+        def owner = new ShardOwner(0, null)
+        def bound = new CountDownLatch(1)
+        new Thread({
+            ShardOwner.bindOnWorkerThread(owner)
+            bound.countDown()
+        }).start()
+        assert bound.await(2, TimeUnit.SECONDS)
+        snowFlake.bindOwner(owner)
+
+        when: 'the test thread, which is not the owner, reads the last id'
+        snowFlake.getLastNextId()
+
+        then:
+        thrown(OwnershipViolationException)
+    }
+
+    def 'test owner thread passes the ownership check'() {
+        given: 'an owner bound on this thread'
+        def snowFlake = new SnowFlake(1, 1)
+        def owner = new ShardOwner(0, null)
+        ShardOwner.bindOnWorkerThread(owner)
+        snowFlake.bindOwner(owner)
+
+        when:
+        def id = snowFlake.nextId()
+
+        then:
+        id > 0
+        snowFlake.getLastNextId() == id
+
+        cleanup:
+        ShardOwner.unbindForTest()
+    }
+
+    def 'test unbound snow flake is unchecked'() {
+        given: 'a snow flake without an owner, as the test constructors rely on'
+        def snowFlake = new SnowFlake(1, 1)
+
+        when:
+        def id = snowFlake.nextId()
+
+        then:
+        id > 0
+        snowFlake.getLastNextId() == id
     }
 }
