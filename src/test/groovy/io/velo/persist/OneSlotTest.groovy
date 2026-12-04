@@ -31,7 +31,56 @@ class OneSlotTest extends Specification {
         expect: 'the write-once slot bindings must be published safely to the other threads'
         Modifier.isVolatile(OneSlot.getDeclaredField('slotWorkerEventloop').modifiers)
         Modifier.isVolatile(OneSlot.getDeclaredField('requestHandler').modifiers)
-        Modifier.isVolatile(OneSlot.getDeclaredField('threadIdProtectedForSafe').modifiers)
+        Modifier.isVolatile(OneSlot.getDeclaredField('owner').modifiers)
+    }
+
+    def 'test unbound slot throws ownership violation'() {
+        given:
+        def oneSlot = new OneSlot(slot)
+
+        when:
+        oneSlot.put('key', 0, new CompressedValue())
+
+        then:
+        thrown(OwnershipViolationException)
+        !oneSlot.isOwnedByCurrentThread()
+    }
+
+    def 'test foreign thread put throws ownership violation'() {
+        given:
+        def oneSlot = new OneSlot(slot)
+        def eventloop = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        eventloop.keepAlive(true)
+        Thread.start { eventloop.run() }
+        Thread.sleep(100)
+        oneSlot.setOwner(new ShardOwner(0, eventloop))
+        def bound = new CountDownLatch(1)
+        eventloop.execute {
+            ShardOwner.bindOnWorkerThread(oneSlot.owner())
+            bound.countDown()
+        }
+        assert bound.await(2, TimeUnit.SECONDS)
+
+        when: 'put from the test thread, which is not the owner'
+        oneSlot.put('key', 0, new CompressedValue())
+
+        then:
+        thrown(OwnershipViolationException)
+        !oneSlot.isOwnedByCurrentThread()
+
+        when: 'the ownership predicate on the owner thread'
+        def ownedOnOwnerThread = new AtomicReference<Boolean>()
+        def checked = new CountDownLatch(1)
+        eventloop.execute {
+            ownedOnOwnerThread.set(oneSlot.isOwnedByCurrentThread())
+            checked.countDown()
+        }
+        assert checked.await(2, TimeUnit.SECONDS)
+
+        then:
+        ownedOnOwnerThread.get()
     }
 
     def 'test getRequestHandler'() {
@@ -67,7 +116,7 @@ class OneSlotTest extends Specification {
                 .withIdleInterval(Duration.ofMillis(100))
                 .build()
         def oneSlot2 = new OneSlot(slot, eventloopCurrent)
-        oneSlot2.threadIdProtectedForSafe = Thread.currentThread().threadId()
+        oneSlot2.setSlotWorkerThreadId(Thread.currentThread().threadId())
         def call = oneSlot2.asyncCall(() -> 1)
         def run = oneSlot2.asyncRun { println 'async run' }
         eventloopCurrent.run()
@@ -263,7 +312,7 @@ class OneSlotTest extends Specification {
         f.get()
 
         cleanup:
-        oneSlot.threadIdProtectedForSafe = Thread.currentThread().threadId()
+        oneSlot.setSlotWorkerThreadId(Thread.currentThread().threadId())
         oneSlot.cleanUp()
         Consts.persistDir.deleteDir()
         volumeDirs?.each { it.deleteDir() }
@@ -378,7 +427,7 @@ class OneSlotTest extends Specification {
         oneSlot.slotWorkerEventloop = eventloop
         oneSlot.requestHandler = requestHandler
         Thread.sleep(100)
-        oneSlot.threadIdProtectedForSafe = eventloop.eventloopThread.threadId()
+        oneSlot.setSlotWorkerThreadId(eventloop.eventloopThread.threadId())
 
         def eventloopCurrent = Eventloop.builder()
                 .withCurrentThread()
@@ -421,7 +470,7 @@ class OneSlotTest extends Specification {
 
         when:
         oneSlot.slotWorkerEventloop = eventloopCurrent
-        oneSlot.threadIdProtectedForSafe = Thread.currentThread().threadId()
+        oneSlot.setSlotWorkerThreadId(Thread.currentThread().threadId())
         def p11 = oneSlot.asyncRun { println 'async run' }
         eventloopCurrent.run()
         then:
@@ -887,7 +936,7 @@ class OneSlotTest extends Specification {
         boolean exception = false
         try {
             oneSlot.getExpireAt(key, sKey.bucketIndex(), sKey.keyHash())
-        } catch (IllegalStateException e) {
+        } catch (OwnershipViolationException e) {
             println e.message
             exception = true
         }

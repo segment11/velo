@@ -18,7 +18,9 @@ import io.velo.DictMap;
 import io.velo.KeyHash;
 import io.velo.MultiWorkerServer;
 import io.velo.NeedCleanUp;
+import io.velo.OwnershipViolationException;
 import io.velo.RequestHandler;
+import io.velo.ShardOwner;
 import io.velo.SnowFlake;
 import io.velo.StaticMemoryPrepareBytesStats;
 import io.velo.command.BlockingList;
@@ -478,7 +480,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return the newly started {@link UpstreamSession}
      */
     public UpstreamSession attachUpstream(@NotNull String host, int port) {
-        checkCurrentThreadId();
+        checkOwner();
         var prev = this.upstreamSession;
         this.upstreamSession = null;
         if (prev != null) {
@@ -578,7 +580,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @throws IOException if dynamic config persistence fails
      */
     public void detachUpstream() throws IOException {
-        checkCurrentThreadId();
+        checkOwner();
         var prev = this.upstreamSession;
         this.upstreamSession = null;
         if (prev != null) {
@@ -602,7 +604,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * Must run on this slot's worker thread.
      */
     public void closeReplicationForRelease() {
-        checkCurrentThreadId();
+        checkOwner();
         var prev = this.upstreamSession;
         this.upstreamSession = null;
         if (prev != null) {
@@ -660,7 +662,8 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return true when the current thread is the slot owner thread
      */
     public boolean isOwnedByCurrentThread() {
-        return Thread.currentThread().threadId() == threadIdProtectedForSafe;
+        var o = owner;
+        return o != null && o.isOwnerThread();
     }
 
     /**
@@ -670,8 +673,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return a promise completing when the runnable finishes
      */
     public Promise<Void> asyncRun(@NotNull RunnableEx runnableEx) {
-        var threadId = Thread.currentThread().threadId();
-        if (threadId == threadIdProtectedForSafe) {
+        if (isOwnedByCurrentThread()) {
             try {
                 runnableEx.run();
                 return Promise.complete();
@@ -709,8 +711,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @param runnable the work to run
      */
     public void asyncExecute(@NotNull Runnable runnable) {
-        var threadId = Thread.currentThread().threadId();
-        if (threadId == threadIdProtectedForSafe) {
+        if (isOwnedByCurrentThread()) {
             try {
                 runnable.run();
                 return;
@@ -731,8 +732,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return a promise completing with the supplier's result
      */
     public <T> Promise<T> asyncCall(@NotNull SupplierEx<T> supplierEx) {
-        var threadId = Thread.currentThread().threadId();
-        if (threadId == threadIdProtectedForSafe) {
+        if (isOwnedByCurrentThread()) {
             try {
                 return Promise.of(supplierEx.get());
             } catch (Exception e) {
@@ -1596,11 +1596,12 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         });
     }
 
-    private void checkCurrentThreadId() {
-        var threadId = Thread.currentThread().threadId();
-        if (threadId != threadIdProtectedForSafe) {
-            throw new IllegalStateException("Thread id not match, thread id=" + threadId + ", thread id protected for safe=" + threadIdProtectedForSafe);
+    private void checkOwner() {
+        var o = owner;
+        if (o == null) {
+            throw new OwnershipViolationException("OneSlot owner not bound", -1, -1, Thread.currentThread().threadId());
         }
+        o.check("OneSlot");
     }
 
     /**
@@ -1612,7 +1613,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return the expiry timestamp in millis, or null if the key is absent or expired
      */
     public Long getExpireAt(String key, int bucketIndex, long keyHash) {
-        checkCurrentThreadId();
+        checkOwner();
 
         var walGroupIndex = Wal.calcWalGroupIndex(bucketIndex);
         var targetWal = walArray[walGroupIndex];
@@ -1669,7 +1670,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         };
 
         var loop = slotWorkerEventloop;
-        if (loop == null || Thread.currentThread().threadId() == threadIdProtectedForSafe) {
+        if (loop == null || isOwnedByCurrentThread()) {
             task.run();
         } else {
             loop.execute(task);
@@ -1687,7 +1688,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      *         key does not exist
      */
     public byte getShortType(String key, int bucketIndex, long keyHash) {
-        checkCurrentThreadId();
+        checkOwner();
 
         var isExpiredFlagArray = new boolean[1];
         var cvEncodedFromWal = getFromWal(key, bucketIndex, isExpiredFlagArray);
@@ -1759,7 +1760,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return the value as a buffer or compressed value, or null if absent or expired
      */
     public BufOrCompressedValue get(String key, int bucketIndex, long keyHash) {
-        checkCurrentThreadId();
+        checkOwner();
 
         var isExpiredFlagArray = new boolean[1];
         var cvEncodedFromWal = getFromWal(key, bucketIndex, isExpiredFlagArray);
@@ -1865,7 +1866,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return the decoded {@link CompressedValue}, or {@code null} if the referenced segment is unavailable
      */
     public @Nullable CompressedValue readCompressedValueFromBucketValue(@NotNull String key, long keyHash, @NotNull byte[] valueBytes) {
-        checkCurrentThreadId();
+        checkOwner();
 
         var keyBytes = Wal.keyBytes(key);
         if (!PersistValueMeta.isPvm(valueBytes)) {
@@ -1921,7 +1922,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return {@code true} if an entry exists in {@link KeyLoader} for this key
      */
     public boolean hasKeyInKeyBuckets(int bucketIndex, @NotNull String key, long keyHash) {
-        checkCurrentThreadId();
+        checkOwner();
         return keyLoader != null && keyLoader.getExpireAtAndSeqByKey(bucketIndex, key, keyHash) != null;
     }
 
@@ -1953,7 +1954,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     byte[] getFromWal(@NotNull String key, int bucketIndex, boolean[] isExpiredFlagArray) {
-        checkCurrentThreadId();
+        checkOwner();
 
         var walGroupIndex = Wal.calcWalGroupIndex(bucketIndex);
         var targetWal = walArray[walGroupIndex];
@@ -1984,7 +1985,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return true if the key exists
      */
     public boolean exists(@NotNull String key, int bucketIndex, long keyHash) {
-        checkCurrentThreadId();
+        checkOwner();
 
         var isExpiredFlagArray = new boolean[1];
         var cvEncodedFromWal = getFromWal(key, bucketIndex, isExpiredFlagArray);
@@ -2018,7 +2019,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return true if the key existed and was removed
      */
     public boolean remove(@NotNull String key, int bucketIndex, long keyHash) {
-        checkCurrentThreadId();
+        checkOwner();
 
         if (exists(key, bucketIndex, keyHash)) {
             removeDelay(key, bucketIndex, keyHash);
@@ -2036,7 +2037,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @param keyHash     the key hash
      */
     public void removeDelay(@NotNull String key, int bucketIndex, long keyHash) {
-        checkCurrentThreadId();
+        checkOwner();
 
         if (bigKeyTopK != null) {
             bigKeyTopK.remove(key);
@@ -2100,7 +2101,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      */
     public boolean removeIfSeqBigger(@NotNull String key, int bucketIndex, long keyHash, long seq,
                                      boolean ignoreReadonly, boolean appendToBinlog) {
-        checkCurrentThreadId();
+        checkOwner();
 
         if (isReadonly() && !ignoreReadonly) {
             throw new ReadonlyException();
@@ -2153,16 +2154,34 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         return true;
     }
 
-    volatile long threadIdProtectedForSafe = -1;
+    private volatile ShardOwner owner;
 
     /**
-     * Binds this slot's thread ownership guard to the given thread ID. Test only.
+     * Binds this slot to its owning slot worker. Called by {@code LocalPersist} when the slot worker owners are
+     * published at startup, and for lazily created slots.
+     *
+     * @param owner the owning slot worker's owner
+     */
+    public void setOwner(@Nullable ShardOwner owner) {
+        this.owner = owner;
+    }
+
+    /**
+     * @return the owning slot worker's owner, or null when the slot is not bound
+     */
+    public @Nullable ShardOwner owner() {
+        return owner;
+    }
+
+    /**
+     * Binds this slot's ownership guard to the given thread ID without binding the thread-local current owner.
+     * Test only.
      *
      * @param threadId the owning thread ID
      */
     @TestOnly
     public void setSlotWorkerThreadId(long threadId) {
-        this.threadIdProtectedForSafe = threadId;
+        this.owner = ShardOwner.forTestThreadId(0, threadId);
     }
 
     @VisibleForTesting
@@ -2232,7 +2251,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      */
     public boolean putIfSeqBigger(@NotNull String key, int bucketIndex, @NotNull CompressedValue cv,
                                   boolean ignoreReadonly, boolean appendToBinlog) {
-        checkCurrentThreadId();
+        checkOwner();
 
         if (isReadonly() && !ignoreReadonly) {
             throw new ReadonlyException();
@@ -2269,7 +2288,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
     private void put(@NotNull String key, int bucketIndex, @NotNull CompressedValue cv,
                      boolean isFromMerge, boolean ignoreReadonly, boolean appendToBinlog) {
-        checkCurrentThreadId();
+        checkOwner();
 
         // before put check for better performance, todo
         if (isReadonly() && !ignoreReadonly) {
@@ -2500,7 +2519,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @param appendToBinlog whether to append a {@code FLUSH} record to {@code seqBinlog} when enabled
      */
     public void flush(boolean appendToBinlog) {
-        checkCurrentThreadId();
+        checkOwner();
 
         log.warn("One slot flush, s={}", slot);
 
@@ -2623,7 +2642,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     byte[] readForMerge(int beginSegmentIndex, int segmentCount) {
-        checkCurrentThreadId();
+        checkOwner();
 
         if (!hasData(beginSegmentIndex, segmentCount)) {
             return null;
@@ -2639,7 +2658,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return the raw segment bytes, or null if the range has no data
      */
     public byte[] readForRepl(int beginSegmentIndex) {
-        checkCurrentThreadId();
+        checkOwner();
 
         if (!hasData(beginSegmentIndex, ConfForSlot.global.confChunk.onceReadSegmentCountWhenRepl)) {
             return null;
@@ -2650,7 +2669,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
     @Override
     public void cleanUp() {
-        checkCurrentThreadId();
+        checkOwner();
 
         // close wal raf
         if (raf != null) {
@@ -2917,7 +2936,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @throws IOException if dynamic config persistence fails
      */
     public void prepareForMasterRole() throws IOException {
-        checkCurrentThreadId();
+        checkOwner();
         log.warn("Repl prepare for master role, slot={}", slot);
         var prev = this.upstreamSession;
         this.upstreamSession = null;
@@ -2937,7 +2956,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @throws IOException if binlog rebasing or config persistence fails
      */
     public void commitAsMasterRole(long newReplId) throws IOException {
-        checkCurrentThreadId();
+        checkOwner();
         if (commitPreparedAsMasterForceThrowForTest) {
             throw new IOException("Commit prepared master forced failure");
         }
@@ -2968,7 +2987,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @throws IOException if config persistence fails
      */
     public void prepareForSlaveRole() throws IOException {
-        checkCurrentThreadId();
+        checkOwner();
         if (dynConfig != null) {
             if (!isReadonly()) {
                 setReadonly(true);
@@ -2998,7 +3017,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @throws IOException if config persistence fails
      */
     public void commitAsSlaveRole(@NotNull String host, int port) throws IOException {
-        checkCurrentThreadId();
+        checkOwner();
         if (dynConfig != null) {
             if (!isReadonly()) {
                 setReadonly(true);
@@ -3030,7 +3049,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @throws IOException if config persistence fails
      */
     public void addUpstream(@NotNull String host, int port) throws IOException {
-        checkCurrentThreadId();
+        checkOwner();
         if (metaChunkSegmentIndex != null) {
             metaChunkSegmentIndex.clearUpstreamCheckpoint();
         }

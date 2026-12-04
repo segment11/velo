@@ -792,6 +792,70 @@ class MultiWorkerServerTest extends Specification {
         eventloop1.breakEventloop()
     }
 
+    def 'test on start binds one shard owner per slot worker'() {
+        given:
+        def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
+        def config = Config.create()
+                .with('doFileLock', "false")
+                .with('slotNumber', '1')
+                .with('slotWorkers', '2')
+                .with('netWorkers', '1')
+                .with("net.listenAddresses", "localhost:7379")
+
+        def eventloop0 = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        eventloop0.keepAlive(true)
+        Thread.start { eventloop0.run() }
+        Thread.sleep(100)
+
+        def socket = SocketInspectorTest.mockTcpSocket(eventloop0)
+        def inspector = new SocketInspector()
+        inspector.initByNetWorkerEventloopArray([eventloop0] as Eventloop[], [eventloop0] as Eventloop[])
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = inspector
+
+        LocalPersistTest.prepareLocalPersist((byte) 2, (short) 1)
+        LocalPersist.instance.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
+
+        def m = new MultiWorkerServer()
+        m.configInject = config
+        m.primaryReactor(config)
+        m.netWorkerEventloopArray = [eventloop0] as Eventloop[]
+        m.requestHandlerArray = new RequestHandler[2]
+        m.requestHandlerArray[0] = new RequestHandler((byte) 0, (byte) 2, (short) 1, new SnowFlake(1, 1), config)
+        m.requestHandlerArray[1] = new RequestHandler((byte) 1, (byte) 2, (short) 1, new SnowFlake(2, 1), config)
+        m.scheduleRunnableArray = new TaskRunnable[2]
+        m.scheduleRunnableArray[0] = new TaskRunnable((byte) 0, (byte) 2)
+        m.scheduleRunnableArray[1] = new TaskRunnable((byte) 1, (byte) 2)
+        m.socketInspector = inspector
+        m.onStart()
+
+        AclUsers.instance.initForTest()
+
+        expect: 'one owner per slot worker, each bound on its own worker thread'
+        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners.length == 2
+        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners.eachWithIndex { owner, i ->
+            assert owner.workerId() == i
+            assert owner.ownerThreadId() == MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds[i]
+            def current = new AtomicReference<ShardOwner>()
+            def latched = new CountDownLatch(1)
+            m.slotWorkerEventloopArray[i].execute {
+                current.set(ShardOwner.current())
+                latched.countDown()
+            }
+            assert latched.await(2, TimeUnit.SECONDS)
+            assert current.get().is(owner)
+        }
+        LocalPersist.instance.oneSlot((short) 0).owner().is(MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners[0])
+
+        cleanup:
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector
+        if (m?.primaryScheduleRunnable != null) {
+            m.onStop()
+        }
+        eventloop0.breakEventloop()
+    }
+
     def 'test pipeline connection state command at end'() {
         given:
         def oldClusterEnabled = ConfForGlobal.clusterEnabled

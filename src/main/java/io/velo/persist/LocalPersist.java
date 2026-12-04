@@ -10,6 +10,7 @@ import io.velo.ConfForGlobal;
 import io.velo.ConfVolumeDirsForSlot;
 import io.velo.NeedCleanUp;
 import io.velo.RequestHandler;
+import io.velo.ShardOwner;
 import io.velo.SnowFlake;
 import io.velo.SocketInspector;
 import io.velo.persist.index.IndexHandlerPool;
@@ -101,6 +102,7 @@ public class LocalPersist implements NeedCleanUp {
     private volatile Eventloop[] slotWorkerEventloopArray;
     private volatile RequestHandler[] requestHandlerArray;
     private volatile long[] slotWorkerThreadIds;
+    private volatile ShardOwner[] slotWorkerOwners;
     private volatile TaskRunnable[] slotTaskRunnables;
 
     /**
@@ -222,11 +224,11 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     private void bindOneSlotIfInitialized(@NotNull OneSlot oneSlot) {
-        if (slotWorkerThreadIds == null) {
+        if (slotWorkerOwners == null) {
             return;
         }
-        int i = oneSlot.slot() % slotWorkerThreadIds.length;
-        oneSlot.threadIdProtectedForSafe = slotWorkerThreadIds[i];
+        int i = oneSlot.slot() % slotWorkerOwners.length;
+        oneSlot.setOwner(slotWorkerOwners[i]);
         if (slotWorkerEventloopArray != null) {
             oneSlot.setSlotWorkerEventloop(slotWorkerEventloopArray[i]);
         }
@@ -253,17 +255,49 @@ public class LocalPersist implements NeedCleanUp {
      *
      * @param slotWorkerEventloopArray eventloop per slot worker
      * @param requestHandlerArray      request handler per slot worker
-     * @param slotWorkerThreadIds      thread id per slot worker
+     * @param slotWorkerOwners         shard owner per slot worker
      */
     public void initSlotRuntimeBindings(@NotNull Eventloop[] slotWorkerEventloopArray,
                                         @NotNull RequestHandler[] requestHandlerArray,
-                                        @NotNull long[] slotWorkerThreadIds) {
+                                        @NotNull ShardOwner[] slotWorkerOwners) {
         this.slotWorkerEventloopArray = slotWorkerEventloopArray;
         this.requestHandlerArray = requestHandlerArray;
-        this.slotWorkerThreadIds = slotWorkerThreadIds;
+        this.slotWorkerThreadIds = slotWorkerOwners == null ? null : threadIdsOf(slotWorkerOwners);
+        this.slotWorkerOwners = slotWorkerOwners;
         for (var oneSlot : initializedOneSlots()) {
             bindOneSlotIfInitialized(oneSlot);
         }
+    }
+
+    /**
+     * Store the worker runtime binding given as thread ids; each thread id becomes a test-only owner, so the slot
+     * worker owners array stays in step with the thread ids. Test-only bridge for the specs that bind by thread id.
+     *
+     * @param slotWorkerEventloopArray eventloop per slot worker
+     * @param requestHandlerArray      request handler per slot worker
+     * @param slotWorkerThreadIds      thread id per slot worker
+     */
+    @TestOnly
+    public void initSlotRuntimeBindings(@NotNull Eventloop[] slotWorkerEventloopArray,
+                                        @NotNull RequestHandler[] requestHandlerArray,
+                                        @NotNull long[] slotWorkerThreadIds) {
+        if (slotWorkerThreadIds == null) {
+            initSlotRuntimeBindings(slotWorkerEventloopArray, requestHandlerArray, (ShardOwner[]) null);
+            return;
+        }
+        var owners = new ShardOwner[slotWorkerThreadIds.length];
+        for (int i = 0; i < owners.length; i++) {
+            owners[i] = ShardOwner.forTestThreadId(i, slotWorkerThreadIds[i]);
+        }
+        initSlotRuntimeBindings(slotWorkerEventloopArray, requestHandlerArray, owners);
+    }
+
+    private static long[] threadIdsOf(@NotNull ShardOwner[] owners) {
+        var threadIds = new long[owners.length];
+        for (int i = 0; i < owners.length; i++) {
+            threadIds[i] = owners[i].ownerThreadId();
+        }
+        return threadIds;
     }
 
     /**
@@ -329,7 +363,7 @@ public class LocalPersist implements NeedCleanUp {
 
         var oneSlot = new OneSlot(slot, eventloop);
         assert eventloop.getEventloopThread() != null;
-        oneSlot.threadIdProtectedForSafe = eventloop.getEventloopThread().threadId();
+        oneSlot.setSlotWorkerThreadId(eventloop.getEventloopThread().threadId());
 
         if (oneSlots == null || slot >= oneSlots.length) {
             var newSlots = new OneSlot[slot + 1];
@@ -634,11 +668,14 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Rebinds a slot's ownership guard to the given thread ID. Test only; production binds owners at startup.
+     *
      * @param slot     the index of the slot
      * @param threadId the new thread ID to set
      */
+    @TestOnly
     public void fixSlotThreadId(short slot, long threadId) {
-        oneSlots[slot].threadIdProtectedForSafe = threadId;
+        oneSlots[slot].setSlotWorkerThreadId(threadId);
         log.warn("Fix slot thread id, s={}, tid={}", slot, threadId);
     }
 
@@ -648,7 +685,7 @@ public class LocalPersist implements NeedCleanUp {
      */
     public OneSlot currentThreadFirstOneSlot() {
         for (var oneSlot : initializedOneSlots()) {
-            if (oneSlot.threadIdProtectedForSafe == Thread.currentThread().threadId()) {
+            if (oneSlot.isOwnedByCurrentThread()) {
                 return oneSlot;
             }
         }
@@ -662,9 +699,8 @@ public class LocalPersist implements NeedCleanUp {
      */
     public ArrayList<OneSlot> currentThreadSlots() {
         var list = new ArrayList<OneSlot>();
-        var threadId = Thread.currentThread().threadId();
         for (var oneSlot : initializedOneSlots()) {
-            if (oneSlot.threadIdProtectedForSafe == threadId) {
+            if (oneSlot.isOwnedByCurrentThread()) {
                 list.add(oneSlot);
             }
         }
@@ -792,7 +828,7 @@ public class LocalPersist implements NeedCleanUp {
     public void cleanUp() {
         roleTransitionWriteFenced = false;
         for (var oneSlot : initializedOneSlots()) {
-            oneSlot.threadIdProtectedForSafe = Thread.currentThread().threadId();
+            oneSlot.setSlotWorkerThreadId(Thread.currentThread().threadId());
             oneSlot.cleanUp();
         }
 
@@ -823,6 +859,7 @@ public class LocalPersist implements NeedCleanUp {
         slotWorkerEventloopArray = null;
         requestHandlerArray = null;
         slotWorkerThreadIds = null;
+        slotWorkerOwners = null;
         slotTaskRunnables = null;
     }
 
@@ -837,7 +874,7 @@ public class LocalPersist implements NeedCleanUp {
     /**
      * Asynchronously cleans up all slot-owned persistence resources by submitting
      * cleanup work to each slot's owning eventloop thread. This avoids rewriting
-     * {@code threadIdProtectedForSafe} and ensures resources are closed only after
+     * {@code ShardOwner} and ensures resources are closed only after
      * the owning slot worker has drained in-flight work.
      *
      * @return a {@link CompletableFuture} that completes when all slot cleanups are done

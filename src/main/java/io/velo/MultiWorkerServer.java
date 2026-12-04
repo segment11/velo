@@ -1083,6 +1083,9 @@ public class MultiWorkerServer extends Launcher {
     long[] slotWorkerThreadIds;
 
     @VisibleForTesting
+    ShardOwner[] slotWorkerOwners;
+
+    @VisibleForTesting
     long[] netWorkerThreadIds;
 
     @VisibleForTesting
@@ -1105,6 +1108,7 @@ public class MultiWorkerServer extends Launcher {
 
         slotWorkerEventloopArray = new Eventloop[slotWorkers];
         slotWorkerThreadIds = new long[slotWorkers];
+        slotWorkerOwners = new ShardOwner[slotWorkers];
 
         // reuse networker thread
         if (slotWorkers == 1 && netWorkers == 1) {
@@ -1115,7 +1119,11 @@ public class MultiWorkerServer extends Launcher {
             slotWorkerEventloopArray[0] = eventloop;
             // networker eventloop is already running
             assert eventloop != null && eventloop.getEventloopThread() != null;
-            slotWorkerThreadIds[0] = eventloop.getEventloopThread().threadId();
+            var owner = new ShardOwner(0, eventloop);
+            // bind synchronously on the reused loop thread, before any slot work is scheduled on it
+            eventloop.submit(() -> ShardOwner.bindOnWorkerThread(owner)).get();
+            slotWorkerOwners[0] = owner;
+            slotWorkerThreadIds[0] = owner.ownerThreadId();
 
             // start schedule
             eventloopAsScheduler(eventloop, 0);
@@ -1127,18 +1135,19 @@ public class MultiWorkerServer extends Launcher {
                         .build();
                 eventloop.keepAlive(true);
 
+                var owner = new ShardOwner(i, eventloop);
                 var waitLatch = new CountDownLatch(1);
-                final long[] threadIdArray = new long[1];
                 new Thread(() -> {
-                    threadIdArray[0] = Thread.currentThread().threadId();
-                    logger.info("Slot worker eventloop thread created, thread id={}", threadIdArray[0]);
+                    ShardOwner.bindOnWorkerThread(owner);
+                    logger.info("Slot worker eventloop thread created, thread id={}", owner.ownerThreadId());
                     waitLatch.countDown();
                     eventloop.run();
                 }).start();
                 waitLatch.await();
 
                 slotWorkerEventloopArray[i] = eventloop;
-                slotWorkerThreadIds[i] = threadIdArray[0];
+                slotWorkerOwners[i] = owner;
+                slotWorkerThreadIds[i] = owner.ownerThreadId();
 
                 // start schedule
                 eventloopAsScheduler(eventloop, i);
@@ -1153,6 +1162,7 @@ public class MultiWorkerServer extends Launcher {
         }
 
         MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = slotWorkerThreadIds;
+        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners = slotWorkerOwners;
         MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = netWorkerThreadIds;
 
         var aclUsers = AclUsers.getInstance();
@@ -1174,10 +1184,10 @@ public class MultiWorkerServer extends Launcher {
         // interval 1s
         primaryScheduleRunnable.arm(1000L);
 
-        // bind slot worker runtime state (eventloop / handler / thread id) and register scheduler
+        // bind slot worker runtime state (eventloop / handler / shard owner) and register scheduler
         // task runnables. replaces the old per-slot fixSlotThreadId loop; lazy slots created later
         // bind themselves via LocalPersist.ensureOneSlotInitialized(short).
-        localPersist.initSlotRuntimeBindings(slotWorkerEventloopArray, requestHandlerArray, slotWorkerThreadIds);
+        localPersist.initSlotRuntimeBindings(slotWorkerEventloopArray, requestHandlerArray, slotWorkerOwners);
         localPersist.initSlotTaskRunnables(scheduleRunnableArray);
 
         localPersist.startIndexHandlerPool();
@@ -1715,6 +1725,7 @@ public class MultiWorkerServer extends Launcher {
          * This array is immutable.
          */
         public volatile long[] slotWorkerThreadIds;
+        public volatile ShardOwner[] slotWorkerOwners;
 
         /**
          * Array of network worker thread IDs.
