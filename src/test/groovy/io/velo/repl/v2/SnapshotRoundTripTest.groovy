@@ -14,6 +14,7 @@ import io.velo.CompressedValue
 import io.velo.Dict
 import io.velo.DictMap
 import io.velo.KeyHash
+import io.velo.ShardOwner
 import io.velo.SnowFlake
 import io.velo.persist.OneSlot
 import io.velo.persist.ReadonlyException
@@ -31,7 +32,7 @@ class SnapshotRoundTripTest extends Specification {
         persistDir.mkdirs()
         def oneSlot = new OneSlot(SLOT, SLOT_NUMBER, new SnowFlake(1, 1), persistDir, Config.create())
         oneSlot.initFds()
-        oneSlot.setSlotWorkerThreadId(Thread.currentThread().threadId())
+        oneSlot.setOwner(ShardOwner.forTestThreadId(0, Thread.currentThread().threadId()))
         return oneSlot
     }
 

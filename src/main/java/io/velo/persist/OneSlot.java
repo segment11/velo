@@ -2173,17 +2173,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         return owner;
     }
 
-    /**
-     * Binds this slot's ownership guard to the given thread ID without binding the thread-local current owner.
-     * Test only.
-     *
-     * @param threadId the owning thread ID
-     */
-    @TestOnly
-    public void setSlotWorkerThreadId(long threadId) {
-        this.owner = ShardOwner.forTestThreadId(0, threadId);
-    }
-
     @VisibleForTesting
     long ttlTotalInSecond = 0;
     @VisibleForTesting

@@ -18,6 +18,7 @@ import spock.lang.TempDir
 
 import io.velo.CompressedValue
 import io.velo.KeyHash
+import io.velo.ShardOwner
 import io.velo.SnowFlake
 import io.velo.VeloUserDataInSocket
 import io.velo.persist.OneSlot
@@ -57,7 +58,7 @@ class DownstreamRegistryTest extends Specification {
         persistDir.mkdirs()
         def oneSlot = new OneSlot(SLOT, SLOT_NUMBER, new SnowFlake(1, 1), persistDir, Config.create())
         oneSlot.initFds()
-        oneSlot.setSlotWorkerThreadId(Thread.currentThread().threadId())
+        oneSlot.setOwner(ShardOwner.forTestThreadId(0, Thread.currentThread().threadId()))
         return oneSlot
     }
 

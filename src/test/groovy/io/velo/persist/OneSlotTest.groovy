@@ -116,7 +116,7 @@ class OneSlotTest extends Specification {
                 .withIdleInterval(Duration.ofMillis(100))
                 .build()
         def oneSlot2 = new OneSlot(slot, eventloopCurrent)
-        oneSlot2.setSlotWorkerThreadId(Thread.currentThread().threadId())
+        oneSlot2.setOwner(ShardOwner.forTestThreadId(0, Thread.currentThread().threadId()))
         def call = oneSlot2.asyncCall(() -> 1)
         def run = oneSlot2.asyncRun { println 'async run' }
         eventloopCurrent.run()
@@ -312,7 +312,7 @@ class OneSlotTest extends Specification {
         f.get()
 
         cleanup:
-        oneSlot.setSlotWorkerThreadId(Thread.currentThread().threadId())
+        oneSlot.setOwner(ShardOwner.forTestThreadId(0, Thread.currentThread().threadId()))
         oneSlot.cleanUp()
         Consts.persistDir.deleteDir()
         volumeDirs?.each { it.deleteDir() }
@@ -427,7 +427,7 @@ class OneSlotTest extends Specification {
         oneSlot.slotWorkerEventloop = eventloop
         oneSlot.requestHandler = requestHandler
         Thread.sleep(100)
-        oneSlot.setSlotWorkerThreadId(eventloop.eventloopThread.threadId())
+        oneSlot.setOwner(ShardOwner.forTestThreadId(0, eventloop.eventloopThread.threadId()))
 
         def eventloopCurrent = Eventloop.builder()
                 .withCurrentThread()
@@ -470,7 +470,7 @@ class OneSlotTest extends Specification {
 
         when:
         oneSlot.slotWorkerEventloop = eventloopCurrent
-        oneSlot.setSlotWorkerThreadId(Thread.currentThread().threadId())
+        oneSlot.setOwner(ShardOwner.forTestThreadId(0, Thread.currentThread().threadId()))
         def p11 = oneSlot.asyncRun { println 'async run' }
         eventloopCurrent.run()
         then:

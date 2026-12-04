@@ -353,7 +353,7 @@ public class LocalPersist implements NeedCleanUp {
 
         var oneSlot = new OneSlot(slot, eventloop);
         assert eventloop.getEventloopThread() != null;
-        oneSlot.setSlotWorkerThreadId(eventloop.getEventloopThread().threadId());
+        oneSlot.setOwner(ShardOwner.forTestThreadId(0, eventloop.getEventloopThread().threadId()));
 
         if (oneSlots == null || slot >= oneSlots.length) {
             var newSlots = new OneSlot[slot + 1];
@@ -665,7 +665,7 @@ public class LocalPersist implements NeedCleanUp {
      */
     @TestOnly
     public void fixSlotThreadId(short slot, long threadId) {
-        oneSlots[slot].setSlotWorkerThreadId(threadId);
+        oneSlots[slot].setOwner(ShardOwner.forTestThreadId(0, threadId));
         log.warn("Fix slot thread id, s={}, tid={}", slot, threadId);
     }
 
@@ -818,7 +818,7 @@ public class LocalPersist implements NeedCleanUp {
     public void cleanUp() {
         roleTransitionWriteFenced = false;
         for (var oneSlot : initializedOneSlots()) {
-            oneSlot.setSlotWorkerThreadId(Thread.currentThread().threadId());
+            oneSlot.setOwner(ShardOwner.forCurrentThread(0));
             oneSlot.cleanUp();
         }
 
