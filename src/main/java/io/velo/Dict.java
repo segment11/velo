@@ -235,7 +235,10 @@ public class Dict implements Serializable {
         if (this == SELF_ZSTD_DICT) {
             return Zstd.compress(src);
         }
-        var threadIndex = MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+        var owner = ShardOwner.current();
+        var threadIndex = owner != null
+                ? owner.workerId()
+                : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
         var r = ctxCompressArray[threadIndex].compress(src);
         compressedCountTotal.add(1);
         compressBytesTotal.add(src.length);
@@ -257,7 +260,10 @@ public class Dict implements Serializable {
         if (this == SELF_ZSTD_DICT) {
             return (int) Zstd.compressByteArray(dst, dstOffset, dst.length - dstOffset, src, srcOffset, length, Zstd.defaultCompressionLevel());
         }
-        var threadIndex = MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+        var owner = ShardOwner.current();
+        var threadIndex = owner != null
+                ? owner.workerId()
+                : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
         var n = ctxCompressArray[threadIndex].compressByteArray(dst, dstOffset, dst.length - dstOffset, src, srcOffset, length);
         compressedCountTotal.add(1);
         compressBytesTotal.add(length);
@@ -279,7 +285,10 @@ public class Dict implements Serializable {
         if (this == SELF_ZSTD_DICT) {
             return (int) Zstd.decompressByteArray(dst, dstOffset, dst.length - dstOffset, src, srcOffset, length);
         }
-        var threadIndex = MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+        var owner = ShardOwner.current();
+        var threadIndex = owner != null
+                ? owner.workerId()
+                : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
         return decompressCtxArray[threadIndex].decompressByteArray(dst, dstOffset, dst.length - dstOffset, src, srcOffset, length);
     }
 
@@ -298,7 +307,10 @@ public class Dict implements Serializable {
         if (this == SELF_ZSTD_DICT) {
             return (int) Zstd.compressDirectByteBuffer(dstBuffer, dstOffset, dstSize, srcBuffer, srcOffset, length, Zstd.defaultCompressionLevel());
         }
-        var threadIndex = MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+        var owner = ShardOwner.current();
+        var threadIndex = owner != null
+                ? owner.workerId()
+                : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
         var n = ctxCompressArray[threadIndex].compressDirectByteBuffer(dstBuffer, dstOffset, dstSize, srcBuffer, srcOffset, length);
         compressedCountTotal.add(1);
         compressBytesTotal.add(length);
@@ -321,7 +333,10 @@ public class Dict implements Serializable {
         if (this == SELF_ZSTD_DICT) {
             return (int) Zstd.decompressDirectByteBuffer(dstBuffer, dstOffset, dstSize, srcBuffer, srcOffset, length);
         }
-        var threadIndex = MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+        var owner = ShardOwner.current();
+        var threadIndex = owner != null
+                ? owner.workerId()
+                : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
         return decompressCtxArray[threadIndex].decompressDirectByteBuffer(dstBuffer, dstOffset, dstSize, srcBuffer, srcOffset, length);
     }
 

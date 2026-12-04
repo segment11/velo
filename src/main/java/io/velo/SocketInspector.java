@@ -928,7 +928,10 @@ public class SocketInspector implements TcpSocket.Inspector {
             netInBytesLengthArray[threadIndex] += bytes;
         } else {
             // when do repl, slot eventloop trigger read
-            threadIndex = MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+            var owner = ShardOwner.current();
+            threadIndex = owner != null
+                    ? owner.workerId()
+                    : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
             assert threadIndex != -1;
             netInBytesLengthArray[ConfForGlobal.netWorkers + threadIndex] += bytes;
         }
@@ -960,7 +963,10 @@ public class SocketInspector implements TcpSocket.Inspector {
             netOutBytesLengthArray[threadIndex] += bytes;
         } else {
             // when async reply, slot eventloop trigger write
-            threadIndex = MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
+            var owner = ShardOwner.current();
+            threadIndex = owner != null
+                    ? owner.workerId()
+                    : MultiWorkerServer.STATIC_GLOBAL_V.getSlotThreadLocalIndexByCurrentThread();
             assert threadIndex != -1;
             netOutBytesLengthArray[ConfForGlobal.netWorkers + threadIndex] += bytes;
         }

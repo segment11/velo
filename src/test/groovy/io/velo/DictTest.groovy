@@ -305,4 +305,65 @@ class DictTest extends Specification {
         then:
         dict.compressedRatio() == 0.1
     }
+
+    def 'test compress uses the shard owner index when the legacy scan cannot resolve'() {
+        given: 'a trained dict whose ctx arrays are already initialised'
+        def savedSlotIds = MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds
+        def savedNetIds = MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds
+        assert ConfForGlobal.slotWorkers >= 1
+
+        def dictMap = DictMap.instance
+        dictMap.initDictMap(Consts.testDir)
+        def job = new TrainSampleJob((byte) 0)
+        job.dictSize = 512
+        job.trainSampleMinBodyLength = 1024
+        def sampleValueBytes = ('xxxx' * 5 + 'yyyy' * 5 + 'zzzz' * 5).bytes
+        def snowFlake = new SnowFlake(0, 0)
+        def keyPrefix = 'key:'
+        TrainSampleJob.keyPrefixOrSuffixGroupList = [keyPrefix]
+        def sampleToTrainList = []
+        11.times {
+            sampleToTrainList << new TrainSampleJob.TrainSampleKV("key:$it", null, snowFlake.nextId(), sampleValueBytes)
+        }
+        job.resetSampleToTrainList(sampleToTrainList)
+        def dictTrained = job.train().cacheDict().get(keyPrefix)
+        dictMap.putDict(keyPrefix, dictTrained)
+
+        and: 'an owner bound on this thread while both legacy scans resolve nothing'
+        def owner = new ShardOwner(0, null)
+        ShardOwner.bindOnWorkerThread(owner)
+        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = new long[0]
+        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = new long[0]
+
+        when: 'compress resolves the slot worker index from the shard owner'
+        def compressed = dictTrained.compressByteArray(sampleValueBytes)
+
+        then:
+        compressed.length < sampleValueBytes.length
+
+        when: 'the other four entry points resolve it the same way'
+        def dst = new byte[(int) Zstd.compressBound(sampleValueBytes.length)]
+        def compressedSize = dictTrained.compressByteArray(dst, 0, sampleValueBytes, 0, sampleValueBytes.length)
+        def dst2 = new byte[sampleValueBytes.length]
+        dictTrained.decompressByteArray(dst2, 0, compressed, 0, compressed.length)
+        def srcBuffer = ByteBuffer.allocateDirect(1024)
+        srcBuffer.put(sampleValueBytes)
+        def dstBuffer = ByteBuffer.allocateDirect(1024 * 1024)
+        def boundDstSize = (int) Zstd.compressBound(sampleValueBytes.length)
+        def n = dictTrained.compressByteBuffer(dstBuffer, 0, boundDstSize, srcBuffer, 0, sampleValueBytes.length)
+        def src2Buffer = ByteBuffer.allocateDirect(1024)
+        def decompressedSize = dictTrained.decompressByteBuffer(src2Buffer, 0, sampleValueBytes.length, dstBuffer, 0, n)
+
+        then:
+        compressedSize == compressed.length
+        dst2 == sampleValueBytes
+        decompressedSize == sampleValueBytes.length
+
+        cleanup:
+        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerThreadIds = savedSlotIds
+        MultiWorkerServer.STATIC_GLOBAL_V.netWorkerThreadIds = savedNetIds
+        ShardOwner.unbindForTest()
+        dictTrained?.closeCtx()
+        dictMap.cleanUp()
+    }
 }
