@@ -972,8 +972,8 @@ public abstract class BaseCommand {
 
             // stats
             var activeCompressStats = slotWithKeyHash != null ? compressStatsForSlot(slotWithKeyHash.slot()) : compressStats;
-            activeCompressStats.decompressedCount++;
-            activeCompressStats.decompressedCostTimeTotalNs += costT;
+            activeCompressStats.incDecompressedCount();
+            activeCompressStats.addDecompressedCostTimeTotalNs(costT);
 
             if (slotWithKeyHash != null && byPassGetSet == null) {
                 localPersist.oneSlot(slotWithKeyHash.slot).monitorBigKeyByValueLength(slotWithKeyHash.rawKey, decompressed.length);
@@ -1207,15 +1207,15 @@ public abstract class BaseCommand {
 
             if (bigStringNoMemoryCopy.length <= ConfForGlobal.bigStringNoCompressMinSize) {
                 // can do compress
-                activeCompressStats.totalInputLength += bigStringNoMemoryCopy.length;
+                activeCompressStats.addTotalInputLength(bigStringNoMemoryCopy.length);
                 var beginT = System.nanoTime();
                 var cr = CompressedValue.compress(valueBytes, bigStringNoMemoryCopy.offset, bigStringNoMemoryCopy.length, Dict.SELF_ZSTD_DICT);
                 var costT = (System.nanoTime() - beginT) / 1000;
 
                 // stats
-                activeCompressStats.compressedCount++;
-                activeCompressStats.compressedTotalLength += cr.data().length;
-                activeCompressStats.compressedCostTimeTotalUs += costT;
+                activeCompressStats.incCompressedCount();
+                activeCompressStats.addCompressedTotalLength(cr.data().length);
+                activeCompressStats.addCompressedCostTimeTotalUs(costT);
 
                 var isWriteOk = oneSlot.getBigStringFiles().writeBigStringBytes(bigStringUuid, slotWithKeyHash.bucketIndex, slotWithKeyHash.keyHash, cr.data());
                 if (!isWriteOk) {
@@ -1225,8 +1225,8 @@ public abstract class BaseCommand {
                 cvAsBigString.setCompressedDataAsBigString(bigStringUuid, cr.isCompressed() ? Dict.SELF_ZSTD_DICT_SEQ : CompressedValue.NULL_DICT_SEQ);
             } else {
                 // do not compress
-                activeCompressStats.totalInputLength += bigStringNoMemoryCopy.length;
-                activeCompressStats.rawCount++;
+                activeCompressStats.addTotalInputLength(bigStringNoMemoryCopy.length);
+                activeCompressStats.incRaw();
                 var isWriteOk = oneSlot.getBigStringFiles().writeBigStringBytes(bigStringUuid, slotWithKeyHash.bucketIndex, slotWithKeyHash.keyHash,
                         valueBytes, bigStringNoMemoryCopy.offset, bigStringNoMemoryCopy.length);
                 if (!isWriteOk) {
@@ -1270,7 +1270,7 @@ public abstract class BaseCommand {
             }
         }
 
-        activeCompressStats.totalInputLength += valueBytes.length;
+        activeCompressStats.addTotalInputLength(valueBytes.length);
 
         var preferDoCompress = valueBytes.length >= DictMap.TO_COMPRESS_MIN_DATA_LENGTH && valueBytes.length <= ConfForGlobal.bigStringNoCompressMinSize;
         var preferDoCompressUseSelfDict = valueBytes.length >= DictMap.TO_COMPRESS_USE_SELF_DICT_MIN_DATA_LENGTH;
@@ -1305,9 +1305,9 @@ public abstract class BaseCommand {
             putToOneSlot(slot, slotWithKeyHash, cv, ignoreReadonly);
 
             // stats
-            activeCompressStats.compressedCount++;
-            activeCompressStats.compressedTotalLength += cv.getCompressedLength();
-            activeCompressStats.compressedCostTimeTotalUs += costT;
+            activeCompressStats.incCompressedCount();
+            activeCompressStats.addCompressedTotalLength(cv.getCompressedLength());
+            activeCompressStats.addCompressedCostTimeTotalUs(costT);
 
             if (ConfForGlobal.isOnDynTrainDictForCompression) {
                 if (dict == Dict.SELF_ZSTD_DICT) {
@@ -1347,7 +1347,7 @@ public abstract class BaseCommand {
             }
 
             // stats — tracked unconditionally, not gated behind the training flag
-            activeCompressStats.rawCount++;
+            activeCompressStats.incRaw();
         }
 
         var indexHandlerPool = localPersist.getIndexHandlerPool();

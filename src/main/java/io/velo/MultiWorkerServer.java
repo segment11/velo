@@ -1184,11 +1184,12 @@ public class MultiWorkerServer extends Launcher {
         // interval 1s
         primaryScheduleRunnable.arm(1000L);
 
-        // bind each slot worker's snow flake and train sample job to its owner, after the owners are bound on
-        // their worker threads and before any slot work is scheduled
+        // bind each slot worker's snow flake, train sample job and compress stats to its owner, after the owners
+        // are bound on their worker threads and before any slot work is scheduled
         for (int i = 0; i < slotWorkers; i++) {
             requestHandlerArray[i].snowFlake.bindOwner(slotWorkerOwners[i]);
             requestHandlerArray[i].trainSampleJob.bindOwner(slotWorkerOwners[i]);
+            requestHandlerArray[i].compressStats.bindOwner(slotWorkerOwners[i]);
         }
 
         // bind slot worker runtime state (eventloop / handler / shard owner) and register scheduler

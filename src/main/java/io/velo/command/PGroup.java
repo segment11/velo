@@ -394,10 +394,10 @@ public class PGroup extends BaseCommand {
 
         // stats
         var stats = compressStatsForSlot(s.slot());
-        stats.totalInputLength += encoded.length;
-        stats.compressedCount++;
-        stats.compressedTotalLength += compressed.length;
-        stats.compressedCostTimeTotalUs += costT;
+        stats.addTotalInputLength(encoded.length);
+        stats.incCompressedCount();
+        stats.addCompressedTotalLength(compressed.length);
+        stats.addCompressedCostTimeTotalUs(costT);
     }
 
     /**
@@ -426,8 +426,8 @@ public class PGroup extends BaseCommand {
 
         // stats
         var stats = compressStatsForSlot(s.slot());
-        stats.decompressedCount++;
-        stats.decompressedCostTimeTotalNs += costT;
+        stats.incDecompressedCount();
+        stats.addDecompressedCostTimeTotalNs(costT);
 
         var is = new ByteArrayInputStream(decompressed);
         try {

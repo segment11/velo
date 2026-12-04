@@ -915,8 +915,8 @@ class BaseCommandTest extends Specification {
 
         then:
         // Bug 6: totalInputLength and rawCount should be tracked
-        c.compressStats.totalInputLength == 100
-        c.compressStats.rawCount == 1
+        c.compressStats.totalInputLength() == 100
+        c.compressStats.rawCount() == 1
 
         cleanup:
         ConfForGlobal.bigStringNoCompressMinSize = 1024 * 256
@@ -943,10 +943,10 @@ class BaseCommandTest extends Specification {
         def sKey = BaseCommand.slot(key, slotNumber)
 
         when:
-        def beforeTotalInputLength = c.compressStats.totalInputLength
+        def beforeTotalInputLength = c.compressStats.totalInputLength()
         // 12345 as long → fits in short (SP_TYPE_NUM_SHORT, 2 bytes)
         c.set('12345'.bytes, sKey, 0, CompressedValue.NO_EXPIRE)
-        def afterTotalInputLength = c.compressStats.totalInputLength
+        def afterTotalInputLength = c.compressStats.totalInputLength()
 
         then:
         // Bug 5: totalInputLength should increment exactly once for the stored form.
@@ -973,9 +973,9 @@ class BaseCommandTest extends Specification {
         def sKey = BaseCommand.slot(key, slotNumber)
 
         when:
-        def beforeTotalInputLength = c.compressStats.totalInputLength
+        def beforeTotalInputLength = c.compressStats.totalInputLength()
         c.set('hello'.bytes, sKey, 0, CompressedValue.NO_EXPIRE)
-        def afterTotalInputLength = c.compressStats.totalInputLength
+        def afterTotalInputLength = c.compressStats.totalInputLength()
 
         then:
         // Non-numeric value: totalInputLength should increment by the value length (5).
@@ -1007,7 +1007,7 @@ class BaseCommandTest extends Specification {
 
         then:
         // With training disabled, rawCount should still increment.
-        c.compressStats.rawCount == 1
+        c.compressStats.rawCount() == 1
 
         cleanup:
         ConfForGlobal.isOnDynTrainDictForCompression = true
@@ -1031,10 +1031,10 @@ class BaseCommandTest extends Specification {
         def sKey = BaseCommand.slot(key, slotNumber)
 
         when:
-        def before = c.compressStats.compressedTotalLength
+        def before = c.compressStats.compressedTotalLength()
         // 'short' (5 bytes < TO_COMPRESS_MIN_DATA_LENGTH=64) — no compression
         c.set('short'.bytes, sKey, 0, CompressedValue.NO_EXPIRE)
-        def after = c.compressStats.compressedTotalLength
+        def after = c.compressStats.compressedTotalLength()
 
         then:
         // Bug 1: compressedTotalLength should NOT include uncompressed data.
@@ -1066,8 +1066,8 @@ class BaseCommandTest extends Specification {
 
         then:
         // rawCount tracks non-compressed values only; should stay 0 for compressed values.
-        c.compressStats.rawCount == 0
-        c.compressStats.compressedCount == 1
+        c.compressStats.rawCount() == 0
+        c.compressStats.compressedCount() == 1
     }
 
     def 'test regular Dict without initCtx fails with NPE'() {
@@ -1435,12 +1435,12 @@ class BaseCommandTest extends Specification {
         bytesRead == compressibleBytes
         snowFlake1.lastNextId > 0
         snowFlake0.lastNextId == 0
-        handler1.compressStats.totalInputLength >= compressibleBytes.length
-        handler1.compressStats.compressedCount == 1
-        handler1.compressStats.decompressedCount == 1
-        handler0.compressStats.totalInputLength == 0
-        handler0.compressStats.compressedCount == 0
-        handler0.compressStats.decompressedCount == 0
+        handler1.compressStats.totalInputLength() >= compressibleBytes.length
+        handler1.compressStats.compressedCount() == 1
+        handler1.compressStats.decompressedCount() == 1
+        handler0.compressStats.totalInputLength() == 0
+        handler0.compressStats.compressedCount() == 0
+        handler0.compressStats.decompressedCount() == 0
 
         when: 'setCv writes an already-compressed value to slot 1'
         def prevSeq1 = snowFlake1.lastNextId
@@ -1454,7 +1454,7 @@ class BaseCommandTest extends Specification {
         c.set(compressibleBytes, sSlot1)
         then: 'falls back to origin command snowFlake and compressStats'
         snowFlake0.lastNextId > 0
-        handler0.compressStats.totalInputLength >= compressibleBytes.length
+        handler0.compressStats.totalInputLength() >= compressibleBytes.length
 
         cleanup:
         ConfForGlobal.isValueSetUseCompression = oldCompress
