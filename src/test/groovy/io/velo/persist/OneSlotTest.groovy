@@ -2467,4 +2467,34 @@ class OneSlotTest extends Specification {
         field.setAccessible(true)
         return ((ScheduledPriorityQueue) field.get(eventloop)).size()
     }
+
+    def 'test collect throws on a foreign thread'() {
+        given: 'a slot whose snow flake is bound to a real worker thread'
+        def persistConfig = Config.create()
+        ConfVolumeDirsForSlot.initFromConfig(persistConfig, slotNumber)
+        new File(Consts.persistDir, "slot-${slot}").deleteDir()
+
+        def snowFlake = new SnowFlake(1, 1)
+        def oneSlot = new OneSlot(slot, slotNumber, snowFlake, Consts.persistDir, persistConfig)
+        // collect() runs on the slot's own worker; only the snow flake is owned by the foreign thread here
+        oneSlot.setOwner(ShardOwner.forCurrentThread(0))
+        def owner = new ShardOwner(0, null)
+        def bound = new CountDownLatch(1)
+        new Thread({
+            ShardOwner.bindOnWorkerThread(owner)
+            bound.countDown()
+        }).start()
+        assert bound.await(2, TimeUnit.SECONDS)
+        snowFlake.bindOwner(owner)
+
+        when: 'collect runs on the test thread, which is not the snow flake owner'
+        oneSlot.collect()
+
+        then:
+        thrown(OwnershipViolationException)
+
+        cleanup:
+        oneSlot.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
 }

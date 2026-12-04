@@ -91,7 +91,9 @@ public class LocalPersist implements NeedCleanUp {
     private volatile OneSlot[] oneSlots;
 
     // saved by initSlots(...) so ensureOneSlotInitialized(short) can construct slots lazily later
+    // netWorkers is write-only: it is kept for the 5-arg initSlots delegate and its legacy call sites
     private byte netWorkers;
+    private byte slotWorkersForSnowFlake;
     private short slotNumber;
     private SnowFlake[] snowFlakes;
     private boolean binlogOn;
@@ -162,7 +164,7 @@ public class LocalPersist implements NeedCleanUp {
             return existing;
         }
 
-        var i = slot % netWorkers;
+        var i = slot % slotWorkersForSnowFlake;
         var oneSlot = new OneSlot(slot, slotNumber, snowFlakes[i], persistDir, binlogOn);
         oneSlot.initFds();
         if (isDebugMode) {
@@ -430,6 +432,23 @@ public class LocalPersist implements NeedCleanUp {
                           @NotNull SnowFlake[] snowFlakes,
                           @NotNull File persistDir,
                           @NotNull Config persistConfig) throws IOException {
+        initSlots(netWorkers, slotNumber, snowFlakes, persistDir, persistConfig, netWorkers);
+    }
+
+    /**
+     * @param netWorkers              the number of network workers
+     * @param slotNumber              the number of slots to initialize
+     * @param snowFlakes              the array of SnowFlake instances, one per slot worker
+     * @param persistDir              the directory for persistence storage
+     * @param persistConfig           the configuration for persistence
+     * @param slotWorkersForSnowFlake the number of slot workers, i.e. the modulus for slot -> snow flake
+     * @throws IOException if an I/O error occurs during initialization
+     */
+    public void initSlots(byte netWorkers, short slotNumber,
+                          @NotNull SnowFlake[] snowFlakes,
+                          @NotNull File persistDir,
+                          @NotNull Config persistConfig,
+                          byte slotWorkersForSnowFlake) throws IOException {
         this.persistDir = persistDir;
         this.persistConfig = persistConfig;
 
@@ -440,6 +459,7 @@ public class LocalPersist implements NeedCleanUp {
                 && pendingRoleTransition.phase() != RoleTransitionState.Phase.ABORTED;
 
         this.netWorkers = netWorkers;
+        this.slotWorkersForSnowFlake = slotWorkersForSnowFlake;
         this.slotNumber = slotNumber;
         this.snowFlakes = snowFlakes;
 
@@ -843,6 +863,7 @@ public class LocalPersist implements NeedCleanUp {
         // lazy-init cached state — must be cleared so a later test session does not construct
         // slots with stale worker bindings / task runnables from a previous session
         netWorkers = 0;
+        slotWorkersForSnowFlake = 0;
         slotNumber = 0;
         snowFlakes = null;
         binlogOn = false;

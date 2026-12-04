@@ -115,11 +115,30 @@ public class SnowFlake {
     private long lastNextId;
 
     /**
+     * The slot worker that owns this snow flake, or null when it is unbound (test constructors).
+     */
+    private volatile ShardOwner owner;
+
+    /**
+     * Binds this snow flake to its owning slot worker. Called once during startup, after the owners are bound.
+     *
+     * @param owner the owning slot worker's owner
+     */
+    public void bindOwner(ShardOwner owner) {
+        this.owner = owner;
+    }
+
+    /**
      * Returns the last generated ID.
      *
      * @return the last generated ID
+     * @throws OwnershipViolationException when bound and the calling thread is not the owner thread
      */
     public long getLastNextId() {
+        var o = owner;
+        if (o != null) {
+            o.check("SnowFlake.getLastNextId");
+        }
         return lastNextId;
     }
 
@@ -139,9 +158,26 @@ public class SnowFlake {
      * Generates the next unique ID.
      *
      * @return the next unique ID
-     * @throws RuntimeException if the system clock moves backwards
+     * @throws RuntimeException             if the system clock moves backwards
+     * @throws OwnershipViolationException when bound and the calling thread is not the owner thread
      */
     public long nextId() {
+        var o = owner;
+        if (o != null) {
+            o.check("SnowFlake.nextId");
+        }
+        return nextIdUnchecked();
+    }
+
+    /**
+     * Generates the next unique ID without the ownership check. Construction-time only:
+     * {@link io.velo.persist.OneSlot}'s constructor runs on a non-owner thread, and
+     * {@code ManageCommand} / {@code ClusterxCommand} lazy slot init also runs off-owner.
+     *
+     * @return the next unique ID
+     * @throws RuntimeException if the system clock moves backwards
+     */
+    public long nextIdUnchecked() {
         long currentStamp = getNewStamp();
         if (currentStamp < lastStamp) {
             throw new RuntimeException("Clock moved backwards. refusing to generate id");

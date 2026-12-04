@@ -226,7 +226,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         if (masterUuidSaved != null) {
             this.masterUuid = masterUuidSaved;
         } else {
-            this.masterUuid = snowFlake.nextId();
+            this.masterUuid = snowFlake.nextIdUnchecked();
             dynConfig.setMasterUuid(masterUuid);
         }
 

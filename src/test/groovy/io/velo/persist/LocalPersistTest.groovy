@@ -736,4 +736,26 @@ class LocalPersistTest extends Specification {
         LocalPersist.awaitAllFutures([ok] as java.util.concurrent.CompletableFuture[], 'test-ok')
         !LocalPersist.awaitAllFutures([ok, failed] as java.util.concurrent.CompletableFuture[], 'test-fail')
     }
+
+    def 'test slots owned by different workers never share a snow flake instance'() {
+        given: 'netWorkers = 2, slotWorkers = 4, slotNumber = 8 via the 6-arg initSlots; snowFlakes = new SnowFlake[4]'
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def localPersist = LocalPersist.instance
+        localPersist.resetForTest()
+        def snowFlakes = new SnowFlake[4]
+        for (int i = 0; i < snowFlakes.length; i++) {
+            snowFlakes[i] = new SnowFlake(1, 1)
+        }
+        localPersist.initSlots((byte) 2, (short) 8, snowFlakes, Consts.persistDir, Config.create(), (byte) 4)
+
+        expect: 'one instance per owner worker (slot % slotWorkers) — not per net worker, not per slot'
+        localPersist.oneSlot((short) 1).getSnowFlake() != localPersist.oneSlot((short) 3).getSnowFlake()
+        localPersist.oneSlot((short) 5).getSnowFlake() != localPersist.oneSlot((short) 7).getSnowFlake()
+        localPersist.oneSlot((short) 1).getSnowFlake() == localPersist.oneSlot((short) 5).getSnowFlake()
+
+        cleanup:
+        localPersist.cleanUp()
+        localPersist.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
 }

@@ -1000,10 +1000,10 @@ public class MultiWorkerServer extends Launcher {
      */
     @Provides
     SnowFlake[] snowFlakes(ConfForSlot confForSlot, Config config) {
-        int slotNumber = config.get(ofInteger(), "slotNumber", (int) LocalPersist.DEFAULT_SLOT_NUMBER);
-        var snowFlakes = new SnowFlake[slotNumber];
+        int slotWorkers = config.get(ofInteger(), "slotWorkers", 1);
+        var snowFlakes = new SnowFlake[slotWorkers];
 
-        for (int i = 0; i < slotNumber; i++) {
+        for (int i = 0; i < slotWorkers; i++) {
             snowFlakes[i] = new SnowFlake(ConfForGlobal.datacenterId, ConfForGlobal.machineId);
         }
         return snowFlakes;
@@ -1183,6 +1183,12 @@ public class MultiWorkerServer extends Launcher {
         primaryScheduleRunnable.setPrimaryEventloop(primaryEventloop);
         // interval 1s
         primaryScheduleRunnable.arm(1000L);
+
+        // bind each slot worker's snow flake to its owner, after the owners are bound on their worker threads
+        // and before any slot work is scheduled
+        for (int i = 0; i < slotWorkers; i++) {
+            requestHandlerArray[i].snowFlake.bindOwner(slotWorkerOwners[i]);
+        }
 
         // bind slot worker runtime state (eventloop / handler / shard owner) and register scheduler
         // task runnables. replaces the old per-slot fixSlotThreadId loop; lazy slots created later
@@ -1627,7 +1633,7 @@ public class MultiWorkerServer extends Launcher {
             var persistDir = new File(dirFile, "persist");
             var localPersist = LocalPersist.getInstance();
             localPersist.initSlots((byte) netWorkers, (short) slotNumber, snowFlakes, persistDir,
-                    config.getChild("persist"));
+                    config.getChild("persist"), (byte) slotWorkers);
 
             boolean debugMode = config.get(ofBoolean(), "debugMode", false);
             if (debugMode) {
