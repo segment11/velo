@@ -2,6 +2,10 @@ package io.velo.command;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.activej.net.socket.tcp.ITcpSocket;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
+import io.velo.SlotHub;
+import io.velo.Utils;
 import io.velo.BaseCommand;
 import io.velo.dyn.CachedGroovyClassLoader;
 import io.velo.dyn.RefreshLoader;
@@ -355,7 +359,15 @@ public class IGroup extends BaseCommand {
 
         int finalKeyFieldIndex = keyFieldIndex;
         MessageType finalSchema = schema;
-        return localPersist.doSthInSlots(oneSlot -> {
+        // Hoist before the hand-off: reading `this` here is not a capture, and the per-slot lambda
+        // must not reference the command instance (R1). The ingest streams every row of every file and
+        // filters by slot, so the SlotWithKeyHash values are deliberately NOT precomputed — that would
+        // parse each file twice (R2-N11).
+        final short slotNumberFinal = slotNumber;
+        final ShardOpts opts = shardOpts();
+        var asyncReply = new AsyncReply();
+        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), servicesSnapshot(), ctx -> {
+            var oneSlot = ctx.slot();
             // put number + skip number
             int[] r = new int[2];
 
@@ -382,7 +394,7 @@ public class IGroup extends BaseCommand {
                                 }
 
                                 var key = keyPrefix + lineArray[finalKeyFieldIndex];
-                                var slotWithKeyHash = slot(key);
+                                var slotWithKeyHash = BaseCommand.slot(key, slotNumberFinal);
                                 if (slotWithKeyHash.slot() != oneSlot.slot()) {
                                     r[1]++;
                                     continue;
@@ -409,7 +421,7 @@ public class IGroup extends BaseCommand {
                                     }
                                     value = sb.toString();
                                 }
-                                set(value.getBytes(), slotWithKeyHash);
+                                ShardStorage.set(ctx, opts, value.getBytes(), slotWithKeyHash, 0, 0L, false);
                             } else {
                                 // json
                                 var map = objectMapper.readValue(line, HashMap.class);
@@ -418,7 +430,7 @@ public class IGroup extends BaseCommand {
                                 }
 
                                 var key = keyPrefix + map.get(keyField);
-                                var slotWithKeyHash = slot(key);
+                                var slotWithKeyHash = BaseCommand.slot(key, slotNumberFinal);
                                 if (slotWithKeyHash.slot() != oneSlot.slot()) {
                                     r[1]++;
                                     continue;
@@ -447,7 +459,7 @@ public class IGroup extends BaseCommand {
                                         value = objectMapper.writeValueAsString(subMap);
                                     }
                                 }
-                                set(value.getBytes(), slotWithKeyHash);
+                                ShardStorage.set(ctx, opts, value.getBytes(), slotWithKeyHash, 0, 0L, false);
                             }
                         }
                     } catch (IOException e) {
@@ -475,7 +487,7 @@ public class IGroup extends BaseCommand {
 
                                 if (fieldName.equals(keyField)) {
                                     key = keyPrefix + fieldValue;
-                                    s = slot(key);
+                                    s = BaseCommand.slot(key, slotNumberFinal);
                                     if (s.slot() != oneSlot.slot()) {
                                         r[1]++;
                                         continue outer;
@@ -490,7 +502,7 @@ public class IGroup extends BaseCommand {
                             if (key == null) {
                                 throw new IllegalArgumentException("parquet file: " + file.getAbsolutePath() + " key_field: " + keyField + " not found");
                             }
-                            set(objectMapper.writeValueAsBytes(map), s);
+                            ShardStorage.set(ctx, opts, objectMapper.writeValueAsBytes(map), s, 0, 0L, false);
                         }
                     } catch (IOException e) {
                         log.error("read parquet file error, file={}", file.getName(), e);
@@ -501,7 +513,12 @@ public class IGroup extends BaseCommand {
             }
 
             return r;
-        }, resultList -> {
+        }).whenComplete((resultList, e) -> {
+            if (e != null) {
+                log.error("async all error={}", e.getMessage());
+                asyncReply.completeExceptionally(Utils.wrapException("do sth in slots", e));
+                return;
+            }
             var replies = new Reply[resultList.size()];
             for (int i = 0; i < resultList.size(); i++) {
                 var r = resultList.get(i);
@@ -511,8 +528,9 @@ public class IGroup extends BaseCommand {
 
             log.warn("Ingest end, bulk load flags reset by each slot");
 
-            return new MultiBulkReply(replies);
+            asyncReply.complete(new MultiBulkReply(replies));
         });
+        return asyncReply;
     }
 
     private CommandResult ingest_sst() {
@@ -572,7 +590,11 @@ public class IGroup extends BaseCommand {
 
             log.warn("Ingest sst start, set bulk load to true");
 
-            var replyFromSlots = localPersist.doSthInSlots(oneSlot -> {
+            final short slotNumberFinal = slotNumber;
+            final ShardOpts opts = shardOpts();
+            var slotsReply = new AsyncReply();
+            SlotHub.invokeAll(localPersist.initializedSlotNumbers(), servicesSnapshot(), ctx -> {
+                var oneSlot = ctx.slot();
                 oneSlot.setBulkLoad(true);
 
                 // put number + skip number
@@ -584,11 +606,11 @@ public class IGroup extends BaseCommand {
                             var keyBytes = it.key();
                             var valueBytes = it.value();
 
-                            var slotWithKeyHash = slot(keyBytes, slotNumber);
+                            var slotWithKeyHash = BaseCommand.slot(keyBytes, slotNumberFinal);
                             if (slotWithKeyHash.slot() != oneSlot.slot()) {
                                 r[1]++;
                             } else {
-                                set(valueBytes, slotWithKeyHash);
+                                ShardStorage.set(ctx, opts, valueBytes, slotWithKeyHash, 0, 0L, false);
                                 r[0]++;
                             }
 
@@ -599,7 +621,12 @@ public class IGroup extends BaseCommand {
                     oneSlot.resetWritePositionAfterBulkLoad();
                 }
                 return r;
-            }, resultList -> {
+            }).whenComplete((resultList, e) -> {
+                if (e != null) {
+                    log.error("async all error={}", e.getMessage());
+                    slotsReply.completeExceptionally(Utils.wrapException("do sth in slots", e));
+                    return;
+                }
                 closeDbOnce.run();
 
                 var replies = new Reply[resultList.size()];
@@ -611,12 +638,11 @@ public class IGroup extends BaseCommand {
 
                 log.warn("Ingest sst end, bulk load flags reset by each slot");
 
-                return new MultiBulkReply(replies);
+                slotsReply.complete(new MultiBulkReply(replies));
             });
 
             // ensure the db is always closed once even if a slot worker or aggregate callback fails
-            var asyncReply = (AsyncReply) replyFromSlots;
-            return new AsyncReply(asyncReply.getFuture().whenComplete((r, e) -> closeDbOnce.run()));
+            return new AsyncReply(slotsReply.getFuture().whenComplete((r, e) -> closeDbOnce.run()));
         } catch (Throwable t) {
             closeDbOnce.run();
             throw t;

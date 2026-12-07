@@ -2262,22 +2262,12 @@ slots
         def localPersist = LocalPersist.instance
         def originalSlot = localPersist.oneSlots()[slot]
         def flushFailure = new AtomicReference<RuntimeException>()
-        def syncCallFailure = new AtomicReference<RuntimeException>()
         def throwingSlot = new OneSlot(slot, Consts.slotDir, null, null) {
             @Override
             boolean isReadonly() { false }
 
             @Override
             boolean isCanRead() { true }
-
-            @Override
-            <T> Promise<T> asyncCall(SupplierEx<T> supplierEx) {
-                def syncEx = syncCallFailure.get()
-                if (syncEx != null) {
-                    throw syncEx
-                }
-                return super.asyncCall(supplierEx)
-            }
 
             @Override
             void flush() {
@@ -2331,29 +2321,6 @@ slots
         def nullMsgErr = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
         nullMsgErr instanceof ErrorReply
         (nullMsgErr as ErrorReply).message.contains('error when flush slots on reset: IllegalStateException')
-
-        when: 'runOnSocketReactor body throws synchronously with nested CompletionException'
-        flushFailure.set(null)
-        localPersist.multiShard.shards[0].nodes[0].master = false
-        syncCallFailure.set(new CompletionException(new CompletionException(new RuntimeException('sync reactor boom'))))
-        reply = clusterx.reset()
-        then:
-        noExceptionThrown()
-        reply instanceof AsyncReply
-        def syncErr = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
-        syncErr instanceof ErrorReply
-        (syncErr as ErrorReply).message.contains('error when flush slots on reset: sync reactor boom')
-
-        when: 'runOnSocketReactor body throws synchronously with null message'
-        localPersist.multiShard.shards[0].nodes[0].master = false
-        syncCallFailure.set(new IllegalStateException())
-        reply = clusterx.reset()
-        then:
-        noExceptionThrown()
-        reply instanceof AsyncReply
-        def syncNullMsgErr = (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
-        syncNullMsgErr instanceof ErrorReply
-        (syncNullMsgErr as ErrorReply).message.contains('error when flush slots on reset: IllegalStateException')
 
         cleanup:
         RoleController.resetForTest()

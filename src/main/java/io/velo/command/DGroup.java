@@ -5,6 +5,7 @@ import io.activej.promise.Promise;
 import io.activej.promise.Promises;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.persist.OneSlot;
 import io.velo.persist.Wal;
@@ -351,10 +352,19 @@ public class DGroup extends BaseCommand {
             return ErrorReply.FORMAT;
         }
 
-        return localPersist.doSthInSlots(OneSlot::getAllKeyCount, resultList -> {
-            long n = resultList.stream().mapToLong(Long::valueOf).sum();
-            return new IntegerReply(n);
-        });
+        var asyncReply = new AsyncReply();
+        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), servicesSnapshot(),
+                ctx -> ctx.slot().getAllKeyCount())
+                .whenComplete((resultList, e) -> {
+                    if (e != null) {
+                        log.error("async all error={}", e.getMessage());
+                        asyncReply.completeExceptionally(Utils.wrapException("do sth in slots", e));
+                        return;
+                    }
+                    long n = resultList.stream().mapToLong(Long::valueOf).sum();
+                    asyncReply.complete(new IntegerReply(n));
+                });
+        return asyncReply;
     }
 
     private record LoadedNumber(long longValue, double doubleValue, long expireAt, SlotWithKeyHash slotWithKeyHash) {

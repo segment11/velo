@@ -147,13 +147,44 @@ class SlotHubCaptureCheckTest extends Specification {
         violationsOf(r, 'closureReferencingAnAllowlistedMember').isEmpty()
     }
 
+    /** R2 count for one source file, matched by path suffix. */
+    static int r2Of(SlotHubCaptureCheck.Report r, String suffix) {
+        r.r2ByFile.findAll { k, v -> k.endsWith(suffix) }.values().sum() ?: 0
+    }
+
+    def 'test no do sth in slots call site remains'() {
+        when:
+        def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('src/main'), Paths.get('dyn/src'))
+        then: 'residual R2 per file after Task 4 — not zero'
+        r2Of(r, 'command/DGroup.java') == 1
+        r2Of(r, 'command/FGroup.java') == 2
+        r2Of(r, 'command/IGroup.java') == 0
+        r2Of(r, 'command/RGroup.java') == 7
+        r2Of(r, 'command/ClusterxCommand.groovy') == 4
+        r2Of(r, 'command/ManageCommand.groovy') == 3
+        r2Of(r, 'command/InfoCommand.groovy') == 0
+    }
+
+    def 'test ingest and random key lambdas no longer capture a base command'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(
+                [Paths.get('build/classes/java/main'), Paths.get('build/classes/groovy/main')], [], [])
+        r.merge(SlotHubCaptureCheck.scanGroovySources(Paths.get('dyn/src'), []))
+        def byFile = r.r1ByFile()
+        then: 'residual R1 per file after Task 4'
+        (byFile['io.velo.command.IGroup'] ?: 0) == 0
+        (byFile['io.velo.command.RGroup'] ?: 0) == 7
+        (byFile['io.velo.command.DGroup'] ?: 0) == 1
+        (byFile['io.velo.command.FGroup'] ?: 0) == 0
+    }
+
     def 'test baseline r1 count for all sources'() {
         when:
         def r = SlotHubCaptureCheck.scanClasses(
                 [Paths.get('build/classes/java/main'), Paths.get('build/classes/groovy/main')], [], [])
         r.merge(SlotHubCaptureCheck.scanGroovySources(Paths.get('dyn/src'), []))
         then:
-        r.r1.size() == 62
+        r.r1.size() == 59
         r.r1ByFile() == [
                 'io.velo.command.BGroup'                  : 9,
                 'io.velo.command.BlockingList'            : 2,
@@ -162,12 +193,11 @@ class SlotHubCaptureCheckTest extends Specification {
                 'io.velo.command.DGroup'                  : 1,
                 'io.velo.command.EGroup'                  : 1,
                 'io.velo.command.GGroup'                  : 3,
-                'io.velo.command.IGroup'                  : 2,
                 'io.velo.command.LGroup'                  : 1,
                 'io.velo.command.MGroup'                  : 6,
                 'io.velo.command.MyRDBVisitorEventListener': 10,
                 'io.velo.command.PGroup'                  : 3,
-                'io.velo.command.RGroup'                  : 8,
+                'io.velo.command.RGroup'                  : 7,
                 'io.velo.command.SGroup'                  : 8,
                 'io.velo.command.ZGroup'                  : 6,
         ]
@@ -180,8 +210,8 @@ class SlotHubCaptureCheckTest extends Specification {
         int code = SlotHubCaptureCheck.run(['--no-color'] as String[], new PrintStream(out))
         then:
         code == 1
-        out.toString().contains('R1: 62')
-        out.toString().contains('R2: 87')
+        out.toString().contains('R1: 59')
+        out.toString().contains('R2: 79')
         out.toString().contains('limits:')
     }
 
@@ -189,7 +219,7 @@ class SlotHubCaptureCheckTest extends Specification {
         when:
         def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('src/main'), Paths.get('dyn/src'))
         then:
-        r.r2() == 87
+        r.r2() == 79
         !r.r2ByFile.keySet().any { it.contains('persist/index/') }
     }
 }

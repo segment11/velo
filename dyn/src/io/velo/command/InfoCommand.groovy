@@ -2,6 +2,9 @@ package io.velo.command
 
 import groovy.transform.CompileStatic
 import io.velo.BaseCommand
+import io.velo.ShardContext
+import io.velo.ShardFn
+import io.velo.SlotHub
 import io.velo.ConfForGlobal
 import io.velo.HostAndPort
 import io.velo.MultiWorkerServer
@@ -368,11 +371,18 @@ cluster_enabled:${ConfForGlobal.clusterEnabled ? 1 : 0}
     }
 
     private AsyncReply keyspace(String prefixContent = null) {
-        localPersist.doSthInSlots(oneSlot -> {
-            def n1 = oneSlot.getAllKeyCount()
-            def n2 = oneSlot.getAvgTtlInSecond().longValue()
+        def fallback = servicesSnapshot()
+        def asyncReply = new AsyncReply()
+        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), fallback, { ShardContext ctx ->
+            def n1 = ctx.slot().getAllKeyCount()
+            def n2 = ctx.slot().getAvgTtlInSecond().longValue()
             return new Tuple2<Long, Long>(n1, n2)
-        }, resultList -> {
+        } as ShardFn).whenComplete((resultList, e) -> {
+            if (e != null) {
+                log.error('Info keyspace failed', e)
+                asyncReply.completeExceptionally(e)
+                return
+            }
             long keysTotal = 0
             long avgTtlTotal = 0
             for (one in resultList) {
@@ -386,10 +396,11 @@ cluster_enabled:${ConfForGlobal.clusterEnabled ? 1 : 0}
 db0:keys=${keysTotal},expires=0,avg_ttl=${avgTtlFinal}
 """
             if (prefixContent) {
-                return new BulkReply((prefixContent + "\r\n" + content.toString()).bytes)
+                asyncReply.complete(new BulkReply((prefixContent + "\r\n" + content.toString()).bytes))
             } else {
-                return new BulkReply(content.toString().bytes)
+                asyncReply.complete(new BulkReply(content.toString().bytes))
             }
         })
+        return asyncReply
     }
 }

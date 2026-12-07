@@ -7,6 +7,9 @@ import groovy.transform.CompileStatic
 import io.activej.common.function.RunnableEx
 import io.activej.common.function.SupplierEx
 import io.velo.BaseCommand
+import io.velo.ShardContext
+import io.velo.ShardFn
+import io.velo.SlotHub
 import io.velo.ConfForGlobal
 import io.velo.HostAndPort
 import io.velo.persist.LocalPersist
@@ -1021,19 +1024,17 @@ migrating_state:ok
 
                 runOnSocketReactor { ->
                     try {
-                        def flushReply = localPersist.doSthInSlots(oneSlot -> {
-                            oneSlot.flush()
+                        def fallback = servicesSnapshot()
+                        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), fallback, { ShardContext ctx ->
+                            ctx.slot().flush()
                             return true
-                        }, resultList -> {
-                            OK
-                        })
-                        flushReply.future.whenComplete((r, flushEx) -> {
+                        } as ShardFn).whenComplete((resultList, flushEx) -> {
                             if (flushEx != null) {
                                 def cause = unwrapCompletionException(flushEx)
                                 log.error('Clusterx reset flush slots failed', cause)
                                 asyncReply.complete(new ErrorReply('error when flush slots on reset: ' + (cause.message ?: cause.class.simpleName)))
                             } else {
-                                asyncReply.complete(r)
+                                asyncReply.complete(OK)
                             }
                         })
                     } catch (Throwable ex) {

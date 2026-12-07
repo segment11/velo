@@ -4,12 +4,13 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 import io.activej.async.callback.AsyncComputation;
 import io.activej.promise.Promise;
-import io.activej.promise.Promises;
 import io.activej.promise.SettablePromise;
 import io.activej.reactor.Reactor;
 import io.velo.persist.LocalPersist;
@@ -109,20 +110,59 @@ public final class SlotHub {
      * @return the promise of the results, in input order
      */
     public static <T> Promise<List<T>> invokeAll(Collection<Short> slots, ShardServices fallback, ShardFn<T> fn) {
-        var promises = new ArrayList<Promise<T>>();
-        for (var s : slots) {
-            if (!localPersist.isOneSlotInitialized(s)) {
-                continue;
-            }
-            promises.add(invoke(s, fallback, fn));
+        var aggregated = aggregate(slots, fallback, fn);
+        if (Reactor.getCurrentReactorOrNull() != null) {
+            // Promise.ofFuture captures the caller's reactor and bounces the completion back to it
+            return Promise.ofFuture(aggregated);
         }
-        return Promises.all(promises).map(v -> {
-            var out = new ArrayList<T>(promises.size());
-            for (var p : promises) {
-                out.add(p.getResult());
+        SettablePromise<List<T>> promise = new SettablePromise<>();
+        aggregated.whenComplete((r, e) -> {
+            if (e != null) {
+                promise.setException(unwrap(e));
+            } else {
+                promise.set(r);
+            }
+        });
+        return promise;
+    }
+
+    /**
+     * Aggregates the per-slot futures with {@link CompletableFuture#allOf}.
+     * <p>
+     * Deliberately not {@code Promises.all}: ActiveJ's promise reducer is reactor-confined (its
+     * listener list and counter are plain fields), so a fan-out whose per-slot promises complete on
+     * <b>different</b> loop threads from a foreign caller races it and intermittently hangs.
+     * {@code CompletableFuture} is thread-safe by construction.
+     */
+    @SuppressWarnings("unchecked")
+    private static <T> CompletableFuture<List<T>> aggregate(Collection<Short> slots, ShardServices fallback,
+                                                            ShardFn<T> fn) {
+        var initialized = new ArrayList<Short>();
+        for (var s : slots) {
+            if (localPersist.isOneSlotInitialized(s)) {
+                initialized.add(s);
+            }
+        }
+        var futures = (CompletableFuture<T>[]) new CompletableFuture[initialized.size()];
+        for (int i = 0; i < initialized.size(); i++) {
+            futures[i] = invoke(initialized.get(i), fallback, fn).toCompletableFuture();
+        }
+        return CompletableFuture.allOf(futures).thenApply(v -> {
+            var out = new ArrayList<T>(futures.length);
+            for (var f : futures) {
+                out.add(f.join());
             }
             return out;
         });
+    }
+
+    private static Exception unwrap(Throwable t) {
+        var cur = t;
+        while ((cur instanceof CompletionException || cur instanceof ExecutionException)
+                && cur.getCause() != null) {
+            cur = cur.getCause();
+        }
+        return cur instanceof Exception e ? e : new RuntimeException(cur);
     }
 
     /**
@@ -200,6 +240,6 @@ public final class SlotHub {
      */
     public static <T> CompletableFuture<List<T>> invokeAllFuture(Collection<Short> slots, ShardServices fallback,
                                                                 ShardFn<T> fn) {
-        return invokeAll(slots, fallback, fn).toCompletableFuture();
+        return aggregate(slots, fallback, fn);
     }
 }

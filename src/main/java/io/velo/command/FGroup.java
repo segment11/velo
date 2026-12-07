@@ -4,6 +4,7 @@ import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
 import io.velo.BaseCommand;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.repl.v2.DownstreamSession;
 import io.velo.repl.v2.RoleController;
@@ -225,10 +226,16 @@ public class FGroup extends BaseCommand {
         // key analysis store is process-wide, clear it exactly once here;
         // must not depend on firstOneSlot(), which resolves to another node's slot (null) in cluster mode
         var indexClear = new CompletableFuture<Void>();
-        var slotsFlushed = localPersist.doSthInSlots(oneSlot -> {
-            oneSlot.flush();
+        var slotsFlushed = new AsyncReply();
+        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), servicesSnapshot(), ctx -> {
+            ctx.slot().flush();
             return true;
-        }, resultList -> {
+        }).whenComplete((resultList, e) -> {
+            if (e != null) {
+                log.error("async all error={}", e.getMessage());
+                slotsFlushed.completeExceptionally(Utils.wrapException("do sth in slots", e));
+                return;
+            }
             var indexHandlerPool = localPersist.getIndexHandlerPool();
             if (indexHandlerPool == null) {
                 indexClear.complete(null);
@@ -243,7 +250,7 @@ public class FGroup extends BaseCommand {
                     indexClear.complete(null);
                 });
             }
-            return OKReply.INSTANCE;
+            slotsFlushed.complete(OKReply.INSTANCE);
         });
 
         // the reply must wait for the clear, otherwise the keys of the flushed slots are still listed by

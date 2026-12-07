@@ -10,6 +10,7 @@ import io.velo.ConfForSlot;
 import io.velo.Debug;
 import io.velo.HostAndPort;
 import io.velo.SocketInspector;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.persist.OneSlot;
 import io.velo.persist.ReadonlyException;
@@ -298,15 +299,24 @@ public class RGroup extends BaseCommand {
         }
 
         // no key in the slots of this worker, ask the other slot workers
-        Function<OneSlot, String> searchOneSlot = this::randomKeyInOneSlot;
-        return localPersist.doSthInSlots(searchOneSlot, keyList -> {
-            for (var oneKey : keyList) {
-                if (oneKey != null) {
-                    return new BulkReply(oneKey);
-                }
-            }
-            return NilReply.INSTANCE;
-        });
+        var asyncReply = new AsyncReply();
+        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), servicesSnapshot(),
+                        ctx -> randomKeyInOneSlot(ctx.slot()))
+                .whenComplete((keyList, e) -> {
+                    if (e != null) {
+                        log.error("async all error={}", e.getMessage());
+                        asyncReply.completeExceptionally(Utils.wrapException("do sth in slots", e));
+                        return;
+                    }
+                    for (var oneKey : keyList) {
+                        if (oneKey != null) {
+                            asyncReply.complete(new BulkReply(oneKey));
+                            return;
+                        }
+                    }
+                    asyncReply.complete(NilReply.INSTANCE);
+                });
+        return asyncReply;
     }
 
     /**
@@ -315,7 +325,7 @@ public class RGroup extends BaseCommand {
      * @param oneSlot the slot to search
      * @return a live key of the slot, or null when the slot has no live key
      */
-    private String randomKeyInOneSlot(OneSlot oneSlot) {
+    private static String randomKeyInOneSlot(OneSlot oneSlot) {
         var random = new Random();
         final int maxTryTimes = 10;
         for (int i = 0; i < maxTryTimes; i++) {
@@ -345,7 +355,7 @@ public class RGroup extends BaseCommand {
      * @return a live key of the bucket, or null when the bucket has no live key
      */
     @VisibleForTesting
-    String randomKeyInBucket(OneSlot oneSlot, int bucketIndex, Random random) {
+    static String randomKeyInBucket(OneSlot oneSlot, int bucketIndex, Random random) {
         var keyCount = oneSlot.getKeyLoader().getKeyCountInBucketIndex(bucketIndex);
         if (keyCount <= 0) {
             return null;

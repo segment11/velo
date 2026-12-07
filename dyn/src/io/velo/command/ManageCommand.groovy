@@ -7,6 +7,9 @@ import io.activej.config.Config
 import io.activej.promise.Promise
 import io.activej.promise.Promises
 import io.velo.BaseCommand
+import io.velo.ShardContext
+import io.velo.ShardFn
+import io.velo.SlotHub
 import io.velo.CompressedValue
 import io.velo.ConfForGlobal
 import io.velo.ConfForSlot
@@ -1128,7 +1131,15 @@ class ManageCommand extends BaseCommand {
                 case 'logTrainDict' -> debug.logTrainDict = isOn
                 case 'logRestore' -> debug.logRestore = isOn
                 case 'bulkLoad' -> {
-                    localPersist.doSthInSlots({ oneSlot -> oneSlot.setBulkLoad(isOn); return null }, { null })
+                    def fallback = servicesSnapshot()
+                    SlotHub.invokeAll(localPersist.initializedSlotNumbers(), fallback, { ShardContext ctx ->
+                        ctx.slot().setBulkLoad(isOn)
+                        return null
+                    } as ShardFn).whenComplete((resultList, e) -> {
+                        if (e != null) {
+                            log.error('Manage debug bulkLoad set failed', e)
+                        }
+                    })
                 }
                 default -> {
                     log.warn 'Manage unknown debug field={}', field

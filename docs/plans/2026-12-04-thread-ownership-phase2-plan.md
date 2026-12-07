@@ -3010,6 +3010,26 @@ Round 6 (the post-ruling release round) returned **`approvable after R6-N1, R6-N
 
 <!-- appended post-execution -->
 
+### Task 4 — migrate the 8 `doSthInSlots` call sites to `SlotHub.invokeAll` (2026-12-07)
+
+**Commit:** `refactor: migrate the do sth in slots call sites to the slot hub`.
+
+**Red step observed with the plan's exact predicted numbers:** the two residual specs failed with R2 per file DGroup 2 (need 1), FGroup 3 (need 2), IGroup 2 (need 0), RGroup 8 (need 7), ClusterxCommand 5 (need 4), ManageCommand 4 (need 3), InfoCommand 1 (need 0) — 25 total — and `IGroup` at R1 2 (need 0); the global ratchet read 62 / 87.
+
+**Suite:** the Step 4 green set plus `ShardStorageTest` / `BaseCommandTest` — green, 0 failures.
+**Ratchet:** `R1 = 59`, `R2 = 79` — exactly the plan's Task 4 targets. Per-file residuals match the Step 1 list.
+**JaCoCo:** `IGroup` ingest csv/json/parquet 90/103, ingest sst 40/43, `RGroup.randomkey` 23/30, `DGroup.dbsize` 12/16, `FGroup.flushdb` 23/27, `SlotHub.invokeAll` + `aggregate` 32/32.
+**Visibility:** `Field issues: 0`, `Method issues: 0`.
+
+**One real production bug found and fixed — `SlotHub.invokeAll` was not thread-safe off-reactor.** `SlotHubTest.'test invoke all future aggregates every slot'` failed 2 of 3 isolated runs with a `TimeoutException`. Root cause: `invokeAll` aggregated with ActiveJ's `Promises.all(promises).map(...)`, but `AbstractPromise` keeps its listener in a plain `protected Object next` and `Promises.all`'s reducer keeps a plain counter — both reactor-confined by design. A fan-out whose per-slot promises complete on **four different loop threads**, subscribed from a **foreign** thread, races that reducer and intermittently loses a completion. `OneSlot.asyncCall` never had this shape (it fans out to one slot). `invokeAll` now aggregates through `CompletableFuture.allOf` (thread-safe by construction) and keeps the reactor-confinement contract by wrapping with `Promise.ofFuture` only when the caller is on a reactor. After the fix: 3/3 isolated runs green. **This is a correction to the plan's D11 wording** — D11 preserved the three-branch shape for `invoke`, but `invokeAll` is new fan-out code and must not use the reactor-confined reducer on its non-reactor branch.
+
+**Deviations from the plan:**
+
+1. **Groovy closures carry an explicit parameter type** — `{ ShardContext ctx -> ... } as ShardFn`, not `{ ctx -> ... }` — at all three `dyn/src` sites, per the human's style instruction. The same form applies to every later Groovy migration (Task 11). `ShardContext` is imported in each file.
+2. **`ClusterxCommandTest`'s `asyncCall` override and its two `syncCallFailure` sub-cases were removed in this task, not Task 12.** The spec's `throwingSlot` overrode `asyncCall` to throw synchronously; once `CLUSTER RESET` goes through `SlotHub.invokeAll`, that override is dead and the "runOnSocketReactor body throws synchronously" cases were unreachable (the reply fell through to a `BulkReply`). The `flush()` override — the injection point the migrated code actually reaches — is kept, and its three sub-cases already cover the same exception shapes (`'boom flush'`, nested `CompletionException`, null message), so nothing is lost. Task 12's instruction to remove the override is thereby already satisfied.
+3. **`SlotHubCaptureCheckTest.'test run reports both rules and exits non zero'`** — an extra Task 1 spec that hard-codes the baseline in its assertions — was lowered to 59 / 79 alongside the two baseline specs. The plan's "lowers the baselines" step named only the two.
+4. **The `IGroup` per-slot lambdas use `BaseCommand.slot(key, slotNumberFinal)`** (String overload at `:737` for csv/json/parquet, `byte[]` overload at `:748` for sst) with `final short slotNumberFinal` and `final ShardOpts opts = shardOpts()` hoisted before the hand-off, exactly as R2-N11 / D13 prescribe. `ShardStorage.set(ctx, opts, ..., 0, 0L, false)` replaces the instance `set(...)`.
+
 ### Task 3 — `ShardOpts`, `ShardStorage`, `BaseCommand` delegation, `@Deprecated` helpers (2026-12-06)
 
 **Commit:** `refactor: extract shard storage from base command and deprecate the closure hand offs`.
