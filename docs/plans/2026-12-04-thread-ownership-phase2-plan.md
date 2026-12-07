@@ -3010,6 +3010,28 @@ Round 6 (the post-ruling release round) returned **`approvable after R6-N1, R6-N
 
 <!-- appended post-execution -->
 
+### Task 11 — batch 6, the 7 Groovy `dyn/src` sites (2026-12-07)
+
+**Commit:** `refactor: migrate the groovy cluster and manage hand offs to the slot hub`.
+
+**Red step observed exactly as predicted (R2-N16):** `test dyn sources use no deprecated hand off helper` failed on the `R2` assertion (ClusterxCommand 4, ManageCommand 3), while **`test cluster set slot closures capture no enclosing member` passed** — the Groovy `R1` baseline was already 0 and stayed 0. Task 11's red is the `R2` assertion plus the baseline lowering only.
+
+**Suite:** Step 4's four suites green — `ClusterxCommandTest` (33), `ManageCommandTest` (12), `SlotHubTest`, `SlotHubCaptureCheckTest` (27 methods).
+**Ratchet:** `R1 = 0`, `R2 = 1` — the single remaining site is `LocalPersist.java`'s internal `asyncCall` inside the deprecated `doSthInSlots`, deleted in Task 12. `rg` over `dyn/src` finds **no** deprecated-helper call.
+**Visibility:** `Field issues: 0`, `Method issues: 0`.
+
+**Two Groovy-specific issues the `@CompileStatic` compiler caught:**
+
+1. **Groovy forbids shadowing an enclosing local.** The `ShardFn` bodies in `ClusterxCommand:590`, `:1419`, `:1499` and `ManageCommand:697` wanted `def oneSlot = ctx.slot()`, but `oneSlot` already exists in the enclosing method. Renamed the inner binding to `slotOwner` at all four sites (and rewrote the bodies' `oneSlot.*` reads accordingly).
+2. **`as ShardFn` erases the closure's return type to `Object`.** `ManageCommand:1078`'s lambda returns `ctx.slot().updateDynConfig(...)` (a `boolean`) into an `ArrayList<Promise<Boolean>>`, so `[Static type checking] Cannot call ArrayList#add(Promise<Boolean>) with arguments [Promise<Object>]`. Fixed with an explicit **`as ShardFn<Boolean>`** coercion, which is the accurate type anyway (`asyncCall` previously inferred `T = Boolean`).
+
+**Deviations from the plan:**
+
+1. **Every closure uses the explicit-parameter form** `{ ShardContext ctx -> ... } as ShardFn` (per the human's style instruction), not `{ ctx -> ... }` — the same form applied at the three Task 4 Groovy sites.
+2. **The `fallback` local is per-site, not per-method** — `ClusterxCommand` has four hops in three different methods, so each takes its own `def fallbackXxx = servicesSnapshot()`. The plan's "built once in the method" applies per method.
+3. **`applyCutover` stays a local `Closure` and the durability gate's `ShardFn` still calls it** — the gate's hop (`SlotHub.invoke`) contains `applyCutover()`, whose body does its **own** `SlotHub.invoke` for the cutover. That preserves both the ordering (cutover, then metadata) and the thread (the slot owner), and `mutateMetadata` is untouched (R2-N14 d).
+4. **The Task-4 residual spec moved with the ratchet** — it had pinned `ClusterxCommand == 4` / `ManageCommand == 3`; both are now 0.
+
 ### Task 10 — batch 5, `MyRDBVisitorEventListener`'s 10 sites plus the `HGroup` save helpers (2026-12-07)
 
 **Commit:** `refactor: migrate the load rdb listener writes to the slot hub`.

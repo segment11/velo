@@ -610,10 +610,12 @@ class ManageCommand extends BaseCommand {
         if (controlSlot == null) {
             controlSlot = localPersist.ensureOneSlotInitialized(innerSlot as short)
         }
-        controlSlot.asyncRun(() -> {
+        def fallback = servicesSnapshot()
+        SlotHub.invoke(controlSlot.slot(), fallback, { ShardContext ctx ->
             def mySelfShard = LocalPersist.instance.multiShard.mySelfShard()
             mySelfShard.importMigratingSlot = toClientSlot
-        }).whenComplete((r, e) -> {
+            return null
+        } as ShardFn).whenComplete((r, e) -> {
             if (e != null) {
                 log.error 'Manage migrate_from, set import migrating slot={}, error={}, slot={}', toClientSlot, e.message, innerSlot
             } else {
@@ -690,14 +692,17 @@ class ManageCommand extends BaseCommand {
         def oneSlot = localPersist.oneSlot(innerSlot)
 
         def asyncReply = new AsyncReply()
-        oneSlot.asyncRun(() -> {
+        def fallbackAbort = servicesSnapshot()
+        SlotHub.invoke(oneSlot.slot(), fallbackAbort, { ShardContext ctx ->
+            def slotOwner = ctx.slot()
             // revert the in-flight import: stop fetching, drop any relay downstream, discard partial data —
             // the target reverts to not owning this slot (the source still owns it, untouched)
-            oneSlot.closeReplicationForRelease()
-            oneSlot.flush()
+            slotOwner.closeReplicationForRelease()
+            slotOwner.flush()
             importShard.importMigratingSlot = Shard.NO_MIGRATING_SLOT
             log.warn 'Manage migrate_from_abort done, slot={}, inner slot={}', toClientSlot, innerSlot
-        }).whenComplete((r, e) -> {
+            return null
+        } as ShardFn).whenComplete((r, e) -> {
             if (e != null) {
                 log.error 'Manage migrate_from_abort error, slot={}, error={}', toClientSlot, e.message
                 asyncReply.complete(new ErrorReply('error when migrate_from_abort: ' + e.message))
@@ -1077,8 +1082,14 @@ class ManageCommand extends BaseCommand {
 
         ArrayList<Promise<Boolean>> promises = []
         def oneSlots = localPersist.initializedOneSlots()
+        def fallbackDyn = servicesSnapshot()
         for (oneSlot in oneSlots) {
-            def p = oneSlot.asyncCall(() -> oneSlot.updateDynConfig(configKey, configValue))
+            def slotForHop = oneSlot.slot()
+            // explicit ShardFn<Boolean>: the coerced closure's return type is otherwise erased to Object,
+            // and promises is an ArrayList<Promise<Boolean>>
+            def p = SlotHub.invoke(slotForHop, fallbackDyn, { ShardContext ctx ->
+                return ctx.slot().updateDynConfig(configKey, configValue)
+            } as ShardFn<Boolean>)
             promises.add(p)
         }
 

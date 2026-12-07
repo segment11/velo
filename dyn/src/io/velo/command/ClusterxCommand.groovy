@@ -585,8 +585,10 @@ migrating_state:ok
             return asyncReply
         }
 
-        oneSlot.asyncCall(SupplierEx.of {
-            def registry = oneSlot.getDownstreamRegistry()
+        def fallback = servicesSnapshot()
+        SlotHub.invoke(oneSlot.slot(), fallback, { ShardContext ctx ->
+            def slotOwner = ctx.slot()
+            def registry = slotOwner.getDownstreamRegistry()
             if (registry == null) {
                 return 'migrating'
             }
@@ -604,23 +606,23 @@ migrating_state:ok
                 return 'migrating'
             }
 
-            def seqBinlog = oneSlot.getSeqBinlog()
+            def seqBinlog = slotOwner.getSeqBinlog()
             long headLsn = seqBinlog != null ? seqBinlog.headLsn() : 0L
             long lag = headLsn - downstream.ackedLsn()
             if (lag <= 0L) {
-                if (!oneSlot.readonly) {
-                    oneSlot.readonly = true
+                if (!slotOwner.readonly) {
+                    slotOwner.readonly = true
                 }
                 return 'success'
             } else if (lag <= UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES) {
-                if (!oneSlot.readonly) {
-                    oneSlot.readonly = true
+                if (!slotOwner.readonly) {
+                    slotOwner.readonly = true
                 }
                 return 'migrating'
             } else {
                 return 'migrating'
             }
-        }).whenComplete { state, e ->
+        } as ShardFn).whenComplete { state, e ->
             if (e) {
                 asyncReply.complete(new ErrorReply('error when check downstream session: ' + e.message))
                 return
@@ -698,9 +700,11 @@ migrating_state:ok
                 def oneSlot = localPersist.oneSlot(innerSlot)
                 if (oneSlot != null && oneSlot.readonly) {
                     def asyncReply = new AsyncReply()
-                    oneSlot.asyncRun(RunnableEx.of {
-                        oneSlot.readonly = false
-                    }).whenComplete { done, e ->
+                    def fallbackCancel = servicesSnapshot()
+                    SlotHub.invoke(oneSlot.slot(), fallbackCancel, { ShardContext ctx ->
+                        ctx.slot().readonly = false
+                        return null
+                    } as ShardFn).whenComplete { done, e ->
                         if (e) {
                             log.error 'Clusterx migrate cancel reset readonly failed, slot={}, inner slot={}', toClientSlot, innerSlot, e
                             asyncReply.complete(new ErrorReply('error when cancel migrate: ' + e.message))
@@ -1410,7 +1414,9 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                 return
             }
 
-            oneSlot.asyncRun(RunnableEx.of {
+            def fallbackCutover = servicesSnapshot()
+            SlotHub.invoke(oneSlot.slot(), fallbackCutover, { ShardContext ctx ->
+                def slotOwner = ctx.slot()
                 // Defense-in-depth re-check on the slot's own thread, immediately before the destructive local
                 // cutover (dropUpstream/resetAsSlave/flush/releaseOneSlot). The primary guarantee is controller
                 // per-node setslot serialization, so no concurrent setslot advances the epoch during this one's
@@ -1431,41 +1437,42 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                     return
                 }
                 if (isMySelfNodeChargeThisInnerSlot) {
-                    if (oneSlot.hasUpstream()) {
+                    if (slotOwner.hasUpstream()) {
                         // dual-role import cutover: drop the upstream and soft-promote, keeping downstream replicas
                         // and binlog continuity so they need no full re-fetch
-                        oneSlot.detachUpstream()
+                        slotOwner.detachUpstream()
                     } else {
                         log.info 'Clusterx set slot {} to node id {} is my self node charge, is already master, do nothing, slot={}',
                                 toClientSlot, nodeId, innerSlot
                     }
                 } else if (isMySelfShardChargeThisInnerSlot) {
-                    def upstream = oneSlot.getUpstreamSession()
+                    def upstream = slotOwner.getUpstreamSession()
                     if (upstream != null
                             && upstream.state() != UpstreamSession.State.CLOSED
                             && upstream.masterHost() == toMasterNode.host && upstream.masterPort() == toMasterNode.port
                             && upstream.isCaughtUp()) {
                         // already synced to the new master via the pre-cutover downstream resync — keep the session,
                         // just allow reads (become a normal readable replica) instead of a full re-fetch
-                        if (!oneSlot.isCanRead()) {
-                            oneSlot.canRead = true
+                        if (!slotOwner.isCanRead()) {
+                            slotOwner.canRead = true
                         }
                     } else {
                         if (upstream != null) {
-                            oneSlot.detachUpstream()
+                            slotOwner.detachUpstream()
                         }
-                        oneSlot.prepareForSlaveRole()
-                        oneSlot.commitAsSlaveRole(toMasterNode.host, toMasterNode.port)
+                        slotOwner.prepareForSlaveRole()
+                        slotOwner.commitAsSlaveRole(toMasterNode.host, toMasterNode.port)
                     }
                 } else {
-                    oneSlot.closeReplicationForRelease()
-                    oneSlot.flush()
+                    slotOwner.closeReplicationForRelease()
+                    slotOwner.flush()
                     // shed: this node no longer owns the slot — reclaim its resources and restore the
                     // lazy-init invariant (only owned slots stay initialized). Slot 0 is exempt (kept as the
                     // barrier). A later migrate-back re-creates it via ensureOneSlotInitialized.
                     localPersist.releaseOneSlot(innerSlot as short)
                 }
-            }).whenComplete { done, e ->
+                return null
+            } as ShardFn).whenComplete { done, e ->
                 if (e) {
                     // local cutover failed — do NOT commit the ownership change, so metadata never runs ahead of
                     // local state (the controller retries setslot)
@@ -1487,17 +1494,20 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         // mid-promotion, so key off the target nodeId rather than the master flag)
         def shardHasReplica = mySelfShard != null && mySelfShard.nodes.any { it.nodeId() != nodeId }
         if (isMySelfNodeChargeThisInnerSlot && oneSlot != null) {
-            oneSlot.asyncRun(RunnableEx.of {
+            def fallbackGate = servicesSnapshot()
+            SlotHub.invoke(oneSlot.slot(), fallbackGate, { ShardContext ctx ->
+                def slotOwner = ctx.slot()
                 boolean downstreamReady = shardHasReplica
-                        ? (oneSlot.hasDownstream() && oneSlot.downstreamAllCaughtUp())
+                        ? (slotOwner.hasDownstream() && slotOwner.downstreamAllCaughtUp())
                         : true
-                if (oneSlot.hasUpstream() && !downstreamReady) {
+                if (slotOwner.hasUpstream() && !downstreamReady) {
                     log.warn 'Clusterx setslot defer: downstream replica not caught up or not subscribed, slot={}, inner slot={}', toClientSlot, innerSlot
                     asyncReply.complete(new ErrorReply('downstream replica not caught up, retry setslot'))
                 } else {
                     applyCutover()
                 }
-            }).whenComplete { done, e ->
+                return null
+            } as ShardFn).whenComplete { done, e ->
                 if (e && !asyncReply.isDone()) {
                     asyncReply.complete(new ErrorReply('error when set slot: ' + e.message))
                 }

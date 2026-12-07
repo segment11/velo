@@ -160,8 +160,8 @@ class SlotHubCaptureCheckTest extends Specification {
         r2Of(r, 'command/FGroup.java') == 0
         r2Of(r, 'command/IGroup.java') == 0
         r2Of(r, 'command/RGroup.java') == 0   // 7 -> 6 in Task 8 (:442) -> 0 in Task 9 (the six chain hops)
-        r2Of(r, 'command/ClusterxCommand.groovy') == 4
-        r2Of(r, 'command/ManageCommand.groovy') == 3
+        r2Of(r, 'command/ClusterxCommand.groovy') == 0   // 4 after Task 4; Task 11 migrated :585, :698, :1412, :1489
+        r2Of(r, 'command/ManageCommand.groovy') == 0   // 3 after Task 4; Task 11 migrated :610, :690, :1078
         r2Of(r, 'command/InfoCommand.groovy') == 0
     }
 
@@ -278,6 +278,23 @@ class SlotHubCaptureCheckTest extends Specification {
         (bc.r1ByFile()['io.velo.command.MyRDBVisitorEventListener'] ?: 0) == 0
     }
 
+    def 'test dyn sources use no deprecated hand off helper'() {
+        when:
+        def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('dyn/src'))
+        then:
+        r2Of(r, 'command/ClusterxCommand.groovy') == 0
+        r2Of(r, 'command/ManageCommand.groovy') == 0
+        r2Of(r, 'command/InfoCommand.groovy') == 0
+    }
+
+    def 'test cluster set slot closures capture no enclosing member'() {
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('dyn/src'), [])
+        then: 'not red — the Groovy R1 baseline is already 0 and must stay 0'
+        r.r1.findAll { it.fqcn().endsWith('ClusterxCommand.groovy') }.isEmpty()
+        r.r1.findAll { it.fqcn().endsWith('ManageCommand.groovy') }.isEmpty()
+    }
+
     def 'test baseline r1 count for all sources'() {
         when:
         def r = SlotHubCaptureCheck.scanClasses(
@@ -296,7 +313,7 @@ class SlotHubCaptureCheckTest extends Specification {
         then:
         code == 1
         out.toString().contains('R1: 0')
-        out.toString().contains('R2: 8')
+        out.toString().contains('R2: 1')
         out.toString().contains('limits:')
     }
 
@@ -304,7 +321,7 @@ class SlotHubCaptureCheckTest extends Specification {
         when:
         def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('src/main'), Paths.get('dyn/src'))
         then:
-        r.r2() == 8
+        r.r2() == 1
         !r.r2ByFile.keySet().any { it.contains('persist/index/') }
     }
 }
