@@ -11,6 +11,10 @@ import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.Dict;
 import io.velo.TypeMismatchException;
+import io.velo.ShardContext;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.persist.LocalPersist;
 import io.velo.reply.AsyncReply;
@@ -411,7 +415,11 @@ public class PGroup extends BaseCommand {
     }
 
     private HllWithBytes getHllWithBytes(SlotWithKeyHash s) {
-        var cv = getCv(s);
+        return getHllWithBytes(shardContext(s.slot()), shardOpts(), s);
+    }
+
+    private static HllWithBytes getHllWithBytes(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s) {
+        var cv = ShardStorage.getCv(ctx, opts, s, true);
         if (cv == null) {
             return new HllWithBytes(null, null, CompressedValue.NO_EXPIRE);
         }
@@ -425,7 +433,7 @@ public class PGroup extends BaseCommand {
         var costT = System.nanoTime() - beginT;
 
         // stats
-        var stats = compressStatsForSlot(s.slot());
+        var stats = ctx.compressStats();
         stats.incDecompressedCount();
         stats.addDecompressedCostTimeTotalNs(costT);
 
@@ -438,7 +446,11 @@ public class PGroup extends BaseCommand {
     }
 
     private HyperLogLog getHll(SlotWithKeyHash s) {
-        return getHllWithBytes(s).hll();
+        return getHll(shardContext(s.slot()), shardOpts(), s);
+    }
+
+    private static HyperLogLog getHll(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s) {
+        return getHllWithBytes(ctx, opts, s).hll();
     }
 
     private Reply pfadd() {
@@ -493,11 +505,12 @@ public class PGroup extends BaseCommand {
      * @param subList the keys to read
      * @return the HyperLogLogs, null when one of the keys holds a value of another type
      */
-    private ArrayList<HyperLogLog> readHllList(List<MGroup.IndexAndSlotWithKeyHash> subList) {
+    private static ArrayList<HyperLogLog> readHllList(ShardContext ctx, ShardOpts opts,
+                                                      List<MGroup.IndexAndSlotWithKeyHash> subList) {
         var hllList = new ArrayList<HyperLogLog>();
         for (var one : subList) {
             try {
-                hllList.add(getHll(one.slotWithKeyHash()));
+                hllList.add(getHll(ctx, opts, one.slotWithKeyHash()));
             } catch (TypeMismatchException e) {
                 return null;
             }
@@ -526,6 +539,7 @@ public class PGroup extends BaseCommand {
             list.add(new MGroup.IndexAndSlotWithKeyHash(j, slotWithKeyHash));
         }
 
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<ArrayList<HyperLogLog>>> promises = new ArrayList<>();
         var groupBySlot = list.stream().collect(Collectors.groupingBy(one -> one.slotWithKeyHash().slot()));
         for (var entry : groupBySlot.entrySet()) {
@@ -533,7 +547,7 @@ public class PGroup extends BaseCommand {
             var subList = entry.getValue();
 
             var oneSlot = localPersist.oneSlot(slot);
-            var p = oneSlot.asyncCall(() -> readHllList(subList));
+            var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> readHllList(ctx, opts, subList));
             promises.add(p);
         }
 
@@ -596,6 +610,7 @@ public class PGroup extends BaseCommand {
             list.add(new MGroup.IndexAndSlotWithKeyHash(j, slotWithKeyHash));
         }
 
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<ArrayList<HyperLogLog>>> promises = new ArrayList<>();
         var groupBySlot = list.stream().collect(Collectors.groupingBy(one -> one.slotWithKeyHash().slot()));
         for (var entry : groupBySlot.entrySet()) {
@@ -603,7 +618,7 @@ public class PGroup extends BaseCommand {
             var subList = entry.getValue();
 
             var oneSlot = localPersist.oneSlot(slot);
-            var p = oneSlot.asyncCall(() -> readHllList(subList));
+            var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> readHllList(ctx, opts, subList));
             promises.add(p);
         }
 

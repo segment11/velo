@@ -5,6 +5,9 @@ import io.activej.promise.Promise;
 import io.activej.promise.Promises;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.dyn.CachedGroovyClassLoader;
 import io.velo.dyn.RefreshLoader;
@@ -200,6 +203,7 @@ public class EGroup extends BaseCommand {
             return new IntegerReply(n);
         }
 
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<ArrayList<Boolean>>> promises = new ArrayList<>();
         // group by slot
         var groupBySlot = slotWithKeyHashListParsed.stream().collect(Collectors.groupingBy(SlotWithKeyHash::slot));
@@ -208,11 +212,10 @@ public class EGroup extends BaseCommand {
             var subList = entry.getValue();
 
             var oneSlot = localPersist.oneSlot(slot);
-            var p = oneSlot.asyncCall(() -> {
+            var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
                 ArrayList<Boolean> valueList = new ArrayList<>();
                 for (var slotWithKeyHash : subList) {
-                    var isExists = exists(slotWithKeyHash);
-                    valueList.add(isExists);
+                    valueList.add(ShardStorage.exists(ctx, opts, slotWithKeyHash));
                 }
                 return valueList;
             });

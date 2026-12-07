@@ -5,6 +5,9 @@ import io.activej.promise.Promise;
 import io.activej.promise.Promises;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.dyn.CachedGroovyClassLoader;
 import io.velo.dyn.RefreshLoader;
@@ -301,6 +304,7 @@ public class MGroup extends BaseCommand {
             list.add(new IndexAndSlotWithKeyHash(j, slotWithKeyHash));
         }
 
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<ArrayList<ValueBytesAndIndex>>> promises = new ArrayList<>();
         var groupBySlot = list.stream().collect(Collectors.groupingBy(one -> one.slotWithKeyHash.slot()));
         for (var entry : groupBySlot.entrySet()) {
@@ -308,15 +312,15 @@ public class MGroup extends BaseCommand {
             var subList = entry.getValue();
 
             var oneSlot = localPersist.oneSlot(slot);
-            var p = oneSlot.asyncCall(() -> {
+            var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
                 ArrayList<ValueBytesAndIndex> valueList = new ArrayList<>();
                 for (var one : subList) {
-                    var cv = getCv(one.slotWithKeyHash);
+                    var cv = ShardStorage.getCv(ctx, opts, one.slotWithKeyHash, true);
                     byte[] valueBytes;
                     if (cv == null || !cv.isTypeString()) {
                         valueBytes = null;
                     } else {
-                        valueBytes = getValueBytesByCv(cv, one.slotWithKeyHash);
+                        valueBytes = ShardStorage.getValueBytesByCv(ctx, opts, cv, one.slotWithKeyHash);
                     }
                     valueList.add(new ValueBytesAndIndex(valueBytes, one.index));
                 }
@@ -464,6 +468,7 @@ public class MGroup extends BaseCommand {
             list.add(new ValueBytesAndSlotWithKeyHash(valueBytes, slotWithKeyHash));
         }
 
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<Boolean>> anyKeyExistsPromises = new ArrayList<>();
         var groupBySlot = list.stream().collect(Collectors.groupingBy(one -> one.slotWithKeyHash.slot()));
         for (var entry : groupBySlot.entrySet()) {
@@ -471,9 +476,9 @@ public class MGroup extends BaseCommand {
             var subList = entry.getValue();
 
             var oneSlot = localPersist.oneSlot(slot);
-            var p = oneSlot.asyncCall(() -> {
+            var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
                 for (var one : subList) {
-                    if (exists(one.slotWithKeyHash)) {
+                    if (ShardStorage.exists(ctx, opts, one.slotWithKeyHash)) {
                         return true;
                     }
                 }

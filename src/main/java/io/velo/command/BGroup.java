@@ -10,6 +10,9 @@ import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.ShardServices;
 import io.velo.SlotHub;
+import io.velo.ShardContext;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
 import io.velo.Utils;
 import io.velo.persist.Wal;
 import io.velo.reply.AsyncReply;
@@ -592,11 +595,12 @@ public class BGroup extends BaseCommand {
      * @param subList the source keys to read
      * @return the reads in the same order, null when one of the keys holds a value of another type
      */
-    private ArrayList<BitopRead> readBitopSourceValues(List<MGroup.IndexAndSlotWithKeyHash> subList) {
+    private static ArrayList<BitopRead> readBitopSourceValues(ShardContext ctx, ShardOpts opts,
+                                                            List<MGroup.IndexAndSlotWithKeyHash> subList) {
         var reads = new ArrayList<BitopRead>(subList.size());
         for (var one : subList) {
             try {
-                reads.add(new BitopRead(one.index(), get(one.slotWithKeyHash(), true)));
+                reads.add(new BitopRead(one.index(), ShardStorage.get(ctx, opts, one.slotWithKeyHash(), true, new Integer[0])));
             } catch (TypeMismatchException e) {
                 return null;
             }
@@ -716,6 +720,7 @@ public class BGroup extends BaseCommand {
             list.add(new MGroup.IndexAndSlotWithKeyHash(j, slotWithKeyHashListParsed.get(j)));
         }
 
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<ArrayList<BitopRead>>> promises = new ArrayList<>();
         var groupBySlot = list.stream().collect(Collectors.groupingBy(one -> one.slotWithKeyHash().slot()));
         for (var entry : groupBySlot.entrySet()) {
@@ -723,7 +728,7 @@ public class BGroup extends BaseCommand {
             var subList = entry.getValue();
 
             var oneSlot = localPersist.oneSlot(slot);
-            var p = oneSlot.asyncCall(() -> readBitopSourceValues(subList));
+            var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> readBitopSourceValues(ctx, opts, subList));
             promises.add(p);
         }
 

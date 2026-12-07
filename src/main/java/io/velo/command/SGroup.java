@@ -11,6 +11,10 @@ import io.velo.DictMap;
 import io.velo.SnowFlake;
 import io.velo.SocketInspector;
 import io.velo.TrainSampleJob;
+import io.velo.ShardContext;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.VeloUserDataInSocket;
 import io.velo.dyn.CachedGroovyClassLoader;
@@ -1191,7 +1195,20 @@ public class SGroup extends BaseCommand {
      * @return the decoded set, or null if the key does not exist
      */
     public static RedisHashKeys getRedisSet(SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand) {
-        var encodedBytes = baseCommand.get(slotWithKeyHash, false, CompressedValue.SP_TYPE_SET);
+        return getRedisSet(slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand));
+    }
+
+    /**
+     * Loads and decodes the set stored for the given key on the target worker.
+     *
+     * @param slotWithKeyHash the slot and key hash to look up
+     * @param ctx             the target worker's context
+     * @param opts            the origin's options
+     * @return the decoded set, or null if the key does not exist
+     */
+    public static RedisHashKeys getRedisSet(SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts) {
+        var encodedBytes = ShardStorage.get(ctx, opts, slotWithKeyHash, false,
+                new Integer[]{CompressedValue.SP_TYPE_SET});
         if (encodedBytes == null) {
             return null;
         }
@@ -1385,11 +1402,12 @@ public class SGroup extends BaseCommand {
             return new MultiBulkReply(replies);
         }
 
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<RedisHashKeys>> promises = new ArrayList<>(list.size() - 1);
         for (int i = 1; i < list.size(); i++) {
             var other = list.get(i);
             var oneSlot = localPersist.oneSlot(other.slot());
-            var p = oneSlot.asyncCall(() -> getRedisSet(other));
+            var p = SlotHub.invoke(other.slot(), servicesSnapshot(), ctx -> SGroup.getRedisSet(other, ctx, opts));
             promises.add(p);
         }
 
@@ -1488,11 +1506,12 @@ public class SGroup extends BaseCommand {
             return set.isEmpty() ? IntegerReply.REPLY_0 : new IntegerReply(set.size());
         }
 
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<RedisHashKeys>> promises = new ArrayList<>(list.size());
         for (int i = 0; i < list.size(); i++) {
             var other = list.get(i);
             var oneSlot = localPersist.oneSlot(other.slot());
-            var p = oneSlot.asyncCall(() -> getRedisSet(other));
+            var p = SlotHub.invoke(other.slot(), servicesSnapshot(), ctx -> SGroup.getRedisSet(other, ctx, opts));
             promises.add(p);
         }
 
@@ -1660,11 +1679,12 @@ public class SGroup extends BaseCommand {
             return min == 0 ? IntegerReply.REPLY_0 : new IntegerReply(min);
         }
 
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<RedisHashKeys>> promises = new ArrayList<>(list.size() - 1);
         for (int i = 1; i < list.size(); i++) {
             var other = list.get(i);
             var oneSlot = localPersist.oneSlot(other.slot());
-            var p = oneSlot.asyncCall(() -> getRedisSet(other));
+            var p = SlotHub.invoke(other.slot(), servicesSnapshot(), ctx -> SGroup.getRedisSet(other, ctx, opts));
             promises.add(p);
         }
 

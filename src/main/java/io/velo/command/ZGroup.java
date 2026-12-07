@@ -9,6 +9,10 @@ import io.velo.Dict;
 import io.velo.DictMap;
 import io.velo.TrainSampleJob;
 import io.velo.TypeMismatchException;
+import io.velo.ShardContext;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.persist.KeyLoader;
 import io.velo.persist.ReadonlyException;
@@ -675,7 +679,20 @@ public class ZGroup extends BaseCommand {
      * @return the decoded RedisZSet, or null if the key does not exist
      */
     static RedisZSet getRedisZSet(SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand) {
-        var encodedBytes = baseCommand.get(slotWithKeyHash, false, CompressedValue.SP_TYPE_ZSET);
+        return getRedisZSet(slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand));
+    }
+
+    /**
+     * Loads and decodes the sorted set stored for the given key on the target worker.
+     *
+     * @param slotWithKeyHash the slot and key hash to look up
+     * @param ctx             the target worker's context
+     * @param opts            the origin's options
+     * @return the decoded RedisZSet, or null if the key does not exist
+     */
+    static RedisZSet getRedisZSet(SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts) {
+        var encodedBytes = ShardStorage.get(ctx, opts, slotWithKeyHash, false,
+                new Integer[]{CompressedValue.SP_TYPE_ZSET});
         if (encodedBytes == null) {
             return null;
         }
@@ -700,7 +717,19 @@ public class ZGroup extends BaseCommand {
      * @return the decoded RedisZSet, or null if the key does not exist
      */
     static RedisZSet getRedisZSetOrSet(SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand) {
-        var cv = baseCommand.getCv(slotWithKeyHash);
+        return getRedisZSetOrSet(slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand));
+    }
+
+    /**
+     * Loads the sorted set (or set) stored for the given key on the target worker.
+     *
+     * @param slotWithKeyHash the slot and key hash to look up
+     * @param ctx             the target worker's context
+     * @param opts            the origin's options
+     * @return the decoded RedisZSet, or null if the key does not exist
+     */
+    static RedisZSet getRedisZSetOrSet(SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts) {
+        var cv = ShardStorage.getCv(ctx, opts, slotWithKeyHash, true);
         if (cv == null) {
             return null;
         }
@@ -709,7 +738,7 @@ public class ZGroup extends BaseCommand {
             throw new TypeMismatchException("Expect sp type array=[-8192, -4096], but got sp type=" + cv.getDictSeqOrSpType());
         }
 
-        var valueBytes = baseCommand.getValueBytesByCv(cv, slotWithKeyHash);
+        var valueBytes = ShardStorage.getValueBytesByCv(ctx, opts, cv, slotWithKeyHash);
         if (cv.isZSet()) {
             return RedisZSet.decode(valueBytes);
         }
@@ -1472,11 +1501,12 @@ public class ZGroup extends BaseCommand {
             }
         }
 
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<RedisZSet>> promises = new ArrayList<>(list.size() - 1);
         for (int i = 1; i < list.size(); i++) {
             var other = list.get(i);
             var oneSlot = localPersist.oneSlot(other.slot());
-            var p = oneSlot.asyncCall(() -> getRedisZSetOrSet(other, this));
+            var p = SlotHub.invoke(other.slot(), servicesSnapshot(), ctx -> ZGroup.getRedisZSetOrSet(other, ctx, opts));
             promises.add(p);
         }
 
@@ -1676,11 +1706,12 @@ public class ZGroup extends BaseCommand {
             return n == 0 ? IntegerReply.REPLY_0 : new IntegerReply(n);
         }
 
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<RedisZSet>> promises = new ArrayList<>(list.size() - 1);
         for (int i = 1; i < list.size(); i++) {
             var other = list.get(i);
             var oneSlot = localPersist.oneSlot(other.slot());
-            var p = oneSlot.asyncCall(() -> getRedisZSetOrSet(other, this));
+            var p = SlotHub.invoke(other.slot(), servicesSnapshot(), ctx -> ZGroup.getRedisZSetOrSet(other, ctx, opts));
             promises.add(p);
         }
 
@@ -2812,6 +2843,7 @@ public class ZGroup extends BaseCommand {
         }
         var targetSlots = new SlotWithKeyHash[numKeys];
         var targetKeyBytes = new byte[numKeys][];
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<IndexAndRz>> rzPromises = new ArrayList<>(numKeys - 1);
         for (int i = 1; i < numKeys; i++) {
             var slotWithKeyHash = slotWithKeyHashListParsed.get(i);
@@ -2819,15 +2851,15 @@ public class ZGroup extends BaseCommand {
             targetKeyBytes[i] = data[2 + i];
             var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
             int finalI = i;
-            var p = oneSlot.asyncCall(() -> {
-                var cv = getCv(slotWithKeyHash);
+            var p = SlotHub.invoke(slotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
+                var cv = ShardStorage.getCv(ctx, opts, slotWithKeyHash, true);
                 if (cv == null) {
                     return new IndexAndRz(finalI, null, false);
                 }
                 if (!cv.isZSet()) {
                     return new IndexAndRz(finalI, null, true);
                 }
-                var encodedBytes = getValueBytesByCv(cv, slotWithKeyHash);
+                var encodedBytes = ShardStorage.getValueBytesByCv(ctx, opts, cv, slotWithKeyHash);
                 if (encodedBytes == null) {
                     return new IndexAndRz(finalI, null, false);
                 }

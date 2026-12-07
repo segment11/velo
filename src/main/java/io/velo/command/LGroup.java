@@ -13,6 +13,10 @@ import io.velo.Dict;
 import io.velo.DictMap;
 import io.velo.SocketInspector;
 import io.velo.TrainSampleJob;
+import io.velo.ShardContext;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.persist.ReadonlyException;
 import io.velo.persist.Wal;
@@ -429,7 +433,20 @@ public class LGroup extends BaseCommand {
      * @return the decoded RedisList, or null if the key does not exist
      */
     public static RedisList getRedisList(SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand) {
-        var encodedBytes = baseCommand.get(slotWithKeyHash, false, CompressedValue.SP_TYPE_LIST);
+        return getRedisList(slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand));
+    }
+
+    /**
+     * Loads and decodes the RedisList stored for the given key on the target worker.
+     *
+     * @param slotWithKeyHash the slot and key hash to look up
+     * @param ctx             the target worker's context
+     * @param opts            the origin's options
+     * @return the decoded RedisList, or null if the key does not exist
+     */
+    public static RedisList getRedisList(SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts) {
+        var encodedBytes = ShardStorage.get(ctx, opts, slotWithKeyHash, false,
+                new Integer[]{CompressedValue.SP_TYPE_LIST});
         if (encodedBytes == null) {
             return null;
         }
@@ -446,8 +463,24 @@ public class LGroup extends BaseCommand {
      */
     static void saveRedisList(RedisList rl, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap,
                               long expireAt) {
+        saveRedisList(rl, slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand),
+                dictMap, expireAt);
+    }
+
+    static void saveRedisList(RedisList rl, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
+                              DictMap dictMap) {
+        saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMap, CompressedValue.NO_EXPIRE);
+    }
+
+    /**
+     * Saves a list on the target worker.
+     *
+     * @param expireAt the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
+     */
+    static void saveRedisList(RedisList rl, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
+                              DictMap dictMap, long expireAt) {
         if (rl.isEmpty()) {
-            baseCommand.removeDelay(slotWithKeyHash);
+            ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
             return;
         }
 
@@ -456,7 +489,7 @@ public class LGroup extends BaseCommand {
         if (preferDict == null) {
             preferDict = Dict.SELF_ZSTD_DICT;
         }
-        baseCommand.set(rl.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_LIST, expireAt);
+        ShardStorage.set(ctx, opts, rl.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_LIST, expireAt, false);
     }
 
     private RedisList getRedisList(SlotWithKeyHash slotWithKeyHash) {
@@ -654,14 +687,19 @@ public class LGroup extends BaseCommand {
     }
 
     private Reply lmpopOneKey(SlotWithKeyHash slotWithKeyHash, byte[] keyBytes, boolean isLeft, int count) {
-        var cv = getCv(slotWithKeyHash);
+        return lmpopOneKey(shardContext(slotWithKeyHash.slot()), shardOpts(), slotWithKeyHash, keyBytes, isLeft, count);
+    }
+
+    private static Reply lmpopOneKey(ShardContext ctx, ShardOpts opts, SlotWithKeyHash slotWithKeyHash,
+                                     byte[] keyBytes, boolean isLeft, int count) {
+        var cv = ShardStorage.getCv(ctx, opts, slotWithKeyHash, true);
         if (cv == null) {
             return null;
         }
         if (!cv.isList()) {
             return ErrorReply.WRONG_TYPE;
         }
-        var rl = RedisList.decode(getValueBytesByCv(cv, slotWithKeyHash));
+        var rl = RedisList.decode(ShardStorage.getValueBytesByCv(ctx, opts, cv, slotWithKeyHash));
         if (rl.isEmpty()) {
             return null;
         }
@@ -672,7 +710,7 @@ public class LGroup extends BaseCommand {
             valueReplies[j] = new BulkReply(isLeft ? rl.removeFirst() : rl.removeLast());
         }
 
-        saveRedisList(rl, slotWithKeyHash, dictMap);
+        saveRedisList(rl, slotWithKeyHash, ctx, opts, DictMap.getInstance());
 
         var keyReply = new BulkReply(keyBytes);
         var arr = new Reply[]{keyReply, new MultiBulkReply(valueReplies)};
@@ -687,7 +725,9 @@ public class LGroup extends BaseCommand {
         var slotWithKeyHash = slots.get(idx);
         var keyBytes = keyBytesArr[idx];
         var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
-        return oneSlot.asyncCall(() -> lmpopOneKey(slotWithKeyHash, keyBytes, isLeft, count))
+        final ShardOpts opts = shardOpts();
+        return SlotHub.invoke(oneSlot.slot(), servicesSnapshot(),
+                        ctx -> lmpopOneKey(ctx, opts, slotWithKeyHash, keyBytes, isLeft, count))
                 .then(reply -> reply != null ? Promise.of(reply) : lmpopNextKeyAsync(idx + 1, slots, keyBytesArr, isLeft, count));
     }
 

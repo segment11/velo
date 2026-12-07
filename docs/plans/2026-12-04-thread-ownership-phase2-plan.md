@@ -3010,6 +3010,25 @@ Round 6 (the post-ruling release round) returned **`approvable after R6-N1, R6-N
 
 <!-- appended post-execution -->
 
+### Task 7 — batch 2, the 13 read fan-outs (2026-12-07)
+
+**Commit:** `refactor: migrate the cross slot read fan outs to the slot hub`.
+
+**Red step observed:** the residual spec failed at 59 / 67.
+
+**Suite:** Step 4's ten suites green — **275 tests, 0 failures**, including the 12 byPass + cross-slot suites (`SGroupTest.groovy:1734-1747`, `ZGroupPart2Test.groovy:684-685`) that are the R3-N2 guard for `ShardOpts`.
+**Ratchet:** `R1 = 46`, `R2 = 54` — the plan's Task 7 targets (both −13).
+**JaCoCo:** `MGroup` mget 25/27, `PGroup` helpers 45/51, `SGroup.getRedisSet` 5/5, `ZGroup` getters 16/16, `LGroup.lmpopOneKey` 23/23, `EGroup.exists` 16/16, `BGroup.readBitopSourceValues` 8/8, `ZGroup` zmpop sources 13/13.
+**Visibility:** `Field issues: 0`, `Method issues: 0`.
+
+**First batch with capturing lambdas.** Every helper that reached storage gained a `(ShardContext ctx, ShardOpts opts, ...)` static twin; the `BaseCommand`-taking forms are one-line delegates (D13). `LGroup.saveRedisList`'s twins landed here, ahead of Task 8, because the static `lmpopOneKey` calls it at `:675` (R5-N1). `PGroup.getHll` has its three callers (`:500`, `:518`, `:582`) routed through the twin (R6-N1).
+
+**Deviations from the plan:**
+
+1. **The Task-6 residual spec moved with the ratchet**: it had pinned `BGroup == 9`; Task 7 takes `:724`, so it is now 8. Same class of drift as Task 6's FGroup — every per-file residual spec a later task touches must move, not only the two baseline specs.
+2. **`getHllWithBytes` keeps a private 1-arg instance wrapper** rather than converting its five same-worker callers (`:441, 451, 575, 642, 743`) — they call the wrapper, which builds `shardContext(s.slot())` + `shardOpts()` and delegates to the static twin. Same for `getHll` and `lmpopOneKey`. The plan said those callers "pass a context + opts built from `this`"; a wrapper is the same thing with one site instead of five.
+3. **The `Promises.all(...)` aggregation after each per-slot loop is kept.** It runs on the **caller's** reactor (the command executes on a slot worker), which is inside the reducer's single-reactor assumption; only the per-slot `asyncCall` became `SlotHub.invoke`. The Task-4 race applied to a fan-out subscribed **off-reactor**.
+
 ### Task 6 — batch 1, the 11 capture-free Java sites (2026-12-07)
 
 **Commit:** `refactor: migrate the capture free hand off sites to the slot hub`.
