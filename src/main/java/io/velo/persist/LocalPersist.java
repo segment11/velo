@@ -1,5 +1,7 @@
 package io.velo.persist;
 
+import io.velo.ShardServices;
+import io.velo.SlotHub;
 import com.kenai.jffi.PageManager;
 import io.activej.config.Config;
 import io.activej.eventloop.Eventloop;
@@ -884,28 +886,17 @@ public class LocalPersist implements NeedCleanUp {
      * @return a {@link CompletableFuture} that completes when all slot cleanups are done
      */
     public CompletableFuture<Void> cleanUpAsync() {
-        var slots = initializedOneSlots();
-        Promise<Void>[] promises = new Promise[slots.size()];
-        for (int i = 0; i < slots.size(); i++) {
-            var oneSlot = slots.get(i);
-            promises[i] = oneSlot.asyncCall(() -> {
-                oneSlot.cleanUp();
-                return null;
-            });
-        }
-
-        SettablePromise<Void> finalPromise = new SettablePromise<>();
-        Promises.all(promises).whenComplete((r, e) -> {
-            if (e != null) {
-                finalPromise.setException(e);
-            } else {
-                if (indexHandlerPool != null) {
-                    indexHandlerPool.cleanUp();
-                }
-                finalPromise.set(null);
+        // Called from MultiWorkerServer.onStop on the launcher thread, i.e. off-reactor, fanning out to
+        // every slot-worker loop: invokeAllFuture is the off-reactor primitive, and its CompletableFuture
+        // aggregation is thread-safe across those loops (Promises.all is reactor-confined).
+        return SlotHub.invokeAllFuture(initializedSlotNumbers(), ShardServices.unbound(), ctx -> {
+            ctx.slot().cleanUp();
+            return null;
+        }).thenApply(r -> {
+            if (indexHandlerPool != null) {
+                indexHandlerPool.cleanUp();
             }
+            return null;
         });
-
-        return finalPromise.toCompletableFuture();
     }
 }

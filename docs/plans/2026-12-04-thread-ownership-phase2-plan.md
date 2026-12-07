@@ -3010,6 +3010,25 @@ Round 6 (the post-ruling release round) returned **`approvable after R6-N1, R6-N
 
 <!-- appended post-execution -->
 
+### Task 5 — migrate `LocalPersist.cleanUpAsync` to `SlotHub.invokeAllFuture` (2026-12-07)
+
+**Commit:** `refactor: run local persist clean up through the slot hub`.
+
+**Red step observed exactly as predicted:** `LocalPersistTest.'test clean up async runs on every slot owner'` failed on the R2 assertion — `LocalPersist` had **2** deprecated-helper call sites (`doSthInSlots`'s internal `asyncCall` and `cleanUpAsync`), not 1 — while the behavioural half passed.
+
+**Suite:** Step 4's set (`LocalPersistTest`, `MultiWorkerServerTest`, `OneSlotTest`, `OwnershipViolationTest`, `SlotHubCaptureCheckTest`) green.
+**Ratchet:** `R1 = 59`, `R2 = 78`; `LocalPersist` is down to its single surviving site.
+**JaCoCo:** `cleanUpAsync` 6/7 lines, 1 partial (the null-`indexHandlerPool` branch), 0 not-covered.
+**Visibility:** `Field issues: 0`, `Method issues: 0`.
+
+**The migration also removed a latent race.** The old `cleanUpAsync` had the same shape that caused Task 4's flake — `Promises.all(promises)` over a fan-out to every loop, subscribed from the **launcher** thread. `MultiWorkerServer.onStop` calls it with a 30 s `get`, so a lost completion would have surfaced as a shutdown timeout. `invokeAllFuture`'s `CompletableFuture.allOf` aggregation is thread-safe across the loops.
+
+**Deviations from the plan:**
+
+1. **The thread-ownership assertion is its own spec method**, `test invoke all future runs each slot body on that slot owner thread`, rather than a second half of the cleanup spec. The plan's R3-N10 (a) wording put both halves in one method; separating them keeps the cleanup spec from depending on a harness it has just torn down. It records, per slot, the thread the body ran on and asserts it equals `harness.owners[slot % 2].ownerThreadId()`.
+2. **The cleanup spec does not call `harness.stop()`** — `cleanUpAsync()` has already run `cleanUp()` on every slot, so `stop()`'s second `cleanUp()` would be a double teardown. It stops the handlers / task runnables / loops directly and then `resetForTest()`s.
+3. **`cleanUpAsync` keeps the `indexHandlerPool.cleanUp()` tail inside a `.thenApply`** on the aggregated future, so it runs only after every slot finished and only on success — the same ordering the old `whenComplete` had.
+
 ### Task 4 — migrate the 8 `doSthInSlots` call sites to `SlotHub.invokeAll` (2026-12-07)
 
 **Commit:** `refactor: migrate the do sth in slots call sites to the slot hub`.

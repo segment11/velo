@@ -211,7 +211,7 @@ class SlotHubCaptureCheckTest extends Specification {
         then:
         code == 1
         out.toString().contains('R1: 59')
-        out.toString().contains('R2: 79')
+        out.toString().contains('R2: 78')
         out.toString().contains('limits:')
     }
 
@@ -219,7 +219,7 @@ class SlotHubCaptureCheckTest extends Specification {
         when:
         def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('src/main'), Paths.get('dyn/src'))
         then:
-        r.r2() == 79
+        r.r2() == 78
         !r.r2ByFile.keySet().any { it.contains('persist/index/') }
     }
 }

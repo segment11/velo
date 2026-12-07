@@ -6,7 +6,12 @@ import io.activej.eventloop.Eventloop
 import io.velo.ConfForGlobal
 import io.velo.ConfForSlot
 import io.velo.ShardOwner
+import io.velo.MultiWorkerTestHarness
+import io.velo.ShardFn
+import io.velo.ShardServices
+import io.velo.SlotHub
 import io.velo.SnowFlake
+import io.velo.tools.SlotHubCaptureCheck
 import io.velo.repl.RoleTransitionState
 import io.velo.repl.v2.ReplPayloads
 import io.velo.repl.v2.UpstreamTransport
@@ -20,7 +25,9 @@ import spock.lang.Specification
 import java.lang.reflect.Modifier
 
 import java.time.Duration
+import java.nio.file.Paths
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -736,6 +743,51 @@ class LocalPersistTest extends Specification {
         java.lang.reflect.Modifier.isFinal(ScanCursor.getDeclaredField('END').modifiers)
         LocalPersist.awaitAllFutures([ok] as java.util.concurrent.CompletableFuture[], 'test-ok')
         !LocalPersist.awaitAllFutures([ok, failed] as java.util.concurrent.CompletableFuture[], 'test-fail')
+    }
+
+    def 'test clean up async runs on every slot owner'() {
+        given: 'a 2-worker harness, so cleanUpAsync fans out to two different loop threads'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+
+        when: 'called from the spec thread, which owns nothing and has no reactor'
+        def done = localPersist.cleanUpAsync()
+
+        then: 'the returned future completes without exception from off-reactor'
+        done.get(10, TimeUnit.SECONDS) == null
+        noExceptionThrown()
+
+        and: 'the deprecated-helper call sites left in LocalPersist dropped by exactly one — only doSthInSlots internal asyncCall remains'
+        def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('src/main'))
+        r.r2ByFile.findAll { k, v -> k.endsWith('persist/LocalPersist.java') }.values().sum() == 1
+
+        cleanup:
+        harness.handlers.each { it.stop() }
+        harness.taskRunnables.each { it.stop() }
+        harness.loops.each { it.breakEventloop() }
+        localPersist.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test invoke all future runs each slot body on that slot owner thread'() {
+        given: 'the observable half of "cleanup runs on the owner": OneSlot.cleanUp records no thread, so observe the dispatch directly'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        def seen = new ConcurrentHashMap<Short, Long>()
+
+        when:
+        def slots = localPersist.initializedSlotNumbers()
+        def result = SlotHub.invokeAllFuture(slots, ShardServices.unbound(), { ctx ->
+            seen.put(ctx.slot().slot(), Thread.currentThread().threadId())
+            return ctx.slot().slot()
+        } as ShardFn).get(10, TimeUnit.SECONDS)
+
+        then: 'every slot body ran on its own owner thread, and the result keeps input order'
+        result == slots
+        slots.every { s -> seen[s] == harness.owners[s % 2].ownerThreadId() }
+
+        cleanup:
+        harness.stop()
     }
 
     def 'test slots owned by different workers never share a snow flake instance'() {
