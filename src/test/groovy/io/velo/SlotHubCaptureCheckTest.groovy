@@ -1,0 +1,195 @@
+package io.velo
+
+import java.nio.file.Path
+import java.nio.file.Paths
+
+import io.velo.tools.SlotHubCaptureCheck
+import spock.lang.Specification
+
+/**
+ * The R1 / R2 capture-check ratchet.
+ * <p>
+ * Every migration task's red step is a method here failing, and its green step is this spec passing
+ * plus the migrated group's own suite passing. The spec is read-only and order-independent.
+ */
+class SlotHubCaptureCheckTest extends Specification {
+
+    static final List<Path> CLASS_ROOTS = [
+            Paths.get('build/classes/java/test'),
+            Paths.get('build/classes/groovy/test'),
+            Paths.get('build/classes/java/main'),
+            Paths.get('build/classes/groovy/main'),
+    ]
+
+    static final String FIXTURE = 'io.velo.SlotHubCaptureFixture'
+    static final List<String> FIXTURE_OWNER = ['io/velo/SlotHubCaptureFixture']
+
+    static List<String> methodsOf(SlotHubCaptureCheck.Report r) {
+        r.r1.collect { it.method() }.unique()
+    }
+
+    static List<String> violationsOf(SlotHubCaptureCheck.Report r, String method) {
+        r.r1.findAll { it.method() == method }.collect { it.helper() + '@' + it.argPosition() }
+    }
+
+    def 'test java fixture lambda capturing this is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then:
+        violationsOf(r, 'capturingLambda').contains('asyncCall@0')
+    }
+
+    def 'test java fixture bound method reference capturing this is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then:
+        violationsOf(r, 'capturingBoundMethodRef').contains('asyncCall@0')
+    }
+
+    def 'test java fixture lambda capturing only locals is accepted'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then:
+        violationsOf(r, 'lambdaCapturingOnlyLocals').isEmpty()
+    }
+
+    def 'test java fixture unbound method reference is accepted'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then:
+        violationsOf(r, 'unboundMethodReference').isEmpty()
+    }
+
+    def 'test java fixture capturing a base command local is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then:
+        violationsOf(r, 'capturingBaseCommandLocal').contains('asyncCall@0')
+        r.r1.find { it.method() == 'capturingBaseCommandLocal' }.reason().contains('captured argument')
+    }
+
+    def 'test java fixture capturing an allowlisted type is accepted'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then:
+        violationsOf(r, 'capturingAllowlistedType').isEmpty()
+    }
+
+    def 'test java fixture capturing lambda passed to invoke all is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then:
+        violationsOf(r, 'capturingLambdaPassedToInvokeAll').contains('invokeAll@2')
+    }
+
+    def 'test java fixture method reference stored in a local then passed is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then:
+        violationsOf(r, 'methodRefStoredInLocalThenPassed').contains('asyncCall@0')
+    }
+
+    def 'test java fixture lambda stored in a local across a branch merge is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then:
+        violationsOf(r, 'lambdaStoredInLocalAcrossBranchMerge').contains('asyncCall@0')
+    }
+
+    def 'test java fixture string concat indy in the same method is accepted'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then:
+        violationsOf(r, 'stringConcatIndyInSameMethod').isEmpty()
+    }
+
+    def 'test do sth in slots aggregator position is exempt'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then: 'position 0 (the per-slot function) is checked'
+        violationsOf(r, 'doSthInSlotsPerSlotFunction').contains('doSthInSlots@0')
+        and: 'position 1 (the aggregator) is exempt'
+        violationsOf(r, 'doSthInSlotsAggregatorExempt').isEmpty()
+    }
+
+    def 'test java fixture plain function value is not a hand off'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then:
+        violationsOf(r, 'plainFunctionValueIsNotAHandOff').isEmpty()
+    }
+
+    def 'test groovy fixture closure inside supplier ex of is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
+                ['SlotHubCaptureGroovyFixture.groovy'])
+        then:
+        violationsOf(r, 'closureInsideSupplierExOf').contains('asyncCall@0')
+        violationsOf(r, 'closureInsideRunnableExOf').contains('asyncRun@0')
+    }
+
+    def 'test groovy fixture closure referencing a local closure variable is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
+                ['SlotHubCaptureGroovyFixture.groovy'])
+        then:
+        violationsOf(r, 'closureReferencingALocalClosureVariable').contains('invoke@2')
+    }
+
+    def 'test groovy fixture closure cast to shard fn is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
+                ['SlotHubCaptureGroovyFixture.groovy'])
+        then:
+        violationsOf(r, 'closureCastToShardFn').contains('invoke@2')
+        and: 'the two accepted Groovy shapes stay clean'
+        violationsOf(r, 'closureCapturingOnlyLocals').isEmpty()
+        violationsOf(r, 'closureReferencingAnAllowlistedMember').isEmpty()
+    }
+
+    def 'test baseline r1 count for all sources'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(
+                [Paths.get('build/classes/java/main'), Paths.get('build/classes/groovy/main')], [], [])
+        r.merge(SlotHubCaptureCheck.scanGroovySources(Paths.get('dyn/src'), []))
+        then:
+        r.r1.size() == 62
+        r.r1ByFile() == [
+                'io.velo.command.BGroup'                  : 9,
+                'io.velo.command.BlockingList'            : 2,
+                'io.velo.command.BlockingZSet'            : 1,
+                'io.velo.command.CGroup'                  : 1,
+                'io.velo.command.DGroup'                  : 1,
+                'io.velo.command.EGroup'                  : 1,
+                'io.velo.command.GGroup'                  : 3,
+                'io.velo.command.IGroup'                  : 2,
+                'io.velo.command.LGroup'                  : 1,
+                'io.velo.command.MGroup'                  : 6,
+                'io.velo.command.MyRDBVisitorEventListener': 10,
+                'io.velo.command.PGroup'                  : 3,
+                'io.velo.command.RGroup'                  : 8,
+                'io.velo.command.SGroup'                  : 8,
+                'io.velo.command.ZGroup'                  : 6,
+        ]
+    }
+
+    def 'test run reports both rules and exits non zero'() {
+        given:
+        def out = new ByteArrayOutputStream()
+        when:
+        int code = SlotHubCaptureCheck.run(['--no-color'] as String[], new PrintStream(out))
+        then:
+        code == 1
+        out.toString().contains('R1: 62')
+        out.toString().contains('R2: 87')
+        out.toString().contains('limits:')
+    }
+
+    def 'test baseline r2 count for all sources'() {
+        when:
+        def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('src/main'), Paths.get('dyn/src'))
+        then:
+        r.r2() == 87
+        !r.r2ByFile.keySet().any { it.contains('persist/index/') }
+    }
+}

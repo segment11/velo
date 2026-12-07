@@ -1,0 +1,1437 @@
+package io.velo.tools;
+
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+import groovyjarjarasm.asm.ClassReader;
+import groovyjarjarasm.asm.Handle;
+import groovyjarjarasm.asm.Opcodes;
+import groovyjarjarasm.asm.Type;
+import groovyjarjarasm.asm.tree.AbstractInsnNode;
+import groovyjarjarasm.asm.tree.ClassNode;
+import groovyjarjarasm.asm.tree.FieldInsnNode;
+import groovyjarjarasm.asm.tree.FieldNode;
+import groovyjarjarasm.asm.tree.IincInsnNode;
+import groovyjarjarasm.asm.tree.InsnNode;
+import groovyjarjarasm.asm.tree.InvokeDynamicInsnNode;
+import groovyjarjarasm.asm.tree.JumpInsnNode;
+import groovyjarjarasm.asm.tree.LabelNode;
+import groovyjarjarasm.asm.tree.LdcInsnNode;
+import groovyjarjarasm.asm.tree.LookupSwitchInsnNode;
+import groovyjarjarasm.asm.tree.MethodInsnNode;
+import groovyjarjarasm.asm.tree.MethodNode;
+import groovyjarjarasm.asm.tree.MultiANewArrayInsnNode;
+import groovyjarjarasm.asm.tree.TableSwitchInsnNode;
+import groovyjarjarasm.asm.tree.TryCatchBlockNode;
+import groovyjarjarasm.asm.tree.TypeInsnNode;
+import groovyjarjarasm.asm.tree.VarInsnNode;
+import org.codehaus.groovy.ast.ClassCodeVisitorSupport;
+import org.codehaus.groovy.ast.ModuleNode;
+import org.codehaus.groovy.ast.Parameter;
+import org.codehaus.groovy.ast.expr.ArgumentListExpression;
+import org.codehaus.groovy.ast.expr.CastExpression;
+import org.codehaus.groovy.ast.expr.ClosureExpression;
+import org.codehaus.groovy.ast.expr.ClosureListExpression;
+import org.codehaus.groovy.ast.expr.DeclarationExpression;
+import org.codehaus.groovy.ast.expr.Expression;
+import org.codehaus.groovy.ast.expr.MethodCallExpression;
+import org.codehaus.groovy.ast.expr.PropertyExpression;
+import org.codehaus.groovy.ast.expr.TupleExpression;
+import org.codehaus.groovy.ast.expr.VariableExpression;
+import org.codehaus.groovy.ast.stmt.ForStatement;
+import org.codehaus.groovy.control.CompilationUnit;
+import org.codehaus.groovy.control.CompilerConfiguration;
+import org.codehaus.groovy.control.ErrorCollector;
+import org.codehaus.groovy.control.Phases;
+import org.codehaus.groovy.control.SourceUnit;
+
+/**
+ * The R1 / R2 capture check for cross-shard hand-offs.
+ * <p>
+ * <b>R1</b> rejects a hand-off function that captures a {@code BaseCommand} instance (or a
+ * {@code RequestHandler}), because that carries the origin worker's services onto the target
+ * worker thread. It is decided on <b>bytecode</b> for Java and on the <b>AST</b> for
+ * {@code dyn/src} Groovy. Attribution is a hand-rolled <b>worklist dataflow over basic
+ * blocks</b> on the shaded {@code groovyjarjarasm.asm.tree} package — {@code tree.analysis} is
+ * absent from {@code groovy-5.1.3.jar}, so no {@code Analyzer} / {@code Interpreter} is used and
+ * no new dependency is added.
+ * <p>
+ * <b>R2</b> is a plain source scan counting calls to the four deprecated hand-off helpers.
+ * <p>
+ * Stated limits: a function value that passes through an <b>array, a list, or a field</b> before
+ * reaching a helper is not tracked — the tracker is value-based, not points-to. No such shape
+ * exists in this repo today.
+ */
+public class SlotHubCaptureCheck {
+
+    private static final String BASE_COMMAND = "io/velo/BaseCommand";
+    private static final String REQUEST_HANDLER = "io/velo/RequestHandler";
+
+    /** Helper method names whose arguments may cross a shard boundary. */
+    private static final Set<String> HELPER_NAMES = Set.of(
+            "asyncCall", "asyncRun", "asyncExecute", "doSthInSlots",
+            "invoke", "invokeAll", "post", "invokeFuture", "invokeAllFuture");
+
+    /** Owners that own a hand-off helper by default. */
+    private static final Set<String> DEFAULT_HELPER_OWNERS = Set.of(
+            "io/velo/persist/OneSlot", "io/velo/persist/LocalPersist", "io/velo/SlotHub");
+
+    /** Captured-argument types that are allowed even though they are not worker-owned. */
+    private static final Set<String> TYPE_ALLOWLIST = Set.of(
+            "io/velo/DictMap", "io/velo/persist/LocalPersist", "org/slf4j/Logger",
+            "io/velo/ShardServices", "io/velo/ShardOpts");
+
+    /** Groovy member names that are process-wide singletons / statics and never a capture. */
+    private static final Set<String> GROOVY_MEMBER_ALLOWLIST = Set.of("dictMap", "localPersist", "log");
+
+    /** R2: the four deprecated helpers, in either the parenthesised or the Groovy brace form. */
+    private static final Pattern R2_CALL = Pattern.compile(
+            "\\b(asyncCall|asyncRun|asyncExecute|doSthInSlots)\\s*[({]");
+
+    /** R2: a declaration line, which must not be counted as a call site. */
+    private static final Pattern R2_DECL = Pattern.compile(
+            "^\\s*(public|protected|private)\\s+[^=;]*\\b(asyncCall|asyncRun|asyncExecute|doSthInSlots)\\s*\\(");
+
+    private static final String LAMBDA_METAFACTORY = "java/lang/invoke/LambdaMetafactory";
+
+    /**
+     * One R1 violation.
+     *
+     * @param fqcn        the declaring class, dot separated
+     * @param method      the enclosing method
+     * @param helper      the hand-off helper that received the function
+     * @param argPosition the 0-based argument position that carried it
+     * @param reason      why it is a violation
+     */
+    public record Violation(String fqcn, String method, String helper, int argPosition, String reason) {
+        @Override
+        public String toString() {
+            return fqcn + "#" + method + " -> " + helper + " arg " + argPosition + " (" + reason + ")";
+        }
+    }
+
+    /** The result of one scan. */
+    public static final class Report {
+        /** Every R1 violation, in scan order. */
+        public final List<Violation> r1 = new ArrayList<>();
+        /** R2 call-site counts, keyed by the source path relative to the scanned root. */
+        public final Map<String, Integer> r2ByFile = new TreeMap<>();
+
+        /** @return the total R2 count */
+        public int r2() {
+            return r2ByFile.values().stream().mapToInt(Integer::intValue).sum();
+        }
+
+        /** @return the R1 count per declaring class */
+        public Map<String, Integer> r1ByFile() {
+            var m = new TreeMap<String, Integer>();
+            for (var v : r1) {
+                m.merge(v.fqcn(), 1, Integer::sum);
+            }
+            return m;
+        }
+
+        /**
+         * Folds another report into this one.
+         *
+         * @param other the report to absorb
+         */
+        public void merge(Report other) {
+            r1.addAll(other.r1);
+            other.r2ByFile.forEach((k, v) -> r2ByFile.merge(k, v, Integer::sum));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // hierarchy resolution (class files only, never class loading)
+    // ------------------------------------------------------------------
+
+    private record ClassInfo(String superName, List<String> fieldTypes) {
+    }
+
+    private static final class Hierarchy {
+        private final List<Path> roots;
+        private final Map<String, ClassInfo> cache = new HashMap<>();
+
+        Hierarchy(List<Path> roots) {
+            this.roots = roots;
+        }
+
+        ClassInfo info(String internalName) {
+            var cached = cache.get(internalName);
+            if (cached != null) {
+                return cached;
+            }
+            ClassInfo info = null;
+            for (var root : roots) {
+                var p = root.resolve(internalName + ".class");
+                if (Files.isRegularFile(p)) {
+                    try {
+                        var cn = new ClassNode();
+                        new ClassReader(Files.readAllBytes(p)).accept(cn, 0);
+                        var fieldTypes = new ArrayList<String>();
+                        for (FieldNode f : cn.fields) {
+                            fieldTypes.add(Type.getType(f.desc).getInternalName());
+                        }
+                        info = new ClassInfo(cn.superName, fieldTypes);
+                        break;
+                    } catch (IOException | RuntimeException e) {
+                        info = null;
+                    }
+                }
+            }
+            if (info == null) {
+                info = new ClassInfo(null, List.of());
+            }
+            cache.put(internalName, info);
+            return info;
+        }
+
+        boolean isBaseCommandSubtype(String internalName) {
+            var seen = new HashSet<String>();
+            var cur = internalName;
+            while (cur != null && seen.add(cur)) {
+                if (BASE_COMMAND.equals(cur)) {
+                    return true;
+                }
+                cur = info(cur).superName();
+            }
+            return false;
+        }
+
+        boolean declaresBaseCommandField(String internalName) {
+            for (var t : info(internalName).fieldTypes()) {
+                if (isBaseCommandSubtype(t)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // R1: bytecode
+    // ------------------------------------------------------------------
+
+    /** An abstract value: the set of lambda sites that produced it. */
+    private static final class Val {
+        static final Val EMPTY = new Val(Set.of());
+
+        final Set<Integer> sites;
+
+        Val(Set<Integer> sites) {
+            this.sites = sites;
+        }
+
+        boolean isEmpty() {
+            return sites.isEmpty();
+        }
+
+        static Val of(int site) {
+            return new Val(Set.of(site));
+        }
+
+        Val union(Val other) {
+            if (other.sites.isEmpty()) {
+                return this;
+            }
+            if (sites.isEmpty()) {
+                return other;
+            }
+            var s = new LinkedHashSet<Integer>(sites);
+            s.addAll(other.sites);
+            return new Val(s);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Val v && v.sites.equals(sites);
+        }
+
+        @Override
+        public int hashCode() {
+            return sites.hashCode();
+        }
+    }
+
+    /** One lambda / method-reference site inside a method. */
+    private record LambdaSite(int insnIndex, String bsmOwner, String bsmName,
+                              int implTag, String implOwner, String implName,
+                              List<String> capturedTypes) {
+    }
+
+    private static final class Frame {
+        final List<Val> stack;
+        final Map<Integer, Val> locals;
+        final int maxStack;
+        /** Set when the modelled stack over- or under-flowed; every later value reads as EMPTY. */
+        boolean poisoned;
+
+        Frame(List<Val> stack, Map<Integer, Val> locals, int maxStack) {
+            this.stack = stack;
+            this.locals = locals;
+            this.maxStack = maxStack;
+        }
+
+        static Frame empty(int maxStack) {
+            return new Frame(new ArrayList<>(), new HashMap<>(), maxStack);
+        }
+
+        Frame copy() {
+            var f = new Frame(new ArrayList<>(stack), new HashMap<>(locals), maxStack);
+            f.poisoned = poisoned;
+            return f;
+        }
+
+        void unionFrom(Frame other) {
+            int n = Math.max(stack.size(), other.stack.size());
+            var merged = new ArrayList<Val>(n);
+            for (int i = 0; i < n; i++) {
+                var a = i < stack.size() ? stack.get(i) : Val.EMPTY;
+                var b = i < other.stack.size() ? other.stack.get(i) : Val.EMPTY;
+                merged.add(a.union(b));
+            }
+            stack.clear();
+            stack.addAll(merged);
+            for (var e : other.locals.entrySet()) {
+                locals.merge(e.getKey(), e.getValue(), Val::union);
+            }
+            poisoned |= other.poisoned;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Frame f && f.poisoned == poisoned
+                    && f.stack.equals(stack) && f.locals.equals(locals);
+        }
+
+        @Override
+        public int hashCode() {
+            return (stack.hashCode() * 31 + locals.hashCode()) * 31 + (poisoned ? 1 : 0);
+        }
+    }
+
+    static Set<String> LAST_NON_CONVERGED = new LinkedHashSet<>();
+    static Set<String> LAST_POISONED = new LinkedHashSet<>();
+
+    private final Hierarchy hierarchy;
+    private final Set<String> helperOwners;
+
+    private SlotHubCaptureCheck(List<Path> classRoots, List<String> extraHelperOwners) {
+        this.hierarchy = new Hierarchy(classRoots);
+        this.helperOwners = new LinkedHashSet<>(DEFAULT_HELPER_OWNERS);
+        if (extraHelperOwners != null) {
+            for (var o : extraHelperOwners) {
+                helperOwners.add(o.replace('.', '/'));
+            }
+        }
+    }
+
+    private boolean isHelper(String owner, String name) {
+        return HELPER_NAMES.contains(name) && helperOwners.contains(owner);
+    }
+
+    /** True when the position is the SlotHub fallback argument (clause 1 does not apply). */
+    private static boolean isFallbackPosition(String helper, int pos) {
+        return pos == 1 && (helper.equals("invoke") || helper.equals("invokeAll")
+                || helper.equals("post") || helper.equals("invokeFuture")
+                || helper.equals("invokeAllFuture"));
+    }
+
+    /** Only doSthInSlots argument position 1 (the aggregator) is exempt. */
+    private static boolean isExemptPosition(String helper, int pos) {
+        return helper.equals("doSthInSlots") && pos == 1;
+    }
+
+    /**
+     * Scans compiled classes for R1 violations.
+     *
+     * @param classRoots          directories holding compiled classes
+     * @param onlyFqcnPrefixes    when non-empty, only classes whose FQCN starts with one of these
+     * @param extraHelperOwners   additional internal class names that own a hand-off helper
+     * @return the report
+     * @throws IOException on read failure
+     */
+    public static Report scanClasses(List<Path> classRoots, List<String> onlyFqcnPrefixes,
+                                     List<String> extraHelperOwners) throws IOException {
+        var report = new Report();
+        var tool = new SlotHubCaptureCheck(classRoots, extraHelperOwners);
+        LAST_NON_CONVERGED = tool.nonConverged;
+        LAST_POISONED = tool.poisonedMethods;
+        for (var root : classRoots) {
+            if (!Files.isDirectory(root)) {
+                continue;
+            }
+            try (Stream<Path> walk = Files.walk(root)) {
+                List<Path> classFiles = walk.filter(p -> p.toString().endsWith(".class")).toList();
+                for (var cf : classFiles) {
+                    var rel = root.relativize(cf).toString().replace('\\', '/');
+                    var internal = rel.substring(0, rel.length() - ".class".length());
+                    var fqcn = internal.replace('/', '.');
+                    if (onlyFqcnPrefixes != null && !onlyFqcnPrefixes.isEmpty()
+                            && onlyFqcnPrefixes.stream().noneMatch(fqcn::startsWith)) {
+                        continue;
+                    }
+                    tool.scanClass(cf, fqcn, report);
+                }
+            }
+        }
+        return report;
+    }
+
+    private void scanClass(Path classFile, String fqcn, Report report) throws IOException {
+        var cn = new ClassNode();
+        new ClassReader(Files.readAllBytes(classFile)).accept(cn, 0);
+        var internal = cn.name;
+        for (var mn : cn.methods) {
+            if (mn.instructions == null || mn.instructions.size() == 0) {
+                continue;
+            }
+            scanMethod(cn, internal, fqcn, mn, report);
+        }
+    }
+
+    private static final int MAX_BLOCK_VISITS = 200_000;
+    final Set<String> nonConverged = new LinkedHashSet<>();
+    final Set<String> poisonedMethods = new LinkedHashSet<>();
+
+    private void scanMethod(ClassNode cn, String internal, String fqcn, MethodNode mn, Report report) {
+        var insns = mn.instructions;
+        int n = insns.size();
+
+        // 1. index lambda sites (LambdaMetafactory only) and record their captured-arg types
+        var sites = new ArrayList<LambdaSite>();
+        var siteIndexByInsn = new HashMap<Integer, Integer>();
+        for (int i = 0; i < n; i++) {
+            var insn = insns.get(i);
+            if (!(insn instanceof InvokeDynamicInsnNode indy)) {
+                continue;
+            }
+            if (!(indy.bsm instanceof Handle bsm)) {
+                continue;
+            }
+            if (!LAMBDA_METAFACTORY.equals(bsm.getOwner())
+                    || !(bsm.getName().equals("metafactory") || bsm.getName().equals("altMetafactory"))) {
+                continue;
+            }
+            if (indy.bsmArgs.length < 2 || !(indy.bsmArgs[1] instanceof Handle impl)) {
+                continue;
+            }
+            var captured = new ArrayList<String>();
+            for (var t : Type.getArgumentTypes(indy.desc)) {
+                captured.add(t.getInternalName());
+            }
+            siteIndexByInsn.put(i, sites.size());
+            sites.add(new LambdaSite(i, bsm.getOwner(), bsm.getName(),
+                    impl.getTag(), impl.getOwner(), impl.getName(), captured));
+        }
+        if (sites.isEmpty()) {
+            // no lambda site at all: nothing can be attributed, skip the dataflow
+            return;
+        }
+        boolean hasHelper = false;
+        for (int i = 0; i < n; i++) {
+            if (insns.get(i) instanceof MethodInsnNode mi && isHelper(mi.owner, mi.name)) {
+                hasHelper = true;
+                break;
+            }
+        }
+        if (!hasHelper) {
+            // no hand-off call in this method: nothing to attribute
+            return;
+        }
+        var indexOfInsn = new java.util.IdentityHashMap<AbstractInsnNode, Integer>(n * 2);
+        for (int i = 0; i < n; i++) {
+            indexOfInsn.put(insns.get(i), i);
+        }
+
+        // 2. basic-block leaders
+        var leaders = new TreeMap<Integer, Boolean>();
+        leaders.put(0, Boolean.TRUE);
+        var handlerLabels = new HashSet<LabelNode>();
+        for (var tcb : mn.tryCatchBlocks) {
+            handlerLabels.add(tcb.handler);
+        }
+        for (int i = 0; i < n; i++) {
+            var insn = insns.get(i);
+            if (insn instanceof JumpInsnNode j) {
+                leaders.put(indexOfInsn.get(j.label), Boolean.TRUE);
+                if (i + 1 < n) {
+                    leaders.put(i + 1, Boolean.TRUE);
+                }
+            } else if (insn instanceof TableSwitchInsnNode ts) {
+                leaders.put(indexOfInsn.get(ts.dflt), Boolean.TRUE);
+                for (var l : ts.labels) {
+                    leaders.put(indexOfInsn.get(l), Boolean.TRUE);
+                }
+                if (i + 1 < n) {
+                    leaders.put(i + 1, Boolean.TRUE);
+                }
+            } else if (insn instanceof LookupSwitchInsnNode ls) {
+                leaders.put(indexOfInsn.get(ls.dflt), Boolean.TRUE);
+                for (var l : ls.labels) {
+                    leaders.put(indexOfInsn.get(l), Boolean.TRUE);
+                }
+                if (i + 1 < n) {
+                    leaders.put(i + 1, Boolean.TRUE);
+                }
+            } else if (insn instanceof LabelNode l && handlerLabels.contains(l)) {
+                leaders.put(i, Boolean.TRUE);
+            } else if (isTerminator(insn)) {
+                if (i + 1 < n) {
+                    leaders.put(i + 1, Boolean.TRUE);
+                }
+            }
+        }
+        var blockStarts = new ArrayList<>(leaders.keySet());
+        var blockIndexByStart = new HashMap<Integer, Integer>();
+        for (int i = 0; i < blockStarts.size(); i++) {
+            blockIndexByStart.put(blockStarts.get(i), i);
+        }
+
+        // 3. predecessors
+        var preds = new ArrayList<List<Integer>>();
+        for (int i = 0; i < blockStarts.size(); i++) {
+            preds.add(new ArrayList<>());
+        }
+        for (int b = 0; b < blockStarts.size(); b++) {
+            int start = blockStarts.get(b);
+            int end = (b + 1 < blockStarts.size()) ? blockStarts.get(b + 1) : n;
+            for (int i = start; i < end; i++) {
+                var insn = insns.get(i);
+                if (insn instanceof JumpInsnNode j) {
+                    addPred(preds, blockIndexByStart, indexOfInsn.get(j.label), b);
+                    if (j.getOpcode() != Opcodes.GOTO && i + 1 < n) {
+                        addPred(preds, blockIndexByStart, i + 1, b);
+                    }
+                } else if (insn instanceof TableSwitchInsnNode ts) {
+                    addPred(preds, blockIndexByStart, indexOfInsn.get(ts.dflt), b);
+                    for (var l : ts.labels) {
+                        addPred(preds, blockIndexByStart, indexOfInsn.get(l), b);
+                    }
+                } else if (insn instanceof LookupSwitchInsnNode ls) {
+                    addPred(preds, blockIndexByStart, indexOfInsn.get(ls.dflt), b);
+                    for (var l : ls.labels) {
+                        addPred(preds, blockIndexByStart, indexOfInsn.get(l), b);
+                    }
+                } else if (!isTerminator(insn) && i + 1 < n) {
+                    addPred(preds, blockIndexByStart, i + 1, b);
+                }
+            }
+        }
+        // exception handlers: every block in the protected range is a predecessor of the handler,
+        // and the handler frame carries an EMPTY operand stack
+        for (var tcb : mn.tryCatchBlocks) {
+            int hStart = indexOfInsn.get(tcb.handler);
+            Integer hBlock = blockIndexByStart.get(hStart);
+            if (hBlock == null) {
+                continue;
+            }
+            int s = indexOfInsn.get(tcb.start);
+            int e = indexOfInsn.get(tcb.end);
+            for (int b = 0; b < blockStarts.size(); b++) {
+                int bs = blockStarts.get(b);
+                if (bs >= s && bs < e && !preds.get(hBlock).contains(b)) {
+                    preds.get(hBlock).add(b);
+                }
+            }
+        }
+
+        var succs = new ArrayList<List<Integer>>();
+        for (int i = 0; i < blockStarts.size(); i++) {
+            succs.add(new ArrayList<>());
+        }
+        for (int nb = 0; nb < preds.size(); nb++) {
+            for (var pb : preds.get(nb)) {
+                if (!succs.get(pb).contains(nb)) {
+                    succs.get(pb).add(nb);
+                }
+            }
+        }
+
+        // 4. worklist to a fixpoint
+        var entry = new Frame[blockStarts.size()];
+        var exit = new Frame[blockStarts.size()];
+        var isHandlerBlock = new boolean[blockStarts.size()];
+        for (int b = 0; b < blockStarts.size(); b++) {
+            int start = blockStarts.get(b);
+            if (start < n && insns.get(start) instanceof LabelNode l && handlerLabels.contains(l)) {
+                isHandlerBlock[b] = true;
+            }
+            entry[b] = Frame.empty(mn.maxStack);
+            exit[b] = Frame.empty(mn.maxStack);
+        }
+        var inQueue = new boolean[blockStarts.size()];
+        var queue = new ArrayDeque<Integer>();
+        queue.add(0);
+        inQueue[0] = true;
+        var reported = new HashSet<String>();
+        int visits = 0;
+
+        while (!queue.isEmpty()) {
+            int b = queue.poll();
+            inQueue[b] = false;
+
+            var in = Frame.empty(mn.maxStack);
+            if (b == 0) {
+                seedEntryFrame(mn, in);
+            }
+            for (var pb : preds.get(b)) {
+                in.unionFrom(exit[pb]);
+            }
+            if (isHandlerBlock[b]) {
+                // a JVM exception-handler frame carries exactly one entry: the thrown object
+                in.stack.clear();
+                in.stack.add(Val.EMPTY);
+            }
+            entry[b] = in;
+
+            var out = in.copy();
+            int start = blockStarts.get(b);
+            int end = (b + 1 < blockStarts.size()) ? blockStarts.get(b + 1) : n;
+            for (int i = start; i < end; i++) {
+                step(insns.get(i), i, out, sites, siteIndexByInsn, internal, fqcn, mn.name, report, reported);
+            }
+
+            // The transfer is size-sensitive, so `out` is not monotone in `in` (a larger entry
+            // frame can produce a shorter exit stack). Union into the stored exit frame instead of
+            // replacing it: that keeps exit[b] monotone, which guarantees the worklist converges.
+            if (out.poisoned) {
+                poisonedMethods.add(fqcn + "#" + mn.name);
+            }
+            var merged = exit[b].copy();
+            merged.unionFrom(out);
+            if (!merged.equals(exit[b])) {
+                exit[b] = merged;
+                for (var nb : succs.get(b)) {
+                    if (!inQueue[nb]) {
+                        queue.add(nb);
+                        inQueue[nb] = true;
+                    }
+                }
+            }
+            if (++visits > MAX_BLOCK_VISITS) {
+                nonConverged.add(fqcn + "#" + mn.name);
+                break;
+            }
+        }
+    }
+
+    private static void addPred(List<List<Integer>> preds, Map<Integer, Integer> blockIndexByStart,
+                                int insnIndex, int fromBlock) {
+        var b = blockIndexByStart.get(insnIndex);
+        if (b != null && !preds.get(b).contains(fromBlock)) {
+            preds.get(b).add(fromBlock);
+        }
+    }
+
+    private static boolean isTerminator(AbstractInsnNode insn) {
+        int op = insn.getOpcode();
+        return op == Opcodes.RETURN || op == Opcodes.IRETURN || op == Opcodes.LRETURN
+                || op == Opcodes.FRETURN || op == Opcodes.DRETURN || op == Opcodes.ARETURN
+                || op == Opcodes.ATHROW || op == Opcodes.GOTO;
+    }
+
+    private static void seedEntryFrame(MethodNode mn, Frame f) {
+        if (mn.maxLocals > 0) {
+            for (int i = 0; i < mn.maxLocals; i++) {
+                f.locals.put(i, Val.EMPTY);
+            }
+        }
+    }
+
+    private void step(AbstractInsnNode insn, int index, Frame f, List<LambdaSite> sites,
+                      Map<Integer, Integer> siteIndexByInsn, String internal, String fqcn,
+                      String methodName, Report report, Set<String> reported) {
+        int op = insn.getOpcode();
+
+        if (insn instanceof LabelNode || insn instanceof groovyjarjarasm.asm.tree.LineNumberNode
+                || insn instanceof groovyjarjarasm.asm.tree.FrameNode) {
+            return;
+        }
+        if (insn instanceof IincInsnNode) {
+            return;
+        }
+
+        if (insn instanceof VarInsnNode v) {
+            int size = (op == Opcodes.LLOAD || op == Opcodes.DLOAD
+                    || op == Opcodes.LSTORE || op == Opcodes.DSTORE) ? 2 : 1;
+            if (op >= Opcodes.ILOAD && op <= Opcodes.ALOAD) {
+                var val = f.locals.getOrDefault(v.var, Val.EMPTY);
+                push(f, val, size);
+            } else {
+                var val = pop(f, size);
+                f.locals.put(v.var, val);
+                if (size == 2) {
+                    f.locals.put(v.var + 1, Val.EMPTY);
+                }
+            }
+            return;
+        }
+
+        if (insn instanceof InvokeDynamicInsnNode indy) {
+            var argTypes = Type.getArgumentTypes(indy.desc);
+            var argVals = popArgs(f, argTypes);
+            var siteIdx = siteIndexByInsn.get(index);
+            var produced = siteIdx == null ? Val.EMPTY : Val.of(siteIdx);
+            push(f, produced, Type.getReturnType(indy.desc).getSize());
+            // an indy is never itself a helper call, but keep argVals referenced for clarity
+            if (argVals.length == 0 && produced.isEmpty()) {
+                return;
+            }
+            return;
+        }
+
+        if (insn instanceof MethodInsnNode mi) {
+            var argTypes = Type.getArgumentTypes(mi.desc);
+            var argVals = popArgs(f, argTypes);
+            boolean isStatic = mi.getOpcode() == Opcodes.INVOKESTATIC;
+            var receiver = isStatic ? Val.EMPTY : pop(f, 1);
+            if (isHelper(mi.owner, mi.name)) {
+                checkHelperArgs(mi.name, argVals, internal, fqcn, methodName, sites, report, reported);
+            }
+            if (receiver.isEmpty() && argVals.length == 0) {
+                push(f, Val.EMPTY, Type.getReturnType(mi.desc).getSize());
+                return;
+            }
+            push(f, Val.EMPTY, Type.getReturnType(mi.desc).getSize());
+            return;
+        }
+
+        if (insn instanceof FieldInsnNode fi) {
+            switch (fi.getOpcode()) {
+                case Opcodes.GETSTATIC -> push(f, Val.EMPTY, Type.getType(fi.desc).getSize());
+                case Opcodes.PUTSTATIC -> pop(f, Type.getType(fi.desc).getSize());
+                case Opcodes.GETFIELD -> {
+                    pop(f, 1);
+                    push(f, Val.EMPTY, Type.getType(fi.desc).getSize());
+                }
+                case Opcodes.PUTFIELD -> {
+                    pop(f, Type.getType(fi.desc).getSize());
+                    pop(f, 1);
+                }
+                default -> {
+                }
+            }
+            return;
+        }
+
+        if (insn instanceof LdcInsnNode ldc) {
+            int size = (ldc.cst instanceof Long || ldc.cst instanceof Double) ? 2 : 1;
+            push(f, Val.EMPTY, size);
+            return;
+        }
+
+        if (insn instanceof TypeInsnNode) {
+            switch (op) {
+                case Opcodes.NEW -> push(f, Val.EMPTY, 1);
+                case Opcodes.ANEWARRAY, Opcodes.CHECKCAST, Opcodes.INSTANCEOF -> {
+                    pop(f, 1);
+                    push(f, Val.EMPTY, 1);
+                }
+                default -> {
+                }
+            }
+            return;
+        }
+
+        if (insn instanceof MultiANewArrayInsnNode man) {
+            pop(f, man.dims);
+            push(f, Val.EMPTY, 1);
+            return;
+        }
+
+        if (insn instanceof JumpInsnNode) {
+            switch (op) {
+                case Opcodes.IFEQ, Opcodes.IFNE, Opcodes.IFLT, Opcodes.IFGE,
+                     Opcodes.IFGT, Opcodes.IFLE, Opcodes.IFNULL, Opcodes.IFNONNULL -> pop(f, 1);
+                case Opcodes.IF_ICMPEQ, Opcodes.IF_ICMPNE, Opcodes.IF_ICMPLT,
+                     Opcodes.IF_ICMPGE, Opcodes.IF_ICMPGT, Opcodes.IF_ICMPLE,
+                     Opcodes.IF_ACMPEQ, Opcodes.IF_ACMPNE -> pop(f, 2);
+                default -> {
+                }
+            }
+            return;
+        }
+
+        if (insn instanceof TableSwitchInsnNode || insn instanceof LookupSwitchInsnNode) {
+            pop(f, 1);
+            return;
+        }
+
+        if (insn instanceof InsnNode) {
+            switch (op) {
+                case Opcodes.NOP, Opcodes.IINC -> {
+                }
+                case Opcodes.ACONST_NULL, Opcodes.ICONST_M1, Opcodes.ICONST_0, Opcodes.ICONST_1,
+                     Opcodes.ICONST_2, Opcodes.ICONST_3, Opcodes.ICONST_4, Opcodes.ICONST_5,
+                     Opcodes.FCONST_0, Opcodes.FCONST_1, Opcodes.FCONST_2,
+                     Opcodes.BIPUSH, Opcodes.SIPUSH -> push(f, Val.EMPTY, 1);
+                case Opcodes.LCONST_0, Opcodes.LCONST_1, Opcodes.DCONST_0, Opcodes.DCONST_1 ->
+                        push(f, Val.EMPTY, 2);
+                case Opcodes.IALOAD, Opcodes.FALOAD, Opcodes.AALOAD, Opcodes.BALOAD,
+                     Opcodes.CALOAD, Opcodes.SALOAD -> {
+                    pop(f, 2);
+                    push(f, Val.EMPTY, 1);
+                }
+                case Opcodes.LALOAD, Opcodes.DALOAD -> {
+                    pop(f, 2);
+                    push(f, Val.EMPTY, 2);
+                }
+                case Opcodes.IASTORE, Opcodes.FASTORE, Opcodes.AASTORE, Opcodes.BASTORE,
+                     Opcodes.CASTORE, Opcodes.SASTORE -> pop(f, 3);
+                case Opcodes.LASTORE, Opcodes.DASTORE -> pop(f, 3);
+                case Opcodes.POP -> pop(f, 1);
+                case Opcodes.POP2 -> pop(f, 2);
+                case Opcodes.DUP -> {
+                    var v = pop(f, 1);
+                    push(f, v, 1);
+                    push(f, v, 1);
+                }
+                case Opcodes.DUP_X1 -> {
+                    var v1 = pop(f, 1);
+                    var v2 = pop(f, 1);
+                    push(f, v1, 1);
+                    push(f, v2, 1);
+                    push(f, v1, 1);
+                }
+                case Opcodes.DUP_X2 -> {
+                    var v1 = pop(f, 1);
+                    var v2 = pop(f, 2);
+                    push(f, v1, 1);
+                    push(f, v2, 2);
+                    push(f, v1, 1);
+                }
+                case Opcodes.DUP2 -> {
+                    var v1 = pop(f, 1);
+                    var v2 = pop(f, 1);
+                    push(f, v2, 1);
+                    push(f, v1, 1);
+                    push(f, v2, 1);
+                    push(f, v1, 1);
+                }
+                case Opcodes.DUP2_X1 -> {
+                    var v1 = pop(f, 1);
+                    var v2 = pop(f, 2);
+                    var v3 = pop(f, 1);
+                    push(f, v1, 1);
+                    push(f, v3, 1);
+                    push(f, v2, 2);
+                    push(f, v1, 1);
+                }
+                case Opcodes.DUP2_X2 -> {
+                    var v1 = pop(f, 1);
+                    var v2 = pop(f, 2);
+                    var v3 = pop(f, 2);
+                    push(f, v1, 1);
+                    push(f, v3, 2);
+                    push(f, v2, 2);
+                    push(f, v1, 1);
+                }
+                case Opcodes.SWAP -> {
+                    var v1 = pop(f, 1);
+                    var v2 = pop(f, 1);
+                    push(f, v1, 1);
+                    push(f, v2, 1);
+                }
+                case Opcodes.IADD, Opcodes.ISUB, Opcodes.IMUL, Opcodes.IDIV, Opcodes.IREM,
+                     Opcodes.IAND, Opcodes.IOR, Opcodes.IXOR, Opcodes.ISHL, Opcodes.ISHR,
+                     Opcodes.IUSHR, Opcodes.FADD, Opcodes.FSUB, Opcodes.FMUL, Opcodes.FDIV,
+                     Opcodes.FREM, Opcodes.FCMPL, Opcodes.FCMPG -> {
+                    pop(f, 2);
+                    push(f, Val.EMPTY, 1);
+                }
+                case Opcodes.LADD, Opcodes.LSUB, Opcodes.LMUL, Opcodes.LDIV, Opcodes.LREM,
+                     Opcodes.LAND, Opcodes.LOR, Opcodes.LXOR, Opcodes.DADD, Opcodes.DSUB,
+                     Opcodes.DMUL, Opcodes.DDIV, Opcodes.DREM, Opcodes.DCMPL, Opcodes.DCMPG -> {
+                    pop(f, 4);
+                    push(f, Val.EMPTY, 2);
+                }
+                case Opcodes.LSHL, Opcodes.LSHR, Opcodes.LUSHR -> {
+                    pop(f, 3);
+                    push(f, Val.EMPTY, 2);
+                }
+                case Opcodes.I2L, Opcodes.I2D, Opcodes.F2L, Opcodes.F2D -> {
+                    pop(f, 1);
+                    push(f, Val.EMPTY, 2);
+                }
+                case Opcodes.L2I, Opcodes.L2F, Opcodes.D2I, Opcodes.D2F -> {
+                    pop(f, 2);
+                    push(f, Val.EMPTY, 1);
+                }
+                case Opcodes.I2F, Opcodes.F2I, Opcodes.I2B, Opcodes.I2C, Opcodes.I2S,
+                     Opcodes.INEG, Opcodes.FNEG, Opcodes.ARRAYLENGTH -> {
+                    pop(f, 1);
+                    push(f, Val.EMPTY, 1);
+                }
+                case Opcodes.LNEG, Opcodes.DNEG -> {
+                    pop(f, 2);
+                    push(f, Val.EMPTY, 2);
+                }
+                case Opcodes.LCMP -> {
+                    pop(f, 4);
+                    push(f, Val.EMPTY, 1);
+                }
+                case Opcodes.IRETURN, Opcodes.FRETURN, Opcodes.ARETURN, Opcodes.ATHROW -> pop(f, 1);
+                case Opcodes.LRETURN, Opcodes.DRETURN -> pop(f, 2);
+                case Opcodes.RETURN -> {
+                }
+                case Opcodes.MONITORENTER, Opcodes.MONITOREXIT -> pop(f, 1);
+                default -> {
+                }
+            }
+        }
+    }
+
+    private static void push(Frame f, Val v, int size) {
+        if (f.poisoned || size <= 0) {
+            // Type.getSize() is 0 for void: a void call must not push anything
+            return;
+        }
+        if (f.stack.size() + size > f.maxStack) {
+            // the modelled stack over-flowed the real maxStack: the model drifted, stop tracking
+            f.poisoned = true;
+            f.stack.clear();
+            return;
+        }
+        f.stack.add(v);
+        for (int i = 1; i < size; i++) {
+            f.stack.add(Val.EMPTY);
+        }
+    }
+
+    private static Val pop(Frame f, int size) {
+        if (f.poisoned || size <= 0) {
+            return Val.EMPTY;
+        }
+        if (f.stack.size() < size) {
+            // under-flow: pop what is there and treat the missing entries as EMPTY. The push clamp
+            // below keeps the stack bounded, so the model cannot grow without limit.
+            var v = f.stack.isEmpty() ? Val.EMPTY : f.stack.get(0);
+            f.stack.clear();
+            return v;
+        }
+        int firstIdx = f.stack.size() - size;
+        var v = f.stack.get(firstIdx);
+        for (int i = 0; i < size; i++) {
+            f.stack.removeLast();
+        }
+        return v;
+    }
+
+    private static Val[] popArgs(Frame f, Type[] argTypes) {
+        var out = new Val[argTypes.length];
+        for (int i = argTypes.length - 1; i >= 0; i--) {
+            out[i] = pop(f, argTypes[i].getSize());
+        }
+        return out;
+    }
+
+    private void checkHelperArgs(String helper, Val[] argVals, String internal, String fqcn,
+                                 String methodName, List<LambdaSite> sites, Report report,
+                                 Set<String> reported) {
+        for (int pos = 0; pos < argVals.length; pos++) {
+            if (isExemptPosition(helper, pos)) {
+                continue;
+            }
+            var val = argVals[pos];
+            if (val == null || val.isEmpty()) {
+                continue;
+            }
+            boolean fallbackPos = isFallbackPosition(helper, pos);
+            for (var siteIdx : val.sites) {
+                var site = sites.get(siteIdx);
+                String reason = null;
+                if (!fallbackPos && isNonStaticInstance(site.implTag())
+                        && (hierarchy.isBaseCommandSubtype(site.implOwner())
+                            || hierarchy.declaresBaseCommandField(site.implOwner()))) {
+                    reason = "non-static impl handle on " + site.implOwner();
+                }
+                if (reason == null) {
+                    for (var ct : site.capturedTypes()) {
+                        if (TYPE_ALLOWLIST.contains(ct)) {
+                            continue;
+                        }
+                        if (BASE_COMMAND.equals(ct) || hierarchy.isBaseCommandSubtype(ct)
+                                || REQUEST_HANDLER.equals(ct)) {
+                            reason = "captured argument of type " + ct;
+                            break;
+                        }
+                    }
+                }
+                if (reason != null) {
+                    var key = fqcn + "#" + methodName + "#" + helper + "#" + pos + "#" + site.insnIndex();
+                    if (reported.add(key)) {
+                        report.r1.add(new Violation(fqcn, methodName, helper, pos, reason));
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isNonStaticInstance(int tag) {
+        return tag == Opcodes.H_INVOKEVIRTUAL || tag == Opcodes.H_INVOKESPECIAL
+                || tag == Opcodes.H_INVOKEINTERFACE;
+    }
+
+    // ------------------------------------------------------------------
+    // R1: Groovy AST
+    // ------------------------------------------------------------------
+
+    /**
+     * Scans Groovy sources for R1 violations.
+     *
+     * @param srcDir    the directory to walk for {@code .groovy} files
+     * @param onlyFiles when non-empty, only these file names (relative to {@code srcDir})
+     * @return the report
+     * @throws IOException on read failure
+     */
+    public static Report scanGroovySources(Path srcDir, List<String> onlyFiles) throws IOException {
+        var report = new Report();
+        if (!Files.isDirectory(srcDir)) {
+            return report;
+        }
+        try (Stream<Path> walk = Files.walk(srcDir)) {
+            List<Path> files = walk.filter(p -> p.toString().endsWith(".groovy")).toList();
+            for (var f : files) {
+                var rel = srcDir.relativize(f).toString().replace('\\', '/');
+                if (onlyFiles != null && !onlyFiles.isEmpty()
+                        && onlyFiles.stream().noneMatch(only -> rel.equals(only) || rel.endsWith("/" + only))) {
+                    continue;
+                }
+                scanGroovyFile(f, rel, report);
+            }
+        }
+        return report;
+    }
+
+    private static void scanGroovyFile(Path file, String rel, Report report) {
+        ModuleNode mn;
+        try {
+            var cfg = new CompilerConfiguration();
+            var su = new SourceUnit(file.toFile(), cfg, null, new ErrorCollector(cfg));
+            su.parse();
+            su.completePhase();
+            su.convert();
+            mn = su.getAST();
+        } catch (Exception e) {
+            return;
+        }
+        if (mn == null) {
+            return;
+        }
+        // best effort: a ResolveVisitor pass populates VariableExpression.getAccessedVariable().
+        // The rule does not depend on it succeeding (imports may be unresolvable on this classpath);
+        // name resolution falls back to the enclosing class's fields / methods.
+        try {
+            var cu = new CompilationUnit(new CompilerConfiguration());
+            cu.addSource(file.toFile());
+            cu.compile(Phases.SEMANTIC_ANALYSIS);
+        } catch (Throwable ignored) {
+            // tolerated: fall back to name-based resolution below
+        }
+        for (var cn : mn.getClasses()) {
+            new GroovyScan(cn, rel, report).run();
+        }
+    }
+
+    private static final class GroovyScan {
+        private final org.codehaus.groovy.ast.ClassNode cn;
+        private final String rel;
+        private final Report report;
+        private final Set<String> fieldNames = new HashSet<>();
+        private final Set<String> methodNames = new HashSet<>();
+
+        GroovyScan(org.codehaus.groovy.ast.ClassNode cn, String rel, Report report) {
+            this.cn = cn;
+            this.rel = rel;
+            this.report = report;
+            for (org.codehaus.groovy.ast.FieldNode f : cn.getFields()) {
+                fieldNames.add(f.getName());
+            }
+            for (var p : cn.getProperties()) {
+                fieldNames.add(p.getName());
+            }
+            for (org.codehaus.groovy.ast.MethodNode m : cn.getMethods()) {
+                methodNames.add(m.getName());
+            }
+        }
+
+        void run() {
+            for (org.codehaus.groovy.ast.MethodNode m : cn.getMethods()) {
+                if (m.getCode() == null) {
+                    continue;
+                }
+                var locals = new HashSet<String>();
+                for (Parameter p : m.getParameters()) {
+                    locals.add(p.getName());
+                }
+                var localClosures = new HashMap<String, ClosureExpression>();
+                collectLocals(m.getCode(), locals, localClosures);
+                var v = new Visitor(m.getName(), locals, localClosures);
+                m.getCode().visit(v);
+            }
+        }
+
+        private void collectLocals(org.codehaus.groovy.ast.stmt.Statement st, Set<String> locals,
+                                   Map<String, ClosureExpression> localClosures) {
+            if (st == null) {
+                return;
+            }
+            st.visit(new org.codehaus.groovy.ast.CodeVisitorSupport() {
+                @Override
+                public void visitDeclarationExpression(DeclarationExpression de) {
+                    locals.add(de.getVariableExpression().getName());
+                    var right = de.getRightExpression();
+                    if (right instanceof ClosureExpression ce) {
+                        localClosures.put(de.getVariableExpression().getName(), ce);
+                    }
+                    super.visitDeclarationExpression(de);
+                }
+
+                @Override
+                public void visitForLoop(ForStatement fs) {
+                    if (fs.getCollectionExpression() instanceof VariableExpression ve) {
+                        locals.add(ve.getName());
+                    }
+                    super.visitForLoop(fs);
+                }
+
+                @Override
+                public void visitClosureExpression(ClosureExpression ce) {
+                    var ps = ce.getParameters();
+                    if (ps != null) {
+                        for (Parameter p : ps) {
+                            locals.add(p.getName());
+                        }
+                    }
+                    super.visitClosureExpression(ce);
+                }
+            });
+        }
+
+        private final class Visitor extends ClassCodeVisitorSupport {
+            private final String methodName;
+            private final Set<String> locals;
+            private final Map<String, ClosureExpression> localClosures;
+
+            Visitor(String methodName, Set<String> locals, Map<String, ClosureExpression> localClosures) {
+                this.methodName = methodName;
+                this.locals = locals;
+                this.localClosures = localClosures;
+            }
+
+            @Override
+            protected org.codehaus.groovy.control.SourceUnit getSourceUnit() {
+                return null;
+            }
+
+            @Override
+            public void visitMethodCallExpression(MethodCallExpression call) {
+                var name = call.getMethodAsString();
+                if (name != null && HELPER_NAMES.contains(name)) {
+                    var args = call.getArguments();
+                    var argList = new ArrayList<Expression>();
+                    if (args instanceof ArgumentListExpression ale) {
+                        argList.addAll(ale.getExpressions());
+                    } else if (args instanceof TupleExpression te) {
+                        argList.addAll(te.getExpressions());
+                    } else if (args != null) {
+                        argList.add(args);
+                    }
+                    for (int pos = 0; pos < argList.size(); pos++) {
+                        if (isExemptPosition(name, pos)) {
+                            continue;
+                        }
+                        var reason = reasonForArgument(argList.get(pos), new HashSet<>());
+                        if (reason != null) {
+                            report.r1.add(new Violation(rel, methodName, name, pos, reason));
+                        }
+                    }
+                }
+                super.visitMethodCallExpression(call);
+            }
+
+            /** Descends through any Expression wrapper to the closure, then scans its body. */
+            private String reasonForArgument(Expression e, Set<String> seenClosures) {
+                var cur = e;
+                for (int guard = 0; guard < 16 && cur != null; guard++) {
+                    if (cur instanceof CastExpression ce) {
+                        cur = ce.getExpression();
+                        continue;
+                    }
+                    if (cur instanceof TupleExpression te) {
+                        if (te.getExpressions().size() != 1) {
+                            return null;
+                        }
+                        cur = te.getExpressions().get(0);
+                        continue;
+                    }
+                    if (cur instanceof ClosureListExpression cle) {
+                        if (cle.getExpressions().size() != 1) {
+                            return null;
+                        }
+                        cur = cle.getExpressions().get(0);
+                        continue;
+                    }
+                    if (cur instanceof MethodCallExpression mce) {
+                        var inner = mce.getArguments();
+                        if (inner instanceof ArgumentListExpression ale && ale.getExpressions().size() == 1) {
+                            cur = ale.getExpressions().get(0);
+                            continue;
+                        }
+                        if (inner instanceof TupleExpression te2 && te2.getExpressions().size() == 1) {
+                            cur = te2.getExpressions().get(0);
+                            continue;
+                        }
+                        return null;
+                    }
+                    if (cur instanceof ClosureExpression ce2) {
+                        return reasonForClosureBody(ce2);
+                    }
+                    if (cur instanceof VariableExpression ve) {
+                        if (locals.contains(ve.getName())) {
+                            var lc = localClosures.get(ve.getName());
+                            if (lc == null || !seenClosures.add(ve.getName())) {
+                                return null;
+                            }
+                            return reasonForClosureBody(lc);
+                        }
+                        return enclosingMemberReason(ve.getName(), ve.getAccessedVariable());
+                    }
+                    return null;
+                }
+                return null;
+            }
+
+            private String reasonForClosureBody(ClosureExpression ce) {
+                var found = new String[1];
+                var innerLocals = new HashSet<>(locals);
+                var ps = ce.getParameters();
+                if (ps != null) {
+                    for (Parameter p : ps) {
+                        innerLocals.add(p.getName());
+                    }
+                }
+                ce.getCode().visit(new ClassCodeVisitorSupport() {
+                    @Override
+                    protected org.codehaus.groovy.control.SourceUnit getSourceUnit() {
+                        return null;
+                    }
+
+                    @Override
+                    public void visitVariableExpression(VariableExpression ve) {
+                        if (found[0] == null && !innerLocals.contains(ve.getName())
+                                && !"this".equals(ve.getName())) {
+                            found[0] = enclosingMemberReason(ve.getName(), ve.getAccessedVariable());
+                        }
+                        super.visitVariableExpression(ve);
+                    }
+
+                    @Override
+                    public void visitPropertyExpression(PropertyExpression pe) {
+                        if (found[0] == null) {
+                            var prop = pe.getPropertyAsString();
+                            var obj = pe.getObjectExpression();
+                            if (prop != null && !GROOVY_MEMBER_ALLOWLIST.contains(prop)
+                                    && (isThis(obj) || isEnclosingField(obj))) {
+                                found[0] = "closure references enclosing member " + prop;
+                            }
+                        }
+                        super.visitPropertyExpression(pe);
+                    }
+
+                    @Override
+                    public void visitMethodCallExpression(MethodCallExpression mce) {
+                        if (found[0] == null) {
+                            var m = mce.getMethodAsString();
+                            var obj = mce.getObjectExpression();
+                            if (m != null && !GROOVY_MEMBER_ALLOWLIST.contains(m)
+                                    && (isThis(obj) || isEnclosingField(obj) || obj == null)
+                                    && methodNames.contains(m)) {
+                                found[0] = "closure references enclosing method " + m;
+                            }
+                        }
+                        super.visitMethodCallExpression(mce);
+                    }
+                });
+                return found[0];
+            }
+
+            private boolean isThis(Expression e) {
+                return e instanceof VariableExpression ve && "this".equals(ve.getName());
+            }
+
+            private boolean isEnclosingField(Expression e) {
+                return e instanceof VariableExpression ve
+                        && !locals.contains(ve.getName())
+                        && fieldNames.contains(ve.getName());
+            }
+
+            private String enclosingMemberReason(String name, org.codehaus.groovy.ast.Variable accessed) {
+                if (GROOVY_MEMBER_ALLOWLIST.contains(name)) {
+                    return null;
+                }
+                if (accessed instanceof org.codehaus.groovy.ast.FieldNode) {
+                    return "closure references enclosing field " + name;
+                }
+                if (fieldNames.contains(name)) {
+                    return "closure references enclosing field " + name;
+                }
+                if (methodNames.contains(name)) {
+                    return "closure references enclosing method " + name;
+                }
+                return null;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // R2: source scan
+    // ------------------------------------------------------------------
+
+    /**
+     * Counts calls to the four deprecated hand-off helpers. Declarations are excluded and
+     * {@code persist/index/} is skipped.
+     *
+     * @param sourceRoots the source roots to scan
+     * @return the report, with {@code r2ByFile} populated
+     * @throws IOException on read failure
+     */
+    public static Report scanHelperCalls(Path... sourceRoots) throws IOException {
+        var report = new Report();
+        for (var root : sourceRoots) {
+            if (!Files.isDirectory(root)) {
+                continue;
+            }
+            try (Stream<Path> walk = Files.walk(root)) {
+                List<Path> files = walk.filter(Files::isRegularFile)
+                        .filter(p -> p.toString().endsWith(".java") || p.toString().endsWith(".groovy"))
+                        .toList();
+                for (var f : files) {
+                    var rel = root.relativize(f).toString().replace('\\', '/');
+                    if (rel.contains("persist/index/")) {
+                        continue;
+                    }
+                    int count = 0;
+                    for (var line : Files.readAllLines(f, StandardCharsets.UTF_8)) {
+                        if (R2_DECL.matcher(line).find()) {
+                            continue;
+                        }
+                        Matcher m = R2_CALL.matcher(line);
+                        while (m.find()) {
+                            count++;
+                        }
+                    }
+                    if (count > 0) {
+                        report.r2ByFile.merge(rel, count, Integer::sum);
+                    }
+                }
+            }
+        }
+        return report;
+    }
+
+    // ------------------------------------------------------------------
+    // main
+    // ------------------------------------------------------------------
+
+    /**
+     * Entry point.
+     *
+     * @param args CLI arguments
+     * @throws IOException on read failure
+     */
+    public static void main(String[] args) throws IOException {
+        System.exit(run(args, System.out));
+    }
+
+    /**
+     * Runs the check and prints the report.
+     *
+     * @param args CLI arguments
+     * @param out  where to print
+     * @return 0 when both rules are clean, 1 otherwise
+     * @throws IOException on read failure
+     */
+    public static int run(String[] args, PrintStream out) throws IOException {
+        Path projectDir = Paths.get(".");
+        var classRoots = new ArrayList<Path>();
+        var groovyRoots = new ArrayList<Path>();
+        var sourceRoots = new ArrayList<Path>();
+        var onlyPrefixes = new ArrayList<String>();
+        var onlyGroovyFiles = new ArrayList<String>();
+        var extraOwners = new ArrayList<String>();
+        boolean noColor = false;
+
+        for (int i = 0; i < args.length; i++) {
+            switch (args[i]) {
+                case "--dir" -> projectDir = Paths.get(args[++i]);
+                case "--no-color" -> noColor = true;
+                case "--only" -> onlyPrefixes.add(args[++i]);
+                case "--only-groovy-file" -> onlyGroovyFiles.add(args[++i]);
+                case "--extra-helper-owner" -> extraOwners.add(args[++i]);
+                case "--class-root" -> classRoots.add(Paths.get(args[++i]));
+                case "--groovy-src" -> groovyRoots.add(Paths.get(args[++i]));
+                case "--source-root" -> sourceRoots.add(Paths.get(args[++i]));
+                default -> {
+                }
+            }
+        }
+        if (classRoots.isEmpty()) {
+            classRoots.add(projectDir.resolve("build/classes/java/main"));
+            classRoots.add(projectDir.resolve("build/classes/groovy/main"));
+        }
+        if (groovyRoots.isEmpty()) {
+            groovyRoots.add(projectDir.resolve("dyn/src"));
+        }
+        if (sourceRoots.isEmpty()) {
+            sourceRoots.add(projectDir.resolve("src/main"));
+            sourceRoots.add(projectDir.resolve("dyn/src"));
+        }
+
+        var report = new Report();
+        report.merge(scanClasses(classRoots, onlyPrefixes, extraOwners));
+        for (var g : groovyRoots) {
+            report.merge(scanGroovySources(g, onlyGroovyFiles));
+        }
+        report.merge(scanHelperCalls(sourceRoots.toArray(new Path[0])));
+
+        out.println("R1: " + report.r1.size());
+        for (var e : report.r1ByFile().entrySet()) {
+            out.println("  " + e.getKey() + ": " + e.getValue());
+        }
+        out.println("R2: " + report.r2());
+        for (var e : report.r2ByFile.entrySet()) {
+            out.println("  " + e.getKey() + ": " + e.getValue());
+        }
+        out.println("limits: a function value that passes through an array, a list or a field before "
+                + "reaching a helper is not tracked (value-based tracker, not points-to); none exists today.");
+        out.println("limits: the operand-stack model clamps at the method's maxStack, so a method whose "
+                + "modelled stack overflows stops tracking (" + LAST_POISONED.size() + " method(s): "
+                + LAST_POISONED + ").");
+        out.println("limits: non-converged methods: " + LAST_NON_CONVERGED.size() + " " + LAST_NON_CONVERGED);
+        if (!noColor && System.console() != null) {
+            out.println("\u001B[0m");
+        }
+        return report.r1.isEmpty() && report.r2() == 0 ? 0 : 1;
+    }
+}
+

@@ -3009,3 +3009,32 @@ Round 6 (the post-ruling release round) returned **`approvable after R6-N1, R6-N
 ## Validation status (<date>)
 
 <!-- appended post-execution -->
+
+### Task 1 — capture-check spike (2026-12-06)
+
+**Commit:** `test: add the slot hub capture check and its baseline ratchet` on `feat/thread-ownership-phase2`.
+
+**Measured baseline — matches the plan exactly, no reconciliation needed:**
+
+| | Plan | Measured |
+|---|---|---|
+| `R1` (Java) | 62 across 15 files | **62** — BGroup 9, BlockingList 2, BlockingZSet 1, CGroup 1, DGroup 1, EGroup 1, GGroup 3, IGroup 2, LGroup 1, MGroup 6, MyRDBVisitorEventListener 10, PGroup 3, RGroup 8, SGroup 8, ZGroup 6 |
+| `R1` (Groovy `dyn/src`) | measured, expected 0 | **0** |
+| `R2` | 87 | **87** |
+
+`scripts/slot_hub_capture_check.sh --no-color` → `R1: 62`, `R2: 87`, exit 1. `persist/index/**` appears in neither list. The four R3-N8 / R3-N3 fixture shapes all behave as asserted, and the source-scan fallback was not needed (D4 option A taken).
+
+**Suite:** `io.velo.SlotHubCaptureCheckTest` — 18 methods, 0 failures, 0 errors.
+**Visibility:** `scripts/test_field_access_check.sh --include-methods` → `Field issues: 0`, `Method issues: 0`.
+**JaCoCo:** `io.velo.tools.SlotHubCaptureCheck` 760 lines, 601 covered, 64 partial, 95 not covered (**79.1 %**). All the paths Task 1 Step 5 names are covered — both scan entry points, the worklist's merge-at-label and back-edge paths, the `LambdaMetafactory`-only filter, and every predicate branch (non-static handle / captured arg / allowlisted type / class allowlist / `doSthInSlots` exemption / `SlotHub` position 2 / unbound method reference / non-lambda indy). **Warning: 79.1 % is just under the 80 % guideline.** The 95 uncovered lines are the abstract operand-stack model's rarely-emitted opcodes (`DUP_X2`, `DUP2_X1`, `DUP2_X2`, `SWAP`, `LCONST`/`DCONST`, `LCMP`, `MULTIANEWARRAY`, …) plus a few edge branches; none is on the attribution path the rule depends on, and adding synthetic opcode fixtures would be coverage theatre rather than risk reduction.
+
+**Deviations from the plan (written back per the skill):**
+
+1. **The Step 2 red step was skipped — a TDD process deviation.** The plan's Step 2 expects `./gradlew :test --tests "io.velo.SlotHubCaptureCheckTest"` to fail with `unable to resolve class io.velo.tools.SlotHubCaptureCheck`. In execution the Java fixture was written first (it compiles, so it cannot go red), then the tool, then the spec. The spec's red state was therefore never observed. Mitigating evidence: the fixture's 10 shapes were verified against `javap -v` **before** the tool was written, so the tool was built against measured bytecode rather than assumed shapes, and the first full run produced 7 violations on the fixture — exactly the 7 expected rejections. **This must not become the pattern for Tasks 2-14.**
+2. **An exception-handler frame carries one stack entry, not an empty stack.** The plan's `R1` step 1 says "exception-handler labels merge with an empty operand stack". A JVM handler frame always holds the thrown object, so an empty stack under-flows on the handler's `ASTORE`. Seeded with one `EMPTY` entry instead.
+3. **The worklist merges monotonically and clamps the operand stack.** Two model corrections, both required to terminate:
+   - the transfer is size-sensitive, so `out` is **not** monotone in `in`; the exit frame is therefore **unioned** into the stored frame rather than replaced, which keeps it monotone and guarantees convergence;
+   - `Type.getSize()` is **0 for `void`**, so a void call must push nothing (an earlier version pushed a phantom entry per void call and drifted 58 methods); and the modelled stack is clamped at the method's `maxStack` so it cannot grow without limit around a back edge.
+4. **Two methods still hit the `maxStack` clamp** — `io.velo.command.GGroup#geosearch` and `io.velo.command.ZGroup#zdiff`. The tool reports them under `limits:`. Both still produce their full expected violation counts (GGroup 3, ZGroup 6), so nothing is lost today, but the limit is real and printed.
+5. **Two extra spec methods** beyond the plan's 16: `test java fixture plain function value is not a hand off` (a `Function`-typed value that never reaches a helper must not be flagged) and `test run reports both rules and exits non zero` (exercises the CLI path, which `main` used to hide behind `System.exit`; `run(String[], PrintStream)` was extracted for that). 18 methods total.
+6. **A `hasHelper` early exit** skips the dataflow for any method containing no hand-off call, and a `sites.isEmpty()` early exit skips it for any method with no `LambdaMetafactory` site. Both are pure optimisations — they cannot change a verdict.
