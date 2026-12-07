@@ -304,6 +304,7 @@ public class LocalPersist implements NeedCleanUp {
      * @param <R>            the type of result from fnApplyOneSlot
      * @return the AsyncReply containing the aggregated results
      */
+    @Deprecated
     public <R> AsyncReply doSthInSlots(@NotNull Function<OneSlot, R> fnApplyOneSlot, @NotNull Function<ArrayList<R>, Reply> fn) {
         var slots = initializedOneSlots();
         Promise<R>[] promises = new Promise[slots.size()];

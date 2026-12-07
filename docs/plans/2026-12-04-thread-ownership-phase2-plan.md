@@ -3010,6 +3010,32 @@ Round 6 (the post-ruling release round) returned **`approvable after R6-N1, R6-N
 
 <!-- appended post-execution -->
 
+### Task 3 — `ShardOpts`, `ShardStorage`, `BaseCommand` delegation, `@Deprecated` helpers (2026-12-06)
+
+**Commit:** `refactor: extract shard storage from base command and deprecate the closure hand offs`.
+
+**Red step observed:** `ShardStorageTest` compiled (the spec is in `io.velo`, so Groovy resolved the missing classes dynamically) and failed **10 of 21** methods with `MissingPropertyException: No such property: ShardOpts` / `MissingMethodException: No signature of method: getByPassGetSet / shardContext / servicesSnapshot`. Not an assertion failure.
+
+**Suite:** `io.velo.ShardStorageTest` — **21 methods, 0 failures, 0 errors**. Step 4's full regression set green: **220 tests, 0 failures** (`ShardStorageTest`, `BaseCommandTest`, `OneSlotTest`, `LocalPersistTest`, `RequestHandlerTest`, `CompressStatsTest`, `OwnershipViolationTest`, `SlotHubTest`, `WGroupTest`, `SocketInspectorTest`, `MGroupTest`, `DGroupTest`).
+**JaCoCo:** `io.velo.ShardStorage` 291/313 lines, 17 partial, 5 not-covered (**93.0 %**); `io.velo.ShardOpts` 4/4 (**100 %**). The 5 uncovered lines are rare error paths — an expired cv, two big-string write failures, and the train-sample-list overflow branch — none on the extraction's correctness path.
+**Ratchet:** unchanged — `R1 = 62`, `R2 = 87` (no call site migrated; `LocalPersist:296` untouched).
+**Visibility:** `scripts/test_field_access_check.sh --include-methods` → `Field issues: 0`, `Method issues: 0`.
+
+**One real production bug the regression set caught:**
+
+- **`shardOpts()` was cached, and caching it is unsound.** `BaseCommandTest.'test set'` failed with `fileIdList.size() > 0` false: the big-string branch never ran. The cause is that `bigStringNoMemoryCopy` / `socket` / `byPassGetSet` are written **directly by the spec tree at 271 sites**, which cannot invalidate a cache, so the cached `ShardOpts` still had `big == null`. `shardOpts()` is now uncached (a four-field record — cheap). **Only `servicesSnapshot()` stays cached**, as R3-N9 requires, and that is safe: a sweep found **zero** direct writes to `compressStats` / `trainSampleJob` / `sampleToTrainList` / `trainSampleListMaxSize` in the test tree, and the single `snowFlake` write (`BaseCommandTest.groovy:231`) goes through `setSnowFlake`, which invalidates.
+
+**Deviations from the plan:**
+
+1. **`shardOpts()` is deliberately uncached** (see above). R3-N9 asked only for the services snapshot to be cached.
+2. **`ShardStorage` reaches `SlotWithKeyHash` through its accessors** (`s.rawKey()`, `s.slot()`, `s.bucketIndex()`, `s.keyHash()`), not the field syntax `BaseCommand` uses. `SlotWithKeyHash` is a record, so its components are private final fields accessible as fields only from the enclosing `BaseCommand`.
+3. **`ShardStorage.setNumber` and `ShardStorage.handleTrainSampleResult` are public statics**, with `BaseCommand` keeping wrappers. The plan said the four instance helpers are "COPIED, not moved"; `putToOneSlot` becomes a `ShardStorage` static as specified, and `setNumber` / `loadBigStringBody` / `handleTrainSampleResult` stay on `BaseCommand` as wrappers.
+4. **Four spec methods were corrected after the first green attempt**, all spec-side:
+   - `test set with a null owner is unchecked` now asserts that **`ShardStorage`'s guard is null-tolerant** — the thrown `OwnershipViolationException` must come from `OneSlot.put`'s own Phase 1 guard ("OneSlot owner not bound"), not from `ShardStorage.guard`. The original assertion expected no exception at all, which is wrong: the write still needs a slot owner.
+   - `test get value bytes by cv with a null slot with key hash` calls the **public 2-arg** `getValueBytesByCv(cv, null)` rather than the package-private 1-arg `@TestOnly` overload, which Groovy will not dispatch from an `SGroup` receiver. The 2-arg call with `null` exercises exactly the wrapper's null branch.
+   - `test services snapshot is cached per command instance` invalidates through `setSnowFlake` rather than `resetContext(null, null, null, null)`, which NPEs on the null `Request`.
+   - `test set with a null owner is unchecked` also had to null the owner of **the key's own slot**, not slot 0 — `BaseCommand.slot('k3', 4)` does not necessarily hash to slot 0.
+
 ### Task 2b — single-slot SET / GET benchmark (2026-12-06)
 
 **Commit:** `perf: add the single slot base command set get benchmark`.

@@ -672,6 +672,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @param runnableEx the work to run
      * @return a promise completing when the runnable finishes
      */
+    @Deprecated
     public Promise<Void> asyncRun(@NotNull RunnableEx runnableEx) {
         if (isOwnedByCurrentThread()) {
             try {
@@ -710,6 +711,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      *
      * @param runnable the work to run
      */
+    @Deprecated
     public void asyncExecute(@NotNull Runnable runnable) {
         if (isOwnedByCurrentThread()) {
             try {
@@ -731,6 +733,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @param <T>        the result type
      * @return a promise completing with the supplier's result
      */
+    @Deprecated
     public <T> Promise<T> asyncCall(@NotNull SupplierEx<T> supplierEx) {
         if (isOwnedByCurrentThread()) {
             try {

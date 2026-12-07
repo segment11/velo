@@ -1,0 +1,351 @@
+package io.velo
+
+import java.util.concurrent.TimeUnit
+
+import io.velo.command.SGroup
+import io.velo.mock.InMemoryGetSet
+import io.velo.persist.LocalPersist
+import io.velo.persist.OneSlot
+import spock.lang.Specification
+
+/**
+ * Contract of {@link ShardStorage} and the {@link BaseCommand} wrappers that delegate to it.
+ * <p>
+ * Every {@code ShardStorage} entry point starts with a null-tolerant {@code ctx.owner()} check, reads
+ * each worker-owned service through a {@code require(...)} that fails fast on an unbound context, and
+ * takes the origin's bypass / isXGroup / big / socket from an immutable {@link ShardOpts}.
+ */
+class ShardStorageTest extends Specification {
+
+    MultiWorkerTestHarness harness
+    LocalPersist localPersist = LocalPersist.instance
+
+    def setup() {
+        harness = new MultiWorkerTestHarness(2, 4 as short)
+    }
+
+    def cleanup() {
+        harness?.stop()
+    }
+
+    private static int workerOf(short slot) {
+        (int) (slot % 2)
+    }
+
+    private SGroup newGroup() {
+        def g = new SGroup(null, null, null)
+        g.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+        g
+    }
+
+    private ShardContext ctxOf(short slot) {
+        ShardContext.of(localPersist.oneSlot(slot), ShardServices.unbound())
+    }
+
+    /** The bound services of one harness worker, for the direct ShardStorage call sites. */
+    private ShardServices servicesOf(int worker) {
+        def h = harness.handlers[worker]
+        new ShardServices(h.snowFlake, h.compressStats, h.trainSampleJob,
+                h.sampleToTrainList, h.trainSampleListMaxSize)
+    }
+
+    def 'test set writes on the owner thread'() {
+        given:
+        def group = newGroup()
+        def s = BaseCommand.slot('k1', 4 as short)
+        when:
+        harness.runOnWorker(workerOf(s.slot())) {
+            group.set('v1'.bytes, s, 0, 0L, false)
+        }
+        then:
+        harness.runOnWorker(workerOf(s.slot())) { group.get(s) } == 'v1'.bytes
+    }
+
+    def 'test set from a foreign thread throws ownership violation'() {
+        given:
+        def group = newGroup()
+        def s = BaseCommand.slot('k2', 4 as short)
+        when: 'the caller is on a worker that does not own the slot'
+        harness.runOnWorker((workerOf(s.slot()) + 1) % 2) {
+            group.set('v2'.bytes, s, 0, 0L, false)
+        }
+        then:
+        thrown(OwnershipViolationException)
+    }
+
+    def 'test set with a null owner is unchecked'() {
+        given: 'a context whose slot has no bound owner'
+        def s = BaseCommand.slot('k3', 4 as short)
+        def w = workerOf(s.slot())
+        def oneSlot = localPersist.oneSlot(s.slot())
+        def bound = oneSlot.owner()
+        oneSlot.setOwner(null)
+        when: 'run on the thread the services are bound to, so only ShardStorage own guard is under test'
+        harness.runOnWorker(w) {
+            ShardStorage.set(ShardContext.of(oneSlot, servicesOf(w)), ShardOpts.empty(),
+                    'v3'.bytes, s, 0, 0L, false)
+        }
+        then: "ShardStorage's own guard is null-tolerant: the failure comes from OneSlot.put's Phase 1 guard, not from ShardStorage.guard"
+        def e = thrown(OwnershipViolationException)
+        !e.message.contains('ShardStorage.')
+        e.message.contains('OneSlot owner not bound')
+        cleanup:
+        oneSlot.setOwner(bound)
+    }
+
+    def 'test set with by pass get set stores a number as a number'() {
+        given: 'a byPass store, so workerHandlerForSlot returns null and the whole body still runs'
+        def group = newGroup()
+        def store = new InMemoryGetSet()
+        group.setByPassGetSet(store)
+        def s = BaseCommand.slot('k4', 4 as short)
+        when:
+        group.set('12345'.bytes, s, 0, 0L, false)
+        then: 'setNumber ran, so the stored cv is a number type, not a raw string'
+        def cv = store.getBuf(s.slot(), s.rawKey(), s.bucketIndex(), s.keyHash()).cv()
+        cv.isTypeNumber()
+    }
+
+    def 'test set with by pass get set does not touch the slot'() {
+        given:
+        def group = newGroup()
+        def store = new InMemoryGetSet()
+        group.setByPassGetSet(store)
+        def s = BaseCommand.slot('k5', 4 as short)
+        when:
+        group.set('v5'.bytes, s, 0, 0L, false)
+        def inStore = store.getBuf(s.slot(), s.rawKey(), s.bucketIndex(), s.keyHash()) != null
+        def inSlot = harness.runOnWorker(workerOf(s.slot())) {
+            localPersist.oneSlot(s.slot()).exists(s.rawKey(), s.bucketIndex(), s.keyHash())
+        }
+        then: 'the in-memory store has it and the real slot does not'
+        inStore
+        !inSlot
+    }
+
+    def 'test get returns the stored value'() {
+        given:
+        def group = newGroup()
+        def s = BaseCommand.slot('k6', 4 as short)
+        harness.runOnWorker(workerOf(s.slot())) { group.set('v6'.bytes, s, 0, 0L, false) }
+        when:
+        def v = harness.runOnWorker(workerOf(s.slot())) { group.get(s) }
+        then:
+        v == 'v6'.bytes
+    }
+
+    def 'test get cv and value bytes round trip'() {
+        given:
+        def group = newGroup()
+        def s = BaseCommand.slot('k7', 4 as short)
+        harness.runOnWorker(workerOf(s.slot())) { group.set('v7'.bytes, s, 0, 0L, false) }
+        when:
+        def pair = harness.runOnWorker(workerOf(s.slot())) {
+            def cv = group.getCv(s)
+            [cv, group.getValueBytesByCv(cv, s)]
+        }
+        then:
+        pair[0] != null
+        pair[1] == 'v7'.bytes
+    }
+
+    def 'test get value bytes by cv honours the bypass'() {
+        given: 'a byPass store, so monitorBigKeyByValueLength must be skipped'
+        def group = newGroup()
+        def store = new InMemoryGetSet()
+        group.setByPassGetSet(store)
+        def s = BaseCommand.slot('k8', 4 as short)
+        group.set('v8'.bytes, s, 0, 0L, false)
+        when:
+        def v = group.getValueBytesByCv(store.getBuf(s.slot(), s.rawKey(), s.bucketIndex(), s.keyHash()).cv(), s)
+        then:
+        noExceptionThrown()
+        v == 'v8'.bytes
+    }
+
+    def 'test remove and remove delay clear the key'() {
+        given:
+        def group = newGroup()
+        def s1 = BaseCommand.slot('k9', 4 as short)
+        def s2 = BaseCommand.slot('k10', 4 as short)
+        harness.runOnWorker(workerOf(s1.slot())) {
+            group.set('a'.bytes, s1, 0, 0L, false)
+            group.set('b'.bytes, s2, 0, 0L, false)
+        }
+        when:
+        def removed = harness.runOnWorker(workerOf(s1.slot())) {
+            def r = group.remove(s1)
+            group.removeDelay(s2)
+            r
+        }
+        then:
+        removed
+        harness.runOnWorker(workerOf(s1.slot())) { group.exists(s1) } == false
+    }
+
+    def 'test exists reports presence'() {
+        given:
+        def group = newGroup()
+        def s = BaseCommand.slot('k11', 4 as short)
+        when:
+        def before = harness.runOnWorker(workerOf(s.slot())) { group.exists(s) }
+        harness.runOnWorker(workerOf(s.slot())) { group.set('v11'.bytes, s, 0, 0L, false) }
+        def after = harness.runOnWorker(workerOf(s.slot())) { group.exists(s) }
+        then:
+        before == false
+        after == true
+    }
+
+    def 'test set cv assigns a seq from the context snow flake'() {
+        given:
+        def group = newGroup()
+        def s = BaseCommand.slot('k12', 4 as short)
+        def cv = new CompressedValue()
+        cv.setDictSeqOrSpType(CompressedValue.NULL_DICT_SEQ)
+        cv.setCompressedData('v12'.bytes)
+        cv.setExpireAt(0L)
+        when:
+        harness.runOnWorker(workerOf(s.slot())) { group.setCv(cv, s) }
+        then:
+        cv.getSeq() > 0
+    }
+
+    def 'test set updates the socket last set lsn'() {
+        given: 'binlog on, a real seq binlog, and a socket carrying VeloUserDataInSocket'
+        def group = newGroup()
+        def s = BaseCommand.slot('k13', 4 as short)
+        def oneSlot = localPersist.oneSlot(s.slot())
+        def sock = SocketInspectorTest.mockTcpSocket()
+        group.socket = sock
+        harness.runOnWorker(workerOf(s.slot())) {
+            oneSlot.dynConfig.setBinlogOn(true)
+            group.set('v13'.bytes, s, 0, 0L, false)
+        }
+        when:
+        def lsn = SocketInspector.createUserDataIfNotSet(sock).getLastLsnBySlot().get(s.slot())
+        then:
+        lsn != null
+        lsn > 0L
+    }
+
+    def 'test base command wrappers delegate to shard storage'() {
+        given: 'the wrapper path and the direct ShardStorage path must agree'
+        def group = newGroup()
+        def s = BaseCommand.slot('k14', 4 as short)
+        def ctx = ShardContext.of(localPersist.oneSlot(s.slot()), servicesOf(workerOf(s.slot())))
+        when:
+        harness.runOnWorker(workerOf(s.slot())) {
+            group.set('v14'.bytes, s, 0, 0L, false)
+            ShardStorage.set(ctx, ShardOpts.of(group), 'v14b'.bytes, s, 0, 0L, false)
+        }
+        then:
+        harness.runOnWorker(workerOf(s.slot())) { group.get(s) } == 'v14b'.bytes
+    }
+
+    def 'test base command exposes the bypass getter'() {
+        given:
+        def group = newGroup()
+        def store = new InMemoryGetSet()
+        group.setByPassGetSet(store)
+        when:
+        def got = group.getByPassGetSet()
+        then:
+        got.is(store)
+    }
+
+    def 'test shard opts of carries the origin options'() {
+        given:
+        def group = newGroup()
+        def store = new InMemoryGetSet()
+        def sock = SocketInspectorTest.mockTcpSocket()
+        group.setByPassGetSet(store)
+        group.socket = sock
+        when:
+        def opts = ShardOpts.of(group)
+        then:
+        opts.bypass().is(store)
+        opts.isXGroup() == group.isXGroup()
+        opts.big() == group.getBigStringNoMemoryCopy()
+        opts.socket().is(sock)
+        and: 'empty() is all-null / false'
+        ShardOpts.empty().bypass() == null
+        ShardOpts.empty().isXGroup() == false
+        ShardOpts.empty().big() == null
+        ShardOpts.empty().socket() == null
+        and: 'withSocket replaces only the socket'
+        def swapped = opts.withSocket(null)
+        swapped.socket() == null
+        swapped.bypass().is(store)
+    }
+
+    def 'test base command exposes a public shard context factory'() {
+        given:
+        def group = newGroup()
+        when:
+        def ctx = group.shardContext((short) 0)
+        def uninit = group.shardContext((short) 99)
+        then:
+        ctx.slot().is(localPersist.oneSlot((short) 0))
+        uninit.slot() == null
+        uninit.owner() == null
+    }
+
+    def 'test shard context factory returns a null slot under by pass'() {
+        given: 'byPass set AND the slot initialized — workerHandlerForSlot returns null either way'
+        def group = newGroup()
+        group.setByPassGetSet(new InMemoryGetSet())
+        when:
+        def ctx = group.shardContext((short) 0)
+        then: 'the slot ownership rules do not apply under byPass, so no owner is attached'
+        ctx.slot() == null
+        ctx.owner() == null
+        and: 'a byPass write from a non-owner thread must not raise an ownership violation'
+        noExceptionThrown()
+    }
+
+    def 'test get value bytes by cv with a null slot with key hash'() {
+        given:
+        def group = newGroup()
+        def s = BaseCommand.slot('k15', 4 as short)
+        harness.runOnWorker(workerOf(s.slot())) { group.set('v15'.bytes, s, 0, 0L, false) }
+        def cv = harness.runOnWorker(workerOf(s.slot())) { group.getCv(s) }
+        when: 'a null SlotWithKeyHash reaches the wrapper, which must not dereference it'
+        def v = harness.runOnWorker(workerOf(s.slot())) { group.getValueBytesByCv(cv, null) }
+        then:
+        noExceptionThrown()
+        v == 'v15'.bytes
+    }
+
+    def 'test base command exposes the slot number'() {
+        given:
+        def group = newGroup()
+        when:
+        def n = group.getSlotNumber()
+        then:
+        n == (short) 4
+    }
+
+    def 'test unbound services fail fast in shard storage'() {
+        given: 'a null-slot context, so the owner guard is a no-op and only require() can fire'
+        def s = BaseCommand.slot('k16', 4 as short)
+        def ctx = ShardContext.of(null, ShardServices.unbound())
+        when: 'a storage body that needs the sequence generator runs on an unbound context'
+        ShardStorage.set(ctx, ShardOpts.empty(), 'v16'.bytes, s, 0, 0L, false)
+        then: 'it fails loudly instead of minting a sequence number from a live owner-less SnowFlake'
+        def e = thrown(IllegalStateException)
+        e.message.contains('unbound shard services')
+    }
+
+    def 'test services snapshot is cached per command instance'() {
+        given:
+        def group = newGroup()
+        when:
+        def a = group.servicesSnapshot()
+        def b = group.servicesSnapshot()
+        then: 'two reads on the same instance return the identical snapshot'
+        a.is(b)
+        and: 'setSnowFlake invalidates it'
+        group.setSnowFlake(new SnowFlake(1, 1))
+        !group.servicesSnapshot().is(a)
+    }
+}
