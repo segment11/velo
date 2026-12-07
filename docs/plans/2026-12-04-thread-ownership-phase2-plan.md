@@ -3010,6 +3010,40 @@ Round 6 (the post-ruling release round) returned **`approvable after R6-N1, R6-N
 
 <!-- appended post-execution -->
 
+### Task 2b — single-slot SET / GET benchmark (2026-12-06)
+
+**Commit:** `perf: add the single slot base command set get benchmark`.
+
+**Pre-Task-3 baseline — the numbers Task 14 Step 2b compares against:**
+
+```text
+./gradlew :jmh --rerun -Pjmh.includes="BenchmarkBaseCommandSetGet" -Pjmh.iterations=10 -Pjmh.fork=1
+
+Benchmark                                     Mode     Cnt        Score    Error  Units
+BenchmarkBaseCommandSetGet.get              sample  646850       85.755 ±  0.542  ns/op
+BenchmarkBaseCommandSetGet.get:get·p0.50    sample               80.000           ns/op
+BenchmarkBaseCommandSetGet.set              sample  413610      801.124 ± 11.507  ns/op
+BenchmarkBaseCommandSetGet.set:set·p0.50    sample              733.000           ns/op
+```
+
+| | p50 | mean |
+|---|---|---|
+| `get` | **80.000 ns/op** | 85.755 ± 0.542 |
+| `set` | **733.000 ns/op** | 801.124 ± 11.507 |
+
+**Ratchet:** unchanged — `R1 = 62`, `R2 = 87` (the benchmark touches no `src/main` or `dyn/src` code).
+
+**Two things the benchmark's own red/green caught:**
+
+1. **The keys hash across all four slots, not just slot 0.** The first version bound only slot 0's owner and handler, so `putToOneSlot` reached slots 1-3 with an unbound owner and threw `OwnershipViolationException: OneSlot owner not bound`. Setup now binds every slot to the JMH worker thread. A note in the benchmark's javadoc records why.
+2. **`@BenchmarkMode(Mode.AverageTime)` reports the mean, but the design's budget is p50** (`docs/plans/2026-12-02-thread-ownership-model-design.md:258`). Switched to `Mode.SampleTime`, which emits the percentile table above.
+
+**Deviations from the plan:**
+
+1. **`build.gradle`'s `jmh` block now honours `-Pjmh.iterations` / `-Pjmh.fork` / `-Pjmh.includes`** with the previous `1` / `1` / `['SlotCalc*']` as defaults, coercing the `String` properties to `Integer` / `List<String>` as the plan requires. Verified: `-Pjmh.includes="BenchmarkBaseCommandSetGet"` selects exactly that benchmark, and a bare `./gradlew jmh` still runs `SlotCalc*`.
+2. **Setup binds owners through `localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())`**, the documented `@TestOnly` path `BenchmarkLocalPersistPut` uses, plus an explicit `if (oneSlot.owner() == null) throw` guard so an unbound owner fails loudly at setup instead of inside the first measured operation.
+3. **The benchmark pins `SLOT_WORKERS = 1` and `SLOT_NUMBER = 4`** and sets every slot's event loop to `null`, so no hand-off happens and the measured cost is the `BaseCommand` wrapper plus the storage body — which is what the 1 % budget is about.
+
 ### Task 2 — `ShardServices`, `ShardContext`, `ShardFn`, `SlotHub` (2026-12-06)
 
 **Commit:** `feat: add the slot hub message only hand off primitive`.

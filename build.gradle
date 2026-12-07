@@ -156,14 +156,16 @@ dependencies {
 }
 
 jmh {
-    iterations = 1
-    fork = 1
+    // Honour -Pjmh.iterations / -Pjmh.fork / -Pjmh.includes; the defaults keep the previous behaviour.
+    // The properties arrive as Strings, so coerce them explicitly.
+    iterations = (project.findProperty('jmh.iterations') ?: 1) as Integer
+    fork = (project.findProperty('jmh.fork') ?: 1) as Integer
     jmhVersion = '1.36'
     zip64 = true
 
-    // change here to run target jmh tests
+    // change here to run target jmh tests, or pass -Pjmh.includes=...
 //    includes = ['OneSlotRead*']
-    includes = ['SlotCalc*']
+    includes = (project.findProperty('jmh.includes') ?: 'SlotCalc*').toString().split(',').collect { it.trim() } as List<String>
 }
 
 test {
