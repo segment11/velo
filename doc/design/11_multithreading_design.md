@@ -56,7 +56,8 @@ singletons, and stops the server.
 
 Production shutdown must not directly close slot-owned persistence from the primary thread. `MultiWorkerServer.onStop()`
 stops request/scheduled work first, then calls `LocalPersist.cleanUpAsync()` and waits for it before breaking slot
-eventloops. `LocalPersist.cleanUpAsync()` submits each `OneSlot.cleanUp()` through `OneSlot.asyncCall()`, so cleanup
+eventloops. `LocalPersist.cleanUpAsync()` submits each `OneSlot.cleanUp()` through `SlotHub.invokeAllFuture(...)` (the
+off-reactor primitive, since shutdown runs off every slot-worker loop), so cleanup
 runs on the owning slot worker. The synchronous `LocalPersist.cleanUp()` path is marked test-only because it rewrites
 the slot thread guard and should not be used as production cleanup.
 
@@ -117,8 +118,20 @@ When `slotWorkers == 1 && netWorkers == 1`, `MultiWorkerServer` sets `isReuseNet
 slot worker (it replaced the former `OneSlot.threadIdProtectedForSafe` thread-id guard). `OneSlot` also exposes `OneSlot.getRequestHandler()` so any cross-slot command closure running on a target
 slot worker resolves the **target slot worker's** own `SnowFlake`, `CompressStats`, `TrainSampleJob`, and
 `sampleToTrainList` rather than mutating the origin worker's services. Direct calls into `OneSlot` must happen on the
-owning slot worker; cross-slot command paths use `OneSlot.asyncCall()`, `OneSlot.asyncRun()`, or
-`OneSlot.asyncExecute()` to schedule work onto the target slot eventloop.
+owning slot worker; cross-slot command paths schedule work onto the target slot eventloop through `SlotHub`, which
+replaced the former `OneSlot.asyncCall()`, `OneSlot.asyncRun()` and `OneSlot.asyncExecute()` helpers (all three were
+deleted, together with `LocalPersist.doSthInSlots()`):
+
+- `SlotHub.invoke` / `SlotHub.invokeAll` return an ActiveJ `Promise` confined to the caller's reactor and keep all
+  three settlement branches — inline, `Promise.ofFuture` on a reactor, and the non-reactor `SettablePromise`.
+- `SlotHub.invokeFuture` / `SlotHub.invokeAllFuture` return a `CompletableFuture`, for off-reactor callers only.
+- `SlotHub.post` is callable from any thread, never blocks, rethrows on the inline path, and logs plus counts on the
+  submit path. It carries a mandatory `what` label.
+
+Every hand-off function is a `ShardFn` and receives the target worker's view as a `ShardContext` parameter
+(`slot` / `owner` / `services`, each service resolved independently against the bound `RequestHandler`, falling back
+per component). The origin's `bypass` / `isXGroup` / `big` / `socket` travel as an immutable `ShardOpts` value, hoisted
+once before the hand-off. `ShardStorage` holds the nine storage bodies and takes `(ShardContext ctx, ShardOpts opts, ...)`.
 
 ### Shard Owner
 
@@ -151,9 +164,19 @@ through the index worker eventloop APIs.
 `RequestHandler` is marked `@ThreadNeedLocal`: its `SnowFlake`, `CompressStats`, and `TrainSampleJob` are unsynchronized
 and must only be mutated by the owning slot worker thread — a rule each of them now enforces itself through its
 `ShardOwner` `check()`. Storage read/write helpers on `BaseCommand` (`set`, `setCv`,
-`getValueBytesByCv`, `handleTrainSampleResult`) and direct callers in command groups look up the owning worker's
-`RequestHandler` via `OneSlot.getRequestHandler()` for the target `slot`, keeping every worker's services lock-free
+`getValueBytesByCv`, `handleTrainSampleResult`) and direct callers in command groups resolve the target worker's
+services through `BaseCommand.shardContext(slot)` / `ShardContext.of(...)`, keeping every worker's services lock-free
 even during cross-slot fan-outs (`MSET`, `INGEST`, `RENAME`, `BLMOVE`, etc.).
+
+A hand-off function receives a `ShardContext` parameter and **must not capture a `BaseCommand` instance or a
+`RequestHandler`** — a field read is always a `this` capture, so a lambda that reads an instance field captures the
+origin command. The origin's `bypass` / `isXGroup` / `big` / `socket` therefore travel as an immutable `ShardOpts`
+value (built by the public `shardOpts()`), not as reads off a captured command. The five worker-owned service fields
+remain on `BaseCommand` / `RequestHandler` and are read through the cached `servicesSnapshot()`; removing them is
+deferred to a Phase 2b plan, because 174 call sites in 31 files bootstrap through
+`LocalPersistTest.prepareLocalPersist`, which binds no `RequestHandler`, so `ShardContext.of(slot, fallback)` still
+needs the fallback services those fields provide. The retained `BaseCommand`-taking static overloads are thin
+one-line delegates to their `(ShardContext, ShardOpts, ...)` twins.
 
 For request state isolation, `RequestHandler.handle()` allocates a fresh `BaseCommand` per A–Z request (and never
 mutates `commandGroups[26]`). Only the strictly synchronous `GET` and 3-arg `SET` shortcuts reuse private
@@ -217,7 +240,7 @@ so `Promise.ofFuture(...)` marshals completion straight back onto the owning `ne
 inline path (`isReuseNetWorkerEventloop`), `transferAsyncReply` uses `reply.toPromiseOnCurrentReactor()` with the same
 HTTP/RESP3/RESP2 serialization rules.
 
-`LocalPersist.doSthInSlots()` dispatches one function to each slot and aggregates the results. Code running inside that
+`SlotHub.invokeAll()` dispatches one `ShardFn` to each slot and aggregates the results. Code running inside that
 function is on the owning slot worker and may access the matching `OneSlot` directly. Code outside that function should
 not assume it owns slot state.
 
@@ -255,7 +278,7 @@ flag. Ingest commands call `OneSlot.setBulkLoad(true)` on the slot worker before
 `Wal.resetWritePositionAfterBulkLoad()` rewrites delayed values to the WAL file and then clears the flag. This prevents
 ingest on one slot from making normal writes on another slot skip WAL.
 
-The manage command `manage debug log-switch bulkLoad ...` is wired to `LocalPersist.doSthInSlots()` and sets the
+The manage command `manage debug log-switch bulkLoad ...` is wired to `SlotHub.invokeAll(...)` and sets the
 per-slot WAL flags through `OneSlot.setBulkLoad()`. There is no longer a global `Debug.bulkLoad` durability switch.
 
 ## Dictionary Prefix/Suffix Publication
@@ -294,8 +317,10 @@ During bootstrap:
 
 - Do not rebind a `ShardOwner` in production code, and never bind one from a constructor or from the launcher thread;
   the owner is bound once, on the worker thread, at startup. An owner-checked service (`OneSlot`, `SnowFlake`,
-  `TrainSampleJob`, `CompressStats`, `BlockingList`/`BlockingZSet.Inner`) is mutated on its owner thread only — use the
-  target slot's `asyncCall`/`asyncRun` instead of touching it directly.
+  `TrainSampleJob`, `CompressStats`, `BlockingList`/`BlockingZSet.Inner`) is mutated on its owner thread only — use
+  `SlotHub.invoke` / `invokeAll` / `post` with a `ShardContext` parameter instead of touching it directly.
+- Do not capture a `BaseCommand` or a `RequestHandler` in a hand-off function; take the `ShardContext` parameter and
+  pass the origin's flags as a hoisted `ShardOpts`.
 - Do not swallow `OwnershipViolationException` and never use it as a control-flow signal for an expected condition; a
   production path that can see it either logs it or converts it into an error reply.
 - Do not close slot-owned resources from a non-owner thread; submit cleanup to the owner eventloop and wait for it.

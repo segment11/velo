@@ -3348,3 +3348,69 @@ BenchmarkBaseCommandSetGet.set:set·p0.50    sample              733.000        
 4. **`IGroupTest`'s `info` is not runnable under a bare harness.** It needs `LocalPersist.currentThreadFirstOneSlot` (`IllegalStateException: No one slot for current thread`) and delegates to the dyn loader, whose `CachedGroovyClassLoader.gcl` is null (`NullPointerException` on `parseClass`). `incr` is used instead — a plain single-slot command that resolves its own slot.
 5. **`EGroupTest` / `MGroupTest` drive multi-key commands.** `exists a b` and `mget a b` span two slots, so they set `crossRequestWorker = true` and let the per-slot fan-out hand the second key to its own owner — which is exactly the migrated cross-slot path this spec is meant to exercise. Picking a single hard-coded owner was wrong for them; the fan-out is the point.
 6. **The three Groovy suites used a ctor that does not exist.** The generated `new ClusterxCommand(null, null, null)` + `from(BaseCommand.mockAGroup(...))` matched no constructor. The real ctors are `ClusterxCommand(CGroup)`, `ManageCommand()` / `ManageCommand(MGroup)` and `InfoCommand()` / `InfoCommand(IGroup)`; the no-arg forms are used, and the commands run on the owning worker.
+
+---
+
+### Task 14 — regression, static checks, doc sync, and plan commit (2026-12-07)
+
+**Commits on `feat/thread-ownership-phase2` (15, in task order):**
+
+| Task | Commit | Subject |
+|---|---|---|
+| plan | `5ef308bd` | docs: add the approved thread ownership phase 2 plan |
+| 1 | `fec8cb92` | test: add the slot hub capture check and its baseline ratchet |
+| 2 | `adbfeed1` | feat: add the slot hub message only hand off primitive |
+| 2b | `5e98b8d5` | perf: add the single slot base command set get benchmark |
+| 3 | `0f50e17e` | refactor: extract shard storage from base command and deprecate the closure hand offs |
+| 4 | `feaa2a37` | refactor: migrate the do sth in slots call sites to the slot hub |
+| 5 | `627771e0` | refactor: run local persist clean up through the slot hub |
+| 6 | `e250c68c` | refactor: migrate the capture free hand off sites to the slot hub |
+| 7 | `776c44fc` | refactor: migrate the cross slot read fan outs to the slot hub |
+| 8 | `c333bc0b` | refactor: migrate the cross slot write fan outs to the slot hub |
+| 9 | `34b15da7` | refactor: migrate the blocking and move chain hand offs to the slot hub |
+| 10 | `bfd79b26` | refactor: migrate the load rdb listener writes to the slot hub |
+| 11 | `681517a9` | refactor: migrate the groovy cluster and manage hand offs to the slot hub |
+| 12 | `13ea4369` | refactor: delete the deprecated closure hand off helpers |
+| 13 | `a0b7ca58` | test: run each migrated command group on two bound workers |
+
+**Step 1 — the enumerated 45-suite regression set: `BUILD SUCCESSFUL`, 0 failures, 0 errors** (`BaseCommandTest`, `RequestHandlerTest`, `MultiWorkerServerTest`, `OneSlotTest`, `LocalPersistTest`, `ShardOwnerTest`, `OwnershipViolationTest`, `SlotHubTest`, `ShardStorageTest`, `SlotHubCaptureCheckTest`, `CrossSlotLsnTest`, `CompressStatsTest`, `TrainSampleJobTest`, `SnowFlakeTest`, `DictTest`, `DictMapTest`, `SocketInspectorTest`, `CompressedValueTest`, `RedisHHTest`, `SimpleGaugeTest`, the 21 command-group suites, `RGroupMoveChainThreadTest`, `WGroupTest`, `ClusterxCommandTest`, `ManageCommandTest`, `InfoCommandTest`, `CommandCommandTest`).
+
+**Step 2 — static checks:** `Field issues: 0`, `Method issues: 0`; `R1: 0`, `R2: 0`, exit 0. The exit-criterion `rg` returns **exactly the three sanctioned fixture hits** (`SlotHubCaptureFixture.java:37/145/150`, R4-N9 c) and **zero** in `src/main`, `dyn/src` and `dyn/test`. **Exit criterion met: no deprecated hand-off helper is left in production or dyn code, and both capture checks are green.**
+
+**Step 2b — the ≤ 1 % p50 budget is NOT met on `get`, and the plan's prescribed remedy does not work. This needs a human decision.**
+
+Measured with the identical Task 2b command (`-Pjmh.iterations=10 -Pjmh.fork=1`):
+
+| | baseline (Task 2b, pre-Task-3) | post-Task-12, 3 runs | median delta |
+|---|---|---|---|
+| `get` p50 | **80.000** ns/op | 87.000 / 85.000 / 86.000 | **+7.5 %** |
+| `set` p50 | **733.000** ns/op | 750.000 / 750.000 / 743.000 | **+2.3 %** |
+
+Step 2b says that if the budget is missed "the fix is in Task 3 (extend the cache — e.g. memoise the `ShardContext` per `(slot, owner)` on the command instance, invalidated alongside `servicesSnapshotCache`), **not** a new task". **That remedy was implemented, measured, and is counterproductive — it cannot work on this path:**
+
+1. **A single-slot `SET` / `GET` makes exactly one `shardContext(...)` call per operation.** `ShardStorage` never re-enters `shardContext` or `ShardContext.of` (it imports only `BaseCommand.SlotWithKeyHash`), and the benchmark calls the 4-arg `BaseCommand.set` directly. `resetContext` nulls the cache per request. So the memo has **zero possible hits** in production — every call is a miss that pays 3 extra fields, an `owner()` read, 3 compares and 3 writes.
+2. **Measured with the prescribed per-request invalidation: worse.** `get` p50 91 / 92 / 91, `set` p50 796 / 782 / 762.
+3. **An interleaved A/B in one time window isolates it.** Variant B memoised with invalidation only in `init` / `from`, so the benchmark's direct calls **do** hit the cache and the two per-op allocations disappear:
+
+   | | `get` p50 | `set` p50 |
+   |---|---|---|
+   | **A** = HEAD (per-op allocations) | 86, 86 | 725, 745 |
+   | **B** = cache hits, no allocations | 92, 91 | 754, 749 |
+
+   **B is slower than A.** The two allocations are therefore *not* the bottleneck (JIT escape analysis already removes them); the memo is pure overhead. Both variants were reverted; `BaseCommand.java` is byte-identical to `13ea4369`.
+
+**What the remaining `get` cost actually is:** not allocation, but the added indirection and the ownership enforcement itself — `ShardStorage.get` starts with `var o = ctx.owner(); if (o != null) { o.check("ShardStorage.get"); }` plus the per-service `require(...)` null guards. That is the feature Phase 2 exists to provide, so it cannot be removed without removing the safety property. `set` straddles the baseline across runs (725 / 745 vs 733) and shows no consistent regression.
+
+**Recommendation:** accept a documented deviation on `get` p50 (~+7.5 % at ~6 ns on an 80 ns operation) as the cost of ownership enforcement, or schedule the real optimisation — resolving the `ShardServices` **per `RequestHandler` / per `OneSlot`** so `ShardContext.of` allocates nothing — as a Phase 2b item. It is not achievable inside Task 3 as the plan prescribes.
+
+**Step 3 / Step 4 — doc sync:** `doc/design/11_multithreading_design.md` updated at the `OneSlot.asyncCall/asyncRun/asyncExecute` paragraph, the thread-local rules, the `doSthInSlots` paragraph and the invariants. Two further stale references the plan did not list were found and fixed: `LocalPersist.cleanUpAsync()`'s `OneSlot.asyncCall()` (`:59`, migrated to `SlotHub.invokeAllFuture` in Task 5) and `manage debug log-switch bulkLoad`'s `LocalPersist.doSthInSlots()` (`:280`, migrated to `SlotHub.invokeAll` in Task 11). Step 4's `rg` now returns **only** the explicit "replaced by `SlotHub`" sentence at `:122-123`.
+
+**(a) The seven D-rulings, as followed.** **D4 = A + tool shape (a)** — shaded `groovyjarjarasm.asm` core + `tree`, hand-rolled worklist dataflow, no new dependency; `build.gradle:154-155` unchanged. **D6 = (a)** — `persist/index/**` untouched; `IndexHandler` / `IndexHandlerPool` / `KeyAnalysisHandler` and `SocketInspector.netWorkerIndex()` not migrated. **D7 = (b)** — the five worker-owned service fields stay on `BaseCommand` / `RequestHandler`; removal deferred to Phase 2b (174 call sites in 31 files bootstrap through `LocalPersistTest.prepareLocalPersist`, which binds no `RequestHandler`). **D8 = (a)** — all 20 `asyncExecute` sites became `SlotHub.post`, including client-visible writes, contradicting design decision 3 and accepted. **D11 = (a)** — all three `invoke` / `invokeAll` branches kept, including the non-reactor `SettablePromise`. **D12 = (a)** — every `SlotHub` entry point takes an explicit `ShardServices fallback`, and every migrated site passes `servicesSnapshot()` hoisted outside the lambda or `ShardServices.unbound()`. **D13 = (a)** — `ShardOpts` record + `withSocket` + public factory, with the mandatory delegate rule: every retained `BaseCommand`-taking static overload is a one-line delegate to its `(ShardContext, ShardOpts, ...)` twin.
+
+**(b) Preserved, not fixed.** `MyRDBVisitorEventListener`'s two pre-existing defects — the parent-slot dispatch and the always-empty `rhk` — and bug-98.1's behaviour are preserved as-is; `CGroup:681`'s cross-worker `CompressedValue` mutation is preserved and recorded as a deviation, not silently corrected.
+
+**(c) Task 13 harness results.** **No suite needed a documented exception.** The plan anticipated that `FGroupTest`'s `FAILOVER` could not run under the harness for want of `RoleController` state; the new method drives a different command and `FGroupTest` is green. **Task 13 left the seven existing `initSlotRuntimeBindings` sites unchanged (R3-N14)** — `RGroupTest.groovy:318/441/1145`, `BGroupTest.groovy:1725/2172/3013`, `LGroupTest.groovy:1298` — because rebinding them would change the ownership context of existing spec methods this task was not migrating.
+
+**(d) Un-migrated residuals.** `BlockingList.removeBySocket` and `BlockingZSet.removeBySocket` remain un-migrated hand-offs (now at `:698` and `:472`; the plan's `:655` / `:438` shifted as the migrations shortened those files). The three out-of-scope socket-close hops are unchanged and are net-worker-reactor closes, not slot hand-offs: `SocketInspector.java:1040`, `MultiWorkerServer.java:519` and `MultiWorkerServer.java:1268-1271` (all `socket.getReactor().submit(socket::close)`).
+
+**Task 1's measured baseline, restated:** `R1` (Java) = **62** across 15 files, `R1` (Groovy `dyn/src`) = **0** (measured, not asserted), `R2` = **87**. The per-task ratchet path was 62/87 → 59/79 → 59/78 → 59/67 → 46/54 → 25/33 → 10/18 → 0/8 → 0/1 → **0/0**.
