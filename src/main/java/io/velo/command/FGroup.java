@@ -4,6 +4,7 @@ import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
 import io.velo.BaseCommand;
+import io.velo.ShardServices;
 import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.repl.v2.DownstreamSession;
@@ -120,8 +121,8 @@ public class FGroup extends BaseCommand {
         // then validate this slot's slaves catch-up, only then demote it (close slave sockets, binlog off)
         Promise<FailoverSlotResult>[] promises = new Promise[slots.size()];
         for (int i = 0; i < slots.size(); i++) {
-            var oneSlot = slots.get(i);
-            promises[i] = oneSlot.asyncCall(() -> {
+            promises[i] = SlotHub.invoke(slots.get(i).slot(), ShardServices.unbound(), ctx -> {
+                var oneSlot = ctx.slot();
                 try {
                     var wasReadonly = oneSlot.isReadonly();
                     oneSlot.setReadonly(true);
@@ -174,18 +175,18 @@ public class FGroup extends BaseCommand {
                         continue;
                     }
 
-                    var oneSlot = slots.get(i);
-                    oneSlot.asyncExecute(() -> {
+                    SlotHub.post(slots.get(i).slot(), ShardServices.unbound(), ctx -> {
                         try {
+                            var oneSlot = ctx.slot();
                             oneSlot.setReadonly(false);
                             if (result.error() == null) {
                                 // this slot was demoted (its slaves were caught up), restore the binlog
                                 oneSlot.getDynConfig().setBinlogOn(true);
                             }
                         } catch (IOException io) {
-                            log.error("Failover rollback error, slot={}, error={}", oneSlot.slot(), io.getMessage());
+                            log.error("Failover rollback error, slot={}, error={}", ctx.slot().slot(), io.getMessage());
                         }
-                    });
+                    }, "FGroup.failoverRollback");
                 }
 
                 asyncReply.complete(new ErrorReply(firstError));

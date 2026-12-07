@@ -8,9 +8,11 @@ import io.activej.net.socket.tcp.TcpSocket
 import io.velo.command.BlockingList
 import io.velo.command.BlockingZSet
 import io.velo.persist.BigStringFiles
+import io.velo.persist.LocalPersist
 import io.velo.persist.OneSlot
 import io.velo.repl.v2.BigStringStaging
 import io.velo.repl.v2.DownstreamRegistry
+import io.velo.repl.v2.SeqBinlog
 import io.velo.repl.v2.UpstreamSession
 import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.BulkReply
@@ -992,5 +994,31 @@ class SocketInspectorTest extends Specification {
         cleanup:
         netLoop.breakEventloop()
         inspector.clearAll()
+    }
+
+    def 'test on disconnect releases a bound downstream session through the slot hub'() {
+        given: 'a real slot owner with a downstream registry, and a socket whose user data is bound to it'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def inspector = new SocketInspector(1, 2)
+        def oneSlot = LocalPersist.instance.oneSlot((short) 1)
+        harness.runOnWorker(1) {
+            oneSlot.setDownstreamRegistry(new DownstreamRegistry(oneSlot, oneSlot.getSeqBinlog()))
+        }
+        def socket = mockTcpSocket()
+        def userData = SocketInspector.createUserDataIfNotSet(socket)
+        userData.setDownstreamSessionId(4242L)
+        userData.setDownstreamSlot((short) 1)
+        inspector.onConnect(socket)
+
+        when: 'the client disconnects, on the net worker reactor (no slot owned by this thread)'
+        inspector.onDisconnect(socket)
+
+        then: 'the binding is cleared on the calling thread before the hop, and the hop does not throw'
+        userData.getDownstreamSessionId() == 0L
+        userData.getDownstreamSlot() == (short) -1
+        noExceptionThrown()
+
+        cleanup:
+        harness.stop()
     }
 }

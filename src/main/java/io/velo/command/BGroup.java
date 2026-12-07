@@ -8,6 +8,8 @@ import io.activej.promise.Promises;
 import io.activej.reactor.Reactor;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
+import io.velo.ShardServices;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.persist.Wal;
 import io.velo.reply.AsyncReply;
@@ -1458,7 +1460,7 @@ public class BGroup extends BaseCommand {
                 continue;
             }
             var slot = slots.get(i).slot();
-            localPersist.oneSlot(slot).asyncExecute(() -> BlockingList.addOne(key, one));
+            SlotHub.post(slot, ShardServices.unbound(), ctx -> BlockingList.addOne(key, one), "BlockingList.addOne");
         }
     }
 
@@ -1471,7 +1473,7 @@ public class BGroup extends BaseCommand {
         for (var slotWithKeyHash : one.registeredSlots()) {
             var key = slotWithKeyHash.rawKey();
             var slot = slotWithKeyHash.slot();
-            localPersist.oneSlot(slot).asyncExecute(() -> BlockingList.removeOne(key, one));
+            SlotHub.post(slot, ShardServices.unbound(), ctx -> BlockingList.removeOne(key, one), "BlockingList.removeOne");
         }
     }
 
@@ -2212,7 +2214,7 @@ public class BGroup extends BaseCommand {
                 continue;
             }
             var slot = slots.get(i).slot();
-            localPersist.oneSlot(slot).asyncExecute(() -> BlockingZSet.addOne(key, one));
+            SlotHub.post(slot, ShardServices.unbound(), ctx -> BlockingZSet.addOne(key, one), "BlockingZSet.addOne");
         }
     }
 

@@ -6,6 +6,8 @@ import io.velo.BaseCommand;
 import io.velo.OwnershipViolationException;
 import io.velo.ShardOwner;
 import io.velo.ThreadNeedLocal;
+import io.velo.ShardServices;
+import io.velo.SlotHub;
 import io.velo.persist.LocalPersist;
 import io.velo.reply.AsyncReply;
 import io.velo.reply.BulkReply;
@@ -632,12 +634,13 @@ public class BlockingList {
             if (!localPersist.isOneSlotInitialized(slot)) {
                 continue;
             }
-            localPersist.oneSlot(slot).asyncExecute(() -> {
+            final var rawKey = slotWithKeyHash.rawKey();
+            SlotHub.post(slot, ShardServices.unbound(), ctx -> {
                 var inner = getInnerOrNull();
                 if (inner != null) {
-                    inner.removeOne(slotWithKeyHash.rawKey(), one);
+                    inner.removeOne(rawKey, one);
                 }
-            });
+            }, "BlockingList.removeEverywhere");
         }
     }
 

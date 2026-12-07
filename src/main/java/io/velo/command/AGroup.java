@@ -2,6 +2,8 @@ package io.velo.command;
 
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.velo.BaseCommand;
+import io.velo.ShardServices;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.ValkeyRawConfSupport;
 import io.velo.acl.AclInvalidRuleException;
@@ -510,8 +512,8 @@ public class AGroup extends BaseCommand {
 
         var record = update.toRecord();
         var asyncReply = new AsyncReply();
-        firstOneSlot.asyncCall(() -> {
-            firstOneSlot.appendBinlogRecord(record);
+        SlotHub.invoke(firstOneSlot.slot(), ShardServices.unbound(), ctx -> {
+            ctx.slot().appendBinlogRecord(record);
             return reply;
         }).whenComplete((r, e) -> {
             if (e != null) {

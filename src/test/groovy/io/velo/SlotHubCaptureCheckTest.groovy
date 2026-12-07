@@ -155,9 +155,9 @@ class SlotHubCaptureCheckTest extends Specification {
     def 'test no do sth in slots call site remains'() {
         when:
         def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('src/main'), Paths.get('dyn/src'))
-        then: 'residual R2 per file after Task 4 — not zero'
+        then: 'residual R2 per file after Task 4 — not zero (FGroup reached 0 in Task 6, which took :123 / :177)'
         r2Of(r, 'command/DGroup.java') == 1
-        r2Of(r, 'command/FGroup.java') == 2
+        r2Of(r, 'command/FGroup.java') == 0
         r2Of(r, 'command/IGroup.java') == 0
         r2Of(r, 'command/RGroup.java') == 7
         r2Of(r, 'command/ClusterxCommand.groovy') == 4
@@ -176,6 +176,30 @@ class SlotHubCaptureCheckTest extends Specification {
         (byFile['io.velo.command.RGroup'] ?: 0) == 7
         (byFile['io.velo.command.DGroup'] ?: 0) == 1
         (byFile['io.velo.command.FGroup'] ?: 0) == 0
+    }
+
+    def 'test batch 1 files use no deprecated hand off helper'() {
+        when:
+        def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('src/main'), Paths.get('dyn/src'))
+        def bc = SlotHubCaptureCheck.scanClasses(
+                [Paths.get('build/classes/java/main'), Paths.get('build/classes/groovy/main')], [], [])
+        def byFile = bc.r1ByFile()
+        then: 'residual R2 per file after Task 6 — not zero'
+        r2Of(r, 'command/AGroup.java') == 0
+        r2Of(r, 'command/BGroup.java') == 9
+        r2Of(r, 'command/BlockingList.java') == 2
+        r2Of(r, 'command/BlockingZSet.java') == 1
+        r2Of(r, 'DictMap.java') == 0
+        r2Of(r, 'command/FGroup.java') == 0
+        r2Of(r, 'command/KGroup.java') == 0
+        r2Of(r, 'SocketInspector.java') == 0
+        and: 'R1 stays 0 for the six files whose only sites were capture-free'
+        ['io.velo.command.AGroup', 'io.velo.DictMap', 'io.velo.command.FGroup',
+         'io.velo.command.KGroup', 'io.velo.SocketInspector'].every { (byFile[it] ?: 0) == 0 }
+        (byFile['io.velo.command.BGroup'] ?: 0) == 9
+        and: 'BlockingList / BlockingZSet keep their Task 9 capturing sites (:477, :523 / :384) — not 0 yet'
+        (byFile['io.velo.command.BlockingList'] ?: 0) == 2
+        (byFile['io.velo.command.BlockingZSet'] ?: 0) == 1
     }
 
     def 'test baseline r1 count for all sources'() {
@@ -211,7 +235,7 @@ class SlotHubCaptureCheckTest extends Specification {
         then:
         code == 1
         out.toString().contains('R1: 59')
-        out.toString().contains('R2: 78')
+        out.toString().contains('R2: 67')
         out.toString().contains('limits:')
     }
 
@@ -219,7 +243,7 @@ class SlotHubCaptureCheckTest extends Specification {
         when:
         def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('src/main'), Paths.get('dyn/src'))
         then:
-        r.r2() == 78
+        r.r2() == 67
         !r.r2ByFile.keySet().any { it.contains('persist/index/') }
     }
 }

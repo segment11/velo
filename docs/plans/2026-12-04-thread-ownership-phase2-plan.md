@@ -3010,6 +3010,27 @@ Round 6 (the post-ruling release round) returned **`approvable after R6-N1, R6-N
 
 <!-- appended post-execution -->
 
+### Task 6 — batch 1, the 11 capture-free Java sites (2026-12-07)
+
+**Commit:** `refactor: migrate the capture free hand off sites to the slot hub`.
+
+**Red step observed:** the new residual spec failed with `AGroup` at R2 1 (need 0); the global ratchet read 59 / 78.
+
+**Suite:** Step 4's nine suites green.
+**Ratchet:** `R1 = 59`, `R2 = 67` — the plan's Task 6 targets.
+**Visibility:** `Field issues: 0`, `Method issues: 0`.
+**Split:** six `post` (`BlockingList:635`, `BlockingZSet:418`, `BGroup:1461/1474/2215`, `FGroup:177`) and five `invoke` (`DictMap:193`, `SocketInspector:1087`, `AGroup:513`, `FGroup:123`, `KGroup:107`), as R2-N7 / R2-N14 f prescribe. `DictMap` and `SocketInspector` are `invoke` + `.whenException`, never `post` — `post`'s inline rethrow would escape the `DictMap` monitor / the socket inspector.
+
+**JaCoCo:** `DictMap` branch 10/10, `KGroup` 9/9, `AGroup` 14/15, `BGroup:1455-1480` 14/14, `BlockingList`/`BlockingZSet` removeEverywhere 9/12 each, `FGroup.failover` 36/44, `SlotHub` 74/81.
+
+**The plan's Step 1 assertion "R1 == 0 for all eight" was wrong for two files.** `BlockingList` (2) and `BlockingZSet` (1) still hold their **Task 9** capturing sites (`:477`, `:523`, `:384`) — the plan's own inventory lists them as R1 violations owned by Task 9. The spec asserts the correct residuals (2 and 1) instead of 0.
+
+**Deviations from the plan:**
+
+1. **Two earlier residual specs had to move with the ratchet.** `test no do sth in slots call site remains` (Task 4) had pinned `FGroup == 2`; Task 6 migrates `FGroup:123` / `:177`, so it is now 0. The plan's "lowers the baselines" step names only the two baseline specs, but every per-file residual spec a later task touches must move too.
+2. **`SocketInspectorTest` gained `test on disconnect releases a bound downstream session through the slot hub`** — the converted `onDisconnect` downstream branch had **zero** coverage before this task (11 of 15 lines), so the rewritten site was unverified. The spec binds a downstream session to a real harness slot with a `DownstreamRegistry`, disconnects, and asserts the binding is cleared on the calling thread before the hop. 9/15 after; the 3 remaining are the `whenException` log path and the null-registry guard.
+3. **`BlockingList`/`BlockingZSet.removeEverywhere` hoist `final var rawKey = slotWithKeyHash.rawKey()`** before the `post`, so the lambda captures a `String` rather than the loop's `slotWithKeyHash` — `SlotWithKeyHash` is not a `BaseCommand`, so `R1` would not flag either, but the hoist keeps the capture surface to a plain value.
+
 ### Task 5 — migrate `LocalPersist.cleanUpAsync` to `SlotHub.invokeAllFuture` (2026-12-07)
 
 **Commit:** `refactor: run local persist clean up through the slot hub`.

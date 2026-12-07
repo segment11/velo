@@ -1,6 +1,8 @@
 package io.velo;
 
 import io.velo.metric.SimpleGauge;
+import io.velo.ShardServices;
+import io.velo.SlotHub;
 import io.velo.persist.LocalPersist;
 import io.velo.repl.v2.BinlogPayloadCodec;
 import org.apache.commons.io.FileUtils;
@@ -190,13 +192,18 @@ public class DictMap implements NeedCleanUp {
             }
 
             var dictRecord = new BinlogPayloadCodec.DictPayload(keyPrefixOrSuffix, dict.getSeq(), dict.getDictBytes()).toRecord();
-            oneSlot.asyncRun(() -> oneSlot.appendBinlogRecord(dictRecord))
-                    .whenException(e ->
+            // invoke, not post: post rethrows on the inline path, which for the slots this worker owns would
+            // propagate out of the DictMap monitor and abort the remaining slots' broadcast
+            final var slotForLog = oneSlot.slot();
+            SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), ctx -> {
+                ctx.slot().appendBinlogRecord(dictRecord);
+                return null;
+            }).whenException(e ->
                             // Master-slave divergence: dict is in the master's cache and dict-map.dat, but no
                             // binlog entry was created for this slot, so a replica of it will not receive the
                             // dict. Operators must repair via re-train or a manual xdict sync.
                             log.error("Append binlog error (dict is in master cache but not replicated to slave), " +
-                                    "dict key prefix={}, seq={}, slot={}", keyPrefixOrSuffix, dict.getSeq(), oneSlot.slot(), e));
+                                    "dict key prefix={}, seq={}, slot={}", keyPrefixOrSuffix, dict.getSeq(), slotForLog, e));
         }
 
         return dict;

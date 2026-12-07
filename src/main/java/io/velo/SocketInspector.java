@@ -7,6 +7,8 @@ import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.net.socket.tcp.TcpSocket;
 import io.velo.command.BlockingList;
 import io.velo.command.BlockingZSet;
+import io.velo.ShardServices;
+import io.velo.SlotHub;
 import io.velo.persist.LocalPersist;
 import io.velo.reply.Reply;
 import org.jetbrains.annotations.NotNull;
@@ -1084,7 +1086,12 @@ public class SocketInspector implements TcpSocket.Inspector {
             veloUserData.setDownstreamSlot((short) -1);
             var oneSlot = LocalPersist.getInstance().oneSlot(downstreamSlot);
             if (oneSlot != null && oneSlot.getDownstreamRegistry() != null) {
-                oneSlot.asyncRun(() -> oneSlot.getDownstreamRegistry().onDisconnect(downstreamSessionId));
+                // invoke, not post: a cleanup failure must be logged, never propagated out of the inspector
+                SlotHub.invoke(downstreamSlot, ShardServices.unbound(), ctx -> {
+                    ctx.slot().getDownstreamRegistry().onDisconnect(downstreamSessionId);
+                    return null;
+                }).whenException(e -> log.error("Downstream disconnect error, session id={}, slot={}",
+                                downstreamSessionId, downstreamSlot, e));
             }
         }
 

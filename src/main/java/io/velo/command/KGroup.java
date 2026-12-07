@@ -5,6 +5,8 @@ import io.activej.promise.Promise;
 import io.activej.promise.Promises;
 import io.velo.BaseCommand;
 import io.velo.ConfForGlobal;
+import io.velo.ShardServices;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.persist.KeyLoader;
 import io.velo.persist.OneSlot;
@@ -104,7 +106,8 @@ public class KGroup extends BaseCommand {
         var oneSlots = localPersist.initializedOneSlots();
         var promises = new ArrayList<Promise<ArrayList<String>>>(oneSlots.size());
         for (var oneSlot : oneSlots) {
-            promises.add(oneSlot.asyncCall(() -> collectMatchedKeys(oneSlot, pattern, matchMaxCount, scanAllSeq)));
+            promises.add(SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(),
+                    ctx -> collectMatchedKeys(ctx.slot(), pattern, matchMaxCount, scanAllSeq)));
         }
 
         var asyncReply = new AsyncReply();
