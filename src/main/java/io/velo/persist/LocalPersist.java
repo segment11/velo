@@ -130,6 +130,22 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * @return a snapshot list of the slot numbers of all currently constructed (non-null) OneSlot instances
+     */
+    public List<Short> initializedSlotNumbers() {
+        var list = new ArrayList<Short>();
+        if (oneSlots == null) {
+            return list;
+        }
+        for (var oneSlot : oneSlots) {
+            if (oneSlot != null) {
+                list.add(oneSlot.slot());
+            }
+        }
+        return list;
+    }
+
+    /**
      * @return a snapshot list of all currently constructed (non-null) OneSlot instances
      */
     public ArrayList<OneSlot> initializedOneSlots() {

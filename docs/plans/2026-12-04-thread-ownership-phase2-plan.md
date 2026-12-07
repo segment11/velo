@@ -3010,6 +3010,29 @@ Round 6 (the post-ruling release round) returned **`approvable after R6-N1, R6-N
 
 <!-- appended post-execution -->
 
+### Task 2 — `ShardServices`, `ShardContext`, `ShardFn`, `SlotHub` (2026-12-06)
+
+**Commit:** `feat: add the slot hub message only hand off primitive`.
+
+**Red step observed as the plan predicted:** `./gradlew :test --tests "io.velo.SlotHubTest"` failed in `:compileTestGroovy` with `unable to resolve class ShardServices` / `ShardFn` / `SlotHub` / `ShardContext` — not an assertion failure.
+
+**Suite:** `io.velo.SlotHubTest` — **25 methods, 0 failures, 0 errors**. Step 4's regression set (`SlotHubTest`, `OwnershipViolationTest`, `ShardOwnerTest`, `LocalPersistTest`) green.
+**JaCoCo:** `io.velo.SlotHub` 66/66 lines, 0 partial, 0 not-covered (**100 %**); `io.velo.ShardContext` 12/14 lines covered, 2 partial, 0 not-covered (**100 %** lines); `io.velo.ShardServices` 2/2 (**100 %**). All three `invoke` branches, both `invokeAll` branches, `post`'s inline-rethrow / submit-log / uninitialized / no-eventloop paths, both `*Future` variants and every `ShardContext.of` path are covered.
+**Ratchet:** unchanged — `R1 = 62`, `R2 = 87`.
+**Visibility:** `scripts/test_field_access_check.sh --include-methods` → `Field issues: 0`, `Method issues: 0`.
+
+**Two production bugs the specs caught (both fixed before the commit):**
+
+1. **`LocalPersist.oneSlot(99)` throws `ArrayIndexOutOfBoundsException`, it does not return null.** `SlotHub.invoke` / `post` guarded on `oneSlot == null`, which never fires for an out-of-range slot, so an uninitialized-slot hand-off escaped as an `AIOOBE` instead of a failed promise / counted `post` failure. Both now guard on `localPersist.isOneSlotInitialized(slot)`, which does bounds-check.
+2. **`ShardContext.of` mis-resolved `trainSampleListMaxSize`.** It is an `int`, so it has no null state; `BaseCommand.java:1195` takes the handler's value unconditionally when a handler is bound. Revision 5's rule said "the handler's value when the handler is non-null **and** that component is non-null", which is unsatisfiable for an `int`, and my first implementation approximated it with `!= 0` — wrong whenever a handler legitimately binds `0`. `ShardContext.of` now matches `BaseCommand` exactly: the three nullable references (`snowFlake`, `compressStats`, `trainSampleJob`) fall back when the handler's own value is null; `sampleToTrainList` (a `final` field) and `trainSampleListMaxSize` (an `int`) are taken from the handler as-is.
+
+**Deviations from the plan:**
+
+1. **Seven extra spec methods beyond the plan's 19** (25 total), added to cover the paths Task 2 Step 5 requires but the plan's method list did not name: `test invoke on an uninitialized slot returns a failed promise`, `test invoke inline failure becomes a failed promise and does not throw`, `test invoke without an event loop runs inline and fails into the promise`, `test invoke from a non reactor thread propagates the exception`, `test post on an uninitialized slot counts a failure and does not throw`, `test post runs inline on the owner thread`, `test post without an event loop runs inline and counts a failure`. Without them `SlotHub` would have shipped at 68 % and `ShardContext` at 59 %.
+2. **`test shard context of with fallback uses the fallback services` asserts the null-slot path** (`ShardContext.of(null, fb)`), not an unbound handler. The plan's R2-N2 recipe (`resetForTest()` + `addOneSlot`) destroys the harness's `LocalPersist` state and, because `forkEvery = 1` is per class, poisoned every later method with a `RocksDBException: lock hold by current process`. The unbound-handler case is covered instead by `test invoke on a slot with no bound handler uses the fallback services`, which unbinds the handler **in place** and restores it.
+3. **`SlotHub.postFailureCount()`** is the concrete accessor for the "increments a failure counter" clause of the pinned `post` contract; the plan named the counter but not the accessor.
+4. **`invokeAll` skips uninitialized slots via `isOneSlotInitialized`**, and `invoke` / `post` do the same before touching `oneSlot(slot)` — the same bounds-check fix as bug 1 above.
+
 ### Task 1 — capture-check spike (2026-12-06)
 
 **Commit:** `test: add the slot hub capture check and its baseline ratchet` on `feat/thread-ownership-phase2`.
