@@ -3010,6 +3010,39 @@ Round 6 (the post-ruling release round) returned **`approvable after R6-N1, R6-N
 
 <!-- appended post-execution -->
 
+### Task 12 — delete the deprecated helpers and the `@Deprecated` members (2026-12-07)
+
+**Commit:** `refactor: delete the deprecated closure hand off helpers`.
+
+**Exit criterion reached:** **`R1 = 0`, `R2 = 0`**, exit 0 from `scripts/slot_hub_capture_check.sh --no-color`.
+
+**Suite:** the full Step 3 regression set — **44 suites, 0 failures** (`BaseCommandTest`, `RequestHandlerTest`, `MultiWorkerServerTest`, `OneSlotTest`, `LocalPersistTest`, `ShardOwnerTest`, `OwnershipViolationTest`, `SlotHubTest`, `ShardStorageTest`, `SlotHubCaptureCheckTest`, `CompressStatsTest`, `TrainSampleJobTest`, `SnowFlakeTest`, `DictTest`, `DictMapTest`, `SocketInspectorTest`, `CompressedValueTest`, `RedisHHTest`, `SimpleGaugeTest`, `CrossSlotLsnTest`, `RGroupMoveChainThreadTest`, and all 23 command suites).
+**Visibility:** `Field issues: 0`, `Method issues: 0`.
+
+**`@Deprecated` is now gone from `src/main` entirely** (the human asked for the deprecated methods and fields to be removed, which widened the plan's scope slightly):
+
+| Removed | Was |
+|---|---|
+| `OneSlot.asyncRun` / `asyncExecute` / `asyncCall` | the plan's Task 12 core deletion |
+| `LocalPersist.doSthInSlots` + its internal `asyncCall` | the plan's Task 12 core deletion |
+| `BaseCommand.workerHandlerForSlot` / `snowFlakeForSlot` / `compressStatsForSlot` | `@Deprecated` bridges from Task 3 |
+| `ReplConsts.REPL_MASTER_NAME_READONLY_SLAVE_SUFFIX` | a pre-existing dead `@Deprecated` constant — zero references anywhere |
+
+**The three `BaseCommand` bridges were not dead when Task 12 began**, so removing them required a behaviour-neutral substitution first: `snowFlakeForSlot` still had **6 live callers** (`PGroup:370`, `EGroup:330`, `GGroup:401`, `HGroup:908/1119/1543`), and `workerHandlerForSlot` was live through it. All 6 are same-worker seq reassignments before a same-worker write, so each became `shardContext(slot).snowFlake()` — exactly equivalent, since `ShardContext.of` resolves per component with the same `handler != null && handler.snowFlake != null` rule and the same `isOneSlotInitialized` guard, and under byPass yields `this.snowFlake` just as `workerHandlerForSlot`'s null branch did. `compressStatsForSlot` was genuinely dead. The `@link #workerHandlerForSlot` javadoc reference was updated too.
+
+**Test tree:**
+
+1. **`SlotHubCaptureFixture.java`** re-targeted at the real `SlotHub` / `ShardFn` / `ShardServices`, keeping all ten shapes. Two method-reference shapes needed a 1-arg helper (`helperForCtx` / `staticHelperForCtx`) because `ShardFn.apply` takes a `ShardContext` where `SupplierEx.get` took nothing. The `doSthInSlots` exemption shapes now call a **fixture-local stub** with the same name and two-`Function` shape — R4-N9 c's option (b), which keeps the tool's retained position-1 exemption covered now that the real method is gone.
+2. **`SlotHubCaptureGroovyFixture.groovy`** re-targeted the same way; its `SupplierEx.of { }` / `RunnableEx.of { }` wrapping (the `MethodCallExpression`-descent shape) is preserved.
+3. **`OneSlotTest`** lost the `asyncRun` / `asyncCall` / `asyncExecute` blocks in `test mock` and `test eventloop` — they tested only the deleted helpers' three-branch plumbing, which `SlotHubTest`'s 25 methods now own. `delayRun` stays.
+4. **`LocalPersistTest`** re-targeted rather than dropped: `test async call on slot worker eventloop` now drives `SlotHub.invoke`, and the two `doSthInSlots` aggregation / exceptional-propagation blocks build their own `AsyncReply` over `SlotHub.invokeAll` — the same shape the migrated production sites use. The assertions they protect are real, so they were kept.
+
+**Deviations from the plan:**
+
+1. **The `@Deprecated` removal is wider than the plan's Task 12.** The plan said only "delete the helpers" and "delete `workerHandlerForSlot` / `snowFlakeForSlot` / `compressStatsForSlot` if no caller remains" — none had zero callers, so the plan would have left all three deprecated. The human's instruction to remove deprecated methods and fields made it a real deletion, which required the 6-site substitution above.
+2. **Three "the ratchet reached zero" assertions moved to the final state:** `test run reports both rules and exits non zero` → `...clean and exits zero` (asserting `code == 0`), `test baseline r2 count for all sources` 1 → 0, and `LocalPersistTest`'s cleanup spec 1 → 0.
+3. **The Step 4 exit-criterion grep is not empty** — it reports 3 lines, all in `SlotHubCaptureFixture.java`: the deliberate fixture-local `doSthInSlots` stub and its two call sites. R4-N9 c explicitly sanctioned this shape; the stub is what keeps the tool's retained aggregator-position exemption covered.
+
 ### Task 11 — batch 6, the 7 Groovy `dyn/src` sites (2026-12-07)
 
 **Commit:** `refactor: migrate the groovy cluster and manage hand offs to the slot hub`.

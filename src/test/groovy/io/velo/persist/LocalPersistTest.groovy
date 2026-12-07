@@ -8,6 +8,7 @@ import io.velo.ConfForSlot
 import io.velo.ShardOwner
 import io.velo.MultiWorkerTestHarness
 import io.velo.ShardFn
+import io.velo.reply.AsyncReply
 import io.velo.ShardServices
 import io.velo.SlotHub
 import io.velo.SnowFlake
@@ -220,8 +221,9 @@ class LocalPersistTest extends Specification {
         localPersist.addOneSlot(slot, eventloop)
         def oneSlot = localPersist.oneSlot(slot)
 
-        when:
-        def result = oneSlot.asyncCall(() -> 42L).toCompletableFuture().get(5, TimeUnit.SECONDS)
+        when: 'SlotHub.invoke dispatches to the slot eventloop thread (the deleted asyncCall did the same)'
+        def result = SlotHub.invoke(slot, ShardServices.unbound(), { ctx -> 42L } as ShardFn)
+                .toCompletableFuture().get(5, TimeUnit.SECONDS)
 
         then:
         result == 42L
@@ -257,23 +259,30 @@ class LocalPersistTest extends Specification {
         then:
         !localPersist.isHashSaveMemberTogether
 
-        when:
-        def reply = localPersist.doSthInSlots(oneSlot -> {
-            return 1L
-        }, (ArrayList<Long> resultList) -> {
-            def sum = resultList.sum() as long
-            return new IntegerReply(sum)
-        })
+        when: 'invokeAll aggregates over the initialized slots'
+        def reply = new AsyncReply()
+        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), ShardServices.unbound(),
+                { ctx -> 1L } as ShardFn).whenComplete { resultList, e ->
+            if (e != null) {
+                reply.completeExceptionally(e)
+                return
+            }
+            reply.complete(new IntegerReply(resultList.sum() as long))
+        }
         then:
         reply.future.getNow(null) instanceof IntegerReply
         (reply.future.getNow(null) as IntegerReply).integer == 1L
 
-        when: 'doSthInSlots propagates slot worker failure exceptionally'
-        def failedReply = localPersist.doSthInSlots(oneSlot -> {
-            throw new IllegalStateException('slot boom')
-        }, (ArrayList<Long> resultList) -> {
-            return new IntegerReply(0L)
-        })
+        when: 'invokeAll propagates a slot worker failure exceptionally'
+        def failedReply = new AsyncReply()
+        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), ShardServices.unbound(),
+                { ctx -> throw new IllegalStateException('slot boom') } as ShardFn).whenComplete { resultList, e ->
+            if (e != null) {
+                failedReply.completeExceptionally(e)
+                return
+            }
+            failedReply.complete(new IntegerReply(0L))
+        }
         Throwable caught = null
         try {
             failedReply.future.join()
@@ -553,10 +562,16 @@ class LocalPersistTest extends Specification {
         isOkInit
         isOkWarm
 
-        when: 'doSthInSlots aggregates over initialized slots only'
-        def reply = localPersist.doSthInSlots(oneSlot -> { 1L }, (ArrayList<Long> resultList) -> {
-            new IntegerReply(resultList.sum() as long)
-        })
+        when: 'invokeAll aggregates over initialized slots only'
+        def reply = new AsyncReply()
+        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), ShardServices.unbound(),
+                { ctx -> 1L } as ShardFn).whenComplete { resultList, e ->
+            if (e != null) {
+                reply.completeExceptionally(e)
+                return
+            }
+            reply.complete(new IntegerReply(resultList.sum() as long))
+        }
         then:
         reply.future.getNow(null) instanceof IntegerReply
         (reply.future.getNow(null) as IntegerReply).integer == 1L
@@ -757,9 +772,9 @@ class LocalPersistTest extends Specification {
         done.get(10, TimeUnit.SECONDS) == null
         noExceptionThrown()
 
-        and: 'the deprecated-helper call sites left in LocalPersist dropped by exactly one — only doSthInSlots internal asyncCall remains'
+        and: 'Task 12 deleted doSthInSlots and its internal asyncCall, so LocalPersist has none left'
         def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('src/main'))
-        r.r2ByFile.findAll { k, v -> k.endsWith('persist/LocalPersist.java') }.values().sum() == 1
+        (r.r2ByFile.findAll { k, v -> k.endsWith('persist/LocalPersist.java') }.values().sum() ?: 0) == 0
 
         cleanup:
         harness.handlers.each { it.stop() }

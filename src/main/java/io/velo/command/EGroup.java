@@ -327,7 +327,7 @@ public class EGroup extends BaseCommand {
             return IntegerReply.REPLY_1;
         }
 
-        cv.setSeq(snowFlakeForSlot(slotWithKeyHash.slot()).nextId());
+        cv.setSeq(shardContext(slotWithKeyHash.slot()).snowFlake().nextId());
         cv.setKeyHash(slotWithKeyHash.keyHash());
         cv.setExpireAt(expireAt);
 

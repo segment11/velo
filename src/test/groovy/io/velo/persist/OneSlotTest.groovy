@@ -111,36 +111,13 @@ class OneSlotTest extends Specification {
         oneSlot.metaChunkSegmentFlagSeq.cleanUp()
         oneSlot.metaChunkSegmentIndex.cleanUp()
 
+        and: 'a slot on the current thread eventloop, and a bare slot'
         def eventloopCurrent = Eventloop.builder()
                 .withCurrentThread()
                 .withIdleInterval(Duration.ofMillis(100))
                 .build()
         def oneSlot2 = new OneSlot(slot, eventloopCurrent)
         oneSlot2.setOwner(ShardOwner.forTestThreadId(0, Thread.currentThread().threadId()))
-        def call = oneSlot2.asyncCall(() -> 1)
-        def run = oneSlot2.asyncRun { println 'async run' }
-        eventloopCurrent.run()
-        then:
-        call.result
-        run != null
-
-        when:
-        def eventloop = Eventloop.builder()
-                .withIdleInterval(Duration.ofMillis(100))
-                .build()
-        eventloop.keepAlive(true)
-        def oneSlot3 = new OneSlot(slot, eventloop)
-        Thread.start {
-            eventloop.run()
-        }
-        call = oneSlot3.asyncCall(() -> 1)
-        run = oneSlot3.asyncRun { println 'async run' }
-        eventloopCurrent.run()
-        then:
-        call.whenResult { result -> result == 1 }.result
-        run != null
-
-        when:
         def oneSlot4 = new OneSlot(slot)
         oneSlot4.collect()
         then:
@@ -149,7 +126,6 @@ class OneSlotTest extends Specification {
         cleanup:
         oneSlot2.flush()
         oneSlot2.cleanUp()
-        eventloop.breakEventloop()
     }
 
     def 'test healthy warn collection'() {
@@ -435,27 +411,6 @@ class OneSlotTest extends Specification {
                 .build()
 
         when:
-        def p = oneSlot.asyncRun { println 'async run' }
-        eventloopCurrent.run()
-        then:
-        p.whenComplete(RunnableEx.of(() -> {
-            println 'complete async run'
-            true
-        })).result
-
-        when:
-        def p2 = oneSlot.asyncCall {
-            println 'async call'
-            1
-        }
-        eventloopCurrent.run()
-        then:
-        p2.whenComplete((i, e) -> {
-            println 'complete async call'
-            i == 1
-        }).result
-
-        when:
         int[] array = [0]
         def delayLatch = new CountDownLatch(1)
         oneSlot.delayRun(100, () -> {
@@ -471,32 +426,9 @@ class OneSlotTest extends Specification {
         when:
         oneSlot.slotWorkerEventloop = eventloopCurrent
         oneSlot.setOwner(ShardOwner.forTestThreadId(0, Thread.currentThread().threadId()))
-        def p11 = oneSlot.asyncRun { println 'async run' }
         eventloopCurrent.run()
         then:
-        p11 != null
-
-        when:
-        def n = 0
-        oneSlot.asyncExecute {
-            println 'async submit'
-            n = 1
-        }
-        eventloopCurrent.run()
-        then:
-        n == 1
-
-        when:
-        def p22 = oneSlot.asyncCall {
-            println 'async call'
-            1
-        }
-        eventloopCurrent.run()
-        then:
-        p22.whenComplete((i, e) -> {
-            println 'complete async call'
-            i == 1
-        }).result
+        oneSlot.slotWorkerEventloop == eventloopCurrent
 
         cleanup:
         eventloop.breakEventloop()

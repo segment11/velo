@@ -657,105 +657,13 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
     /**
      * Whether the current thread owns this slot, ie. whether it may read and write it directly.
-     * A write from another thread is rejected by the ownership guard, see {@link #asyncRun}.
+     * A write from another thread is rejected by the ownership guard.
      *
      * @return true when the current thread is the slot owner thread
      */
     public boolean isOwnedByCurrentThread() {
         var o = owner;
         return o != null && o.isOwnerThread();
-    }
-
-    /**
-     * Runs the given runnable on this slot's event loop thread, inline if already on it.
-     *
-     * @param runnableEx the work to run
-     * @return a promise completing when the runnable finishes
-     */
-    @Deprecated
-    public Promise<Void> asyncRun(@NotNull RunnableEx runnableEx) {
-        if (isOwnedByCurrentThread()) {
-            try {
-                runnableEx.run();
-                return Promise.complete();
-            } catch (Exception e) {
-                return Promise.ofException(e);
-            }
-        }
-
-        // Production path: caller is on a reactor (slot worker / network worker eventloop).
-        // Promise.ofFuture captures the caller's reactor and bounces completion callbacks
-        // back to it, so callbacks run on the caller's thread (preserving single-thread
-        // invariants of per-reactor state such as upstreamSession, downstreamRegistry, and metaChunkSegmentIndex).
-        if (Reactor.getCurrentReactorOrNull() != null) {
-            return Promise.ofFuture(slotWorkerEventloop.submit(runnableEx));
-        }
-
-        // Fallback for callers not on a reactor (unit tests). Completion fires on the
-        // target slot's eventloop thread; polling from the test thread via
-        // future.getNow(null) / future.join() is safe because the test drives a single flow.
-        SettablePromise<Void> promise = new SettablePromise<>();
-        slotWorkerEventloop.execute(() -> {
-            try {
-                runnableEx.run();
-                promise.set(null);
-            } catch (Exception e) {
-                promise.setException(e);
-            }
-        });
-        return promise;
-    }
-
-    /**
-     * Executes the given runnable on this slot's event loop thread, inline if already on it.
-     *
-     * @param runnable the work to run
-     */
-    @Deprecated
-    public void asyncExecute(@NotNull Runnable runnable) {
-        if (isOwnedByCurrentThread()) {
-            try {
-                runnable.run();
-                return;
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        }
-
-        slotWorkerEventloop.execute(runnable);
-    }
-
-    /**
-     * Calls the given supplier on this slot's event loop thread, inline if already on it,
-     * returning its result via a promise.
-     *
-     * @param supplierEx the supplier to call
-     * @param <T>        the result type
-     * @return a promise completing with the supplier's result
-     */
-    @Deprecated
-    public <T> Promise<T> asyncCall(@NotNull SupplierEx<T> supplierEx) {
-        if (isOwnedByCurrentThread()) {
-            try {
-                return Promise.of(supplierEx.get());
-            } catch (Exception e) {
-                return Promise.ofException(e);
-            }
-        }
-
-        if (Reactor.getCurrentReactorOrNull() != null) {
-            return Promise.ofFuture(slotWorkerEventloop.submit(AsyncComputation.of(supplierEx)));
-        }
-
-        SettablePromise<T> promise = new SettablePromise<>();
-        slotWorkerEventloop.execute(() -> {
-            try {
-                promise.set(supplierEx.get());
-            } catch (Exception e) {
-                promise.setException(e);
-            }
-        });
-        return promise;
     }
 
     /**

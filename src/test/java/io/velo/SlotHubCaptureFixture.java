@@ -5,7 +5,6 @@ import java.util.Collection;
 import java.util.List;
 import java.util.function.Function;
 
-import io.activej.common.function.SupplierEx;
 import io.velo.persist.LocalPersist;
 import io.velo.persist.OneSlot;
 import io.velo.reply.CommandResult;
@@ -16,16 +15,14 @@ import io.velo.reply.Reply;
  * Deliberately-capturing hand-off shapes for the R1 capture check.
  * <p>
  * Every method is a hand-off site whose lambda / method reference either captures a
- * {@link BaseCommand} instance (must be rejected) or does not (must be accepted). The tool
- * scans the compiled class, so this fixture must be Java: the compiled Groovy test tree
- * contains no {@code lambda$} method and no {@code LambdaMetafactory} reference at all.
+ * {@link BaseCommand} instance (must be rejected) or does not (must be accepted). The tool scans the
+ * compiled class, so this fixture must be Java: the compiled Groovy test tree contains no
+ * {@code lambda$} method and no {@code LambdaMetafactory} reference at all.
  * <p>
- * The {@code invokeAll} below is a fixture-local stand-in with the same owner-agnostic
- * three-argument shape as the real {@code SlotHub.invokeAll}, crossing function at
- * position 2. It uses the fixture-local {@link LocalFn} placeholder rather than the real
- * {@code ShardFn} / {@code ShardServices} / {@code SlotHub}, which do not exist until a
- * later task — referencing them here would be a forward reference that breaks
- * {@code :compileTestJava}.
+ * Task 12 re-targeted every shape at the real {@link SlotHub} / {@link ShardFn}. The
+ * {@code doSthInSlots}-shaped method stays as a <b>fixture-local stub</b> with the same name, so the
+ * R1 position-1 aggregator exemption — which the tool keeps — stays covered after the real
+ * {@code LocalPersist.doSthInSlots} was deleted.
  */
 public class SlotHubCaptureFixture extends BaseCommand {
 
@@ -33,18 +30,12 @@ public class SlotHubCaptureFixture extends BaseCommand {
         super(null, null, null);
     }
 
-    /** Fixture-local stand-in for {@code ShardFn}; {@code Object} stands in for {@code ShardContext}. */
-    @FunctionalInterface
-    public interface LocalFn<T> {
-        T apply(Object ctx) throws Exception;
-    }
-
     /**
-     * Fixture-local stand-in for {@code SlotHub.invokeAll}: three arguments, crossing function at
-     * position 2. The scan matches helpers by owner + name, and the fixture's own class is added
-     * to the helper-owner set through {@code --extra-helper-owner}.
+     * Fixture-local stand-in for the deleted {@code LocalPersist.doSthInSlots}: same name, same
+     * two-{@code Function} shape, so the R1 aggregator-position exemption is still exercised.
      */
-    public static <T> Object invokeAll(Collection<Short> slots, Object fallback, LocalFn<T> fn) {
+    public static <R> Object doSthInSlots(Function<OneSlot, R> fnApplyOneSlot,
+                                          Function<ArrayList<R>, Reply> fn) {
         return null;
     }
 
@@ -62,7 +53,17 @@ public class SlotHubCaptureFixture extends BaseCommand {
         return 1L;
     }
 
+    /** Same, but shaped for a {@link ShardFn} method reference (which passes the context). */
+    private long helperForCtx(ShardContext ctx) {
+        return 1L;
+    }
+
     private static long staticHelper() {
+        return 2L;
+    }
+
+    /** Static, shaped for a {@link ShardFn} method reference — the unbound / REF_invokeStatic case. */
+    private static long staticHelperForCtx(ShardContext ctx) {
         return 2L;
     }
 
@@ -70,28 +71,28 @@ public class SlotHubCaptureFixture extends BaseCommand {
 
     /** R1 clause 1: the impl handle is non-static and its owner is a BaseCommand subtype. */
     public void capturingLambda(OneSlot oneSlot) {
-        oneSlot.asyncCall(() -> this.helper());
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), ctx -> this.helper());
     }
 
     /** R1 clause 1 again, via a bound instance method reference. */
     public void capturingBoundMethodRef(OneSlot oneSlot) {
-        oneSlot.asyncCall(this::helper);
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), this::helperForCtx);
     }
 
     /** R1 clause 2: a captured dynamic argument whose type is a BaseCommand subtype. */
     public void capturingBaseCommandLocal(OneSlot oneSlot, BaseCommand other) {
-        oneSlot.asyncCall(() -> (long) other.getSlotNumber());
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), ctx -> (long) other.getSlotNumber());
     }
 
-    /** R1 clause 1, through a fixture-local invokeAll whose crossing function is at position 2. */
+    /** R1 clause 1, through invokeAll whose crossing function is at position 2. */
     public void capturingLambdaPassedToInvokeAll(Collection<Short> slots, Object fallback) {
-        invokeAll(slots, fallback, ctx -> this.helper());
+        SlotHub.invokeAll(slots, ShardServices.unbound(), ctx -> this.helper());
     }
 
     /** R1 clause 1, with the indy stored in a local and loaded later (the RGroup.randomkey shape). */
     public void methodRefStoredInLocalThenPassed(OneSlot oneSlot) {
-        SupplierEx<Long> fn = this::helper;
-        oneSlot.asyncCall(fn);
+        ShardFn<Long> fn = this::helperForCtx;
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), fn);
     }
 
     /**
@@ -100,10 +101,10 @@ public class SlotHubCaptureFixture extends BaseCommand {
      * attributes the read to the initial non-capturing lambda and wrongly accepts.
      */
     public void lambdaStoredInLocalAcrossBranchMerge(OneSlot oneSlot, boolean cond) {
-        SupplierEx<Long> fn = () -> 1L;
+        ShardFn<Long> fn = ctx -> 1L;
         while (cond) {
-            oneSlot.asyncCall(fn);
-            fn = this::helper;
+            SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), fn);
+            fn = this::helperForCtx;
         }
     }
 
@@ -111,18 +112,18 @@ public class SlotHubCaptureFixture extends BaseCommand {
 
     /** No capture at all: the impl handle is static and there are no captured arguments. */
     public void lambdaCapturingOnlyLocals(OneSlot oneSlot, long local) {
-        oneSlot.asyncCall(() -> local + 1L);
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), ctx -> local + 1L);
     }
 
     /** An unbound (static) method reference: the impl handle is REF_invokeStatic. */
     public void unboundMethodReference(OneSlot oneSlot) {
-        oneSlot.asyncCall(SlotHubCaptureFixture::staticHelper);
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), SlotHubCaptureFixture::staticHelperForCtx);
     }
 
     /** A captured argument whose type is in the R1 type allowlist. */
     public void capturingAllowlistedType(OneSlot oneSlot) {
         DictMap dictMap = DictMap.getInstance();
-        oneSlot.asyncCall(() -> {
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), ctx -> {
             dictMap.getDict("fixture");
             return 1L;
         });
@@ -134,19 +135,19 @@ public class SlotHubCaptureFixture extends BaseCommand {
      */
     public void stringConcatIndyInSameMethod(OneSlot oneSlot, int n) {
         String s = "n=" + n + "!";
-        oneSlot.asyncCall(() -> (long) s.length());
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), ctx -> (long) s.length());
     }
 
     // ---------- doSthInSlots position exemption ----------
 
     /** Argument position 0 is checked: the per-slot function captures `this`. */
     public void doSthInSlotsPerSlotFunction(LocalPersist localPersist) {
-        localPersist.doSthInSlots(oneSlot -> this.helper(), resultList -> OKReply.INSTANCE);
+        doSthInSlots(oneSlot -> this.helper(), resultList -> OKReply.INSTANCE);
     }
 
     /** Argument position 1 (the aggregator) is exempt: it runs on the caller reactor. */
     public void doSthInSlotsAggregatorExempt(LocalPersist localPersist) {
-        localPersist.doSthInSlots(oneSlot -> 1L, resultList -> this.aggregatorForFixture(resultList));
+        doSthInSlots(oneSlot -> 1L, resultList -> this.aggregatorForFixture(resultList));
     }
 
     /** A plain Function-typed value that is never handed to a helper must not be flagged. */

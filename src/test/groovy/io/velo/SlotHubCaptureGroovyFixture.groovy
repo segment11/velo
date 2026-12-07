@@ -10,24 +10,16 @@ import io.velo.persist.OneSlot
  * Compiled Groovy never produces a {@code LambdaMetafactory} site, so the bytecode half cannot
  * see these closures; they are scanned as <b>source</b>.
  * <p>
- * The {@code invoke} below is a fixture-local stand-in with the same three-argument shape as the
- * real {@code SlotHub.invoke}, crossing function at position 2, and {@code LocalFn} stands in for
- * {@code ShardFn} — referencing the real types would be a forward reference that breaks
- * {@code :compileTestGroovy} before they exist.
+ * Task 12 re-targeted every shape at the real {@code SlotHub.invoke} / {@code ShardFn}, whose crossing
+ * function is argument position 2.
  */
 class SlotHubCaptureGroovyFixture {
 
-    /** Fixture-local stand-in for {@code ShardFn}; {@code Object} stands in for {@code ShardContext}. */
-    static interface LocalFn {
-        Object apply(Object ctx)
-    }
-
-    /** Fixture-local stand-in for {@code SlotHub.invoke}: crossing function at position 2. */
-    static Object invoke(short slot, Object fallback, LocalFn fn) {
-        return null
-    }
-
     private long helper() {
+        return 1L
+    }
+
+    private long helperForCtx(ShardContext ctx) {
         return 1L
     }
 
@@ -35,34 +27,35 @@ class SlotHubCaptureGroovyFixture {
 
     /** The closure is wrapped in a MethodCallExpression (SupplierEx.of) — one level deeper. */
     void closureInsideSupplierExOf(OneSlot oneSlot) {
-        oneSlot.asyncCall(SupplierEx.of { this.helper() })
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), SupplierEx.of { this.helper() } as ShardFn)
     }
 
-    /** Same wrapping with RunnableEx, on the asyncRun helper. */
+    /** Same wrapping with RunnableEx. */
     void closureInsideRunnableExOf(OneSlot oneSlot) {
-        oneSlot.asyncRun(RunnableEx.of { this.helper() })
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), RunnableEx.of { this.helper(); return null } as ShardFn)
     }
 
     /** The closure is a local Closure variable referenced by name (the applyCutover shape). */
     void closureReferencingALocalClosureVariable(OneSlot oneSlot, short slot, Object fallback) {
-        Closure applyCutover = { ctx -> this.helper() }
-        invoke(slot, fallback, applyCutover as LocalFn)
+        Closure applyCutover = { ShardContext ctx -> this.helper() }
+        SlotHub.invoke(slot, fallback, applyCutover as ShardFn)
     }
 
-    /** The closure is wrapped in a CastExpression ({ ... } as LocalFn). */
+    /** The closure is wrapped in a CastExpression ({ ... } as ShardFn). */
     void closureCastToShardFn(short slot, Object fallback) {
-        invoke(slot, fallback, { ctx -> this.helper() } as LocalFn)
+        SlotHub.invoke(slot, fallback, { ShardContext ctx -> this.helper() } as ShardFn)
     }
 
     // ---------- accepted ----------
 
     /** Only locals are referenced. */
     void closureCapturingOnlyLocals(OneSlot oneSlot, long local) {
-        oneSlot.asyncCall(SupplierEx.of { local + 1L })
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), SupplierEx.of { local + 1L } as ShardFn)
     }
 
     /** A process-wide singleton field is in the Groovy member allowlist. */
     void closureReferencingAnAllowlistedMember(OneSlot oneSlot) {
-        oneSlot.asyncCall(SupplierEx.of { dictMap.getDict('fixture') })
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(),
+                SupplierEx.of { dictMap.getDict('fixture'); return null } as ShardFn)
     }
 }

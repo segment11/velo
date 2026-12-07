@@ -447,53 +447,6 @@ public abstract class BaseCommand {
      * @param slot the target slot index
      * @return the owning worker's request handler, or {@code null}
      */
-    @Deprecated
-    protected @Nullable RequestHandler workerHandlerForSlot(short slot) {
-        if (byPassGetSet != null || !localPersist.isOneSlotInitialized(slot)) {
-            return null;
-        }
-        var oneSlot = localPersist.oneSlot(slot);
-        return oneSlot != null ? oneSlot.getRequestHandler() : null;
-    }
-
-    /**
-     * Returns the {@link SnowFlake} owned by the worker for {@code slot}, falling back to this command's instance.
-     *
-     * @param slot the target slot index
-     * @return the thread-confined snowflake generator for the target slot
-     */
-    @Deprecated
-    protected SnowFlake snowFlakeForSlot(short slot) {
-        var rh = workerHandlerForSlot(slot);
-        return rh != null && rh.snowFlake != null ? rh.snowFlake : snowFlake;
-    }
-
-    /**
-     * Returns the {@link CompressStats} owned by the worker for {@code slot}, falling back to this command's instance.
-     *
-     * @param slot the target slot index
-     * @return the thread-confined compression stats for the target slot
-     */
-    @Deprecated
-    protected CompressStats compressStatsForSlot(short slot) {
-        var rh = workerHandlerForSlot(slot);
-        return rh != null && rh.compressStats != null ? rh.compressStats : compressStats;
-    }
-
-    /**
-     * Initializes this command with the request handler and request context.
-     *
-     * @param requestHandler the request handler
-     * @param request        the request holding slot/hash and cross-worker context
-     * @return this BaseCommand
-     */
-    public BaseCommand init(RequestHandler requestHandler, Request request) {
-        this.init(requestHandler);
-        this.slotWithKeyHashListParsed = request.getSlotWithKeyHashList();
-        this.isCrossRequestWorker = request.isCrossRequestWorker();
-        this.bigStringNoMemoryCopy = request.getBigStringNoMemoryCopy();
-        return this;
-    }
 
     /**
      * @param cmd the command string
@@ -835,10 +788,25 @@ public abstract class BaseCommand {
     private ShardServices servicesSnapshotCache;
 
     /**
+     * Initializes this command with the request handler and request context.
+     *
+     * @param requestHandler the request handler
+     * @param request        the request holding slot/hash and cross-worker context
+     * @return this BaseCommand
+     */
+    public BaseCommand init(RequestHandler requestHandler, Request request) {
+        this.init(requestHandler);
+        this.slotWithKeyHashListParsed = request.getSlotWithKeyHashList();
+        this.isCrossRequestWorker = request.isCrossRequestWorker();
+        this.bigStringNoMemoryCopy = request.getBigStringNoMemoryCopy();
+        return this;
+    }
+
+    /**
      * The single {@code BaseCommand} to {@link ShardContext} entry point.
      * <p>
-     * The byPass branch must come first, exactly as {@link #workerHandlerForSlot} does: under
-     * byPass the slots are not touched, so the slot ownership rules do not apply
+     * The byPass branch must come first: under byPass the slots are not touched, so the slot
+     * ownership rules do not apply
      * ({@link #isByPassGetSet()} javadoc) — attaching the real {@code OneSlot}'s {@link ShardOwner}
      * here would make every {@link ShardStorage} entry point's owner guard throw in the byPass specs.
      *

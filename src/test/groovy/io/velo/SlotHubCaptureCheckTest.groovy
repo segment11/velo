@@ -36,14 +36,14 @@ class SlotHubCaptureCheckTest extends Specification {
         when:
         def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
         then:
-        violationsOf(r, 'capturingLambda').contains('asyncCall@0')
+        violationsOf(r, 'capturingLambda').contains('invoke@2')
     }
 
     def 'test java fixture bound method reference capturing this is rejected'() {
         when:
         def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
         then:
-        violationsOf(r, 'capturingBoundMethodRef').contains('asyncCall@0')
+        violationsOf(r, 'capturingBoundMethodRef').contains('invoke@2')
     }
 
     def 'test java fixture lambda capturing only locals is accepted'() {
@@ -64,7 +64,7 @@ class SlotHubCaptureCheckTest extends Specification {
         when:
         def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
         then:
-        violationsOf(r, 'capturingBaseCommandLocal').contains('asyncCall@0')
+        violationsOf(r, 'capturingBaseCommandLocal').contains('invoke@2')
         r.r1.find { it.method() == 'capturingBaseCommandLocal' }.reason().contains('captured argument')
     }
 
@@ -86,14 +86,14 @@ class SlotHubCaptureCheckTest extends Specification {
         when:
         def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
         then:
-        violationsOf(r, 'methodRefStoredInLocalThenPassed').contains('asyncCall@0')
+        violationsOf(r, 'methodRefStoredInLocalThenPassed').contains('invoke@2')
     }
 
     def 'test java fixture lambda stored in a local across a branch merge is rejected'() {
         when:
         def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
         then:
-        violationsOf(r, 'lambdaStoredInLocalAcrossBranchMerge').contains('asyncCall@0')
+        violationsOf(r, 'lambdaStoredInLocalAcrossBranchMerge').contains('invoke@2')
     }
 
     def 'test java fixture string concat indy in the same method is accepted'() {
@@ -124,8 +124,8 @@ class SlotHubCaptureCheckTest extends Specification {
         def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
                 ['SlotHubCaptureGroovyFixture.groovy'])
         then:
-        violationsOf(r, 'closureInsideSupplierExOf').contains('asyncCall@0')
-        violationsOf(r, 'closureInsideRunnableExOf').contains('asyncRun@0')
+        violationsOf(r, 'closureInsideSupplierExOf').contains('invoke@2')
+        violationsOf(r, 'closureInsideRunnableExOf').contains('invoke@2')
     }
 
     def 'test groovy fixture closure referencing a local closure variable is rejected'() {
@@ -305,15 +305,15 @@ class SlotHubCaptureCheckTest extends Specification {
         r.r1ByFile() == [:]
     }
 
-    def 'test run reports both rules and exits non zero'() {
+    def 'test run reports both rules clean and exits zero'() {
         given:
         def out = new ByteArrayOutputStream()
         when:
         int code = SlotHubCaptureCheck.run(['--no-color'] as String[], new PrintStream(out))
-        then:
-        code == 1
+        then: 'Task 12 reached the exit criterion: R1 == 0 and R2 == 0'
+        code == 0
         out.toString().contains('R1: 0')
-        out.toString().contains('R2: 1')
+        out.toString().contains('R2: 0')
         out.toString().contains('limits:')
     }
 
@@ -321,7 +321,7 @@ class SlotHubCaptureCheckTest extends Specification {
         when:
         def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('src/main'), Paths.get('dyn/src'))
         then:
-        r.r2() == 1
+        r.r2() == 0
         !r.r2ByFile.keySet().any { it.contains('persist/index/') }
     }
 }

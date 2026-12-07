@@ -367,7 +367,7 @@ public class PGroup extends BaseCommand {
 
         // a new sequence number is needed, the replication compares the sequences to know
         // which value is the newer one, the expire time change is a new write
-        cv.setSeq(snowFlakeForSlot(slotWithKeyHash.slot()).nextId());
+        cv.setSeq(shardContext(slotWithKeyHash.slot()).snowFlake().nextId());
         cv.setExpireAt(CompressedValue.NO_EXPIRE);
         putToOneSlot(slotWithKeyHash.slot(), slotWithKeyHash, cv);
         return IntegerReply.REPLY_1;

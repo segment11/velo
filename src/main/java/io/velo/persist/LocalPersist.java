@@ -300,40 +300,6 @@ public class LocalPersist implements NeedCleanUp {
         }
     }
 
-    /**
-     * @param fnApplyOneSlot the function to apply to each slot
-     * @param fn             the function to aggregate the results from all slots
-     * @param <R>            the type of result from fnApplyOneSlot
-     * @return the AsyncReply containing the aggregated results
-     */
-    @Deprecated
-    public <R> AsyncReply doSthInSlots(@NotNull Function<OneSlot, R> fnApplyOneSlot, @NotNull Function<ArrayList<R>, Reply> fn) {
-        var slots = initializedOneSlots();
-        Promise<R>[] promises = new Promise[slots.size()];
-        for (int i = 0; i < slots.size(); i++) {
-            var oneSlot = slots.get(i);
-            promises[i] = oneSlot.asyncCall(() -> fnApplyOneSlot.apply(oneSlot));
-        }
-
-        var asyncReply = new AsyncReply();
-
-        Promises.all(promises).whenComplete((r, e) -> {
-            if (e != null) {
-                log.error("async all error={}", e.getMessage());
-                asyncReply.completeExceptionally(Utils.wrapException("do sth in slots", e));
-                return;
-            }
-
-            ArrayList<R> resultList = new ArrayList<>();
-            for (var p : promises) {
-                resultList.add(p.getResult());
-            }
-
-            asyncReply.complete(fn.apply(resultList));
-        });
-
-        return asyncReply;
-    }
 
     /**
      * @param slot      the index of the slot to add
