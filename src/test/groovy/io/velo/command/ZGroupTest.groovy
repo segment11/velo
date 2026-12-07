@@ -5,6 +5,7 @@ import io.velo.BaseCommand
 import io.velo.CompressedValue
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.Consts
+import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
@@ -2165,5 +2166,27 @@ zunionstore
 
         then:
         badOpt == ErrorReply.SYNTAX
+    }
+
+    def 'test z group runs on two bound workers'() {
+        given: 'a fresh 2-worker harness'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        harness.assertEverySlotBound()
+        def zGroup = new ZGroup(null, null, null)
+        zGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+
+        when: 'the group runs a real command against the bound slots'
+        def ownerWorker = BaseCommand.slot('z', 4 as short).slot() % 2
+        def reply = harness.runOnWorker(ownerWorker) { zGroup.execute('zadd z 1 m') }
+
+        then: 'a reply comes back'
+        reply != null
+
+        and: 'the two slot owners are on pairwise distinct threads'
+        harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
+
+        cleanup:
+        harness.stop()
     }
 }

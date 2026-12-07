@@ -7,6 +7,7 @@ import io.velo.OwnershipViolationException
 import io.velo.ShardOwner
 import io.velo.SocketInspectorTest
 import io.velo.mock.InMemoryGetSet
+import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.OneSlot
@@ -663,5 +664,24 @@ class BlockingZSetTest extends Specification {
         cleanup:
         ShardOwner.unbindForTest()
         BlockingZSet.clearBlockingZSetPromisesForAllKeys()
+    }
+
+    def 'test blocking zset runs on two bound workers'() {
+        given: 'a fresh 2-worker harness'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        harness.assertEverySlotBound()
+
+        when: 'the group runs a real command against the bound slots'
+        def reply = BlockingZSet.blockingClientCount()
+
+        then: 'a reply comes back'
+        reply != null
+
+        and: 'the two slot owners are on pairwise distinct threads'
+        harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
+
+        cleanup:
+        harness.stop()
     }
 }

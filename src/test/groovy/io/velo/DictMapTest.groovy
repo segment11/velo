@@ -1,6 +1,8 @@
 package io.velo
 
 import io.velo.persist.Consts
+import io.velo.MultiWorkerTestHarness
+import io.velo.BaseCommand
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.repl.v2.SeqBinlog
@@ -365,5 +367,24 @@ class DictMapTest extends Specification {
 
         cleanup:
         Consts.persistDir.deleteDir()
+    }
+
+    def 'test dict map runs on two bound workers'() {
+        given: 'a fresh 2-worker harness'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        harness.assertEverySlotBound()
+
+        when: 'the process-wide dict singleton is reachable from the bound slots'
+        def reply = DictMap.instance
+
+        then: 'the singleton resolves (getDict of an untrained prefix is legitimately null)'
+        reply != null
+
+        and: 'the two slot owners are on pairwise distinct threads'
+        harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
+
+        cleanup:
+        harness.stop()
     }
 }

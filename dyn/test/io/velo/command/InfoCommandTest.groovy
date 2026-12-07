@@ -7,6 +7,7 @@ import io.velo.MultiWorkerServer
 import io.velo.SocketInspector
 import io.velo.monitor.RuntimeCpuCollector
 import io.velo.persist.Consts
+import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.repl.v2.BinlogPayloadCodec
@@ -374,5 +375,25 @@ class InfoCommandTest extends Specification {
         cleanup:
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
+    }
+
+    def 'test info command runs on two bound workers'() {
+        given: 'a fresh 2-worker harness'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        harness.assertEverySlotBound()
+        def info = new InfoCommand()
+
+        when: 'the group runs a real command against the bound slots'
+        def reply = harness.runOnWorker(0) { info.execute('info') }
+
+        then: 'a reply comes back'
+        reply != null
+
+        and: 'the two slot owners are on pairwise distinct threads'
+        harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
+
+        cleanup:
+        harness.stop()
     }
 }

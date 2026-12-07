@@ -3320,3 +3320,31 @@ BenchmarkBaseCommandSetGet.set:set·p0.50    sample              733.000        
 4. **Two methods still hit the `maxStack` clamp** — `io.velo.command.GGroup#geosearch` and `io.velo.command.ZGroup#zdiff`. The tool reports them under `limits:`. Both still produce their full expected violation counts (GGroup 3, ZGroup 6), so nothing is lost today, but the limit is real and printed.
 5. **Two extra spec methods** beyond the plan's 16: `test java fixture plain function value is not a hand off` (a `Function`-typed value that never reaches a helper must not be flagged) and `test run reports both rules and exits non zero` (exercises the CLI path, which `main` used to hide behind `System.exit`; `run(String[], PrintStream)` was extracted for that). 18 methods total.
 6. **A `hasHelper` early exit** skips the dataflow for any method containing no hand-off call, and a `sites.isEmpty()` early exit skips it for any method with no `LambdaMetafactory` site. Both are pure optimisations — they cannot change a verdict.
+---
+
+### Task 13 — run each migrated command group on two bound workers (2026-12-07)
+
+**Commit:** `test: run each migrated command group on two bound workers`.
+
+**Result: pure test-tree addition, 25 files, zero production diff.** `git status --short | rg "src/main|dyn/src"` is empty. The 24 suites each gained one `def 'test <group> runs on two bound workers'()` method, and `MultiWorkerTestHarness.groovy` gained `assertEverySlotBound()` at `:184` (+17 lines, no other harness change).
+
+**Step 2 red was for the right reason.** Before the harness method existed, `AGroupTest`, `BGroupTest` and `DictMapTest` all failed with `groovy.lang.MissingMethodException: No signature of method: assertEverySlotBound` — a missing method, not a behavioural assertion. `:compileTestGroovy` stayed `BUILD SUCCESSFUL` throughout because Groovy resolves the call dynamically, so the red is a runtime one.
+
+**The seven `initSlotRuntimeBindings` sites were left unchanged (R3-N14), as the plan directs.** `RGroupTest.groovy:318/441/1145`, `BGroupTest.groovy:1725/2172/3013` and `LGroupTest.groovy:1298` still build `RequestHandler[2]` with null elements. The invariant is satisfied by the new per-suite method building its own harness, so no existing spec's ownership context was perturbed.
+
+**Step 4: 533 tests, 0 failures** across the 24 suites plus `OwnershipViolationTest` (whose 8 specs are unaffected).
+
+**Step 5: `Field issues: 0`, `Method issues: 0`; `R1: 0`, `R2: 0`** — the ratchet is unchanged by a test-only task.
+
+**The new `getRequestHandler()` half is load-bearing — verified by mutation, not by a green run.** `MultiWorkerTestHarness` is test-source, so `jacocoTestReport` does not instrument it and no JaCoCo line confirmation is available for this task. In its place, inverting that one assertion to `== null` made `AGroupTest` and `HGroupTest` fail with `java.lang.AssertionError: slot 0 has no bound RequestHandler`; the mutation was reverted and both went green again. `OwnershipViolationTest:167-168` asserts only the event-loop half, so nothing in the tree previously checked the handler binding.
+
+**No documented exceptions were needed.** The plan anticipated that `FGroupTest`'s `FAILOVER` might not run under the harness because of missing `RoleController` state; the new method drives a different command and `FGroupTest` is green, so the anticipated exception did not materialise.
+
+**Deviations — all six were wrong probe commands in the generated specs, not harness or production defects:**
+
+1. **`DictMapTest` asserted a legitimately-null reply.** `DictMap.getDict('probe')` returns `null` for an untrained prefix, so `reply != null` was a bad assertion, not a binding failure. The `when:` now resolves the process-wide `DictMap.instance` singleton.
+2. **Eight suites hit `OwnershipViolationException` executing from the spec thread.** The spec thread owns nothing, so a command resolving a harness-owned slot is correctly rejected — the ownership check doing its job. Those commands now run through `harness.runOnWorker(...)` on the worker that owns the resolved slot. This is the D12 enforcement working, not a regression.
+3. **`CGroupTest`'s `copy` must run on the *source* key's owner.** `CGroup.copy()` (`:620-702`) reads `src` via `getCv` on the **current** thread and only fans **dst** out through `SlotHub.post(..., "CGroup.copyCrossWorker")`. Running on dst's owner, or on worker 0, violates ownership on the src read. The spec now computes `BaseCommand.slot('src', (short) 4).slot() % 2` and sets `crossRequestWorker = true`.
+4. **`IGroupTest`'s `info` is not runnable under a bare harness.** It needs `LocalPersist.currentThreadFirstOneSlot` (`IllegalStateException: No one slot for current thread`) and delegates to the dyn loader, whose `CachedGroovyClassLoader.gcl` is null (`NullPointerException` on `parseClass`). `incr` is used instead — a plain single-slot command that resolves its own slot.
+5. **`EGroupTest` / `MGroupTest` drive multi-key commands.** `exists a b` and `mget a b` span two slots, so they set `crossRequestWorker = true` and let the per-slot fan-out hand the second key to its own owner — which is exactly the migrated cross-slot path this spec is meant to exercise. Picking a single hard-coded owner was wrong for them; the fan-out is the point.
+6. **The three Groovy suites used a ctor that does not exist.** The generated `new ClusterxCommand(null, null, null)` + `from(BaseCommand.mockAGroup(...))` matched no constructor. The real ctors are `ClusterxCommand(CGroup)`, `ManageCommand()` / `ManageCommand(MGroup)` and `InfoCommand()` / `InfoCommand(IGroup)`; the no-arg forms are used, and the commands run on the owning worker.

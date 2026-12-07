@@ -11,6 +11,7 @@ import io.velo.Utils
 import io.velo.dyn.CachedGroovyClassLoader
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.Consts
+import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.rdb.RDBParser
@@ -844,5 +845,27 @@ class IGroupTest extends Specification {
         new File('/tmp/xxx_x').deleteDir()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
+    }
+
+    def 'test i group runs on two bound workers'() {
+        given: 'a fresh 2-worker harness'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        harness.assertEverySlotBound()
+        def iGroup = new IGroup(null, null, null)
+        iGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+
+        when: 'the group runs a real command against the bound slots'
+        def incrOwner = BaseCommand.slot('incrkey', (short) 4).slot() % 2
+        def reply = harness.runOnWorker(incrOwner) { iGroup.execute('incr incrkey') }
+
+        then: 'a reply comes back'
+        reply != null
+
+        and: 'the two slot owners are on pairwise distinct threads'
+        harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
+
+        cleanup:
+        harness.stop()
     }
 }

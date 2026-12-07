@@ -3402,4 +3402,25 @@ sunionstore
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
+
+    def 'test s group runs on two bound workers'() {
+        given: 'a fresh 2-worker harness'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        harness.assertEverySlotBound()
+        def sGroup = new SGroup(null, null, null)
+        sGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+
+        when: 'the group runs a real command against the bound slots'
+        def reply = harness.runOnWorker(0) { sGroup.execute('sadd s a') }
+
+        then: 'a reply comes back'
+        reply != null
+
+        and: 'the two slot owners are on pairwise distinct threads'
+        harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
+
+        cleanup:
+        harness.stop()
+    }
 }

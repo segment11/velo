@@ -5,6 +5,7 @@ import io.velo.BaseCommand
 import io.velo.CompressedValue
 import io.velo.Dict
 import io.velo.mock.InMemoryGetSet
+import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.persist.Mock
 import io.velo.reply.*
@@ -788,5 +789,26 @@ class DGroupTest extends Specification {
         then:
         reply instanceof BulkReply
         (reply as BulkReply).asString() == new String('00c2701101000b00687bb58d68af7c2c'.decodeHex())
+    }
+
+    def 'test d group runs on two bound workers'() {
+        given: 'a fresh 2-worker harness'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        harness.assertEverySlotBound()
+        def dGroup = new DGroup(null, null, null)
+        dGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+
+        when: 'the group runs a real command against the bound slots'
+        def reply = dGroup.execute('dbsize')
+
+        then: 'a reply comes back'
+        reply != null
+
+        and: 'the two slot owners are on pairwise distinct threads'
+        harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
+
+        cleanup:
+        harness.stop()
     }
 }

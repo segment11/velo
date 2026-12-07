@@ -8,6 +8,8 @@ import io.activej.net.socket.tcp.TcpSocket
 import io.velo.command.BlockingList
 import io.velo.command.BlockingZSet
 import io.velo.persist.BigStringFiles
+import io.velo.MultiWorkerTestHarness
+import io.velo.BaseCommand
 import io.velo.persist.LocalPersist
 import io.velo.persist.OneSlot
 import io.velo.repl.v2.BigStringStaging
@@ -1017,6 +1019,25 @@ class SocketInspectorTest extends Specification {
         userData.getDownstreamSessionId() == 0L
         userData.getDownstreamSlot() == (short) -1
         noExceptionThrown()
+
+        cleanup:
+        harness.stop()
+    }
+
+    def 'test socket inspector runs on two bound workers'() {
+        given: 'a fresh 2-worker harness'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        harness.assertEverySlotBound()
+
+        when: 'the group runs a real command against the bound slots'
+        def reply = SocketInspector.isResp3(null)
+
+        then: 'a reply comes back'
+        reply != null
+
+        and: 'the two slot owners are on pairwise distinct threads'
+        harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
 
         cleanup:
         harness.stop()

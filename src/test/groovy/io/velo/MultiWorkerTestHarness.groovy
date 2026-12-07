@@ -175,6 +175,23 @@ class MultiWorkerTestHarness {
     }
 
     /**
+     * Asserts that every initialized slot has a non-null slot-worker event loop AND a non-null
+     * {@link RequestHandler} — the D12 precondition the migrated {@code SlotHub} paths resolve against.
+     * <p>
+     * The {@code getRequestHandler()} half is new: {@code OwnershipViolationTest} asserts only the
+     * event-loop half, so nothing in the tree previously checked the handler binding.
+     */
+    void assertEverySlotBound() {
+        def localPersist = LocalPersist.instance
+        for (var oneSlot : localPersist.initializedOneSlots()) {
+            assert oneSlot.getSlotWorkerEventloop() != null :
+                    "slot ${oneSlot.slot()} has no slot-worker event loop"
+            assert oneSlot.getRequestHandler() != null :
+                    "slot ${oneSlot.slot()} has no bound RequestHandler"
+        }
+    }
+
+    /**
      * Stops the handlers and task runnables, breaks the loops and resets {@code LocalPersist}.
      */
     void stop() {

@@ -4,6 +4,8 @@ import io.velo.ShardOwner
 import io.activej.config.Config
 import io.velo.*
 import io.velo.persist.Consts
+import io.velo.MultiWorkerTestHarness
+import io.velo.BaseCommand
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
@@ -1227,5 +1229,25 @@ class ManageCommandTest extends Specification {
 
         then:
         reply == ErrorReply.FORMAT
+    }
+
+    def 'test manage command runs on two bound workers'() {
+        given: 'a fresh 2-worker harness'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        harness.assertEverySlotBound()
+        def manage = new ManageCommand()
+
+        when: 'the group runs a real command against the bound slots'
+        def reply = harness.runOnWorker(0) { manage.execute('manage help') }
+
+        then: 'a reply comes back'
+        reply != null
+
+        and: 'the two slot owners are on pairwise distinct threads'
+        harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
+
+        cleanup:
+        harness.stop()
     }
 }

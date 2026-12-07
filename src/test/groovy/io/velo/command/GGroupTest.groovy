@@ -5,6 +5,7 @@ import io.velo.BaseCommand
 import io.velo.CompressedValue
 import io.velo.TypeMismatchException
 import io.velo.mock.InMemoryGetSet
+import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.persist.Mock
 import io.velo.reply.*
@@ -1101,5 +1102,27 @@ class GGroupTest extends Specification {
 
         cleanup:
         eventloop.breakEventloop()
+    }
+
+    def 'test g group runs on two bound workers'() {
+        given: 'a fresh 2-worker harness'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        harness.assertEverySlotBound()
+        def gGroup = new GGroup(null, null, null)
+        gGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+
+        when: 'the group runs a real command against the bound slots'
+        def ownerWorker = BaseCommand.slot('geo', 4 as short).slot() % 2
+        def reply = harness.runOnWorker(ownerWorker) { gGroup.execute('geoadd geo 1 2 m') }
+
+        then: 'a reply comes back'
+        reply != null
+
+        and: 'the two slot owners are on pairwise distinct threads'
+        harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
+
+        cleanup:
+        harness.stop()
     }
 }
