@@ -404,6 +404,7 @@ public class MGroup extends BaseCommand {
             list.add(new ValueBytesAndSlotWithKeyHash(valueBytes, slotWithKeyHash));
         }
 
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<Void>> promises = new ArrayList<>();
         var groupBySlot = list.stream().collect(Collectors.groupingBy(one -> one.slotWithKeyHash.slot()));
         for (var entry : groupBySlot.entrySet()) {
@@ -411,10 +412,11 @@ public class MGroup extends BaseCommand {
             var subList = entry.getValue();
 
             var oneSlot = localPersist.oneSlot(slot);
-            var p = oneSlot.asyncRun(() -> {
+            Promise<Void> p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
                 for (var one : subList) {
-                    set(one.valueBytes, one.slotWithKeyHash);
+                    ShardStorage.set(ctx, opts, one.valueBytes, one.slotWithKeyHash, 0, 0L, false);
                 }
+                return null;
             });
             promises.add(p);
         }
@@ -502,23 +504,24 @@ public class MGroup extends BaseCommand {
                 return;
             }
 
+            final var fallback = servicesSnapshot();
             List<Promise<Boolean>> writePromises = new ArrayList<>();
             for (var entry : groupBySlot.entrySet()) {
                 var slot = entry.getKey();
                 var subList = entry.getValue();
 
                 var oneSlot = localPersist.oneSlot(slot);
-                Promise<Boolean> p = oneSlot.asyncCall(() -> {
+                Promise<Boolean> p = SlotHub.invoke(slot, fallback, ctx -> {
                     // the check and the write must run in the same slot task, so that no other
                     // command can create the key between them, the key of another client must
                     // never be overwritten by the msetnx command
                     for (var one : subList) {
-                        if (exists(one.slotWithKeyHash)) {
+                        if (ShardStorage.exists(ctx, opts, one.slotWithKeyHash)) {
                             return false;
                         }
                     }
                     for (var one : subList) {
-                        set(one.valueBytes, one.slotWithKeyHash);
+                        ShardStorage.set(ctx, opts, one.valueBytes, one.slotWithKeyHash, 0, 0L, false);
                     }
                     return true;
                 });
@@ -625,6 +628,9 @@ public class MGroup extends BaseCommand {
         }
 
         var dGroup = new DGroup(null, null, null);
+        // still needed: the same-worker MIGRATE path below calls dGroup.dumpBytes(...), and the copy
+        // must inherit this command's byPassGetSet and worker services. Only the CROSS-worker lambda
+        // stopped using dGroup (it calls the static DGroup.dumpBytes(ctx, opts, ...) instead).
         dGroup.from(this);
 
         if (!isCrossRequestWorker) {
@@ -677,6 +683,9 @@ public class MGroup extends BaseCommand {
                 list.add(new IndexAndSlotWithKeyHash(i, slotWithKeyHash));
             }
 
+            final ShardOpts opts = shardOpts();
+            final var fallback = servicesSnapshot();
+            final short slotNumberFinal = slotNumber;
             ArrayList<Promise<ArrayList<DumpBytesAndTtlAndIndex>>> promises = new ArrayList<>();
             var groupBySlot = list.stream().collect(Collectors.groupingBy(one -> one.slotWithKeyHash.slot()));
             for (var entry : groupBySlot.entrySet()) {
@@ -684,15 +693,15 @@ public class MGroup extends BaseCommand {
                 var subList = entry.getValue();
 
                 var oneSlot = localPersist.oneSlot(slot);
-                var p = oneSlot.asyncCall(() -> {
+                var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
                     ArrayList<DumpBytesAndTtlAndIndex> dumpBytesList = new ArrayList<>();
                     for (var one : subList) {
-                        var cv = getCv(one.slotWithKeyHash);
+                        var cv = ShardStorage.getCv(ctx, opts, one.slotWithKeyHash, true);
                         if (cv == null) {
                             continue;
                         }
 
-                        var dumpBytes = dGroup.dumpBytes(cv, one.slotWithKeyHash);
+                        var dumpBytes = DGroup.dumpBytes(ctx, opts, cv, one.slotWithKeyHash, slotNumberFinal);
                         if (dumpBytes == null) {
                             continue;
                         }
@@ -739,10 +748,9 @@ public class MGroup extends BaseCommand {
                                 // Promise.ofFuture bounce) or the last source's worker (fallback
                                 // path), so asyncExecute submits the removal to the owner
                                 var slotWithKeyHash = one.slotWithKeyHash;
-                                var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
-                                oneSlot.asyncExecute(() -> {
-                                    removeDelay(slotWithKeyHash);
-                                });
+                                SlotHub.post(slotWithKeyHash.slot(), fallback, ctx -> {
+                                    ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
+                                }, "MGroup.migrateCopyRemove");
                             }
                         }
                     }

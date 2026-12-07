@@ -1237,8 +1237,25 @@ public class SGroup extends BaseCommand {
      */
     static void saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap,
                              boolean ignoreReadonly, long expireAt) {
+        saveRedisSet(rhk, slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand),
+                dictMap, ignoreReadonly, expireAt);
+    }
+
+    public static void saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
+                                    DictMap dictMap) {
+        saveRedisSet(rhk, slotWithKeyHash, ctx, opts, dictMap, false, CompressedValue.NO_EXPIRE);
+    }
+
+    /**
+     * Saves a set on the target worker.
+     *
+     * @param ignoreReadonly when true, bypass the slot readonly gate
+     * @param expireAt       the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
+     */
+    public static void saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
+                                    DictMap dictMap, boolean ignoreReadonly, long expireAt) {
         if (rhk.isEmpty()) {
-            baseCommand.removeDelay(slotWithKeyHash);
+            ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
             return;
         }
 
@@ -1247,7 +1264,7 @@ public class SGroup extends BaseCommand {
         if (preferDict == null) {
             preferDict = Dict.SELF_ZSTD_DICT;
         }
-        baseCommand.set(rhk.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_SET, expireAt, ignoreReadonly);
+        ShardStorage.set(ctx, opts, rhk.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_SET, expireAt, ignoreReadonly);
     }
 
     private void saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash) {
@@ -1564,13 +1581,15 @@ public class SGroup extends BaseCommand {
                                 SlotWithKeyHash dstSlotWithKeyHash,
                                 RedisHashKeys rhkToSave,
                                 Reply successReply) {
-        var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
-        dstOneSlot.asyncRun(() -> {
+        final ShardOpts opts = shardOpts();
+        final DictMap dictMapFinal = DictMap.getInstance();
+        SlotHub.invoke(dstSlotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
             if (rhkToSave == null) {
-                removeDelay(dstSlotWithKeyHash);
+                ShardStorage.removeDelay(ctx, opts, dstSlotWithKeyHash);
             } else {
-                saveRedisSet(rhkToSave, dstSlotWithKeyHash);
+                SGroup.saveRedisSet(rhkToSave, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
             }
+            return null;
         }).whenComplete((r, ex) -> {
             if (ex != null) {
                 if (ex instanceof ReadonlyException || ex.getCause() instanceof ReadonlyException) {
@@ -1967,8 +1986,11 @@ public class SGroup extends BaseCommand {
 
                 var asyncReply = new AsyncReply();
 
-                var p = targetOneSlot.asyncRun(() -> {
-                    LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, this, dictMap);
+                final ShardOpts opts = shardOpts();
+                final DictMap dictMapFinal = DictMap.getInstance();
+                var p = SlotHub.invoke(targetOneSlot.slot(), servicesSnapshot(), ctx -> {
+                    LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
+                    return null;
                 });
 
                 p.whenComplete((v, t) -> {
@@ -2053,8 +2075,11 @@ public class SGroup extends BaseCommand {
 
                 var asyncReply = new AsyncReply();
 
-                var p = targetOneSlot.asyncRun(() -> {
-                    LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, this, dictMap);
+                final ShardOpts opts = shardOpts();
+                final DictMap dictMapFinal = DictMap.getInstance();
+                var p = SlotHub.invoke(targetOneSlot.slot(), servicesSnapshot(), ctx -> {
+                    LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
+                    return null;
                 });
 
                 p.whenComplete((v, t) -> {
@@ -2143,8 +2168,11 @@ public class SGroup extends BaseCommand {
 
                 var asyncReply = new AsyncReply();
 
-                var p = targetOneSlot.asyncRun(() -> {
-                    LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, this, dictMap);
+                final ShardOpts opts = shardOpts();
+                final DictMap dictMapFinal = DictMap.getInstance();
+                var p = SlotHub.invoke(targetOneSlot.slot(), servicesSnapshot(), ctx -> {
+                    LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
+                    return null;
                 });
 
                 p.whenComplete((v, t) -> {
@@ -2219,14 +2247,16 @@ public class SGroup extends BaseCommand {
         // the dst read+write runs inside asyncCall so a dst failure (wrong type / missing dict)
         // settles the reply with an error instead of hanging, and the src removal is persisted
         // only after the dst write succeeded
-        dstOneSlot.asyncCall(() -> {
-            var dstRhk = getRedisSet(dstSlotWithKeyHash);
+        final ShardOpts opts = shardOpts();
+        final DictMap dictMapFinal = DictMap.getInstance();
+        SlotHub.invoke(dstSlotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
+            var dstRhk = SGroup.getRedisSet(dstSlotWithKeyHash, ctx, opts);
             if (dstRhk == null) {
                 dstRhk = new RedisHashKeys();
             }
             dstRhk.add(member);
 
-            saveRedisSet(dstRhk, dstSlotWithKeyHash);
+            SGroup.saveRedisSet(dstRhk, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
             return dstRhk;
         }).whenComplete((r, e) -> {
             if (e != null) {

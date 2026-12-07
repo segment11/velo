@@ -11,6 +11,8 @@ import io.velo.Debug;
 import io.velo.HostAndPort;
 import io.velo.SocketInspector;
 import io.velo.SlotHub;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
 import io.velo.Utils;
 import io.velo.persist.OneSlot;
 import io.velo.persist.ReadonlyException;
@@ -439,17 +441,18 @@ public class RGroup extends BaseCommand {
         // comes back to this (src) worker, so it also runs on the src slot worker thread.
         var asyncReply = new AsyncReply();
 
-        dstOneSlot.asyncCall(() -> {
+        final ShardOpts opts = shardOpts();
+        SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> {
             try {
                 if (isNx) {
-                    var isExist = exists(dstS);
+                    var isExist = ShardStorage.exists(ctx, opts, dstS);
                     if (isExist) {
                         asyncReply.complete(IntegerReply.REPLY_0);
                         return false;
                     }
                 }
 
-                setCv(srcCv, dstS);
+                ShardStorage.setCv(ctx, opts, srcCv, dstS);
                 return true;
             } catch (ReadonlyException e) {
                 // the destination slot rejected the write, the client must get an answer

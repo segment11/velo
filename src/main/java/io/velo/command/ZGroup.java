@@ -760,8 +760,24 @@ public class ZGroup extends BaseCommand {
      */
     static void saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap,
                               long expireAt) {
+        saveRedisZSet(rz, slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand),
+                dictMap, expireAt);
+    }
+
+    static void saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
+                              DictMap dictMap) {
+        saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMap, CompressedValue.NO_EXPIRE);
+    }
+
+    /**
+     * Saves a sorted set on the target worker and wakes the blocking clients waiting on the key.
+     *
+     * @param expireAt the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
+     */
+    static void saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
+                              DictMap dictMap, long expireAt) {
         if (rz.isEmpty()) {
-            baseCommand.removeDelay(slotWithKeyHash);
+            ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
             return;
         }
 
@@ -770,10 +786,10 @@ public class ZGroup extends BaseCommand {
         if (preferDict == null) {
             preferDict = Dict.SELF_ZSTD_DICT;
         }
-        baseCommand.set(rz.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_ZSET, expireAt);
+        ShardStorage.set(ctx, opts, rz.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_ZSET, expireAt, false);
 
         // wake the blocking sorted set clients waiting on this key, no-op when nobody waits
-        BlockingZSet.onZSetSaved(slotWithKeyHash, baseCommand, dictMap);
+        BlockingZSet.onZSetSaved(slotWithKeyHash, ctx, opts, dictMap);
     }
 
     private void saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash) {
@@ -1303,8 +1319,13 @@ public class ZGroup extends BaseCommand {
      * @param asyncReply         the asynchronous reply to settle when the destination write finishes
      */
     private void saveRedisZSetToDst(RedisZSet rz, SlotWithKeyHash dstSlotWithKeyHash, int count, AsyncReply asyncReply) {
-        localPersist.oneSlot(dstSlotWithKeyHash.slot())
-                .asyncRun(() -> saveRedisZSet(rz, dstSlotWithKeyHash))
+        final ShardOpts opts = shardOpts();
+        final DictMap dictMapFinal = DictMap.getInstance();
+        SlotHub.invoke(dstSlotWithKeyHash.slot(), servicesSnapshot(),
+                        ctx -> {
+                            ZGroup.saveRedisZSet(rz, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
+                            return null;
+                        })
                 .whenComplete((v, t) -> {
                     if (t != null) {
                         log.error("zstore to dst error={}", t.getMessage());
@@ -1952,8 +1973,12 @@ public class ZGroup extends BaseCommand {
             return resultReply;
         }
         var asyncReply = new AsyncReply();
-        var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
-        dstOneSlot.asyncRun(() -> saveRedisZSet(dstRz, dstSlotWithKeyHash)).whenComplete((r, e) -> {
+        final ShardOpts opts = shardOpts();
+        final DictMap dictMapFinal = DictMap.getInstance();
+        SlotHub.invoke(dstSlotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
+            ZGroup.saveRedisZSet(dstRz, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
+            return null;
+        }).whenComplete((r, e) -> {
             if (e != null) {
                 if (e instanceof ReadonlyException || e.getCause() instanceof ReadonlyException) {
                     asyncReply.complete(ErrorReply.READONLY);
@@ -2844,6 +2869,7 @@ public class ZGroup extends BaseCommand {
         var targetSlots = new SlotWithKeyHash[numKeys];
         var targetKeyBytes = new byte[numKeys][];
         final ShardOpts opts = shardOpts();
+        final DictMap dictMapFinal = DictMap.getInstance();
         ArrayList<Promise<IndexAndRz>> rzPromises = new ArrayList<>(numKeys - 1);
         for (int i = 1; i < numKeys; i++) {
             var slotWithKeyHash = slotWithKeyHashListParsed.get(i);
@@ -2870,6 +2896,8 @@ public class ZGroup extends BaseCommand {
 
         boolean finalIsMin = isMin;
         int finalCount = count;
+        // hoisted before the whenComplete that contains the save hand-off
+        final var fallback = servicesSnapshot();
 
         var asyncReply = new AsyncReply();
 
@@ -2912,10 +2940,13 @@ public class ZGroup extends BaseCommand {
                 // worker thread. On the reactor path the Promise.ofFuture bounce already runs
                 // this callback on the first key's worker (asyncExecute submits unless that
                 // worker also owns this slot); on the non-reactor fallback path the callback
-                // runs on the last source's worker and asyncExecute submits to the owner.
+                // runs on the last source's worker and the slot hub submits to the owner.
                 var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
                 var resultReply = new MultiBulkReply(arr);
-                oneSlot.asyncRun(() -> saveRedisZSet(rz, slotWithKeyHash)).whenComplete((sr, se) -> {
+                SlotHub.invoke(oneSlot.slot(), fallback, ctx -> {
+                    ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMapFinal);
+                    return null;
+                }).whenComplete((sr, se) -> {
                     if (se != null) {
                         if (se instanceof ReadonlyException || se.getCause() instanceof ReadonlyException) {
                             asyncReply.complete(ErrorReply.READONLY);

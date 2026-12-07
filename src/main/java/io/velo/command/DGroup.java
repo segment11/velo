@@ -6,6 +6,11 @@ import io.activej.promise.Promises;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.SlotHub;
+import io.velo.ShardContext;
+import io.velo.persist.LocalPersist;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.persist.OneSlot;
 import io.velo.persist.Wal;
@@ -303,6 +308,7 @@ public class DGroup extends BaseCommand {
             return new IntegerReply(n);
         }
 
+        final ShardOpts opts = shardOpts();
         ArrayList<Promise<ArrayList<Boolean>>> promises = new ArrayList<>();
         // group by slot
         var groupBySlot = slotWithKeyHashListParsed.stream().collect(Collectors.groupingBy(SlotWithKeyHash::slot));
@@ -311,11 +317,10 @@ public class DGroup extends BaseCommand {
             var subList = entry.getValue();
 
             var oneSlot = localPersist.oneSlot(slot);
-            var p = oneSlot.asyncCall(() -> {
+            var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
                 ArrayList<Boolean> valueList = new ArrayList<>();
                 for (var slotWithKeyHash : subList) {
-                    var isRemoved = remove(slotWithKeyHash);
-                    valueList.add(isRemoved);
+                    valueList.add(ShardStorage.remove(ctx, opts, slotWithKeyHash));
                 }
                 return valueList;
             });
@@ -495,7 +500,7 @@ public class DGroup extends BaseCommand {
         }
     }
 
-    boolean isUseHH(String key) {
+    static boolean isUseHH(String key) {
         int checkPrefixLength = RedisHH.PREFER_MEMBER_NOT_TOGETHER_KEY_PREFIX.length;
         if (Wal.keyBytes(key).length > checkPrefixLength) {
             // check prefix match
@@ -504,15 +509,33 @@ public class DGroup extends BaseCommand {
                 return false;
             }
         }
-        return localPersist.getIsHashSaveMemberTogether();
+        return LocalPersist.getInstance().getIsHashSaveMemberTogether();
     }
 
     byte[] dumpBytes(CompressedValue cv, SlotWithKeyHash slotWithKeyHash) {
+        return dumpBytes(shardContext(slotWithKeyHash.slot()), shardOpts(), cv, slotWithKeyHash, slotNumber);
+    }
+
+    /**
+     * Builds the RDB dump payload of a value.
+     * <p>
+     * {@code slotNumber} is explicit because the split-hash branch reads each field's own slot, and
+     * {@link #isUseHH} became static for the same reason.
+     *
+     * @param ctx        the target worker's context
+     * @param opts       the origin's options
+     * @param cv         the compressed value to dump
+     * @param slotWithKeyHash the key's slot and hash
+     * @param slotNumber the total slot number, for the static slot helper
+     * @return the dump payload, or null when the collection is empty
+     */
+    static byte[] dumpBytes(ShardContext ctx, ShardOpts opts, CompressedValue cv,
+                            SlotWithKeyHash slotWithKeyHash, short slotNumber) {
         if (cv.isTypeString()) {
-            var valueBytes = getValueBytesByCv(cv, slotWithKeyHash);
+            var valueBytes = ShardStorage.getValueBytesByCv(ctx, opts, cv, slotWithKeyHash);
             return RDBParser.dumpString(valueBytes);
         } else if (cv.isSet()) {
-            var valueBytes = getValueBytesByCv(cv, slotWithKeyHash);
+            var valueBytes = ShardStorage.getValueBytesByCv(ctx, opts, cv, slotWithKeyHash);
             var rhk = RedisHashKeys.decode(valueBytes);
             if (rhk.isEmpty()) {
                 return null;
@@ -521,7 +544,7 @@ public class DGroup extends BaseCommand {
             return RDBParser.dumpSet(rhk);
         } else if (cv.isHash()) {
             if (isUseHH(slotWithKeyHash.rawKey())) {
-                var valueBytes = getValueBytesByCv(cv, slotWithKeyHash);
+                var valueBytes = ShardStorage.getValueBytesByCv(ctx, opts, cv, slotWithKeyHash);
                 var rhh = RedisHH.decode(valueBytes);
                 if (rhh.isEmpty()) {
                     return null;
@@ -529,7 +552,7 @@ public class DGroup extends BaseCommand {
 
                 return RDBParser.dumpHash(rhh);
             } else {
-                var valueBytes = getValueBytesByCv(cv, slotWithKeyHash);
+                var valueBytes = ShardStorage.getValueBytesByCv(ctx, opts, cv, slotWithKeyHash);
                 var rhk = RedisHashKeys.decode(valueBytes);
                 if (rhk.getSet().isEmpty()) {
                     return null;
@@ -538,16 +561,16 @@ public class DGroup extends BaseCommand {
                 var rhh = new RedisHH();
                 for (var field : rhk.getSet()) {
                     var fieldKey = RedisHashKeys.fieldKey(slotWithKeyHash.rawKey(), field);
-                    var sFieldKey = slot(fieldKey);
-                    var fieldCv = getCv(sFieldKey);
-                    var fieldValueBytes = getValueBytesByCv(fieldCv, sFieldKey);
+                    var sFieldKey = BaseCommand.slot(fieldKey, slotNumber);
+                    var fieldCv = ShardStorage.getCv(ctx, opts, sFieldKey, true);
+                    var fieldValueBytes = ShardStorage.getValueBytesByCv(ctx, opts, fieldCv, sFieldKey);
                     rhh.put(field, fieldValueBytes);
                 }
 
                 return RDBParser.dumpHash(rhh);
             }
         } else if (cv.isList()) {
-            var valueBytes = getValueBytesByCv(cv, slotWithKeyHash);
+            var valueBytes = ShardStorage.getValueBytesByCv(ctx, opts, cv, slotWithKeyHash);
             var rl = RedisList.decode(valueBytes);
             if (rl.isEmpty()) {
                 return null;
@@ -555,7 +578,7 @@ public class DGroup extends BaseCommand {
 
             return RDBParser.dumpList(rl);
         } else if (cv.isZSet()) {
-            var valueBytes = getValueBytesByCv(cv, slotWithKeyHash);
+            var valueBytes = ShardStorage.getValueBytesByCv(ctx, opts, cv, slotWithKeyHash);
             var rz = RedisZSet.decode(valueBytes);
             if (rz.isEmpty()) {
                 return null;

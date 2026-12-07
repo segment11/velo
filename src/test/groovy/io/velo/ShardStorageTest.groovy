@@ -3,6 +3,9 @@ package io.velo
 import java.util.concurrent.TimeUnit
 
 import io.velo.command.SGroup
+import io.velo.type.RedisHashKeys
+import io.velo.tools.SlotHubCaptureCheck
+import java.nio.file.Paths
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.LocalPersist
 import io.velo.persist.OneSlot
@@ -334,6 +337,36 @@ class ShardStorageTest extends Specification {
         then: 'it fails loudly instead of minting a sequence number from a live owner-less SnowFlake'
         def e = thrown(IllegalStateException)
         e.message.contains('unbound shard services')
+    }
+
+    def 'test retained base command overload delegates to its shard context twin'() {
+        given: 'a command whose shardContext() / shardOpts() are observable'
+        def group = newGroup()
+        def s = BaseCommand.slot('k-del', 4 as short)
+        def ctx = ShardContext.of(localPersist.oneSlot(s.slot()), group.servicesSnapshot())
+        def opts = ShardOpts.of(group)
+        def rhk = new RedisHashKeys()
+        rhk.add('a')
+        when: 'the public BaseCommand wrapper path and the ShardContext twin are called on the same slot'
+        def pair = harness.runOnWorker(workerOf(s.slot())) {
+            // BaseCommand side: group.set(...) is public and routes through the wrapper into ShardStorage
+            group.set(rhk.encode(Dict.SELF_ZSTD_DICT), s, CompressedValue.SP_TYPE_SET, 0L)
+            def viaBase = group.get(s)
+            group.remove(s)
+            // ShardContext side: the public save* twin the migrated lambdas call
+            SGroup.saveRedisSet(rhk, s, ctx, opts, DictMap.instance)
+            def viaCtx = group.get(s)
+            group.remove(s)
+            [viaBase, viaCtx]
+        }
+        then: 'both forms produce the same stored value'
+        pair[0] != null
+        pair[0] == pair[1]
+        noExceptionThrown()
+        and: 'the BaseCommand form of onZSetSaved does not hand off on its own'
+        def bc = SlotHubCaptureCheck.scanClasses(
+                [Paths.get('build/classes/java/main')], [], [])
+        (bc.r1ByFile()['io.velo.command.BlockingZSet'] ?: 0) == 0
     }
 
     def 'test services snapshot is cached per command instance'() {

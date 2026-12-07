@@ -4,6 +4,11 @@ import io.activej.net.socket.tcp.ITcpSocket;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.TypeMismatchException;
+import io.velo.DictMap;
+import io.velo.ShardContext;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
+import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.reply.AsyncReply;
 import io.velo.reply.BulkReply;
@@ -563,12 +568,25 @@ public class GGroup extends BaseCommand {
 
     @VisibleForTesting
     void saveRedisGeo(RedisGeo rg, SlotWithKeyHash slotWithKeyHash) {
+        saveRedisGeo(shardContext(slotWithKeyHash.slot()), shardOpts(), rg, slotWithKeyHash);
+    }
+
+    /**
+     * Saves a geo value on the target worker.
+     *
+     * @param ctx             the target worker's context
+     * @param opts            the origin's options
+     * @param rg              the geo value to store
+     * @param slotWithKeyHash the key's slot and hash
+     */
+    private static void saveRedisGeo(ShardContext ctx, ShardOpts opts, RedisGeo rg,
+                                     SlotWithKeyHash slotWithKeyHash) {
         if (rg.isEmpty()) {
-            removeDelay(slotWithKeyHash);
+            ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
             return;
         }
 
-        set(rg.encode(), slotWithKeyHash, CompressedValue.SP_TYPE_GEO);
+        ShardStorage.set(ctx, opts, rg.encode(), slotWithKeyHash, CompressedValue.SP_TYPE_GEO, 0L, false);
     }
 
     private Reply geoadd() {
@@ -750,7 +768,11 @@ public class GGroup extends BaseCommand {
 
         var asyncReply = new AsyncReply();
 
-        var p = dstOneSlot.asyncRun(() -> removeDelay(dstS));
+        final ShardOpts opts = shardOpts();
+        var p = SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> {
+            ShardStorage.removeDelay(ctx, opts, dstS);
+            return null;
+        });
         p.whenComplete((v, t) -> {
             if (t != null) {
                 asyncReply.completeExceptionally(Utils.wrapException("geosearchstore", t));
@@ -1031,8 +1053,11 @@ public class GGroup extends BaseCommand {
 
                     // handle() runs on the src key's slot worker, dispatch the dst write to the
                     // dst slot eventloop so it stays on the owning slot thread
-                    dstOneSlot.asyncRun(() -> {
-                        ZGroup.saveRedisZSet(dstRz, dstS, this, dictMap);
+                    final ShardOpts opts = shardOpts();
+                    final DictMap dictMapFinal = DictMap.getInstance();
+                    SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> {
+                        ZGroup.saveRedisZSet(dstRz, dstS, ctx, opts, dictMapFinal);
+                        return null;
                     }).whenComplete((v, t) -> {
                         if (t != null) {
                             asyncReply.completeExceptionally(Utils.wrapException("geosearchstore", t));
@@ -1061,8 +1086,10 @@ public class GGroup extends BaseCommand {
 
                 // handle() runs on the src key's slot worker, dispatch the dst write to the
                 // dst slot eventloop so it stays on the owning slot thread
-                dstOneSlot.asyncRun(() -> {
-                    saveRedisGeo(dstRg, dstS);
+                final ShardOpts opts = shardOpts();
+                SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> {
+                    saveRedisGeo(ctx, opts, dstRg, dstS);
+                    return null;
                 }).whenComplete((v, t) -> {
                     if (t != null) {
                         asyncReply.completeExceptionally(Utils.wrapException("geosearchstore", t));

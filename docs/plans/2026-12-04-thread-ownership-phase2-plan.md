@@ -3010,6 +3010,32 @@ Round 6 (the post-ruling release round) returned **`approvable after R6-N1, R6-N
 
 <!-- appended post-execution -->
 
+### Task 8 — batch 3, the 21 write fan-outs plus the `BlockingZSet` / `BGroup` delegate chain (2026-12-07)
+
+**Commit:** `refactor: migrate the cross slot write fan outs to the slot hub`.
+
+**Red step observed:** the residual spec, the delegate spec and `CrossSlotLsnTest` all failed at 46 / 54.
+
+**Suite:** Step 4's fourteen suites green — **322 tests, 0 failures**.
+**Ratchet:** `R1 = 25`, `R2 = 33` — the plan's Task 8 targets (both −21).
+**Visibility:** `Field issues: 0`, `Method issues: 0`.
+**JaCoCo:** `CGroup` 24/25, `MGroup` mset/msetnx 75/83 and migrate 56/61, `SGroup` finishSetStore 16/20, `ZGroup.saveRedisZSet` 17/17, `DGroup.dumpBytes` 48/51, `GGroup.saveRedisGeo` 6/6, `PGroup.saveHll` 22/22, `BlockingZSet.onZSetSaved` 17/20, `RGroup.rename` 19/21.
+
+**Three real defects caught and fixed:**
+
+1. **`dictMap` and `slotNumber` are `BaseCommand` fields, so reading them inside a hand-off lambda captures `this`.** The first green attempt reported `R1 = 35` instead of 25: 10 extra captures from `dictMap` reads in `SGroup` (5), `ZGroup` (3), `GGroup` (1) and a `slotNumber` read in `MGroup.migrate` (1). Fixed by hoisting `final DictMap dictMapFinal = DictMap.getInstance();` (a static call, so not a capture) and `final short slotNumberFinal = slotNumber;` before each hand-off — exactly R2-N10 b's rule.
+2. **I wrongly deleted `dGroup.from(this)` in `MGroup.migrate`.** The **same-worker** MIGRATE path at `:642` still calls `dGroup.dumpBytes(...)`, so `dGroup` needed the bypass and worker services; removing it made `MGroupTest.'test migrate'` fail with `Ownership violation: ShardStorage.getValueBytesByCv`. Restored, with a comment saying only the **cross-worker** lambda stopped using `dGroup`.
+3. **`SGroup.saveRedisSet`'s `ShardContext` twins were package-private** but are now called from `io.velo` specs (`CrossSlotLsnTest`, `ShardStorageTest`) — `scripts/test_field_access_check.sh --include-methods` reported 3 method issues. Widened the two twins to `public static`, matching the already-`public static` `getRedisSet` / `getRedisList`; the `BaseCommand` forms stay package-private delegates.
+
+**Deviations from the plan:**
+
+1. **The plan's Step 1 `R1` residual "BGroup 7, RGroup 6, everything else 0" (= 13) is wrong**, like Task 6's "R1 == 0 for all eight". `BlockingList` (2) and `MyRDBVisitorEventListener` (10) still hold their Task 9 / Task 10 capturing sites, so the true residual is **25**. The spec asserts 25.
+2. **`CGroupTest`'s dst-failure injection was re-targeted at the bypass store.** `ThrowOnDstCGroup` overrode the instance `getCv`, which the migrated lambda no longer calls; a new `ThrowingByPassGetSet` throws for the dst key instead — the seam `ShardStorage.exists` / `setCv` actually reach under byPass. The contract it protects is unchanged: a dst-side throw must complete the async reply exceptionally, not hang.
+3. **`CrossSlotLsnTest` runs the store on the destination slot's owner**, not a foreign worker — `ShardStorage.set`'s owner guard correctly rejects the latter, which is itself worth pinning.
+4. **`saveHll` / `saveHllBytes` / `getHllWithBytes` / `getHll` / `lmpopOneKey` / `dumpBytes` keep private instance wrappers** over their static twins, so their same-worker callers are untouched — the pattern Task 7 introduced.
+5. **`GGroup.saveRedisGeo` keeps its `@VisibleForTesting` instance wrapper** over a new `private static` twin, because `GGroupTest.groovy:880` calls it (R4-N6 b).
+6. **`DGroup.isUseHH` became `static`** reading `LocalPersist.getInstance()`, and `dumpBytes` takes an explicit `short slotNumber` for `BaseCommand.slot(fieldKey, slotNumber)` — R4-N4 a.
+
 ### Task 7 — batch 2, the 13 read fan-outs (2026-12-07)
 
 **Commit:** `refactor: migrate the cross slot read fan outs to the slot hub`.

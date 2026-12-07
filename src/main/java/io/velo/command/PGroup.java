@@ -374,7 +374,12 @@ public class PGroup extends BaseCommand {
     }
 
     private void saveHll(SlotWithKeyHash s, HyperLogLog hll, long expireAt) throws IOException {
-        saveHllBytes(s, serializeHll(hll), expireAt);
+        saveHll(shardContext(s.slot()), shardOpts(), s, hll, expireAt);
+    }
+
+    private static void saveHll(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s, HyperLogLog hll,
+                                long expireAt) throws IOException {
+        saveHllBytes(ctx, opts, s, serializeHll(hll), expireAt);
     }
 
     private static byte[] serializeHll(HyperLogLog hll) throws IOException {
@@ -384,20 +389,25 @@ public class PGroup extends BaseCommand {
     }
 
     private void saveHllBytes(SlotWithKeyHash s, byte[] encoded, long expireAt) throws IOException {
+        saveHllBytes(shardContext(s.slot()), shardOpts(), s, encoded, expireAt);
+    }
+
+    private static void saveHllBytes(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s, byte[] encoded,
+                                     long expireAt) throws IOException {
         var beginT = System.nanoTime();
         var compressed = Zstd.compress(encoded);
         var costT = (System.nanoTime() - beginT) / 1000;
 
         var cv = new CompressedValue();
-        cv.setSeq(snowFlakeForSlot(s.slot()).nextId());
+        cv.setSeq(ctx.snowFlake().nextId());
         cv.setDictSeqOrSpType(CompressedValue.SP_TYPE_HLL);
         cv.setKeyHash(s.keyHash());
         cv.setExpireAt(expireAt);
         cv.setCompressedData(compressed);
-        putToOneSlot(s.slot(), s, cv);
+        ShardStorage.putToOneSlot(ctx, opts, s.slot(), s, cv, false);
 
         // stats
-        var stats = compressStatsForSlot(s.slot());
+        var stats = ctx.compressStats();
         stats.addTotalInputLength(encoded.length);
         stats.incCompressedCount();
         stats.addCompressedTotalLength(compressed.length);
@@ -492,7 +502,7 @@ public class PGroup extends BaseCommand {
         return isChanged ? IntegerReply.REPLY_1 : IntegerReply.REPLY_0;
     }
 
-    private void mergeHllInto(HyperLogLog dstHll, HyperLogLog srcHll) {
+    private static void mergeHllInto(HyperLogLog dstHll, HyperLogLog srcHll) {
         if (srcHll != null) {
             dstHll.merge(srcHll);
         }
@@ -651,10 +661,11 @@ public class PGroup extends BaseCommand {
                 // this callback runs on a source slot worker thread, so asyncCall submits the merge
                 // to the dst slot eventloop instead — see bug 84.1.
                 var dstOneSlot = localPersist.oneSlot(dstS.slot());
-                dstOneSlot.asyncCall(() -> {
+                // `opts` is already hoisted above the source fan-out in this method
+                SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> {
                     HllWithBytes dstHllWithBytes;
                     try {
-                        dstHllWithBytes = getHllWithBytes(dstS);
+                        dstHllWithBytes = getHllWithBytes(ctx, opts, dstS);
                     } catch (TypeMismatchException e1) {
                         // the destination holds a value of another type, redis answers WRONGTYPE
                         return Boolean.FALSE;
@@ -666,7 +677,7 @@ public class PGroup extends BaseCommand {
                     for (var hll : srcHllList) {
                         mergeHllInto(dstHll, hll);
                     }
-                    saveHll(dstS, dstHll, dstHllWithBytes.expireAt());
+                    saveHll(ctx, opts, dstS, dstHll, dstHllWithBytes.expireAt());
                     return Boolean.TRUE;
                 }).whenComplete((r1, e1) -> {
                     if (e1 != null) {

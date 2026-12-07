@@ -663,11 +663,11 @@ public class BGroup extends BaseCommand {
      * @param result the result bytes
      * @return the integer reply with the result length
      */
-    private Reply storeBitopResult(SlotWithKeyHash dstS, byte[] result) {
+    private static Reply storeBitopResult(ShardContext ctx, ShardOpts opts, SlotWithKeyHash dstS, byte[] result) {
         if (result.length > 0) {
-            set(result, dstS);
+            ShardStorage.set(ctx, opts, result, dstS, 0, 0L, false);
         } else {
-            remove(dstS);
+            ShardStorage.remove(ctx, opts, dstS);
         }
         return new IntegerReply(result.length);
     }
@@ -711,7 +711,8 @@ public class BGroup extends BaseCommand {
                 return ErrorReply.WRONG_TYPE;
             }
 
-            return storeBitopResult(dstS, computeBitop(isAnd, isOr, isXor, isNot, srcValues));
+            return storeBitopResult(shardContext(dstS.slot()), shardOpts(), dstS,
+                    computeBitop(isAnd, isOr, isXor, isNot, srcValues));
         }
 
         final int srcKeyCount = data.length - 3;
@@ -758,8 +759,8 @@ public class BGroup extends BaseCommand {
 
                 // the destination key may only be touched on its owning slot worker thread,
                 // see the pfmerge bug 84.1 note
-                var dstOneSlot = localPersist.oneSlot(dstS.slot());
-                dstOneSlot.asyncCall(() -> storeBitopResult(dstS, computeBitop(isAnd, isOr, isXor, isNot, srcValues)))
+                SlotHub.invoke(dstS.slot(), servicesSnapshot(),
+                                ctx -> storeBitopResult(ctx, opts, dstS, computeBitop(isAnd, isOr, isXor, isNot, srcValues)))
                         .whenComplete((r1, e1) -> {
                             if (e1 != null) {
                                 asyncReply.completeExceptionally(Utils.wrapException("bitop", e1));
@@ -2258,13 +2259,31 @@ public class BGroup extends BaseCommand {
     static boolean completeIfZSetNotEmpty(BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
                                            BaseCommand baseCommand, DictMap dictMap,
                                            BlockingZSet.PromiseWithMinOrMaxAndCreatedTime one) {
+        return completeIfZSetNotEmpty(slotWithKeyHash, keyBytes, baseCommand.shardContext(slotWithKeyHash.slot()),
+                ShardOpts.of(baseCommand), dictMap, one);
+    }
+
+    /**
+     * Twin of {@link #completeIfZSetNotEmpty(BaseCommand.SlotWithKeyHash, byte[], BaseCommand, DictMap, BlockingZSet.PromiseWithMinOrMaxAndCreatedTime)}.
+     *
+     * @param slotWithKeyHash slot and key hash of the blocking key
+     * @param keyBytes        the blocking key
+     * @param ctx             the target worker's context
+     * @param opts            the origin's options
+     * @param dictMap         dictionary map used when the sorted set is saved back
+     * @param one             the promise wrapper
+     * @return true when the promise was completed
+     */
+    static boolean completeIfZSetNotEmpty(BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
+                                           ShardContext ctx, ShardOpts opts, DictMap dictMap,
+                                           BlockingZSet.PromiseWithMinOrMaxAndCreatedTime one) {
         if (one.asyncReply().isDone()) {
             return false;
         }
 
         RedisZSet rz;
         try {
-            rz = ZGroup.getRedisZSet(slotWithKeyHash, baseCommand);
+            rz = ZGroup.getRedisZSet(slotWithKeyHash, ctx, opts);
         } catch (TypeMismatchException e) {
             // the key changed to another type while waiting, fail the blocked client instead of hanging
             if (!one.tryMarkDelivered()) {
@@ -2294,7 +2313,7 @@ public class BGroup extends BaseCommand {
                 : buildZSetOneReply(keyBytes, rz, one.isMin());
         var won = one.asyncReply().complete(reply);
         if (won) {
-            ZGroup.saveRedisZSet(rz, slotWithKeyHash, baseCommand, dictMap);
+            ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMap);
         }
         return won;
     }

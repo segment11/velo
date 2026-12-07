@@ -7,6 +7,8 @@ import io.velo.DictMap;
 import io.velo.OwnershipViolationException;
 import io.velo.ShardOwner;
 import io.velo.ThreadNeedLocal;
+import io.velo.ShardContext;
+import io.velo.ShardOpts;
 import io.velo.ShardServices;
 import io.velo.SlotHub;
 import io.velo.persist.LocalPersist;
@@ -362,6 +364,20 @@ public class BlockingZSet {
      */
     public static void onZSetSaved(BaseCommand.SlotWithKeyHash slotWithKeyHash,
                                    BaseCommand baseCommand, DictMap dictMap) {
+        onZSetSaved(slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand), dictMap);
+    }
+
+    /**
+     * Twin of {@link #onZSetSaved(BaseCommand.SlotWithKeyHash, BaseCommand, DictMap)} for a hand-off
+     * that already holds the target worker's context.
+     *
+     * @param slotWithKeyHash slot and key hash of the saved key
+     * @param ctx             the target worker's context
+     * @param opts            the origin's options
+     * @param dictMap         dictionary map used when the popped sorted set is saved back
+     */
+    public static void onZSetSaved(BaseCommand.SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
+                                   DictMap dictMap) {
         var key = slotWithKeyHash.rawKey();
         var inner = getInnerOrNull();
         if (inner == null) {
@@ -374,7 +390,6 @@ public class BlockingZSet {
         }
 
         var keyBytes = Wal.keyBytes(key);
-        var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
         // snapshot: an inline completion pops and saves again, re-entering this method and mutating the list
         var snapshot = list.toArray(new PromiseWithMinOrMaxAndCreatedTime[0]);
         for (var one : snapshot) {
@@ -383,7 +398,11 @@ public class BlockingZSet {
                 inner.removeOne(key, one);
                 continue;
             }
-            oneSlot.asyncExecute(() -> completeIfZSetNotEmpty(slotWithKeyHash, keyBytes, baseCommand, dictMap, one));
+            // the fallback is ctx.services(): this is a static method of a non-BaseCommand class, and the
+            // enclosing method already holds the context
+            SlotHub.post(slotWithKeyHash.slot(), ctx.services(),
+                    ctx2 -> completeIfZSetNotEmpty(slotWithKeyHash, keyBytes, ctx2, opts, dictMap, one),
+                    "BlockingZSet.onZSetSaved");
         }
     }
 
@@ -401,7 +420,25 @@ public class BlockingZSet {
     static boolean completeIfZSetNotEmpty(BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
                                           BaseCommand baseCommand, DictMap dictMap,
                                           PromiseWithMinOrMaxAndCreatedTime one) {
-        return BGroup.completeIfZSetNotEmpty(slotWithKeyHash, keyBytes, baseCommand, dictMap, one);
+        return BGroup.completeIfZSetNotEmpty(slotWithKeyHash, keyBytes, baseCommand.shardContext(slotWithKeyHash.slot()),
+                ShardOpts.of(baseCommand), dictMap, one);
+    }
+
+    /**
+     * Twin of {@link #completeIfZSetNotEmpty(BaseCommand.SlotWithKeyHash, byte[], BaseCommand, DictMap, PromiseWithMinOrMaxAndCreatedTime)}.
+     *
+     * @param slotWithKeyHash slot and key hash of the blocking key
+     * @param keyBytes        the blocking key
+     * @param ctx             the target worker's context
+     * @param opts            the origin's options
+     * @param dictMap         dictionary map used when the sorted set is saved back
+     * @param one             the promise wrapper
+     * @return true when the promise was completed
+     */
+    static boolean completeIfZSetNotEmpty(BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
+                                          ShardContext ctx, ShardOpts opts, DictMap dictMap,
+                                          PromiseWithMinOrMaxAndCreatedTime one) {
+        return BGroup.completeIfZSetNotEmpty(slotWithKeyHash, keyBytes, ctx, opts, dictMap, one);
     }
 
     /**

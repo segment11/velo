@@ -2,6 +2,9 @@ package io.velo.command;
 
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.net.socket.tcp.TcpSocket;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
+import io.velo.SlotHub;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.ConfForGlobal;
@@ -678,14 +681,15 @@ public class CGroup extends BaseCommand {
         var asyncReply = new AsyncReply();
 
         boolean finalReplace = replace;
-        dstOneSlot.asyncExecute(() -> {
+        final ShardOpts opts = shardOpts();
+        SlotHub.post(dstSlot, servicesSnapshot(), ctx -> {
             try {
-                if (exists(dstSlotWithKeyHash) && !finalReplace) {
+                if (ShardStorage.exists(ctx, opts, dstSlotWithKeyHash) && !finalReplace) {
                     asyncReply.complete(IntegerReply.REPLY_0);
                     return;
                 }
 
-                setCv(srcCv, dstSlotWithKeyHash);
+                ShardStorage.setCv(ctx, opts, srcCv, dstSlotWithKeyHash);
                 asyncReply.complete(IntegerReply.REPLY_1);
             } catch (Exception e) {
                 log.error("Copy cross slot error, dst slot={}", dstSlot, e);
@@ -695,7 +699,7 @@ public class CGroup extends BaseCommand {
                 asyncReply.completeExceptionally(new RuntimeException(
                         e.getMessage() != null ? e.getMessage() : "copy failed: " + e.getClass().getSimpleName(), e));
             }
-        });
+        }, "CGroup.copyCrossWorker");
 
         return asyncReply;
     }

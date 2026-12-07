@@ -948,7 +948,10 @@ class CGroupTest extends Specification {
 
         when: 'cross-worker copy completes the async reply even when the dst worker throws'
         def throwCGroup = new ThrowOnDstCGroup(null, null, null)
-        throwCGroup.byPassGetSet = inMemoryGetSet
+        // The cross-worker COPY lambda now reads/writes through ShardStorage, which under byPass
+        // delegates to the store — so the dst-failure injection moves to the store. The contract is
+        // unchanged: a dst-side throw must complete the async reply exceptionally, not hang.
+        throwCGroup.byPassGetSet = new ThrowingByPassGetSet(inMemoryGetSet, 'b', new CannotReadException())
         throwCGroup.from(BaseCommand.mockAGroup())
         throwCGroup.crossRequestWorker = true
         reply = throwCGroup.execute('copy a b')
@@ -969,6 +972,7 @@ class CGroupTest extends Specification {
         captured[0].message != null
 
         when: 'cross-worker copy keeps the original message when the exception carries one'
+        throwCGroup.byPassGetSet = new ThrowingByPassGetSet(inMemoryGetSet, 'b2', new RuntimeException('boom'))
         reply = throwCGroup.execute('copy a b2')
         then:
         reply instanceof AsyncReply
@@ -984,6 +988,44 @@ class CGroupTest extends Specification {
 
         cleanup:
         eventloop.breakEventloop()
+    }
+
+    /**
+     * A bypass store that throws for one key, the injection seam the migrated cross-worker COPY
+     * lambda actually reaches (it calls ShardStorage.exists / setCv, which delegate to the store
+     * under byPass). Proves the dst-side failure still completes the async reply exceptionally.
+     */
+    private static class ThrowingByPassGetSet extends InMemoryGetSet {
+        private final InMemoryGetSet delegate
+        private final String throwKey
+        private final RuntimeException toThrow
+
+        ThrowingByPassGetSet(InMemoryGetSet delegate, String throwKey, RuntimeException toThrow) {
+            this.delegate = delegate
+            this.throwKey = throwKey
+            this.toThrow = toThrow
+        }
+
+        @Override
+        io.velo.persist.OneSlot.BufOrCompressedValue getBuf(short slot, String key, int bucketIndex, long keyHash) {
+            if (throwKey == key) {
+                throw toThrow
+            }
+            return delegate.getBuf(slot, key, bucketIndex, keyHash)
+        }
+
+        @Override
+        void put(short slot, String key, int bucketIndex, CompressedValue cv) {
+            if (throwKey == key) {
+                throw toThrow
+            }
+            delegate.put(slot, key, bucketIndex, cv)
+        }
+
+        @Override
+        boolean remove(short slot, String key) {
+            return delegate.remove(slot, key)
+        }
     }
 
     /**
