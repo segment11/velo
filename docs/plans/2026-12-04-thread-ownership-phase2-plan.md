@@ -3010,6 +3010,26 @@ Round 6 (the post-ruling release round) returned **`approvable after R6-N1, R6-N
 
 <!-- appended post-execution -->
 
+### Task 10 — batch 5, `MyRDBVisitorEventListener`'s 10 sites plus the `HGroup` save helpers (2026-12-07)
+
+**Commit:** `refactor: migrate the load rdb listener writes to the slot hub`.
+
+**Red step observed:** the residual spec failed with `MyRDBVisitorEventListener` at R2 **10** (need 0).
+
+**Suite:** Step 4's nine suites green on the **first** run, including `LGroupTest.test load rdb` (the regression that caught Bug 97.1), `HGroupTest`'s 30 methods, `RGroupTest`'s `RESTORE` callers of the retained instance methods, and `RedisHHTest`.
+**Ratchet:** **`R1 = 0`** — every Java capture is gone. `R2 = 8`: the 7 Groovy sites (Task 11) plus `LocalPersist`'s internal `asyncCall` inside the deprecated `doSthInSlots` (Task 12).
+**Visibility:** `Field issues: 0`, `Method issues: 0` — `HGroup.isUseHH` became package-private `static`, so `HGroupTest`'s instance-receiver calls and `RGroup.java:637` stay valid.
+**JaCoCo:** the listener **104/105 lines, 0 not-covered**; `LGroup.loadRdb` 29/30; `HGroup` save helpers 33/35.
+
+**The listener no longer holds a `BaseCommand` at all.** `lGroup` / `hGroup` and the `hGroup.from(lGroup)` copy are deleted; it keeps only the three construction-time snapshots (`fallbackServices`, `opts`, `slotNumber`), `localPersist`, the parse-thread `listAccumulator`, the parse-thread `promises` list and the counters. Every one of the 10 hand-offs hoists **both** `optsLocal` and (where needed) `slotNumberLocal` before the lambda, so no lambda reads a listener field and carries parse-thread state across the shard boundary.
+
+**Deviations from the plan:**
+
+1. **`HGroup.saveRedisHashKeys` / `saveRedisHH` keep their instance wrappers** over the new statics, so the 21 internal callers are untouched (R3-N13 d). The instance wrapper for `saveRedisHashKeys` resolves `BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumber)` to get the slot for `shardContext`, then delegates — one extra static slot call, no behavioural change.
+2. **`HGroup.isUseHH` reads `LocalPersist.getInstance()`** as the plan prescribes; it is package-private `static`, which keeps `HGroupTest.groovy:130/135/140/145`'s instance-receiver calls working.
+3. **`CompressedValue` needed an import** in the listener (for `NO_EXPIRE` in the two `saveRedisHH` / `saveRedisHashKeys` calls) — the plan's per-site sketches assumed it was already there.
+4. **The listener's `dictMap` field was deleted**, not just avoided: every site now uses a `DictMap.getInstance()` local, so the field had no reader left.
+
 ### Task 9 — batch 4, the 15 blocking and move-chain sites (2026-12-07)
 
 **Commit:** `refactor: migrate the blocking and move chain hand offs to the slot hub`.

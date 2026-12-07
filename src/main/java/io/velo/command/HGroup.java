@@ -6,6 +6,11 @@ import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.ConfForGlobal;
 import io.velo.Dict;
+import io.velo.DictMap;
+import io.velo.ShardContext;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
+import io.velo.persist.LocalPersist;
 import io.velo.SocketInspector;
 import io.velo.TrainSampleJob;
 import io.velo.acl.AclUsers;
@@ -517,20 +522,40 @@ public class HGroup extends BaseCommand {
      * @param expireAt the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
      */
     void saveRedisHashKeys(RedisHashKeys rhk, String key, long expireAt) {
+        saveRedisHashKeys(shardContext(BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumber).slot()), shardOpts(),
+                rhk, key, slotNumber, expireAt);
+    }
+
+    /**
+     * Saves the hash field-keys blob on the target worker.
+     * <p>
+     * {@code slotNumber} is explicit because the instance form resolved {@code slot(keysKey)} from
+     * {@code this.slotNumber}, and {@code DictMap.getInstance()} replaces the instance field a static
+     * cannot read.
+     *
+     * @param ctx        the target worker's context
+     * @param opts       the origin's options
+     * @param rhk        the field keys to store
+     * @param key        the hash key
+     * @param slotNumber the total slot number
+     * @param expireAt   the absolute expire time in milliseconds
+     */
+    static void saveRedisHashKeys(ShardContext ctx, ShardOpts opts, RedisHashKeys rhk, String key,
+                                  short slotNumber, long expireAt) {
         var keysKey = RedisHashKeys.keysKey(key);
-        var slotWithKeyHash = slot(keysKey);
+        var slotWithKeyHash = BaseCommand.slot(keysKey, slotNumber);
 
         if (rhk.isEmpty()) {
-            removeDelay(slotWithKeyHash);
+            ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
             return;
         }
 
         var keyPrefixOrSuffix = TrainSampleJob.keyPrefixOrSuffixGroup(key);
-        var preferDict = dictMap.getDict(keyPrefixOrSuffix);
+        var preferDict = DictMap.getInstance().getDict(keyPrefixOrSuffix);
         if (preferDict == null) {
             preferDict = Dict.SELF_ZSTD_DICT;
         }
-        set(rhk.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_HASH, expireAt);
+        ShardStorage.set(ctx, opts, rhk.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_HASH, expireAt, false);
     }
 
     private RedisHH getRedisHH(SlotWithKeyHash slotWithKeyHash) {
@@ -550,20 +575,34 @@ public class HGroup extends BaseCommand {
      * @param expireAt the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
      */
     void saveRedisHH(RedisHH rhh, SlotWithKeyHash slotWithKeyHash, long expireAt) {
+        saveRedisHH(shardContext(slotWithKeyHash.slot()), shardOpts(), rhh, slotWithKeyHash, expireAt);
+    }
+
+    /**
+     * Saves the hash member-together value on the target worker.
+     *
+     * @param ctx             the target worker's context
+     * @param opts            the origin's options
+     * @param rhh             the value to store
+     * @param slotWithKeyHash the key's slot and hash
+     * @param expireAt        the absolute expire time in milliseconds
+     */
+    static void saveRedisHH(ShardContext ctx, ShardOpts opts, RedisHH rhh, SlotWithKeyHash slotWithKeyHash,
+                            long expireAt) {
         if (rhh.isEmpty()) {
-            removeDelay(slotWithKeyHash);
+            ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
             return;
         }
 
         var keyPrefixOrSuffix = TrainSampleJob.keyPrefixOrSuffixGroup(slotWithKeyHash.rawKey());
-        var preferDict = dictMap.getDict(keyPrefixOrSuffix);
+        var preferDict = DictMap.getInstance().getDict(keyPrefixOrSuffix);
         if (preferDict == null) {
             preferDict = Dict.SELF_ZSTD_DICT;
         }
-        set(rhh.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_HH, expireAt);
+        ShardStorage.set(ctx, opts, rhh.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_HH, expireAt, false);
     }
 
-    boolean isUseHH(byte[] keyBytes) {
+    static boolean isUseHH(byte[] keyBytes) {
         int checkPrefixLength = RedisHH.PREFER_MEMBER_NOT_TOGETHER_KEY_PREFIX.length;
         if (keyBytes.length > checkPrefixLength) {
             // check prefix match
@@ -572,7 +611,7 @@ public class HGroup extends BaseCommand {
                 return false;
             }
         }
-        return localPersist.getIsHashSaveMemberTogether();
+        return LocalPersist.getInstance().getIsHashSaveMemberTogether();
     }
 
     private Reply hdel() {

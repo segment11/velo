@@ -268,16 +268,24 @@ class SlotHubCaptureCheckTest extends Specification {
          'io.velo.command.BlockingZSet', 'io.velo.command.RGroup'].every { (byFile[it] ?: 0) == 0 }
     }
 
+    def 'test load rdb listener captures no base command'() {
+        when:
+        def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('src/main'), Paths.get('dyn/src'))
+        def bc = SlotHubCaptureCheck.scanClasses(
+                [Paths.get('build/classes/java/main'), Paths.get('build/classes/groovy/main')], [], [])
+        then: 'this file genuinely reaches zero at Task 10'
+        r2Of(r, 'command/MyRDBVisitorEventListener.java') == 0
+        (bc.r1ByFile()['io.velo.command.MyRDBVisitorEventListener'] ?: 0) == 0
+    }
+
     def 'test baseline r1 count for all sources'() {
         when:
         def r = SlotHubCaptureCheck.scanClasses(
                 [Paths.get('build/classes/java/main'), Paths.get('build/classes/groovy/main')], [], [])
         r.merge(SlotHubCaptureCheck.scanGroovySources(Paths.get('dyn/src'), []))
         then:
-        r.r1.size() == 10
-        r.r1ByFile() == [
-                'io.velo.command.MyRDBVisitorEventListener': 10,
-        ]
+        r.r1.size() == 0
+        r.r1ByFile() == [:]
     }
 
     def 'test run reports both rules and exits non zero'() {
@@ -287,8 +295,8 @@ class SlotHubCaptureCheckTest extends Specification {
         int code = SlotHubCaptureCheck.run(['--no-color'] as String[], new PrintStream(out))
         then:
         code == 1
-        out.toString().contains('R1: 10')
-        out.toString().contains('R2: 18')
+        out.toString().contains('R1: 0')
+        out.toString().contains('R2: 8')
         out.toString().contains('limits:')
     }
 
@@ -296,7 +304,7 @@ class SlotHubCaptureCheckTest extends Specification {
         when:
         def r = SlotHubCaptureCheck.scanHelperCalls(Paths.get('src/main'), Paths.get('dyn/src'))
         then:
-        r.r2() == 18
+        r.r2() == 8
         !r.r2ByFile.keySet().any { it.contains('persist/index/') }
     }
 }

@@ -12,6 +12,12 @@ import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyString
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueZSet;
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyValuePair;
 import io.activej.promise.Promise;
+import io.velo.BaseCommand;
+import io.velo.ShardOpts;
+import io.velo.ShardServices;
+import io.velo.ShardStorage;
+import io.velo.SlotHub;
+import io.velo.CompressedValue;
 import io.velo.DictMap;
 import io.velo.persist.LocalPersist;
 import io.velo.persist.Wal;
@@ -31,8 +37,14 @@ import java.util.List;
  * so the caller replies only after all writes completed and a failure on any owner is reported instead of swallowed.
  */
 public class MyRDBVisitorEventListener implements EventListener {
-    private final LGroup lGroup;
-    private final HGroup hGroup;
+    /**
+     * Snapshotted once at construction: the listener is not a {@code BaseCommand}, so it cannot build
+     * these per hand-off. {@code opts} carries the LOAD client's socket, which keeps the per-slot LSN
+     * recording that {@code updateLastSetLsn} would otherwise silently skip on a null socket.
+     */
+    private final ShardServices fallbackServices;
+    private final ShardOpts opts;
+    private final short slotNumber;
 
     int updateKeyCount;
     int skipKeyCount;
@@ -54,13 +66,12 @@ public class MyRDBVisitorEventListener implements EventListener {
      * @param lGroup the list command group
      */
     public MyRDBVisitorEventListener(LGroup lGroup) {
-        this.lGroup = lGroup;
-        this.hGroup = new HGroup(null, null, null);
-        this.hGroup.from(lGroup);
+        this.fallbackServices = lGroup.servicesSnapshot();
+        this.opts = lGroup.shardOpts();
+        this.slotNumber = lGroup.getSlotNumber();
     }
 
     private final LocalPersist localPersist = LocalPersist.getInstance();
-    private final DictMap dictMap = DictMap.getInstance();
 
     @Override
     public void onEvent(Replicator replicator, Event event) {
@@ -74,14 +85,16 @@ public class MyRDBVisitorEventListener implements EventListener {
 
             var keyBytes = (byte[]) kv.getKey();
             var key = Wal.keyString(keyBytes);
-            var slotWithKeyHash = lGroup.slot(key);
+            var slotWithKeyHash = BaseCommand.slot(key, slotNumber);
             var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
+            final ShardOpts optsLocal = this.opts;
 
             var isSkip = false;
             var isListPending = false;
             if (event instanceof BatchedKeyStringValueString s) {
-                promises.add(oneSlot.asyncRun(() -> {
-                    lGroup.set(s.getValue(), slotWithKeyHash, 0, ttl);
+                promises.add(SlotHub.invoke(slotWithKeyHash.slot(), fallbackServices, ctx -> {
+                    ShardStorage.set(ctx, optsLocal, s.getValue(), slotWithKeyHash, 0, ttl, false);
+                    return null;
                 }));
             } else if (event instanceof BatchedKeyStringValueList l) {
                 // saveRedisList replaces the key value, so accumulate all batches of the key
@@ -98,19 +111,23 @@ public class MyRDBVisitorEventListener implements EventListener {
                     // before the ownership guard in OneSlot.put
                     var rl = listAccumulator;
                     listAccumulator = null;
-                    promises.add(oneSlot.asyncRun(() -> {
-                        LGroup.saveRedisList(rl, slotWithKeyHash, lGroup, dictMap, ttl);
+                    final DictMap dictMapFinal = DictMap.getInstance();
+                    promises.add(SlotHub.invoke(slotWithKeyHash.slot(), fallbackServices, ctx -> {
+                        // the 5-arg overload with ttl — Bug 97.1's list-TTL fix
+                        LGroup.saveRedisList(rl, slotWithKeyHash, ctx, optsLocal, dictMapFinal, ttl);
+                        return null;
                     }));
                 }
             } else if (event instanceof BatchedKeyStringValueHash h) {
-                if (hGroup.isUseHH(keyBytes)) {
+                if (HGroup.isUseHH(keyBytes)) {
                     var rhh = new RedisHH();
                     for (var entry : h.getValue().entrySet()) {
                         rhh.put(Wal.keyString(entry.getKey()), entry.getValue());
                     }
 
-                    promises.add(oneSlot.asyncRun(() -> {
-                        hGroup.saveRedisHH(rhh, slotWithKeyHash);
+                    promises.add(SlotHub.invoke(slotWithKeyHash.slot(), fallbackServices, ctx -> {
+                        HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, CompressedValue.NO_EXPIRE);
+                        return null;
                     }));
                 } else {
                     var rhk = new RedisHashKeys();
@@ -118,25 +135,30 @@ public class MyRDBVisitorEventListener implements EventListener {
                         var field = Wal.keyString(entry.getKey());
                         var fieldKey = RedisHashKeys.fieldKey(key, field);
 
-                        var slotWithKeyHashThisField = lGroup.slot(fieldKey);
-                        promises.add(oneSlot.asyncRun(() -> {
-                            hGroup.set(entry.getValue(), slotWithKeyHashThisField, 0, 0);
+                        var slotWithKeyHashThisField = BaseCommand.slot(fieldKey, slotNumber);
+                        promises.add(SlotHub.invoke(oneSlot.slot(), fallbackServices, ctx -> {
+                            ShardStorage.set(ctx, optsLocal, entry.getValue(), slotWithKeyHashThisField, 0, 0L, false);
+                            return null;
                         }));
                     }
-                    promises.add(oneSlot.asyncRun(() -> {
-                        hGroup.saveRedisHashKeys(rhk, key);
+                    final short slotNumberLocal = this.slotNumber;
+                    promises.add(SlotHub.invoke(oneSlot.slot(), fallbackServices, ctx -> {
+                        // rhk is always empty here (bug 98.1), so this reduces to removeDelay(h_k_{key})
+                        HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, CompressedValue.NO_EXPIRE);
+                        return null;
                     }));
                 }
             } else if (event instanceof BatchedKeyStringValueTTLHash h) {
-                if (hGroup.isUseHH(keyBytes)) {
+                if (HGroup.isUseHH(keyBytes)) {
                     var rhh = new RedisHH();
                     for (var entry : h.getValue().entrySet()) {
                         var ttlValue = entry.getValue();
                         rhh.put(Wal.keyString(entry.getKey()), ttlValue.getValue(), ttlValue.getExpires());
                     }
 
-                    promises.add(oneSlot.asyncRun(() -> {
-                        hGroup.saveRedisHH(rhh, slotWithKeyHash);
+                    promises.add(SlotHub.invoke(slotWithKeyHash.slot(), fallbackServices, ctx -> {
+                        HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, CompressedValue.NO_EXPIRE);
+                        return null;
                     }));
                 } else {
                     var rhk = new RedisHashKeys();
@@ -144,14 +166,19 @@ public class MyRDBVisitorEventListener implements EventListener {
                         var field = Wal.keyString(entry.getKey());
                         var fieldKey = RedisHashKeys.fieldKey(key, field);
 
-                        var slotWithKeyHashThisField = lGroup.slot(fieldKey);
-                        promises.add(oneSlot.asyncRun(() -> {
+                        var slotWithKeyHashThisField = BaseCommand.slot(fieldKey, slotNumber);
+                        promises.add(SlotHub.invoke(oneSlot.slot(), fallbackServices, ctx -> {
                             var ttlValue = entry.getValue();
-                            hGroup.set(ttlValue.getValue(), slotWithKeyHashThisField, 0, ttlValue.getExpires());
+                            ShardStorage.set(ctx, optsLocal, ttlValue.getValue(), slotWithKeyHashThisField, 0,
+                                    ttlValue.getExpires(), false);
+                            return null;
                         }));
                     }
-                    promises.add(oneSlot.asyncRun(() -> {
-                        hGroup.saveRedisHashKeys(rhk, key);
+                    final short slotNumberLocal = this.slotNumber;
+                    promises.add(SlotHub.invoke(oneSlot.slot(), fallbackServices, ctx -> {
+                        // rhk is always empty here (bug 98.1), so this reduces to removeDelay(h_k_{key})
+                        HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, CompressedValue.NO_EXPIRE);
+                        return null;
                     }));
                 }
             } else if (event instanceof BatchedKeyStringValueSet s) {
@@ -159,16 +186,20 @@ public class MyRDBVisitorEventListener implements EventListener {
                 for (var memberBytes : s.getValue()) {
                     rhk.add(new String(memberBytes));
                 }
-                promises.add(oneSlot.asyncRun(() -> {
-                    SGroup.saveRedisSet(rhk, slotWithKeyHash, lGroup, dictMap);
+                final DictMap dictMapFinal = DictMap.getInstance();
+                promises.add(SlotHub.invoke(slotWithKeyHash.slot(), fallbackServices, ctx -> {
+                    SGroup.saveRedisSet(rhk, slotWithKeyHash, ctx, optsLocal, dictMapFinal);
+                    return null;
                 }));
             } else if (event instanceof BatchedKeyStringValueZSet z) {
                 var rz = new RedisZSet();
                 for (var entry : z.getValue()) {
                     rz.add(entry.getScore(), new String(entry.getElement()));
                 }
-                promises.add(oneSlot.asyncRun(() -> {
-                    ZGroup.saveRedisZSet(rz, slotWithKeyHash, lGroup, dictMap);
+                final DictMap dictMapFinal = DictMap.getInstance();
+                promises.add(SlotHub.invoke(slotWithKeyHash.slot(), fallbackServices, ctx -> {
+                    ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, optsLocal, dictMapFinal);
+                    return null;
                 }));
             } else {
                 isSkip = true;
