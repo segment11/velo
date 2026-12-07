@@ -3010,6 +3010,25 @@ Round 6 (the post-ruling release round) returned **`approvable after R6-N1, R6-N
 
 <!-- appended post-execution -->
 
+### Task 9 — batch 4, the 15 blocking and move-chain sites (2026-12-07)
+
+**Commit:** `refactor: migrate the blocking and move chain hand offs to the slot hub`.
+
+**Red step observed:** the residual spec failed at 25 / 33. `RGroupMoveChainThreadTest` **passed** in the red state, as the plan requires — it pins today's behaviour (waiter on the src worker, timeout on the src owner thread) so it fails only if the migration changes it.
+
+**Suite:** Step 4's ten suites green — **204 tests, 0 failures**, including `RGroupMoveChainThreadTest`, `BlockingListTest` (Bug 96.4 waiter-socket attribution), `RGroupTest.test rpoplpush` / `test move block`, and `BGroupTest.test blpop` / `blmpop` / `bzmpop`.
+**Ratchet:** `R1 = 10`, `R2 = 18` — the plan's Task 9 targets. `BGroup`, `BlockingList`, `BlockingZSet` and `RGroup` are all at **0 / 0**; only `MyRDBVisitorEventListener`'s 10 sites (Task 10) plus 8 Groovy + 1 `LocalPersist` remain.
+**Visibility:** `Field issues: 0`, `Method issues: 0` — the chain spec uses `registeredWaiterCountOnCurrentWorker`, never `getInnerOrNull()`.
+**JaCoCo:** `BlockingList` registeredWaiter accessor 9/12 and setReply/move-delivery 98/99, `RGroup` moveDstCallback region 8/19, chain 22/25 and 37/40 and 26/41, `BGroup` recheckBlockingList 26/26, popMpopReply 19/19, popZSet helpers 21/22. The uncovered `RGroup` lines are all **error/defensive** branches (WRONG_TYPE returns, `catch` paths, `HostAndPort` parse fallbacks) — the migrated happy paths and `doBlockWhenMove`'s blocking branch are covered, the latter by `RGroupMoveChainThreadTest`.
+
+**Deviations from the plan:**
+
+1. **The `registeredWaiterCountOnCurrentWorker` `@TestOnly` accessor was added in Step 1, not Step 3.** The plan puts it in Task 9's Files yet also says `RGroupMoveChainThreadTest` passes in the red state — inconsistent, since the spec cannot compile without it. Adding it as pure observability in Step 1 makes the red state genuinely assert today's behaviour. `BlockingList.java` is therefore in this commit's `git add`.
+2. **The `dictMap` field read inside the four migrated `BGroup` lambdas was hoisted** to `final DictMap dictMapFinal = DictMap.getInstance();`, the same R2-N10 b rule Task 8 learned the hard way. Applied pre-emptively, so the first attempt already landed on `R1 = 10`.
+3. **`completeMpopIfListNotEmpty` needed a `(ShardContext, ShardOpts, ...)` twin** as well as `completeIfListNotEmpty` — the plan named only the latter plus `completeIfZSetNotEmpty`. Its body reads `LGroup.getRedisList` / `saveRedisList`, which now take a context.
+4. **`BlockingList`'s `setReplyIfBlockingListExist` twin takes `(ShardServices fallback, ShardOpts opts)`, not a `ShardContext`** (R4-N3 c) — it takes a `String key`, and each woken waiter targets its own slot, so there is no single slot to build a context from. The `BaseCommand` form is the null-guarding delegate; the two `@TestOnly` wrappers keep passing `null` and take the `unbound()` / `empty()` branch.
+5. **The stale residual specs from Tasks 4, 6, 7 and 8 were all updated** — Task 9 drove `BGroup`, `BlockingList` and `RGroup` to zero, so every one of their per-file assertions moved. Same drift class as Tasks 6, 7 and 8.
+
 ### Task 8 — batch 3, the 21 write fan-outs plus the `BlockingZSet` / `BGroup` delegate chain (2026-12-07)
 
 **Commit:** `refactor: migrate the cross slot write fan outs to the slot hub`.

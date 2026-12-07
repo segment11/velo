@@ -1417,14 +1417,16 @@ public class BGroup extends BaseCommand {
 
         var keyBytes = Wal.keyBytes(keys.get(fromIndex));
         var slotWithKeyHash = slots.get(fromIndex);
-        return localPersist.oneSlot(slotWithKeyHash.slot()).asyncCall(() -> {
-            var rl = LGroup.getRedisList(slotWithKeyHash, this);
+        final ShardOpts opts = shardOpts();
+        final DictMap dictMapFinal = DictMap.getInstance();
+        return SlotHub.invoke(slotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
+            var rl = LGroup.getRedisList(slotWithKeyHash, ctx, opts);
             if (rl == null || rl.isEmpty()) {
                 return (Reply) null;
             }
 
             var valueBytes = isLeft ? rl.removeFirst() : rl.removeLast();
-            LGroup.saveRedisList(rl, slotWithKeyHash, this, dictMap);
+            LGroup.saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMapFinal);
             var replies = new Reply[2];
             replies[0] = new BulkReply(keyBytes);
             replies[1] = new BulkReply(valueBytes);
@@ -1497,9 +1499,11 @@ public class BGroup extends BaseCommand {
         for (int i = 0; i < keys.size(); i++) {
             var keyBytes = Wal.keyBytes(keys.get(i));
             var slotWithKeyHash = slots.get(i);
-            localPersist.oneSlot(slotWithKeyHash.slot()).asyncExecute(() -> {
-                completeIfListNotEmpty(slotWithKeyHash, keyBytes, this, dictMap, one, isLeft);
-            });
+            final ShardOpts opts = shardOpts();
+            final DictMap dictMapFinal = DictMap.getInstance();
+            SlotHub.post(slotWithKeyHash.slot(), servicesSnapshot(),
+                    ctx -> completeIfListNotEmpty(slotWithKeyHash, keyBytes, ctx, opts, dictMapFinal, one, isLeft),
+                    "BGroup.recheckBlockingList");
         }
     }
 
@@ -1519,11 +1523,18 @@ public class BGroup extends BaseCommand {
     static boolean completeIfListNotEmpty(BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
                                           BaseCommand baseCommand, DictMap dictMap,
                                           BlockingList.PromiseWithLeftOrRightAndCreatedTime one, boolean isLeft) {
+        return completeIfListNotEmpty(slotWithKeyHash, keyBytes,
+                baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand), dictMap, one, isLeft);
+    }
+
+    static boolean completeIfListNotEmpty(BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
+                                          ShardContext ctx, ShardOpts opts, DictMap dictMap,
+                                          BlockingList.PromiseWithLeftOrRightAndCreatedTime one, boolean isLeft) {
         if (one.asyncReply().isDone()) {
             return false;
         }
 
-        var rl = LGroup.getRedisList(slotWithKeyHash, baseCommand);
+        var rl = LGroup.getRedisList(slotWithKeyHash, ctx, opts);
         if (rl == null || rl.isEmpty()) {
             return false;
         }
@@ -1543,7 +1554,7 @@ public class BGroup extends BaseCommand {
         replies[1] = new BulkReply(valueBytes);
         var won = one.asyncReply().complete(new MultiBulkReply(replies));
         if (won) {
-            LGroup.saveRedisList(rl, slotWithKeyHash, baseCommand, dictMap);
+            LGroup.saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMap);
         }
         return won;
     }
@@ -1704,13 +1715,15 @@ public class BGroup extends BaseCommand {
 
         var keyBytes = Wal.keyBytes(keys.get(fromIndex));
         var slotWithKeyHash = slots.get(fromIndex);
-        return localPersist.oneSlot(slotWithKeyHash.slot()).asyncCall(() -> {
-            var rl = LGroup.getRedisList(slotWithKeyHash, this);
+        final ShardOpts opts = shardOpts();
+        final DictMap dictMapFinal = DictMap.getInstance();
+        return SlotHub.invoke(slotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
+            var rl = LGroup.getRedisList(slotWithKeyHash, ctx, opts);
             if (rl == null || rl.isEmpty()) {
                 return (Reply) null;
             }
 
-            return popMpopReply(slotWithKeyHash, keyBytes, rl, isLeft, count);
+            return popMpopReply(ctx, opts, dictMapFinal, slotWithKeyHash, keyBytes, rl, isLeft, count);
         }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyMpopAsync(fromIndex + 1, keys, slots, isLeft, count));
     }
 
@@ -1743,8 +1756,15 @@ public class BGroup extends BaseCommand {
     private static Reply popMpopReply(BaseCommand baseCommand, DictMap dictMap,
                                       BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes, RedisList rl,
                                       boolean isLeft, int count) {
+        return popMpopReply(baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand), dictMap,
+                slotWithKeyHash, keyBytes, rl, isLeft, count);
+    }
+
+    private static Reply popMpopReply(ShardContext ctx, ShardOpts opts, DictMap dictMap,
+                                      BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes, RedisList rl,
+                                      boolean isLeft, int count) {
         var reply = buildMpopReply(keyBytes, rl, isLeft, count);
-        LGroup.saveRedisList(rl, slotWithKeyHash, baseCommand, dictMap);
+        LGroup.saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMap);
         return reply;
     }
 
@@ -1763,9 +1783,11 @@ public class BGroup extends BaseCommand {
         for (int i = 0; i < keys.size(); i++) {
             var keyBytes = Wal.keyBytes(keys.get(i));
             var slotWithKeyHash = slots.get(i);
-            localPersist.oneSlot(slotWithKeyHash.slot()).asyncExecute(() -> {
-                completeMpopIfListNotEmpty(slotWithKeyHash, keyBytes, this, dictMap, one, isLeft, count);
-            });
+            final ShardOpts opts = shardOpts();
+            final DictMap dictMapFinal = DictMap.getInstance();
+            SlotHub.post(slotWithKeyHash.slot(), servicesSnapshot(),
+                    ctx -> completeMpopIfListNotEmpty(slotWithKeyHash, keyBytes, ctx, opts, dictMapFinal, one, isLeft, count),
+                    "BGroup.recheckBlockingListMpop");
         }
     }
 
@@ -1787,11 +1809,19 @@ public class BGroup extends BaseCommand {
                                               BaseCommand baseCommand, DictMap dictMap,
                                               BlockingList.PromiseWithLeftOrRightAndCreatedTime one,
                                               boolean isLeft, int count) {
+        return completeMpopIfListNotEmpty(slotWithKeyHash, keyBytes,
+                baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand), dictMap, one, isLeft, count);
+    }
+
+    static boolean completeMpopIfListNotEmpty(BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
+                                              ShardContext ctx, ShardOpts opts, DictMap dictMap,
+                                              BlockingList.PromiseWithLeftOrRightAndCreatedTime one,
+                                              boolean isLeft, int count) {
         if (one.asyncReply().isDone()) {
             return false;
         }
 
-        var rl = LGroup.getRedisList(slotWithKeyHash, baseCommand);
+        var rl = LGroup.getRedisList(slotWithKeyHash, ctx, opts);
         if (rl == null || rl.isEmpty()) {
             return false;
         }
@@ -1807,7 +1837,7 @@ public class BGroup extends BaseCommand {
         var reply = buildMpopReply(keyBytes, rl, isLeft, count);
         var won = one.asyncReply().complete(reply);
         if (won) {
-            LGroup.saveRedisList(rl, slotWithKeyHash, baseCommand, dictMap);
+            LGroup.saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMap);
         }
         return won;
     }
@@ -2102,13 +2132,15 @@ public class BGroup extends BaseCommand {
 
         var keyBytes = Wal.keyBytes(keys.get(fromIndex));
         var slotWithKeyHash = slots.get(fromIndex);
-        return localPersist.oneSlot(slotWithKeyHash.slot()).asyncCall(() -> {
-            var rz = ZGroup.getRedisZSet(slotWithKeyHash, this);
+        final ShardOpts opts = shardOpts();
+        final DictMap dictMapFinal = DictMap.getInstance();
+        return SlotHub.invoke(slotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
+            var rz = ZGroup.getRedisZSet(slotWithKeyHash, ctx, opts);
             if (rz == null || rz.isEmpty()) {
                 return (Reply) null;
             }
 
-            return popZSetOneReply(this, dictMap, slotWithKeyHash, keyBytes, rz, isMin);
+            return popZSetOneReply(ctx, opts, dictMapFinal, slotWithKeyHash, keyBytes, rz, isMin);
         }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyZAsync(fromIndex + 1, keys, slots, isMin));
     }
 
@@ -2131,13 +2163,15 @@ public class BGroup extends BaseCommand {
 
         var keyBytes = Wal.keyBytes(keys.get(fromIndex));
         var slotWithKeyHash = slots.get(fromIndex);
-        return localPersist.oneSlot(slotWithKeyHash.slot()).asyncCall(() -> {
-            var rz = ZGroup.getRedisZSet(slotWithKeyHash, this);
+        final ShardOpts opts = shardOpts();
+        final DictMap dictMapFinal = DictMap.getInstance();
+        return SlotHub.invoke(slotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
+            var rz = ZGroup.getRedisZSet(slotWithKeyHash, ctx, opts);
             if (rz == null || rz.isEmpty()) {
                 return (Reply) null;
             }
 
-            return popZSetValuesReply(this, dictMap, slotWithKeyHash, keyBytes, rz, isMin, count);
+            return popZSetValuesReply(ctx, opts, dictMapFinal, slotWithKeyHash, keyBytes, rz, isMin, count);
         }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyZMpopAsync(fromIndex + 1, keys, slots, isMin, count));
     }
 
@@ -2165,8 +2199,15 @@ public class BGroup extends BaseCommand {
     private static Reply popZSetOneReply(BaseCommand baseCommand, DictMap dictMap,
                                          BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
                                          RedisZSet rz, boolean isMin) {
+        return popZSetOneReply(baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand), dictMap,
+                slotWithKeyHash, keyBytes, rz, isMin);
+    }
+
+    private static Reply popZSetOneReply(ShardContext ctx, ShardOpts opts, DictMap dictMap,
+                                         BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
+                                         RedisZSet rz, boolean isMin) {
         var reply = buildZSetOneReply(keyBytes, rz, isMin);
-        ZGroup.saveRedisZSet(rz, slotWithKeyHash, baseCommand, dictMap);
+        ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMap);
         return reply;
     }
 
@@ -2199,8 +2240,15 @@ public class BGroup extends BaseCommand {
     private static Reply popZSetValuesReply(BaseCommand baseCommand, DictMap dictMap,
                                             BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
                                             RedisZSet rz, boolean isMin, int count) {
+        return popZSetValuesReply(baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand),
+                dictMap, slotWithKeyHash, keyBytes, rz, isMin, count);
+    }
+
+    private static Reply popZSetValuesReply(ShardContext ctx, ShardOpts opts, DictMap dictMap,
+                                            BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
+                                            RedisZSet rz, boolean isMin, int count) {
         var reply = buildZSetValuesReply(keyBytes, rz, isMin, count);
-        ZGroup.saveRedisZSet(rz, slotWithKeyHash, baseCommand, dictMap);
+        ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMap);
         return reply;
     }
 
@@ -2237,9 +2285,11 @@ public class BGroup extends BaseCommand {
         for (int i = 0; i < keys.size(); i++) {
             var keyBytes = Wal.keyBytes(keys.get(i));
             var slotWithKeyHash = slots.get(i);
-            localPersist.oneSlot(slotWithKeyHash.slot()).asyncExecute(() -> {
-                completeIfZSetNotEmpty(slotWithKeyHash, keyBytes, this, dictMap, one);
-            });
+            final ShardOpts opts = shardOpts();
+            final DictMap dictMapFinal = DictMap.getInstance();
+            SlotHub.post(slotWithKeyHash.slot(), servicesSnapshot(),
+                    ctx -> completeIfZSetNotEmpty(slotWithKeyHash, keyBytes, ctx, opts, dictMapFinal, one),
+                    "BGroup.recheckBlockingZSet");
         }
     }
 

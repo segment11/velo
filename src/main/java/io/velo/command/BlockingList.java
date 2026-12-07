@@ -6,6 +6,7 @@ import io.velo.BaseCommand;
 import io.velo.OwnershipViolationException;
 import io.velo.ShardOwner;
 import io.velo.ThreadNeedLocal;
+import io.velo.ShardOpts;
 import io.velo.ShardServices;
 import io.velo.SlotHub;
 import io.velo.persist.LocalPersist;
@@ -268,6 +269,25 @@ public class BlockingList {
     }
 
     /**
+     * How many waiters the <b>calling</b> thread has registered on {@code key}.
+     * <p>
+     * Observability for the move-chain thread spec: {@link #getInnerOrNull()} and {@link #inners} are
+     * private, so a spec cannot otherwise tell which worker a waiter landed on.
+     *
+     * @param key the blocking key
+     * @return the registered waiter count on this worker, or -1 when the calling thread owns no Inner
+     */
+    @TestOnly
+    static int registeredWaiterCountOnCurrentWorker(String key) {
+        var inner = getInnerOrNull();
+        if (inner == null) {
+            return -1;
+        }
+        var list = inner.blockingListPromisesByKey.get(key);
+        return list == null ? 0 : list.size();
+    }
+
+    /**
      * Returns the Inner instance owned by the current thread, or null when the thread is not
      * a registered slot worker. An unregistered thread can not hold waiters, so a notification from
      * it has nothing to do.
@@ -419,6 +439,26 @@ public class BlockingList {
      * @return list values exclude sent to blocking clients, null if key is not blocking
      */
     public static byte[][] setReplyIfBlockingListExist(String key, boolean addFirst, byte[][] elementValueBytesArray, BaseCommand baseCommand) {
+        // baseCommand may be null (the two @TestOnly wrappers pass null), and there is no single slot
+        // to build a ShardContext from — each woken waiter targets its own xx.dstSlotWithKeyHash.slot()
+        return setReplyIfBlockingListExist(key, addFirst, elementValueBytesArray,
+                baseCommand != null ? baseCommand.servicesSnapshot() : ShardServices.unbound(),
+                baseCommand != null ? ShardOpts.of(baseCommand) : ShardOpts.empty());
+    }
+
+    /**
+     * Twin of {@link #setReplyIfBlockingListExist(String, boolean, byte[][], BaseCommand)} for a caller
+     * that already holds the origin options.
+     *
+     * @param key                    target key
+     * @param addFirst               is added from left
+     * @param elementValueBytesArray list values added
+     * @param fallback               services for the per-waiter destination hop
+     * @param opts                   the origin's options
+     * @return list values exclude sent to blocking clients, null if key is not blocking
+     */
+    public static byte[][] setReplyIfBlockingListExist(String key, boolean addFirst, byte[][] elementValueBytesArray,
+                                                       ShardServices fallback, ShardOpts opts) {
         var inner = getInner();
         var list = inner.blockingListPromisesByKey.get(key);
         if (list == null || list.isEmpty()) {
@@ -474,9 +514,12 @@ public class BlockingList {
                     var dstSlot = xx.dstSlotWithKeyHash.slot();
                     var dstOneSlot = localPersist.oneSlot(dstSlot);
 
-                    var rGroup = new RGroup(null, baseCommand.getData(), promise.socket());
-                    rGroup.from(baseCommand);
-                    dstOneSlot.asyncExecute(() -> rGroup.moveDstCallback(xx.dstSlotWithKeyHash, xx.dstLeft, leftValueBytes, promise.asyncReply::complete));
+                    // Bug 96.4: the destination write is attributed to the BLOCKED WAITER's socket,
+                    // not the pushing client's — hence opts.withSocket(promise.socket()).
+                    SlotHub.post(dstSlot, fallback, ctx ->
+                                    RGroup.moveDstCallback(ctx, opts.withSocket(promise.socket()),
+                                            xx.dstSlotWithKeyHash, xx.dstLeft, leftValueBytes, promise.asyncReply::complete),
+                            "BlockingList.moveDstCallback");
                 } else if (promise.mpopCount > 0) {
                     // BLMPOP wake-up: peek up to mpopCount values before completing so a lost complete drops nothing
                     int available = fromLeftToRight.length - rightI - leftI;
@@ -520,9 +563,12 @@ public class BlockingList {
                     var dstSlot = xx.dstSlotWithKeyHash.slot();
                     var dstOneSlot = localPersist.oneSlot(dstSlot);
 
-                    var rGroup = new RGroup(null, baseCommand.getData(), promise.socket());
-                    rGroup.from(baseCommand);
-                    dstOneSlot.asyncExecute(() -> rGroup.moveDstCallback(xx.dstSlotWithKeyHash, xx.dstLeft, rightValueBytes, promise.asyncReply::complete));
+                    // Bug 96.4: the destination write is attributed to the BLOCKED WAITER's socket,
+                    // not the pushing client's — hence opts.withSocket(promise.socket()).
+                    SlotHub.post(dstSlot, fallback, ctx ->
+                                    RGroup.moveDstCallback(ctx, opts.withSocket(promise.socket()),
+                                            xx.dstSlotWithKeyHash, xx.dstLeft, rightValueBytes, promise.asyncReply::complete),
+                            "BlockingList.moveDstCallback");
                 } else if (promise.mpopCount > 0) {
                     int available = fromLeftToRight.length - rightI - leftI;
                     int take = Math.min(promise.mpopCount, available);
