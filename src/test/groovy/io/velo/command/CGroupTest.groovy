@@ -1068,15 +1068,29 @@ class CGroupTest extends Specification {
         def harness = new MultiWorkerTestHarness(2, (short) 4)
         def localPersist = LocalPersist.instance
         harness.assertEverySlotBound()
+        def srcKey = harness.keyForWorker(0, 'csrc')
+        def dstKey = harness.keyForWorker(1, 'cdst')
+        harness.seedString(srcKey, 'v')
         def cGroup = new CGroup(null, null, null)
         cGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
+        when: 'copy writes the destination key on the other worker'
         cGroup.crossRequestWorker = true
-        def srcOwner = BaseCommand.slot('src', (short) 4).slot() % 2
-        def reply = harness.runOnWorker(srcOwner) { cGroup.execute('copy src dst') }
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { cGroup.execute("copy ${srcKey} ${dstKey}") })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        reply instanceof Reply
+        MultiWorkerTestHarness.integerOf(reply) == 1L
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'the copied value is readable on the worker that owns the destination key'
+        harness.readStringOnOwner(dstKey) == 'v'
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

@@ -1030,11 +1030,27 @@ class SocketInspectorTest extends Specification {
         def localPersist = LocalPersist.instance
         harness.assertEverySlotBound()
 
-        when: 'the group runs a real command against the bound slots'
-        def reply = SocketInspector.isResp3(null)
+        when: 'a downstream session disconnects on a worker that does not own its slot'
+        def lp = LocalPersist.instance
+        def downstreamSlot = (short) 1
+        def oneSlot = lp.oneSlot(downstreamSlot)
+        def sock = mockTcpSocket()
+        def userData = SocketInspector.createUserDataIfNotSet(sock)
+        userData.setDownstreamSessionId(777L)
+        userData.setDownstreamSlot(downstreamSlot)
+        def before = MultiWorkerTestHarness.handoffCount()
+        harness.runOnWorker((downstreamSlot % 2 + 1) % 2) { harness.socketInspector.onDisconnect(sock) }
 
-        then: 'a reply comes back'
-        reply != null
+        then: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'the session was unregistered on the worker that owns the slot'
+        MultiWorkerTestHarness.awaitTrue {
+            oneSlot.downstreamRegistry.sessionsSnapshot().every { it.sessionId() != 777L }
+        }
+
+        and: 'a reply comes back'
+        oneSlot != null
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2

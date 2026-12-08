@@ -672,11 +672,23 @@ class BlockingZSetTest extends Specification {
         def localPersist = LocalPersist.instance
         harness.assertEverySlotBound()
 
-        when: 'the group runs a real command against the bound slots'
-        def reply = BlockingZSet.blockingClientCount()
+        when: 'removeEverywhere is called on a worker that does not own the registered key'
+        def key = harness.keyForWorker(1, 'bz')
+        def s = BaseCommand.slot(key, (short) 4)
+        def one = new BlockingZSet.PromiseWithMinOrMaxAndCreatedTime(
+                new AsyncReply(), null, true, System.currentTimeMillis(), 0, [s])
+        harness.runOnKeyOwner(key) { BlockingZSet.addOne(key, one) }
+        def before = MultiWorkerTestHarness.handoffCount()
+        harness.runOnWorker(0) { BlockingZSet.removeEverywhere(one) }
 
-        then: 'a reply comes back'
-        reply != null
+        then: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'the waiter is gone: Inner.removeOne only runs on the owner, and it owns the allWaiters set'
+        MultiWorkerTestHarness.awaitTrue { BlockingZSet.blockingClientCount() == 0 }
+
+        and: 'a reply comes back'
+        one != null
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2

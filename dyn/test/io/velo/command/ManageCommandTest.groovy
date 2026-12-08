@@ -1238,10 +1238,23 @@ class ManageCommandTest extends Specification {
         harness.assertEverySlotBound()
         def manage = new ManageCommand()
 
-        when: 'the group runs a real command against the bound slots'
-        def reply = harness.runOnWorker(0) { manage.execute('manage help') }
+        when: 'manage debug log-switch bulkLoad fans out to every slot owner'
+        def lp = LocalPersist.instance
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = harness.runOnWorker(0) { manage.execute('manage debug log-switch bulkLoad 1') }
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        reply == OKReply.INSTANCE
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.awaitTrue { MultiWorkerTestHarness.handoffCount() > before }
+
+        and: 'every slot owner really got the flag, so the hand-off had its effect there'
+        MultiWorkerTestHarness.awaitTrue {
+            lp.initializedOneSlots().every { oneSlot -> oneSlot.walArray.every { wal -> wal.bulkLoad } }
+        }
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

@@ -375,11 +375,33 @@ class DictMapTest extends Specification {
         def localPersist = LocalPersist.instance
         harness.assertEverySlotBound()
 
-        when: 'the process-wide dict singleton is reachable from the bound slots'
-        def reply = DictMap.instance
+        when: 'a dict is stored, so the binlog broadcast hops to the first slot owner'
+        def dictMap = DictMap.instance
+        dictMap.cleanUp()
+        dictMap.initDictMap(Consts.testDir)
+        def lp = LocalPersist.instance
+        def firstOneSlot = lp.firstOneSlot()
+        def firstOwner = firstOneSlot.slot() % 2
+        harness.runOnWorker(firstOwner) { firstOneSlot.dynConfig.setBinlogOn(true) }
+        def lsnBefore = firstOneSlot.seqBinlog.headLsn()
+        def dict = new Dict()
+        dict.dictBytes = 'mw'.bytes
+        dict.seq = 4242
+        dict.createdTime = System.currentTimeMillis()
+        def before = MultiWorkerTestHarness.handoffCount()
+        harness.runOnWorker((firstOwner + 1) % 2) { dictMap.putDict('mw', dict) }
 
-        then: 'the singleton resolves (getDict of an untrained prefix is legitimately null)'
-        reply != null
+        then: 'the dict is in the process-wide cache'
+        dictMap.getDict('mw').dictBytes == 'mw'.bytes
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'the binlog head advanced on the first slot owner'
+        MultiWorkerTestHarness.awaitTrue { firstOneSlot.seqBinlog.headLsn() > lsnBefore }
+
+        and: 'a reply comes back'
+        dictMap != null
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2

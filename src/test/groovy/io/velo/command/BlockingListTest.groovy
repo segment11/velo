@@ -900,11 +900,25 @@ class BlockingListTest extends Specification {
         def localPersist = LocalPersist.instance
         harness.assertEverySlotBound()
 
-        when: 'the group runs a real command against the bound slots'
-        def reply = BlockingList.blockingClientCount()
+        when: 'removeEverywhere is called on a worker that does not own the registered key'
+        def key = harness.keyForWorker(1, 'bl')
+        def s = BaseCommand.slot(key, (short) 4)
+        def one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(
+                new AsyncReply(), null, true, System.currentTimeMillis(), null, 0, [s])
+        harness.runOnKeyOwner(key) { BlockingList.addOne(key, one) }
+        def before = MultiWorkerTestHarness.handoffCount()
+        harness.runOnWorker(0) { BlockingList.removeEverywhere(one) }
 
-        then: 'a reply comes back'
-        reply != null
+        then: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'the waiter is gone on the worker that owns the key'
+        MultiWorkerTestHarness.awaitTrue {
+            harness.runOnKeyOwner(key) { BlockingList.registeredWaiterCountOnCurrentWorker(key) } == 0
+        }
+
+        and: 'a reply comes back'
+        one != null
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2

@@ -825,18 +825,30 @@ class AGroupTest extends Specification {
     }
 
     def 'test a group runs on two bound workers'() {
-        given: 'a fresh 2-worker harness'
+        given: 'a fresh 2-worker harness with the binlog on for the first slot'
         def harness = new MultiWorkerTestHarness(2, (short) 4)
         def localPersist = LocalPersist.instance
         harness.assertEverySlotBound()
+        def firstOneSlot = localPersist.firstOneSlot()
+        def firstOwner = firstOneSlot.slot() % 2
+        harness.runOnWorker(firstOwner) { firstOneSlot.dynConfig.setBinlogOn(true) }
+        def lsnBefore = firstOneSlot.seqBinlog.headLsn()
         def aGroup = new AGroup(null, null, null)
         aGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
-        def reply = aGroup.execute('acl list')
+        when: 'an acl write runs on the worker that does NOT own the first slot, so the binlog append crosses'
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker((firstOwner + 1) % 2) { aGroup.execute('acl setuser mwuser on') })
 
-        then: 'a reply comes back'
-        reply != null
+        then: 'the reply type and value are exact'
+        reply == OKReply.INSTANCE
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'the binlog head advanced on the first slot owner, so the hand-off had its effect there'
+        firstOneSlot.seqBinlog.headLsn() > lsnBefore
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2

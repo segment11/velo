@@ -896,11 +896,24 @@ class MGroupTest extends Specification {
         def mGroup = new MGroup(null, null, null)
         mGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
+        when: 'mget fans out from worker 0 to a key owned by worker 1'
+        def k0 = harness.keyForWorker(0, 'mget')
+        def k1 = harness.keyForWorker(1, 'mget')
+        harness.seedString(k0, 'v0')
+        harness.seedString(k1, 'v1')
         mGroup.crossRequestWorker = true
-        def reply = harness.runOnWorker(0) { mGroup.execute('mget a b') }
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { mGroup.execute("mget ${k0} ${k1}") })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        reply instanceof MultiBulkReply
+        (reply as MultiBulkReply).replies.collect { (it as BulkReply).asString() } == ['v0', 'v1']
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

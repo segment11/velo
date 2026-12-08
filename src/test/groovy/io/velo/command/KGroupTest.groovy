@@ -181,10 +181,23 @@ class KGroupTest extends Specification {
         def kGroup = new KGroup(null, null, null)
         kGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
-        def reply = kGroup.execute('keys *')
+        when: 'keys fans out to every slot owner from worker 0'
+        def k0 = harness.keyForWorker(0, 'kkeys')
+        def k1 = harness.keyForWorker(1, 'kkeys')
+        harness.seedString(k0, 'v0')
+        harness.seedString(k1, 'v1')
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { kGroup.execute('keys kkeys*') })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        reply instanceof MultiBulkReply
+        (reply as MultiBulkReply).replies.collect { (it as BulkReply).asString() }.toSet() == [k0, k1] as Set
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

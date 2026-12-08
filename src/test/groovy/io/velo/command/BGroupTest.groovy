@@ -3076,18 +3076,32 @@ class BGroupTest extends Specification {
 
 
     def 'test b group runs on two bound workers'() {
-        given: 'a fresh 2-worker harness'
+        given: 'a fresh 2-worker harness with one source key seeded on each worker'
         def harness = new MultiWorkerTestHarness(2, (short) 4)
-        def localPersist = LocalPersist.instance
         harness.assertEverySlotBound()
+        def src0 = harness.keyForWorker(0, 'bsrc')
+        def src1 = harness.keyForWorker(1, 'bsrc')
+        def dst = harness.keyForWorker(1, 'bdst')
+        harness.seedString(src0, 'a')
+        harness.seedString(src1, 'a')
         def bGroup = new BGroup(null, null, null)
         bGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
-        def reply = bGroup.execute('setbit probe 0 1')
+        when: 'bitop reads both sources on their owners and stores the result on the dst owner'
+        bGroup.crossRequestWorker = true
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { bGroup.execute("bitop and ${dst} ${src0} ${src1}") })
 
-        then: 'a reply comes back'
-        reply != null
+        then: 'the reply type and value are exact'
+        reply instanceof IntegerReply
+        (reply as IntegerReply).integer == 1L
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'the result is readable on the worker that owns the destination key'
+        harness.readStringOnOwner(dst) == 'a'
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2

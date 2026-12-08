@@ -444,19 +444,31 @@ class EGroupTest extends Specification {
     }
 
     def 'test e group runs on two bound workers'() {
-        given: 'a fresh 2-worker harness'
+        given: 'a fresh 2-worker harness with one key seeded on each worker'
         def harness = new MultiWorkerTestHarness(2, (short) 4)
-        def localPersist = LocalPersist.instance
         harness.assertEverySlotBound()
+        def k0 = harness.keyForWorker(0)
+        def k1 = harness.keyForWorker(1)
+        harness.seedString(k0, 'v0')
         def eGroup = new EGroup(null, null, null)
         eGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
+        when: 'exists fans out from worker 0, so the worker-1 key needs a real hand-off'
         eGroup.crossRequestWorker = true
-        def reply = harness.runOnWorker(0) { eGroup.execute('exists a b') }
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { eGroup.execute("exists ${k0} ${k1}") })
 
-        then: 'a reply comes back'
-        reply != null
+        then: 'the reply type and value are exact'
+        reply instanceof IntegerReply
+        (reply as IntegerReply).integer == 1L
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'the seeded value is readable on the worker that owns it'
+        harness.readStringOnOwner(k0) == 'v0'
+        harness.readStringOnOwner(k1) == null
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2

@@ -417,13 +417,29 @@ class FGroupTest extends Specification {
         def harness = new MultiWorkerTestHarness(2, (short) 4)
         def localPersist = LocalPersist.instance
         harness.assertEverySlotBound()
+        def k0 = harness.keyForWorker(0, 'fdb')
+        def k1 = harness.keyForWorker(1, 'fdb')
+        harness.seedString(k0, 'v0')
+        harness.seedString(k1, 'v1')
         def fGroup = new FGroup(null, null, null)
         fGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
-        def reply = fGroup.execute('flushdb')
+        when: 'flushdb fans out to every slot owner'
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { fGroup.execute('flushdb') })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        reply == OKReply.INSTANCE
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'the seeded keys are gone on their own owners'
+        harness.readStringOnOwner(k0) == null
+        harness.readStringOnOwner(k1) == null
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

@@ -384,10 +384,23 @@ class InfoCommandTest extends Specification {
         harness.assertEverySlotBound()
         def info = new InfoCommand()
 
-        when: 'the group runs a real command against the bound slots'
-        def reply = harness.runOnWorker(0) { info.execute('info') }
+        when: 'info keyspace fans out to every slot owner from worker 0'
+        def k0 = harness.keyForWorker(0, 'info')
+        def k1 = harness.keyForWorker(1, 'info')
+        harness.seedString(k0, 'v0')
+        harness.seedString(k1, 'v1')
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { info.execute('info') })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        reply instanceof BulkReply
+        (reply as BulkReply).asString().contains('db0:keys=2')
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

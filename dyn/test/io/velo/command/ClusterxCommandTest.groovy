@@ -2372,16 +2372,39 @@ slots
     }
 
     def 'test clusterx command runs on two bound workers'() {
-        given: 'a fresh 2-worker harness'
+        given: 'a fresh 2-worker harness with one key seeded on each worker'
+        def savedClusterEnabled = ConfForGlobal.clusterEnabled
         def harness = new MultiWorkerTestHarness(2, (short) 4)
         def localPersist = LocalPersist.instance
         harness.assertEverySlotBound()
-        def clusterx = new ClusterxCommand(new CGroup(null, null, null))
+        def k0 = harness.keyForWorker(0, 'cx')
+        def k1 = harness.keyForWorker(1, 'cx')
+        harness.seedString(k0, 'v0')
+        harness.seedString(k1, 'v1')
+        def resetData = ['clusterx'.bytes, 'reset'.bytes] as byte[][]
+        def cGroup = new CGroup('clusterx', resetData, null)
+        cGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+        def clusterx = new ClusterxCommand(cGroup)
 
-        when: 'the group runs a real command against the bound slots'
-        def reply = harness.runOnWorker(0) { clusterx.execute('cluster info') }
+        when: 'clusterx reset flushes every slot on its own owner'
+        ConfForGlobal.clusterEnabled = true
+        // reset only reaches the flush fan out when this node is not already a master
+        localPersist.multiShard.mySelfShard()?.mySelfNode()?.master = false
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { clusterx.reset() })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        reply == ClusterxCommand.OK
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'the flushed slots really lost their keys on their own owners'
+        harness.readStringOnOwner(k0) == null
+        harness.readStringOnOwner(k1) == null
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'
@@ -2389,5 +2412,7 @@ slots
 
         cleanup:
         harness.stop()
+        RoleController.resetForTest()
+        ConfForGlobal.clusterEnabled = savedClusterEnabled
     }
 }

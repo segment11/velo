@@ -3411,10 +3411,24 @@ sunionstore
         def sGroup = new SGroup(null, null, null)
         sGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
-        def reply = harness.runOnWorker(0) { sGroup.execute('sadd s a') }
+        when: 'sdiff reads the worker-1 set on its owner'
+        def k0 = harness.keyForWorker(0, 'sdiff')
+        def k1 = harness.keyForWorker(1, 'sdiff')
+        harness.runOnKeyOwner(k0) { sGroup.execute("sadd ${k0} a b") }
+        harness.runOnKeyOwner(k1) { sGroup.execute("sadd ${k1} b") }
+        sGroup.crossRequestWorker = true
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { sGroup.execute("sdiff ${k0} ${k1}") })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        reply instanceof MultiBulkReply
+        (reply as MultiBulkReply).replies.collect { (it as BulkReply).asString() } == ['a']
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

@@ -2105,11 +2105,24 @@ class ZGroupPart2Test extends Specification {
         def zGroup = new ZGroup(null, null, null)
         zGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
-        def ownerWorker = BaseCommand.slot('z', 4 as short).slot() % 2
-        def reply = harness.runOnWorker(ownerWorker) { zGroup.execute('zadd z 1 m') }
+        when: 'zdiff reads the worker-1 sorted set on its owner'
+        def k0 = harness.keyForWorker(0, 'zdiff')
+        def k1 = harness.keyForWorker(1, 'zdiff')
+        harness.runOnKeyOwner(k0) { zGroup.execute("zadd ${k0} 1 a 2 b") }
+        harness.runOnKeyOwner(k1) { zGroup.execute("zadd ${k1} 1 b") }
+        zGroup.crossRequestWorker = true
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { zGroup.execute("zdiff 2 ${k0} ${k1}") })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        reply instanceof MultiBulkReply
+        (reply as MultiBulkReply).replies.collect { (it as BulkReply).asString() } == ['a']
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

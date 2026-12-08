@@ -3663,11 +3663,21 @@ httl
         def hGroup = new HGroup(null, null, null)
         hGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
-        def ownerWorker = BaseCommand.slot('h', 4 as short).slot() % 2
-        def reply = harness.runOnWorker(ownerWorker) { hGroup.execute('hset h f v') }
+        when: 'hset writes on the worker that owns the key'
+        def key = harness.keyForWorker(1, 'hset')
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnKeyOwner(key) { hGroup.execute("hset ${key} f v") })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        MultiWorkerTestHarness.integerOf(reply) == 1L
+
+        and: 'the field is readable on the worker that owns the key'
+        def readBack = MultiWorkerTestHarness.awaitReply(
+                harness.runOnKeyOwner(key) { hGroup.execute("hget ${key} f") })
+        readBack instanceof BulkReply
+        (readBack as BulkReply).asString() == 'v'
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

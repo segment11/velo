@@ -1988,10 +1988,25 @@ port ${tmpPort}
         def lGroup = new LGroup(null, null, null)
         lGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
-        def reply = lGroup.execute('rpush l a')
+        when: 'lmpop walks the keys in order, so the worker-1 key needs a real hand-off'
+        def k0 = harness.keyForWorker(0, 'lmpop')
+        def k1 = harness.keyForWorker(1, 'lmpop')
+        harness.runOnKeyOwner(k1) { lGroup.execute("lpush ${k1} a") }
+        lGroup.crossRequestWorker = true
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { lGroup.execute("lmpop 2 ${k0} ${k1} left count 1") })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        reply instanceof MultiBulkReply
+        def outer = (reply as MultiBulkReply).replies
+        (outer[0] as BulkReply).asString() == k1
+        ((outer[1] as MultiBulkReply).replies[0] as BulkReply).asString() == 'a'
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

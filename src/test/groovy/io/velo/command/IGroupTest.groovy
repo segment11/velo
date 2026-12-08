@@ -855,11 +855,18 @@ class IGroupTest extends Specification {
         def iGroup = new IGroup(null, null, null)
         iGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
-        def incrOwner = BaseCommand.slot('incrkey', (short) 4).slot() % 2
-        def reply = harness.runOnWorker(incrOwner) { iGroup.execute('incr incrkey') }
+        when: 'incr writes on the worker that owns the key'
+        def key = harness.keyForWorker(1, 'incr')
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnKeyOwner(key) { iGroup.execute("incr ${key}") })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        MultiWorkerTestHarness.integerOf(reply) == 1L
+
+        and: 'the counter is readable on the worker that owns the key'
+        harness.readStringOnOwner(key) == '1'
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

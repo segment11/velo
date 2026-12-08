@@ -1117,11 +1117,23 @@ class PGroupTest extends Specification {
         def pGroup = new PGroup(null, null, null)
         pGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
-        def ownerWorker = BaseCommand.slot('h', 4 as short).slot() % 2
-        def reply = harness.runOnWorker(ownerWorker) { pGroup.execute('pfadd h a') }
+        when: 'pfcount fans out from worker 0 to a key owned by worker 1'
+        def k0 = harness.keyForWorker(0, 'pf')
+        def k1 = harness.keyForWorker(1, 'pf')
+        harness.runOnKeyOwner(k0) { pGroup.execute("pfadd ${k0} a") }
+        harness.runOnKeyOwner(k1) { pGroup.execute("pfadd ${k1} b") }
+        pGroup.crossRequestWorker = true
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { pGroup.execute("pfcount ${k0} ${k1}") })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        MultiWorkerTestHarness.integerOf(reply) == 2L
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

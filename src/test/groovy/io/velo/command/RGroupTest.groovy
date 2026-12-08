@@ -1716,10 +1716,26 @@ class RGroupTest extends Specification {
         def rGroup = new RGroup(null, null, null)
         rGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'the group runs a real command against the bound slots'
-        def reply = rGroup.execute('randomkey')
+        when: 'renamenx writes the destination key on the other worker'
+        def srcKey = harness.keyForWorker(0, 'rsrc')
+        def dstKey = harness.keyForWorker(1, 'rdst')
+        harness.seedString(srcKey, 'v')
+        rGroup.crossRequestWorker = true
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { rGroup.execute("renamenx ${srcKey} ${dstKey}") })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        MultiWorkerTestHarness.integerOf(reply) == 1L
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'the value moved: readable on the destination owner, gone on the source owner'
+        harness.readStringOnOwner(dstKey) == 'v'
+        harness.readStringOnOwner(srcKey) == null
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

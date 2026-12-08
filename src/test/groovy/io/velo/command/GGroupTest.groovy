@@ -1109,14 +1109,29 @@ class GGroupTest extends Specification {
         def harness = new MultiWorkerTestHarness(2, (short) 4)
         def localPersist = LocalPersist.instance
         harness.assertEverySlotBound()
+        def srcKey = harness.keyForWorker(0, 'gsrc')
+        def dstKey = harness.keyForWorker(1, 'gdst')
+        def srcOwner = 0
         def gGroup = new GGroup(null, null, null)
         gGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+        harness.runOnKeyOwner(srcKey) { gGroup.execute("geoadd ${srcKey} 1 2 m") }
 
-        when: 'the group runs a real command against the bound slots'
-        def ownerWorker = BaseCommand.slot('geo', 4 as short).slot() % 2
-        def reply = harness.runOnWorker(ownerWorker) { gGroup.execute('geoadd geo 1 2 m') }
+        when: 'geosearchstore reads the source on its owner and stores the result on the dst owner'
+        gGroup.crossRequestWorker = true
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(srcOwner) {
+                    gGroup.execute("geosearchstore ${dstKey} ${srcKey} FROMMEMBER m BYRADIUS 100 km ASC")
+                })
 
-        then: 'a reply comes back'
+        then: 'the reply type and value are exact'
+        reply instanceof IntegerReply
+        (reply as IntegerReply).integer == 1L
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'a reply comes back'
         reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'

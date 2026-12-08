@@ -5,8 +5,14 @@ import io.activej.eventloop.Eventloop
 import io.velo.acl.AclUsers
 import io.velo.command.BlockingList
 import io.velo.command.BlockingZSet
+import io.velo.command.SGroup
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
+import io.velo.reply.AsyncReply
+import io.velo.reply.CommandResult
+import io.velo.reply.IntegerReply
+import io.velo.reply.OKReply
+import io.velo.reply.Reply
 import io.velo.task.TaskRunnable
 
 import java.time.Duration
@@ -189,6 +195,161 @@ class MultiWorkerTestHarness {
             assert oneSlot.getRequestHandler() != null :
                     "slot ${oneSlot.slot()} has no bound RequestHandler"
         }
+    }
+
+    /**
+     * @param key the key
+     * @return the index of the slot worker that owns {@code key}
+     */
+    int workerOfKey(String key) {
+        (int) (BaseCommand.slot(key, slotNumber).slot() % slotWorkers)
+    }
+
+    /**
+     * @param worker the wanted slot worker index
+     * @param prefix a key prefix, so several distinct keys can be produced for one worker
+     * @return a key that hashes to {@code worker}
+     */
+    String keyForWorker(int worker, String prefix = 'mw') {
+        for (int i = 0; i < 500; i++) {
+            def key = "${prefix}${worker}k${i}"
+            if (workerOfKey(key) == worker) {
+                return key
+            }
+        }
+        throw new IllegalStateException("no key hashes to worker ${worker}")
+    }
+
+    /**
+     * Runs {@code c} on the slot worker that owns {@code key}.
+     *
+     * @param key the key whose owner runs the closure
+     * @param c   the closure to run
+     * @return the closure's return value
+     */
+    def runOnKeyOwner(String key, Closure c) {
+        runOnWorker(workerOfKey(key), c)
+    }
+
+    /**
+     * Runs {@code c} on a slot worker that does <b>not</b> own {@code key}, so any {@code SlotHub} call
+     * for that key has to cross a thread boundary.
+     *
+     * @param key the key whose owner must not be the running worker
+     * @param c   the closure to run
+     * @return the closure's return value
+     */
+    def runOffKeyOwner(String key, Closure c) {
+        runOnWorker((workerOfKey(key) + 1) % slotWorkers, c)
+    }
+
+    /**
+     * Awaits a reply: an {@link AsyncReply} still carrying a pending future is joined, so an exception
+     * thrown inside a {@code ShardFn} body becomes a test failure instead of a reply nobody ever looks
+     * at.
+     *
+     * @param reply          the result a command returned
+     * @param timeoutSeconds how long to wait for a pending future
+     * @return the completed reply
+     */
+    static Reply awaitReply(CommandResult reply, long timeoutSeconds = 10) {
+        if (reply instanceof AsyncReply) {
+            return (reply as AsyncReply).future.get(timeoutSeconds, TimeUnit.SECONDS) as Reply
+        }
+        return reply as Reply
+    }
+
+    /**
+     * @return the number of {@code SlotHub} hand-offs dispatched to another slot worker so far
+     */
+    static long handoffCount() {
+        SlotHub.handoffCount()
+    }
+
+    private SGroup newStringGroup() {
+        def g = new SGroup(null, null, null)
+        g.from(BaseCommand.mockAGroup((byte) 0, (byte) slotWorkers, slotNumber))
+        return g
+    }
+
+    /**
+     * Writes a string value through the real slot storage path, on the slot worker that owns
+     * {@code key}. The reply is awaited, so a failure inside the write becomes a test failure.
+     *
+     * @param key   the key to write
+     * @param value the string value
+     */
+    void seedString(String key, String value) {
+        def reply = runOnKeyOwner(key) { newStringGroup().execute("set ${key} ${value}") }
+        def awaited = awaitReply(reply)
+        assert awaited == OKReply.INSTANCE : "seeding ${key} returned ${awaited}"
+    }
+
+    /**
+     * Reads a string value on the slot worker that owns {@code key}, through the real slot storage path.
+     *
+     * @param key the key to read
+     * @return the string value, or null when the key is absent
+     */
+    String readStringOnOwner(String key) {
+        def s = BaseCommand.slot(key, slotNumber)
+        def localPersist = LocalPersist.instance
+        return runOnKeyOwner(key) {
+            def g = newStringGroup()
+            def ctx = ShardContext.of(localPersist.oneSlot(s.slot()), g.servicesSnapshot())
+            def bytes = ShardStorage.get(ctx, ShardOpts.of(g), s, true, new Integer[0])
+            return bytes == null ? null : new String(bytes)
+        }
+    }
+
+    /**
+     * Runs {@code c} and returns how many {@code SlotHub} hand-offs it dispatched, so a spec can assert
+     * that a cross-slot hand-off really happened rather than only that a reply came back.
+     *
+     * @param c the closure to run
+     * @return the hand-off count delta
+     */
+    static long handoffDelta(Closure c) {
+        def before = SlotHub.handoffCount()
+        c.call()
+        // the target loop may still be running the body; give the counter a moment to settle
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < deadline && SlotHub.handoffCount() == before) {
+            Thread.sleep(5)
+        }
+        return SlotHub.handoffCount() - before
+    }
+
+    /**
+     * @param reply an integer reply, including the {@code IntegerReply.REPLY_0} / {@code REPLY_1}
+     *              singletons, which are anonymous {@code Reply} implementations rather than
+     *              {@code IntegerReply} instances
+     * @return the integer value the reply carries
+     */
+    static long integerOf(Reply reply) {
+        if (reply instanceof IntegerReply) {
+            return (reply as IntegerReply).integer
+        }
+        def sb = new StringBuilder()
+        reply.dumpForTest(sb, 0)
+        return Long.parseLong(sb.toString().trim())
+    }
+
+    /**
+     * Waits up to {@code timeoutSeconds} for an asynchronous observable, without blocking any event loop.
+     *
+     * @param cond           the condition to poll
+     * @param timeoutSeconds how long to wait
+     */
+    static void awaitTrue(Closure<Boolean> cond, long timeoutSeconds = 5) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+        while (System.nanoTime() < deadline) {
+            if (cond.call()) {
+                return
+            }
+            Thread.sleep(10)
+        }
+        assert cond.call()
     }
 
     /**
