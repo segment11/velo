@@ -53,6 +53,7 @@ import org.codehaus.groovy.ast.expr.MethodCallExpression;
 import org.codehaus.groovy.ast.expr.PostfixExpression;
 import org.codehaus.groovy.ast.expr.PrefixExpression;
 import org.codehaus.groovy.ast.expr.PropertyExpression;
+import org.codehaus.groovy.ast.expr.TupleExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.ast.stmt.BlockStatement;
 import org.codehaus.groovy.ast.stmt.ExpressionStatement;
@@ -90,7 +91,12 @@ public class TestFieldAccessCheck {
         /** Private or non-accessible field accessed via Groovy's {@code .@} operator. */
         DIRECT_FIELD("DIRECT .@"),
         /** Non-accessible method called from a test. */
-        INACCESSIBLE_METHOD("METHOD");
+        INACCESSIBLE_METHOD("METHOD"),
+        /**
+         * A property access whose receiver type could not be resolved, so the checker cannot decide whether
+         * it bypasses visibility. Informational only: it never changes the exit code.
+         */
+        UNRESOLVED_RECEIVER("UNRESOLVED");
 
         private final String label;
 
@@ -150,6 +156,7 @@ public class TestFieldAccessCheck {
      * @param groupByFile       whether to group output by test file instead of target member
      * @param crossPackageOnly  whether to show only cross-package findings
      * @param includeMethods    whether to include inaccessible method call findings
+     * @param showUnresolved    whether to list every unresolved-receiver property access
      * @param useColor          whether to emit ANSI colors
      * @param showHelp          whether to print usage text and exit
      */
@@ -161,6 +168,7 @@ public class TestFieldAccessCheck {
             boolean groupByFile,
             boolean crossPackageOnly,
             boolean includeMethods,
+            boolean showUnresolved,
             boolean useColor,
             boolean showHelp
     ) {
@@ -175,6 +183,7 @@ public class TestFieldAccessCheck {
      * @param expressionsResolved number of property expressions whose receiver type was resolved
      * @param fieldFindings       detected field/property visibility bypasses
      * @param methodFindings      detected inaccessible method calls
+     * @param unresolvedFindings  property accesses whose receiver type could not be resolved; informational
      */
     public record CheckResult(
             int filesScanned,
@@ -182,7 +191,8 @@ public class TestFieldAccessCheck {
             int expressionsChecked,
             int expressionsResolved,
             List<Finding> fieldFindings,
-            List<Finding> methodFindings
+            List<Finding> methodFindings,
+            List<Finding> unresolvedFindings
     ) {
     }
 
@@ -288,6 +298,7 @@ public class TestFieldAccessCheck {
     private final Map<String, ClassInfo> classes = new HashMap<>();
     private final List<Finding> fieldFindings = new ArrayList<>();
     private final List<Finding> methodFindings = new ArrayList<>();
+    private final List<Finding> unresolvedFindings = new ArrayList<>();
     private int expressionsChecked;
     private int expressionsResolved;
 
@@ -360,6 +371,7 @@ public class TestFieldAccessCheck {
         boolean groupByFile = false;
         boolean crossPackageOnly = false;
         boolean includeMethods = false;
+        boolean showUnresolved = false;
         Boolean explicitColor = null;
         boolean showHelp = false;
 
@@ -371,6 +383,7 @@ public class TestFieldAccessCheck {
                 case "--by-file" -> groupByFile = true;
                 case "--cross-package-only" -> crossPackageOnly = true;
                 case "--include-methods" -> includeMethods = true;
+                case "--show-unresolved" -> showUnresolved = true;
                 case "--color" -> explicitColor = Boolean.TRUE;
                 case "--no-color" -> explicitColor = Boolean.FALSE;
                 case "--dir" -> {
@@ -406,6 +419,7 @@ public class TestFieldAccessCheck {
                 groupByFile,
                 crossPackageOnly,
                 includeMethods,
+                showUnresolved,
                 useColor,
                 showHelp
         );
@@ -429,6 +443,7 @@ public class TestFieldAccessCheck {
                   --target-class <name>  Filter findings by accessed production class (FQN or simple name)
                   --cross-package-only   Show only cross-package visibility bypasses
                   --include-methods      Also report inaccessible method calls
+                  --show-unresolved      List every unresolved-receiver property access (informational)
                   --by-file              Group findings by test file instead of target class/member
                   --src                  Show the trimmed Groovy source line for each hit
                   --dir <path>           Project root directory (default: current directory)
@@ -454,6 +469,7 @@ public class TestFieldAccessCheck {
         classes.clear();
         fieldFindings.clear();
         methodFindings.clear();
+        unresolvedFindings.clear();
         expressionsChecked = 0;
         expressionsResolved = 0;
 
@@ -489,7 +505,8 @@ public class TestFieldAccessCheck {
                 expressionsChecked,
                 expressionsResolved,
                 filteredFields,
-                filteredMethods
+                filteredMethods,
+                List.copyOf(unresolvedFindings)
         );
     }
 
@@ -559,6 +576,8 @@ public class TestFieldAccessCheck {
         }
         sb.append(divider).append('\n');
 
+        appendUnresolvedSection(sb, result.unresolvedFindings(), options, color);
+
         List<Finding> displayed = new ArrayList<>(fields);
         if (options.includeMethods()) {
             displayed.addAll(methods);
@@ -582,6 +601,81 @@ public class TestFieldAccessCheck {
 
         appendCategorySummary(sb, displayed, color);
         return sb.toString();
+    }
+
+    /**
+     * Appends the informational unresolved-receiver section.
+     * <p>
+     * A property access whose receiver type the checker cannot resolve is a <b>hole</b>: a non-public field read
+     * through it is invisible. The section makes the size and the location of that hole reviewable instead of
+     * silently reporting zero issues. It never changes the exit code — only real findings do.
+     *
+     * @param sb        the report builder
+     * @param unresolved the unresolved-receiver findings
+     * @param options   formatting options
+     * @param color     whether to emit ANSI colors
+     */
+    private static void appendUnresolvedSection(
+            StringBuilder sb,
+            List<Finding> unresolved,
+            Options options,
+            boolean color
+    ) {
+        sb.append(" Unresolved rx : ").append(unresolved.isEmpty()
+                        ? style("0", ANSI_GREEN + ANSI_BOLD, color)
+                        : style(unresolved.size() + " property accesses the checker could NOT decide "
+                                + "(informational, exit code unaffected)", ANSI_YELLOW + ANSI_BOLD, color))
+                .append('\n');
+        if (unresolved.isEmpty()) {
+            return;
+        }
+
+        Map<String, Integer> byFile = new TreeMap<>();
+        for (Finding f : unresolved) {
+            byFile.merge(f.testFile(), 1, Integer::sum);
+        }
+        List<Map.Entry<String, Integer>> top = new ArrayList<>(byFile.entrySet());
+        top.sort(Map.Entry.<String, Integer>comparingByValue().reversed()
+                .thenComparing(Map.Entry.comparingByKey()));
+
+        sb.append(dividerOf(color)).append('\n');
+        sb.append(style("## Unresolved Receivers (informational)", ANSI_BOLD + ANSI_CYAN, color)).append('\n');
+        sb.append(" A property access whose receiver type could not be resolved is NOT checked. A non-public\n");
+        sb.append(" field read through such a receiver is invisible to this tool. Type the receiver (for\n");
+        sb.append(" example an explicitly typed closure parameter) to close the gap.\n");
+        sb.append('\n');
+        sb.append(String.format(" Distinct files : %d%n", byFile.size()));
+        sb.append(" Top files by unresolved count:\n");
+        int shown = 0;
+        for (Map.Entry<String, Integer> e : top) {
+            if (shown++ >= 10) {
+                break;
+            }
+            sb.append(String.format("   %5d  %s%n", e.getValue(), e.getKey()));
+        }
+        if (top.size() > 10) {
+            sb.append(String.format("   ... and %d more files%n", top.size() - 10));
+        }
+
+        if (options.showUnresolved()) {
+            sb.append('\n').append(style(" All unresolved property accesses:", ANSI_BOLD, color)).append('\n');
+            List<Finding> sorted = new ArrayList<>(unresolved);
+            sorted.sort(Comparator.comparing(Finding::testFile).thenComparingInt(Finding::line));
+            for (Finding f : sorted) {
+                sb.append(String.format("   %s:%d  [%s]  %s%n",
+                        f.testFile(), f.line(), f.accessKind(), f.expressionText()));
+                if (options.showSource() && f.sourceLine() != null && !f.sourceLine().isEmpty()) {
+                    sb.append("       ").append(style("↳ " + truncate(f.sourceLine(), 110), ANSI_DIM, color))
+                            .append('\n');
+                }
+            }
+        } else {
+            sb.append('\n').append(style(" (pass --show-unresolved to list every one)", ANSI_DIM, color)).append('\n');
+        }
+    }
+
+    private static String dividerOf(boolean color) {
+        return style("=".repeat(80), ANSI_CYAN, color);
     }
 
     private static void appendGroupedByMember(
@@ -734,6 +828,7 @@ public class TestFieldAccessCheck {
             case PRIVATE_FIELD -> style(raw, ANSI_MAGENTA + ANSI_BOLD, color);
             case DIRECT_FIELD -> style(raw, ANSI_RED + ANSI_BOLD, color);
             case INACCESSIBLE_METHOD -> style(raw, ANSI_CYAN + ANSI_BOLD, color);
+            case UNRESOLVED_RECEIVER -> style(raw, ANSI_DIM, color);
         };
     }
 
@@ -1348,6 +1443,18 @@ public class TestFieldAccessCheck {
             return;
         }
         if (recvType == null || !classes.containsKey(recvType)) {
+            // The receiver type is unknown, so the checker cannot decide whether this access bypasses
+            // visibility. Record it instead of dropping it silently: the residual gap is then visible and
+            // reviewable. It is informational only and never changes the exit code.
+            unresolvedFindings.add(new Finding(
+                    relFile, pe.getLineNumber(), testPkg,
+                    "<unresolved>", "",
+                    prop, isWrite ? "WRITE" : "READ", Category.UNRESOLVED_RECEIVER,
+                    "receiver type of '" + objExpr.getText() + "' could not be resolved",
+                    "Type the receiver (e.g. an explicitly typed closure parameter or a typed local) "
+                            + "so the checker can resolve it",
+                    pe.getText(), lineAt(sourceLines, pe.getLineNumber())
+            ));
             return;
         }
         expressionsResolved++;
@@ -1521,6 +1628,27 @@ public class TestFieldAccessCheck {
                 first.visibilityLabel() + " method in " + first.pkg,
                 fix, mce.getText(), lineAt(sourceLines, mce.getLineNumber())
         ));
+    }
+
+    /**
+     * Groovy collection methods whose single closure parameter receives the element type, so an untyped named
+     * parameter can be bound from the receiver's generic signature.
+     */
+    private static final Set<String> ITERATION_METHODS = Set.of(
+            "each", "eachWithIndex", "reverseEach", "collect", "collectMany", "collectEntries",
+            "find", "findAll", "findResult", "findIndex", "any", "every", "count", "sum",
+            "min", "max", "sort", "toSorted", "unique", "groupBy", "removeAll", "retainAll",
+            "split", "takeWhile", "dropWhile", "flatten");
+
+    private static List<Expression> argumentExpressions(MethodCallExpression call) {
+        Expression args = call.getArguments();
+        if (args instanceof ArgumentListExpression ale) {
+            return ale.getExpressions();
+        }
+        if (args instanceof TupleExpression te) {
+            return te.getExpressions();
+        }
+        return args == null ? List.of() : List.of(args);
     }
 
     private static String lineAt(List<String> lines, int oneBasedLine) {
@@ -1744,8 +1872,8 @@ public class TestFieldAccessCheck {
                     public void visitMethodCallExpression(MethodCallExpression call) {
                         String mname = call.getMethodAsString();
                         String prevIt = tr.varTypes.get("it");
-                        if ("each".equals(mname) || "collect".equals(mname) || "find".equals(mname)
-                                || "findAll".equals(mname) || "any".equals(mname) || "every".equals(mname)) {
+                        List<String> boundNames = new ArrayList<>();
+                        if (ITERATION_METHODS.contains(mname)) {
                             String elem = tr.inferElemType(call.getObjectExpression());
                             if (elem == null) {
                                 String rt = tr.inferExprType(call.getObjectExpression());
@@ -1755,6 +1883,20 @@ public class TestFieldAccessCheck {
                             }
                             if (elem != null) {
                                 tr.varTypes.put("it", elem);
+                                // An UNTYPED named closure parameter is the biggest remaining hole: without this
+                                // binding `list.each { x -> x.privateField }` resolves nothing and is invisible.
+                                // An explicitly typed parameter still wins, because visitClosureExpression below
+                                // overwrites the binding with the declared type.
+                                for (Expression arg : argumentExpressions(call)) {
+                                    if (arg instanceof ClosureExpression ce && ce.getParameters() != null
+                                            && ce.getParameters().length > 0) {
+                                        String pname = ce.getParameters()[0].getName();
+                                        if (!tr.varTypes.containsKey(pname)) {
+                                            tr.varTypes.put(pname, elem);
+                                            boundNames.add(pname);
+                                        }
+                                    }
+                                }
                             }
                         }
                         super.visitMethodCallExpression(call);
@@ -1762,6 +1904,9 @@ public class TestFieldAccessCheck {
                             tr.varTypes.put("it", prevIt);
                         } else {
                             tr.varTypes.remove("it");
+                        }
+                        for (String n : boundNames) {
+                            tr.varTypes.remove(n);
                         }
                         checkMethodAccess(relFile, sourceLines, finalTestPkg, callerClassInternal, tr, call);
                     }

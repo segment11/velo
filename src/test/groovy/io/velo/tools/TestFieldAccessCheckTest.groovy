@@ -284,6 +284,104 @@ class CleanTest {
         !res.methodFindings().any { it.memberName() == 'protectedHelper(0 args)' && it.testFile().contains('AlphaAccessTest') }
     }
 
+    def 'test an untyped named closure parameter is resolved from the element type'() {
+        given: 'the same violation twice: once with a typed closure parameter, once with an untyped one'
+        def root = createFixtureProject()
+        writeText(root.resolve('src/test/groovy/io/velo/eps/UntypedClosureParamTest.groovy'), '''
+package io.velo.eps
+
+import io.velo.alpha.SampleHolder
+
+class UntypedClosureParamTest {
+    def 'test typed parameter'() {
+        given:
+        def h = new SampleHolder()
+
+        when:
+        def typed = h.children().every { SampleHolder elem -> elem.pkgCount >= 0 }
+
+        then:
+        typed
+    }
+
+    def 'test untyped parameter'() {
+        given:
+        def h = new SampleHolder()
+
+        when:
+        def untyped = h.children().every { elem -> elem.pkgCount >= 0 }
+
+        then:
+        untyped
+    }
+}
+''')
+
+        when:
+        def res = new TestFieldAccessCheck().run(TestFieldAccessCheck.parseArgs([
+                'UntypedClosureParamTest', '--dir', root.toString(), '--no-color'
+        ] as String[]))
+
+        then: 'the untyped parameter is bound from ArrayList<SampleHolder>, so both shapes are reported'
+        res.fieldFindings().count { it.memberName() == 'pkgCount' } == 2
+        res.fieldFindings().findAll { it.memberName() == 'pkgCount' }.every {
+            it.category() == TestFieldAccessCheck.Category.CROSS_PACKAGE
+        }
+    }
+
+    def 'test an unresolved receiver is reported informationally and does not change the exit code'() {
+        given: 'a property access on a receiver whose type the checker cannot resolve'
+        def root = createFixtureProject()
+        writeText(root.resolve('src/test/groovy/io/velo/zeta/UnresolvedReceiverTest.groovy'), '''
+package io.velo.zeta
+
+class UnresolvedReceiverTest {
+    def 'test opaque receiver'() {
+        given:
+        def opaque = someUnknownFactory()
+
+        when:
+        def v = opaque.whatever
+
+        then:
+        v == null
+    }
+
+    private Object someUnknownFactory() {
+        return new Object()
+    }
+}
+''')
+
+        when:
+        def res = new TestFieldAccessCheck().run(TestFieldAccessCheck.parseArgs([
+                'UnresolvedReceiverTest', '--dir', root.toString(), '--no-color'
+        ] as String[]))
+
+        then: 'it is recorded as UNRESOLVED_RECEIVER, not silently dropped'
+        res.unresolvedFindings().any {
+            it.category() == TestFieldAccessCheck.Category.UNRESOLVED_RECEIVER &&
+                    it.memberName() == 'whatever' &&
+                    it.expressionText().contains('opaque.whatever')
+        }
+        and: 'and it is not a field finding, so the exit code stays 0'
+        res.fieldFindings().isEmpty()
+        res.methodFindings().isEmpty()
+
+        when: 'the CLI runs on the same file'
+        def cli = runCli('UnresolvedReceiverTest', '--dir', root.toString(), '--no-color', '--show-unresolved')
+
+        then:
+        cli.code == 0
+        (cli.out as String).contains('Unresolved Receivers (informational)')
+        (cli.out as String).contains('opaque.whatever')
+        and: 'and without the flag only the summary is printed'
+        def summary = runCli('UnresolvedReceiverTest', '--dir', root.toString(), '--no-color')
+        summary.code == 0
+        (summary.out as String).contains('Unresolved Receivers (informational)')
+        !(summary.out as String).contains('opaque.whatever')
+    }
+
     def 'test CLI modes, filters, pretty formatting, and exit codes'() {
         given:
         def root = createFixtureProject()
