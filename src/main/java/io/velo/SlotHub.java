@@ -11,7 +11,6 @@ import java.util.function.Consumer;
 
 import io.activej.async.callback.AsyncComputation;
 import io.activej.promise.Promise;
-import io.activej.promise.SettablePromise;
 import io.activej.reactor.Reactor;
 import io.velo.persist.LocalPersist;
 import org.slf4j.Logger;
@@ -36,6 +35,8 @@ public final class SlotHub {
 
     private static final AtomicLong POST_FAILURE_COUNT = new AtomicLong();
 
+    private static final AtomicLong HANDOFF_COUNT = new AtomicLong();
+
     private SlotHub() {
     }
 
@@ -45,13 +46,28 @@ public final class SlotHub {
     }
 
     /**
+     * @return the number of hand-offs actually dispatched to a slot worker other than the caller's
+     * <p>
+     * Counts only the branches that cross a thread boundary: the inline branches (the caller already
+     * owns the slot, or the slot has no loop) never increment it. A spec can therefore assert that a
+     * command really reached its target worker.
+     */
+    public static long handoffCount() {
+        return HANDOFF_COUNT.get();
+    }
+
+    /**
      * Runs {@code fn} on the target slot's owner thread and returns a promise confined to the
      * caller's reactor.
      * <p>
-     * Keeps all three branches of {@code OneSlot.asyncCall}: inline when the caller already owns the
-     * slot, {@code Promise.ofFuture(loop.submit(...))} when the caller is on a reactor, and a
-     * {@code SettablePromise} completed from the target loop otherwise. This is the
-     * {@code asyncRun}-shaped primitive: its inline branch returns a failed promise and never throws.
+     * Keeps the inline / reactor branches of {@code OneSlot.asyncCall}: inline when the caller already
+     * owns the slot, {@code Promise.ofFuture(loop.submit(...))} when the caller is on a reactor. This is
+     * the {@code asyncRun}-shaped primitive: its inline branch returns a failed promise and never throws.
+     * <p>
+     * An ActiveJ promise may only be completed by the thread that created <b>and</b> subscribes it —
+     * {@code AbstractPromise} keeps {@code result} / {@code exception} / {@code next} in plain
+     * non-volatile fields — so a caller with neither the slot nor a reactor gets a failed promise
+     * naming {@link #invokeFuture} instead of a promise published to a foreign loop thread.
      *
      * @param slot     the target slot
      * @param fallback the services to fall back to per component
@@ -82,18 +98,11 @@ public final class SlotHub {
         }
 
         if (Reactor.getCurrentReactorOrNull() != null) {
+            HANDOFF_COUNT.incrementAndGet();
             return Promise.ofFuture(loop.submit(AsyncComputation.of(() -> fn.apply(ShardContext.of(oneSlot, fallback)))));
         }
 
-        SettablePromise<T> promise = new SettablePromise<>();
-        loop.execute(() -> {
-            try {
-                promise.set(fn.apply(ShardContext.of(oneSlot, fallback)));
-            } catch (Exception e) {
-                promise.setException(e);
-            }
-        });
-        return promise;
+        return Promise.ofException(offReactor("invoke", "invokeFuture"));
     }
 
     /**
@@ -102,6 +111,10 @@ public final class SlotHub {
      * <p>
      * There is no aggregator argument: the {@code ShardFn} at argument position 2 <b>is</b> the
      * boundary-crossing function, and the R1 capture check inspects it.
+     * <p>
+     * Off-reactor this only succeeds when every initialized slot resolved inline, i.e. when the
+     * aggregated future is already complete and nothing crossed a thread boundary; otherwise the
+     * caller gets a failed promise naming {@link #invokeAllFuture}.
      *
      * @param slots    the target slots
      * @param fallback the services to fall back to per component
@@ -115,15 +128,16 @@ public final class SlotHub {
             // Promise.ofFuture captures the caller's reactor and bounces the completion back to it
             return Promise.ofFuture(aggregated);
         }
-        SettablePromise<List<T>> promise = new SettablePromise<>();
-        aggregated.whenComplete((r, e) -> {
-            if (e != null) {
-                promise.setException(unwrap(e));
-            } else {
-                promise.set(r);
-            }
-        });
-        return promise;
+        if (!aggregated.isDone()) {
+            // Still pending means at least one slot body was dispatched to another loop thread, and an
+            // ActiveJ promise cannot be completed from there.
+            return Promise.ofException(offReactor("invokeAll", "invokeAllFuture"));
+        }
+        try {
+            return Promise.of(aggregated.join());
+        } catch (CompletionException e) {
+            return Promise.ofException(unwrap(e));
+        }
     }
 
     /**
@@ -132,7 +146,8 @@ public final class SlotHub {
      * Deliberately not {@code Promises.all}: ActiveJ's promise reducer is reactor-confined (its
      * listener list and counter are plain fields), so a fan-out whose per-slot promises complete on
      * <b>different</b> loop threads from a foreign caller races it and intermittently hangs.
-     * {@code CompletableFuture} is thread-safe by construction.
+     * {@code CompletableFuture} is thread-safe by construction, and {@link #invokeToFuture} never
+     * creates an ActiveJ promise that a foreign thread would complete.
      */
     @SuppressWarnings("unchecked")
     private static <T> CompletableFuture<List<T>> aggregate(Collection<Short> slots, ShardServices fallback,
@@ -145,7 +160,7 @@ public final class SlotHub {
         }
         var futures = (CompletableFuture<T>[]) new CompletableFuture[initialized.size()];
         for (int i = 0; i < initialized.size(); i++) {
-            futures[i] = invoke(initialized.get(i), fallback, fn).toCompletableFuture();
+            futures[i] = invokeToFuture(initialized.get(i), fallback, fn);
         }
         return CompletableFuture.allOf(futures).thenApply(v -> {
             var out = new ArrayList<T>(futures.length);
@@ -154,6 +169,51 @@ public final class SlotHub {
             }
             return out;
         });
+    }
+
+    /**
+     * Runs {@code fn} on the target slot's owner thread and returns a thread-safe future.
+     * <p>
+     * The {@code CompletableFuture} is created on the caller thread and completed on the target loop
+     * thread; {@code CompletableFuture} is thread-safe by construction, so subscribing from the caller
+     * while the worker completes is safe. The uninitialized, inline and no-loop branches return an
+     * already-completed future, so nothing is ever handed to a foreign thread in those cases.
+     *
+     * @param slot     the target slot
+     * @param fallback the services to fall back to per component
+     * @param fn       the hand-off function
+     * @param <T>      the result type
+     * @return the future of the result
+     */
+    private static <T> CompletableFuture<T> invokeToFuture(short slot, ShardServices fallback, ShardFn<T> fn) {
+        if (!localPersist.isOneSlotInitialized(slot)) {
+            return CompletableFuture.failedFuture(new IllegalStateException("slot not initialized, slot=" + slot));
+        }
+        var oneSlot = localPersist.oneSlot(slot);
+        if (oneSlot.isOwnedByCurrentThread()) {
+            try {
+                return CompletableFuture.completedFuture(fn.apply(ShardContext.of(oneSlot, fallback)));
+            } catch (Exception e) {
+                return CompletableFuture.failedFuture(e);
+            }
+        }
+
+        var loop = oneSlot.getSlotWorkerEventloop();
+        if (loop == null) {
+            try {
+                return CompletableFuture.completedFuture(fn.apply(ShardContext.of(oneSlot, fallback)));
+            } catch (Exception e) {
+                return CompletableFuture.failedFuture(e);
+            }
+        }
+
+        HANDOFF_COUNT.incrementAndGet();
+        return loop.submit(AsyncComputation.of(() -> fn.apply(ShardContext.of(oneSlot, fallback))));
+    }
+
+    private static IllegalStateException offReactor(String method, String replacement) {
+        return new IllegalStateException("SlotHub." + method + " needs the slot owner thread or a current reactor; "
+                + "an off-reactor caller must use SlotHub." + replacement + " instead");
     }
 
     private static Exception unwrap(Throwable t) {
@@ -205,6 +265,7 @@ public final class SlotHub {
             return;
         }
 
+        HANDOFF_COUNT.incrementAndGet();
         loop.execute(() -> {
             try {
                 fn.accept(ShardContext.of(oneSlot, fallback));
@@ -218,6 +279,9 @@ public final class SlotHub {
     /**
      * Off-reactor variant of {@link #invoke}, for callers with no reactor (the launcher thread, a
      * topology writer, tests).
+     * <p>
+     * Returns a thread-safe {@link CompletableFuture}: it is created on the caller thread and completed
+     * on the target loop thread, so no ActiveJ promise ever crosses a thread boundary.
      *
      * @param slot     the target slot
      * @param fallback the services to fall back to per component
@@ -226,7 +290,7 @@ public final class SlotHub {
      * @return the future of the result
      */
     public static <T> CompletableFuture<T> invokeFuture(short slot, ShardServices fallback, ShardFn<T> fn) {
-        return invoke(slot, fallback, fn).toCompletableFuture();
+        return invokeToFuture(slot, fallback, fn);
     }
 
     /**

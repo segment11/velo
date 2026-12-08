@@ -129,16 +129,32 @@ class SlotHubTest extends Specification {
         err.get().message.contains('boom')
     }
 
-    def 'test invoke from a non reactor thread uses the settable promise fallback'() {
+    def 'test invoke from a non reactor thread fails loudly and names invoke future'() {
         given:
         def slot = (short) 1
+        def ran = new AtomicReference<Boolean>()
         when: 'a foreign thread with no reactor calls invoke'
-        def v = harness.runOnForeignThread {
-            SlotHub.invoke(slot, ShardServices.unbound(), { ctx -> 7L } as ShardFn)
-                    .toCompletableFuture().get(5, TimeUnit.SECONDS)
+        def p = harness.runOnForeignThread {
+            SlotHub.invoke(slot, ShardServices.unbound(), { ctx ->
+                ran.set(true)
+                return 7L
+            } as ShardFn)
         }
-        then:
-        v == 7L
+        then: 'the promise is already failed, so no ActiveJ promise is ever completed across a thread boundary'
+        p.isComplete()
+        p.getException() instanceof IllegalStateException
+        p.getException().message.contains('invokeFuture')
+        and: 'the hand-off body never ran on the target loop'
+        !ran.get()
+    }
+
+    def 'test slot hub never completes an activej settable promise from a foreign thread'() {
+        given: 'the source of the single hand-off primitive'
+        def src = new File('src/main/java/io/velo/SlotHub.java')
+        when:
+        def text = src.text
+        then: 'no SettablePromise is created anywhere, so none can be set from a thread other than its subscriber'
+        !text.contains('SettablePromise')
     }
 
     def 'test invoke all preserves input order and skips uninitialized slots'() {
@@ -254,6 +270,37 @@ class SlotHubTest extends Specification {
         f.get(5, TimeUnit.SECONDS) == slots
     }
 
+    def 'test invoke future on an uninitialized slot returns a failed future'() {
+        when:
+        def f = harness.runOnForeignThread {
+            SlotHub.invokeFuture((short) 99, ShardServices.unbound(), { ctx -> 1L } as ShardFn)
+        }
+        f.get(5, TimeUnit.SECONDS)
+        then:
+        def e = thrown(java.util.concurrent.ExecutionException)
+        e.cause.message.contains('slot not initialized')
+    }
+
+    def 'test invoke future without an event loop runs inline and fails the future'() {
+        given:
+        def slot = (short) 0
+        def oneSlot = localPersist.oneSlot(slot)
+        def bound = oneSlot.getSlotWorkerEventloop()
+        oneSlot.setSlotWorkerEventloop(null)
+        when:
+        def f = harness.runOnForeignThread {
+            SlotHub.invokeFuture(slot, ShardServices.unbound(), { ctx ->
+                throw new IllegalStateException('no loop future boom')
+            } as ShardFn)
+        }
+        f.get(5, TimeUnit.SECONDS)
+        then:
+        def e = thrown(java.util.concurrent.ExecutionException)
+        e.cause.message.contains('no loop future boom')
+        cleanup:
+        oneSlot.setSlotWorkerEventloop(bound)
+    }
+
     def 'test shard context of with fallback uses the fallback services'() {
         given: 'the byPass / uninitialized-slot path: a null slot, so every component falls back'
         def fb = fallbackOf(7)
@@ -336,24 +383,40 @@ class SlotHubTest extends Specification {
         oneSlot.setSlotWorkerEventloop(bound)
     }
 
-    def 'test invoke from a non reactor thread propagates the exception'() {
+    def 'test invoke from a non reactor thread does not run the body'() {
         given:
         def slot = (short) 1
-        def err = new AtomicReference<Throwable>()
-        def done = new CountDownLatch(1)
+        def ran = new AtomicReference<Boolean>()
         when:
-        harness.runOnForeignThread {
+        def p = harness.runOnForeignThread {
             SlotHub.invoke(slot, ShardServices.unbound(), { ctx ->
+                ran.set(true)
                 throw new IllegalStateException('settable boom')
-            } as ShardFn).whenException { e ->
-                err.set(e)
-                done.countDown()
-            }
+            } as ShardFn)
+        }
+        then: 'the failure is the off-reactor contract, not the body exception'
+        p.getException() instanceof IllegalStateException
+        p.getException().message.contains('invokeFuture')
+        !p.getException().message.contains('settable boom')
+        !ran.get()
+    }
+
+    def 'test invoke all from a non reactor thread fails loudly when a slot is foreign'() {
+        given: 'both slots belong to slot workers, so at least one body would cross a thread boundary'
+        def slots = [(short) 0, (short) 1]
+        def ran = new AtomicReference<Boolean>()
+        when:
+        def p = harness.runOnForeignThread {
+            SlotHub.invokeAll(slots, ShardServices.unbound(), { ctx ->
+                ran.set(true)
+                return 1L
+            } as ShardFn)
         }
         then:
-        done.await(5, TimeUnit.SECONDS)
-        err.get() != null
-        err.get().message.contains('settable boom')
+        p.isComplete()
+        p.getException() instanceof IllegalStateException
+        p.getException().message.contains('invokeAllFuture')
+        !ran.get()
     }
 
     def 'test post on an uninitialized slot counts a failure and does not throw'() {

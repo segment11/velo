@@ -221,9 +221,9 @@ class LocalPersistTest extends Specification {
         localPersist.addOneSlot(slot, eventloop)
         def oneSlot = localPersist.oneSlot(slot)
 
-        when: 'SlotHub.invoke dispatches to the slot eventloop thread (the deleted asyncCall did the same)'
-        def result = SlotHub.invoke(slot, ShardServices.unbound(), { ctx -> 42L } as ShardFn)
-                .toCompletableFuture().get(5, TimeUnit.SECONDS)
+        when: 'the off-reactor primitive dispatches to the slot eventloop thread (the deleted asyncCall did the same)'
+        def result = SlotHub.invokeFuture(slot, ShardServices.unbound(), { ctx -> 42L } as ShardFn)
+                .get(5, TimeUnit.SECONDS)
 
         then:
         result == 42L
