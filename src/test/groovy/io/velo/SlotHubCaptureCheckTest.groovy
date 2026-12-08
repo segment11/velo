@@ -1,8 +1,14 @@
 package io.velo
 
+import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 
+import groovyjarjarasm.asm.ClassWriter
+import groovyjarjarasm.asm.Handle
+import groovyjarjarasm.asm.MethodVisitor
+import groovyjarjarasm.asm.Opcodes
+import groovyjarjarasm.asm.Type
 import io.velo.tools.SlotHubCaptureCheck
 import spock.lang.Specification
 
@@ -23,6 +29,49 @@ class SlotHubCaptureCheckTest extends Specification {
 
     static final String FIXTURE = 'io.velo.SlotHubCaptureFixture'
     static final List<String> FIXTURE_OWNER = ['io/velo/SlotHubCaptureFixture']
+
+    /** The synthetic class the ASM-built operand-stack shapes are written into. */
+    static final String ASM_FQCN = 'io.velo.SlotHubCaptureAsmFixture'
+
+    /** The {@code LambdaMetafactory.metafactory} bootstrap method handle the scanner keys on. */
+    static Handle lambdaBsm() {
+        return new Handle(Opcodes.H_INVOKESTATIC, 'java/lang/invoke/LambdaMetafactory', 'metafactory',
+                '(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;' +
+                        'Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;' +
+                        'Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;', false)
+    }
+
+    /**
+     * A static impl handle, so R1 clause 1 cannot fire: the only way a synthetic shape is reported is
+     * clause 2 (a captured argument of type {@code io/velo/BaseCommand}).
+     */
+    static Handle staticImpl() {
+        return new Handle(Opcodes.H_INVOKESTATIC, 'io/velo/BaseCommand', 'getSlotNumber', '()I', false)
+    }
+
+    /**
+     * Writes a one-method class holding exactly {@code body} into a fresh temp directory.
+     *
+     * @param methodName the method to emit
+     * @param body       emits the instructions
+     * @return the temp class root
+     */
+    static Path writeAsmClass(String methodName, Closure<MethodVisitor> body) {
+        def dir = Files.createTempDirectory('slothub-capture-asm')
+        def internal = ASM_FQCN.replace('.', '/')
+        def cw = new ClassWriter(0)
+        cw.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, internal, null, 'java/lang/Object', null)
+        def mv = cw.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, methodName, '()V', null, null)
+        mv.visitCode()
+        body.call(mv)
+        mv.visitMaxs(8, 16)
+        mv.visitEnd()
+        cw.visitEnd()
+        def out = dir.resolve(internal + '.class')
+        Files.createDirectories(out.parent)
+        Files.write(out, cw.toByteArray())
+        return dir
+    }
 
     static List<String> methodsOf(SlotHubCaptureCheck.Report r) {
         r.r1.collect { it.method() }.unique()
@@ -160,6 +209,219 @@ class SlotHubCaptureCheckTest extends Specification {
         SlotHubCaptureCheck.LAST_NON_CONVERGED.isEmpty()
     }
 
+    def 'test inherited fields and methods are kept in separate sets'() {
+        when:
+        def inherited = SlotHubCaptureCheck.inheritedMembers()
+        then: 'snowFlake / localPersist are BaseCommand instance fields'
+        inherited.fields().contains('snowFlake')
+        inherited.fields().contains('localPersist')
+        inherited.fields().contains('dictMap')
+        and: 'servicesSnapshot is an instance method'
+        inherited.methods().contains('servicesSnapshot')
+        and: 'and neither set leaks into the other'
+        !inherited.fields().contains('servicesSnapshot')
+        !inherited.methods().contains('snowFlake')
+        !inherited.methods().contains('localPersist')
+    }
+
+    def 'test the scan tells an inherited method apart from an inherited field'() {
+        given: 'a closure that names an inherited METHOD without calling it, so it stays a VariableExpression'
+        def dir = Files.createTempDirectory('slothub-capture-method-name')
+        Files.writeString(dir.resolve('MethodNameCommand.groovy'), '''
+package io.velo
+
+import io.velo.persist.OneSlot
+
+class MethodNameCommand extends BaseCommand {
+    void handOff(OneSlot oneSlot) {
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), { ctx -> servicesSnapshot } as ShardFn)
+    }
+}
+''')
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(dir, [], false)
+        then: 'a merged field/method set would mislabel it as a field'
+        violationsOf(r, 'handOff').contains('invoke@2')
+        r.r1.find { it.method() == 'handOff' }.reason().contains('enclosing method servicesSnapshot')
+        cleanup:
+        dir.toFile().deleteDir()
+    }
+
+    def 'test the inherited member rule is scoped to base command subclasses'() {
+        given: 'a Groovy class that does not extend BaseCommand yet names one of its members'
+        def dir = Files.createTempDirectory('slothub-capture-not-a-command')
+        Files.writeString(dir.resolve('NotACommand.groovy'), '''
+package io.velo
+
+import io.velo.persist.OneSlot
+
+class NotACommand {
+    void handOff(OneSlot oneSlot) {
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), { ctx -> snowFlake } as ShardFn)
+    }
+}
+''')
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(dir, [], false)
+        then: 'snowFlake is not a member of this class, so applying the inherited set here is a false positive'
+        r.r1.isEmpty()
+        cleanup:
+        dir.toFile().deleteDir()
+    }
+
+    def 'test the superclass chain walk decides the inherited member rule'() {
+        given: 'three hand-off closures naming an inherited BaseCommand field, in classes with different superclasses'
+        def dir = Files.createTempDirectory('slothub-capture-chain')
+        Files.writeString(dir.resolve('Chain.groovy'), '''
+package io.velo
+
+import io.velo.persist.OneSlot
+
+class ReachesObject extends java.util.ArrayList {
+    void handOffReachesObject(OneSlot oneSlot) {
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), { ctx -> snowFlake } as ShardFn)
+    }
+}
+
+class UnknownDottedSuper extends com.example.NotOnTheClasspath {
+    void handOffUnknownDotted(OneSlot oneSlot) {
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), { ctx -> snowFlake } as ShardFn)
+    }
+}
+
+class UnknownSimpleSuper extends NotOnTheClasspathEither {
+    void handOffUnknownSimple(OneSlot oneSlot) {
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), { ctx -> snowFlake } as ShardFn)
+    }
+}
+''')
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(dir, [], false)
+        then: 'a chain that reaches Object without a hand-off owner must NOT get the inherited set'
+        violationsOf(r, 'handOffReachesObject').isEmpty()
+        and: 'an undecidable chain applies the rule rather than silently assuming "not a BaseCommand"'
+        violationsOf(r, 'handOffUnknownDotted').contains('invoke@2')
+        violationsOf(r, 'handOffUnknownSimple').contains('invoke@2')
+        cleanup:
+        dir.toFile().deleteDir()
+    }
+
+    def 'test a failed semantic analysis pass is recorded and falls back to the parsed ast'() {
+        given: 'a source whose import cannot be resolved, so the semantic-analysis pass fails'
+        def dir = Files.createTempDirectory('slothub-capture-no-resolve')
+        Files.writeString(dir.resolve('NoResolve.groovy'), '''
+package io.velo
+
+import com.example.NotOnTheClasspath
+import io.velo.persist.OneSlot
+
+class NoResolve extends BaseCommand {
+    void handOff(OneSlot oneSlot) {
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), { ctx -> snowFlake } as ShardFn)
+    }
+}
+''')
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(dir, [], true)
+        then: 'the degraded path is visible instead of silent'
+        SlotHubCaptureCheck.LAST_GROOVY_RESOLVE_FALLBACKS.contains('NoResolve.groovy')
+        and: 'and the parsed-only AST still finds the capture'
+        violationsOf(r, 'handOff').contains('invoke@2')
+        cleanup:
+        dir.toFile().deleteDir()
+    }
+
+    def 'test a missing class resource fails loudly'() {
+        when:
+        def cn = SlotHubCaptureCheck.readClassOrFail('io/velo/BaseCommand')
+        then:
+        cn.name == 'io/velo/BaseCommand'
+        when:
+        SlotHubCaptureCheck.readClassOrFail('io/velo/NoSuchClassAtAll')
+        then: 'a degraded inherited-member set would silently report a real capture as clean'
+        thrown(IllegalStateException)
+    }
+
+    def 'test a groovy parse error fails loudly'() {
+        given: 'a source file the parser cannot handle'
+        def dir = Files.createTempDirectory('slothub-capture-broken')
+        Files.writeString(dir.resolve('Broken.groovy'), 'class Broken { void m( { }')
+        when:
+        SlotHubCaptureCheck.scanGroovySources(dir, [], false)
+        then: 'skipping it would drop every hand-off closure it contains from the R1 result'
+        thrown(IllegalStateException)
+        cleanup:
+        dir.toFile().deleteDir()
+    }
+
+    def 'test each groovy file is parsed exactly once'() {
+        given:
+        def src = Paths.get('src/test/groovy')
+        def file = ['SlotHubCaptureGroovyFixture.groovy']
+        when: 'the resolved path is used'
+        def before = SlotHubCaptureCheck.PARSE_COUNT.get()
+        SlotHubCaptureCheck.scanGroovySources(src, file, true)
+        def resolvedParses = SlotHubCaptureCheck.PARSE_COUNT.get() - before
+        then: 'the CompilationUnit is the only parse when semantic analysis succeeds'
+        resolvedParses == 1
+        and: 'and no file had to fall back to the parsed-only AST'
+        SlotHubCaptureCheck.LAST_GROOVY_RESOLVE_FALLBACKS.isEmpty()
+        when: 'the parsed-only path is pinned'
+        before = SlotHubCaptureCheck.PARSE_COUNT.get()
+        SlotHubCaptureCheck.scanGroovySources(src, file, false)
+        then: 'it parses once too'
+        SlotHubCaptureCheck.PARSE_COUNT.get() - before == 1
+    }
+
+    def 'test an operand stack underflow fails the method closed'() {
+        given: 'a hand-off call whose arguments were never pushed onto the modelled stack'
+        def dir = writeAsmClass('underflow', { MethodVisitor mv ->
+            mv.visitInvokeDynamicInsn('get', '()Lio/velo/ShardFn;', lambdaBsm(),
+                    Type.getMethodType('()V'), staticImpl(), Type.getMethodType('()V'))
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, 'io/velo/SlotHub', 'invoke',
+                    '(SLio/velo/ShardServices;Lio/velo/ShardFn;)Lio/activej/promise/Promise;', false)
+            mv.visitInsn(Opcodes.POP)
+            mv.visitInsn(Opcodes.RETURN)
+        })
+        when:
+        SlotHubCaptureCheck.scanClasses([dir], [ASM_FQCN], [])
+        then: 'the model stopped tracking the method, so reporting it clean would be a lie'
+        SlotHubCaptureCheck.LAST_POISONED.contains(ASM_FQCN + '#underflow')
+        cleanup:
+        dir.toFile().deleteDir()
+    }
+
+    def 'test dup x2 form 1 keeps the middle slot lambda attribution'() {
+        given: 'JVMS 6.5 dup_x2 form 1: ..., value3, value2, value1 -> ..., value1, value3, value2, value1'
+        def dir = writeAsmClass('dupX2MiddleSlot', { MethodVisitor mv ->
+            mv.visitInsn(Opcodes.ACONST_NULL)
+            mv.visitInsn(Opcodes.ACONST_NULL)
+            mv.visitInvokeDynamicInsn('get', '(Lio/velo/BaseCommand;)Lio/velo/ShardFn;', lambdaBsm(),
+                    Type.getMethodType('()V'), staticImpl(), Type.getMethodType('()V'))
+            mv.visitInsn(Opcodes.ACONST_NULL)
+            mv.visitInsn(Opcodes.DUP_X2)
+            mv.visitVarInsn(Opcodes.ASTORE, 5)
+            mv.visitVarInsn(Opcodes.ASTORE, 6)
+            mv.visitVarInsn(Opcodes.ASTORE, 7)
+            mv.visitVarInsn(Opcodes.ASTORE, 8)
+            mv.visitInsn(Opcodes.ICONST_0)
+            mv.visitInsn(Opcodes.ACONST_NULL)
+            mv.visitVarInsn(Opcodes.ALOAD, 6)
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, 'io/velo/SlotHub', 'invoke',
+                    '(SLio/velo/ShardServices;Lio/velo/ShardFn;)Lio/activej/promise/Promise;', false)
+            mv.visitInsn(Opcodes.POP)
+            mv.visitInsn(Opcodes.RETURN)
+        })
+        when:
+        def r = SlotHubCaptureCheck.scanClasses([dir], [ASM_FQCN], [])
+        then: 'local 6 holds the middle slot, so the captured-argument violation must survive the DUP_X2'
+        violationsOf(r, 'dupX2MiddleSlot').contains('invoke@2')
+        and: 'and the 1-slot model must not poison the method'
+        !SlotHubCaptureCheck.LAST_POISONED.contains(ASM_FQCN + '#dupX2MiddleSlot')
+        cleanup:
+        dir.toFile().deleteDir()
+    }
+
     def 'test groovy fixture closure inside supplier ex of is rejected'() {
         when:
         def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
@@ -220,6 +482,52 @@ class SlotHubCaptureCheckTest extends Specification {
         violationsOf(r, 'closurePassingAnAllowlistedMemberAsAnArgument').isEmpty()
     }
 
+    def 'test groovy fixture method call on an enclosing instance field is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
+                ['SlotHubCaptureGroovyFixture.groovy'])
+        then: 'nextId / incRaw are declared on the field type, not on the enclosing class'
+        violationsOf(r, 'closureCallingAMethodOnAnInheritedField').contains('invoke@2')
+        violationsOf(r, 'closureCallingAMethodOnAnInheritedCompressStats').contains('invoke@2')
+        and: 'an allowlisted property name must not hide the enclosing field receiver'
+        violationsOf(r, 'closureReadingAnAllowlistedPropertyOfAnEnclosingField').contains('invoke@2')
+        violationsOf(r, 'closureReadingAPropertyOfThis').contains('invoke@2')
+        violationsOf(r, 'closureCallingAnEnclosingMethodNameOnAnEnclosingField').contains('invoke@2')
+    }
+
+    def 'test groovy fixture object method call on this is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
+                ['SlotHubCaptureGroovyFixture.groovy'])
+        then: 'toString is not declared on the enclosing class, but this still crosses the boundary'
+        violationsOf(r, 'closureCallingAnObjectMethodOnThis').contains('invoke@2')
+    }
+
+    def 'test groovy fixture base command instance singleton fields are rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
+                ['SlotHubCaptureGroovyFixture.groovy'])
+        then: 'localPersist / dictMap are BaseCommand INSTANCE fields, so reading them dereferences the enclosing instance'
+        violationsOf(r, 'closureReadingAnInstanceSingletonField').contains('invoke@2')
+        violationsOf(r, 'closureCallingAMethodOnAnInstanceSingletonField').contains('invoke@2')
+        violationsOf(r, 'closureCallingAMethodOnAnInstanceDictMapField').contains('invoke@2')
+        and: 'and the reason names the enclosing field, not the method'
+        r.r1.find { it.method() == 'closureCallingAMethodOnAnInstanceSingletonField' }.reason()
+                .contains('localPersist')
+        r.r1.find { it.method() == 'closureCallingAMethodOnAnInstanceDictMapField' }.reason()
+                .contains('dictMap')
+    }
+
+    def 'test groovy fixture method call on a non enclosing receiver stays clean'() {
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
+                ['SlotHubCaptureGroovyFixture.groovy'])
+        then: 'the worker-owned service arrives as a ShardContext component, not as an enclosing field'
+        violationsOf(r, 'closureCallingAMethodOnTheContextService').isEmpty()
+        and: 'a property of the one remaining allowlisted static member is not a capture either'
+        violationsOf(r, 'closureReadingAPropertyOfAnAllowlistedMember').isEmpty()
+    }
+
     def 'test the parsed only groovy fallback detects the same captures'() {
         given: 'the standalone ratchet classpath cannot resolve every import, so it scans the parsed AST'
         when:
@@ -230,11 +538,22 @@ class SlotHubCaptureCheckTest extends Specification {
         violationsOf(r, 'closureReadingAnInheritedField').contains('invoke@2')
         violationsOf(r, 'closureCallingALocalClosureThatTouchesAnInheritedMember').contains('invoke@2')
         violationsOf(r, 'closureReferencingBareThis').contains('invoke@2')
+        violationsOf(r, 'closureCallingAMethodOnAnInheritedField').contains('invoke@2')
+        violationsOf(r, 'closureCallingAMethodOnAnInheritedCompressStats').contains('invoke@2')
+        violationsOf(r, 'closureCallingAnObjectMethodOnThis').contains('invoke@2')
+        violationsOf(r, 'closureReadingAnAllowlistedPropertyOfAnEnclosingField').contains('invoke@2')
+        violationsOf(r, 'closureReadingAPropertyOfThis').contains('invoke@2')
+        violationsOf(r, 'closureCallingAnEnclosingMethodNameOnAnEnclosingField').contains('invoke@2')
+        violationsOf(r, 'closureReadingAnInstanceSingletonField').contains('invoke@2')
+        violationsOf(r, 'closureCallingAMethodOnAnInstanceSingletonField').contains('invoke@2')
+        violationsOf(r, 'closureCallingAMethodOnAnInstanceDictMapField').contains('invoke@2')
         and: 'and it accepts the same clean shapes'
         violationsOf(r, 'closureUsingOnlyTheContextAndALocal').isEmpty()
         violationsOf(r, 'closureReferencingAStaticMember').isEmpty()
         violationsOf(r, 'closureCapturingOnlyLocals').isEmpty()
         violationsOf(r, 'closureReferencingAnAllowlistedMember').isEmpty()
+        violationsOf(r, 'closureCallingAMethodOnTheContextService').isEmpty()
+        violationsOf(r, 'closureReadingAPropertyOfAnAllowlistedMember').isEmpty()
     }
 
     def 'test the parsed only groovy fallback keeps the dyn tree clean'() {

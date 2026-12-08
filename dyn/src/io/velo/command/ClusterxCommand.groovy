@@ -1370,6 +1370,12 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         // exactly as every other migrated hand-off site does.
         def fallbackCutover = servicesSnapshot()
 
+        // Hoisted for the same reason: `localPersist` is a protected final INSTANCE field of BaseCommand, so
+        // reading it inside the cutover ShardFn dereferences this command on the target slot worker thread.
+        // The value is a process-wide singleton and the field is final, so hoisting the read onto the origin
+        // thread is behaviour-preserving and keeps the R1 capture check clean.
+        def localPersistForRelease = localPersist
+
         // Commits the ownership/topology change: move the slot to the target shard, clear migration markers, and
         // bump the epoch. Done ONLY after the local cutover succeeds (below), so a failed cutover never leaves
         // metadata advertising a slot this node cannot serve (routing must not run ahead of local state).
@@ -1474,7 +1480,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                     // shed: this node no longer owns the slot — reclaim its resources and restore the
                     // lazy-init invariant (only owned slots stay initialized). Slot 0 is exempt (kept as the
                     // barrier). A later migrate-back re-creates it via ensureOneSlotInitialized.
-                    localPersist.releaseOneSlot(innerSlot as short)
+                    localPersistForRelease.releaseOneSlot(innerSlot as short)
                 }
                 return null
             } as ShardFn).whenComplete { done, e ->

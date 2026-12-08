@@ -193,7 +193,7 @@ public class SlotHubCaptureFixture extends BaseCommand {
         doubles[0] = 1.0D;
         doubles[1] = 2.0D;
         long[] longs = new long[2];
-        longs[0] =1L;
+        longs[0] = 1L;
         longs[1] = 2L;
         SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), ctx -> this.helper());
     }

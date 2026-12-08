@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -64,6 +65,7 @@ import org.codehaus.groovy.control.CompilerConfiguration;
 import org.codehaus.groovy.control.ErrorCollector;
 import org.codehaus.groovy.control.Phases;
 import org.codehaus.groovy.control.SourceUnit;
+import org.jetbrains.annotations.TestOnly;
 
 /**
  * The R1 / R2 capture check for cross-shard hand-offs.
@@ -101,8 +103,18 @@ public class SlotHubCaptureCheck {
             "io/velo/DictMap", "io/velo/persist/LocalPersist", "org/slf4j/Logger",
             "io/velo/ShardServices", "io/velo/ShardOpts");
 
-    /** Groovy member names that are process-wide singletons / statics and never a capture. */
-    private static final Set<String> GROOVY_MEMBER_ALLOWLIST = Set.of("dictMap", "localPersist", "log");
+    /**
+     * Groovy member names that are process-wide statics and therefore never a capture of the enclosing
+     * instance.
+     * <p>
+     * Only {@code log} qualifies: it is {@code protected static final} on {@code BaseCommand}. The two
+     * singleton holders {@code dictMap} and {@code localPersist} used to be allowlisted here, which was
+     * wrong — they are {@code protected final} <b>instance</b> fields, so reading one inside a hand-off
+     * closure dereferences {@code this} on the target worker thread even though the value it yields is
+     * process-wide. They are now reported like any other enclosing field, and the production site that
+     * read one is hoisted out of the closure.
+     */
+    private static final Set<String> GROOVY_MEMBER_ALLOWLIST = Set.of("log");
 
     /** R2: the four deprecated helpers, in either the parenthesised or the Groovy brace form. */
     private static final Pattern R2_CALL = Pattern.compile(
@@ -847,10 +859,18 @@ public class SlotHubCaptureCheck {
                     push(f, v1, 1);
                 }
                 case Opcodes.DUP_X2 -> {
+                    // JVMS 6.5 dup_x2 has two forms, and both are exactly pop 3 / push 4 at 1-slot
+                    // granularity, so one model covers both without losing a slot's attribution:
+                    //   form 1 (three category-1): ..., v3, v2, v1 -> ..., v1, v3, v2, v1
+                    //   form 2 (category-2 v2):   ..., v2, v1     -> ..., v1, v2, v1
+                    // Modelling it as pop 1 + pop 2 + push 2 returned the BOTTOM of the pair and pushed
+                    // Val.EMPTY for its upper slot, which erased the middle slot's lambda attribution.
                     var v1 = pop(f, 1);
-                    var v2 = pop(f, 2);
+                    var v2 = pop(f, 1);
+                    var v3 = pop(f, 1);
                     push(f, v1, 1);
-                    push(f, v2, 2);
+                    push(f, v3, 1);
+                    push(f, v2, 1);
                     push(f, v1, 1);
                 }
                 case Opcodes.DUP2 -> {
@@ -974,11 +994,12 @@ public class SlotHubCaptureCheck {
             return Val.EMPTY;
         }
         if (f.stack.size() < size) {
-            // under-flow: pop what is there and treat the missing entries as EMPTY. The push clamp
-            // below keeps the stack bounded, so the model cannot grow without limit.
-            var v = f.stack.isEmpty() ? Val.EMPTY : f.stack.get(0);
+            // under-flow: the model is out of sync with the real frame, so every later value it produces is
+            // a guess. Fail closed exactly like the over-flow branch above — a method the model stopped
+            // tracking must poison the scan, never report clean.
+            f.poisoned = true;
             f.stack.clear();
-            return v;
+            return Val.EMPTY;
         }
         int firstIdx = f.stack.size() - size;
         var v = f.stack.get(firstIdx);
@@ -1076,6 +1097,7 @@ public class SlotHubCaptureCheck {
     public static Report scanGroovySources(Path srcDir, List<String> onlyFiles, boolean resolve)
             throws IOException {
         var report = new Report();
+        LAST_GROOVY_RESOLVE_FALLBACKS = new LinkedHashSet<>();
         if (!Files.isDirectory(srcDir)) {
             return report;
         }
@@ -1094,37 +1116,28 @@ public class SlotHubCaptureCheck {
     }
 
     private static void scanGroovyFile(Path file, String rel, Report report, boolean resolve) {
-        List<ModuleNode> modules = new ArrayList<>();
-        try {
-            var cfg = new CompilerConfiguration();
-            var su = new SourceUnit(file.toFile(), cfg, null, new ErrorCollector(cfg));
-            su.parse();
-            su.completePhase();
-            su.convert();
-            if (su.getAST() != null) {
-                modules.add(su.getAST());
-            }
-        } catch (Exception e) {
-            return;
-        }
-        if (modules.isEmpty()) {
-            return;
-        }
+        List<ModuleNode> modules = null;
         if (resolve) {
             // Prefer the semantically analysed AST: it populates VariableExpression.getAccessedVariable(), so a
             // reference to an inherited / declared field resolves to its FieldNode. The pass needs a resolvable
-            // classpath, so fall back to the parsed-only module when it fails.
+            // classpath, so fall back to the parsed-only module when it fails — but record the fallback so a
+            // degraded scan is visible instead of silent. Parsing happens exactly once per file on the happy
+            // path: the CompilationUnit below is the only parse when it succeeds.
             try {
                 var cu = new CompilationUnit(new CompilerConfiguration());
                 cu.addSource(file.toFile());
                 cu.compile(Phases.SEMANTIC_ANALYSIS);
-                var resolved = cu.getAST();
-                if (resolved != null && !resolved.getModules().isEmpty()) {
-                    modules = new ArrayList<>(resolved.getModules());
+                var ast = cu.getAST();
+                if (ast != null && !ast.getModules().isEmpty()) {
+                    modules = new ArrayList<>(ast.getModules());
+                    PARSE_COUNT.incrementAndGet();
                 }
-            } catch (Throwable ignored) {
-                // tolerated: fall back to name-based resolution below
+            } catch (Throwable t) {
+                LAST_GROOVY_RESOLVE_FALLBACKS.add(rel);
             }
+        }
+        if (modules == null) {
+            modules = parseOnly(file, rel);
         }
         for (var mn : modules) {
             for (var cn : mn.getClasses()) {
@@ -1134,69 +1147,212 @@ public class SlotHubCaptureCheck {
     }
 
     /**
-     * Instance field / method names declared anywhere up the {@code io.velo.BaseCommand} and
-     * {@code io.velo.RequestHandler} hierarchies.
+     * Parses {@code file} without semantic analysis.
+     * <p>
+     * A parse failure is a <b>loud</b> failure: skipping the file would silently drop every hand-off closure it
+     * contains from the R1 result.
+     *
+     * @param file the source file
+     * @param rel  the path relative to the scanned root, used in the error message
+     * @return the single module of the parsed file
+     */
+    private static List<ModuleNode> parseOnly(Path file, String rel) {
+        var cfg = new CompilerConfiguration();
+        var su = new SourceUnit(file.toFile(), cfg, null, new ErrorCollector(cfg));
+        try {
+            su.parse();
+            su.completePhase();
+            su.convert();
+        } catch (Exception e) {
+            throw new IllegalStateException("SlotHubCaptureCheck could not parse " + rel, e);
+        }
+        if (su.getAST() == null) {
+            throw new IllegalStateException("SlotHubCaptureCheck produced no AST for " + rel);
+        }
+        if (su.getErrorCollector().hasErrors()) {
+            throw new IllegalStateException("SlotHubCaptureCheck could not parse " + rel + ": "
+                    + su.getErrorCollector().getErrors());
+        }
+        PARSE_COUNT.incrementAndGet();
+        return List.of(su.getAST());
+    }
+
+    /**
+     * Reads a class file through the class loader's resource stream, never by loading the class.
+     * <p>
+     * Fails <b>loudly</b> when the resource is absent: the inherited-member set is what makes a closure that
+     * calls {@code servicesSnapshot()} or reads {@code snowFlake} visible, so degrading to declared members
+     * only would silently turn a real capture into a clean report.
+     *
+     * @param internalName the internal (slash separated) class name
+     * @return the parsed class node
+     */
+    @TestOnly
+    public static ClassNode readClassOrFail(String internalName) {
+        try (var in = SlotHubCaptureCheck.class.getClassLoader()
+                .getResourceAsStream(internalName + ".class")) {
+            if (in == null) {
+                throw new IllegalStateException("SlotHubCaptureCheck needs " + internalName
+                        + ".class on its classpath; without it the inherited-member set silently degrades "
+                        + "to declared members only");
+            }
+            var cn = new ClassNode();
+            new ClassReader(in.readAllBytes()).accept(cn, 0);
+            return cn;
+        } catch (IOException e) {
+            throw new IllegalStateException("SlotHubCaptureCheck could not read " + internalName + ".class", e);
+        }
+    }
+
+    /**
+     * The instance field names and the instance method names declared anywhere up the
+     * {@code io.velo.BaseCommand} and {@code io.velo.RequestHandler} hierarchies, kept in <b>separate</b> sets.
      * <p>
      * A Groovy hand-off closure in {@code dyn/src} usually calls a member its own class does not declare —
      * {@code servicesSnapshot()}, {@code snowFlake}, {@code set(...)} — so a declared-members-only scan is
-     * blind to the capture. Read from the class file through the class loader's resource stream, never by
-     * loading the class.
+     * blind to the capture. Merging fields and methods into one set let an inherited method name collide with
+     * a static overload, so the two kinds are kept apart.
      *
-     * @return the inherited instance member names, empty when the class files are not on the classpath
+     * @param fields  the inherited instance field names
+     * @param methods the inherited instance method names
      */
-    private static synchronized Set<String> inheritedInstanceMembers() {
-        if (INHERITED_INSTANCE_MEMBERS != null) {
-            return INHERITED_INSTANCE_MEMBERS;
-        }
-        var names = new HashSet<String>();
-        for (var internal : new String[]{BASE_COMMAND, REQUEST_HANDLER}) {
-            try (var in = SlotHubCaptureCheck.class.getClassLoader()
-                    .getResourceAsStream(internal + ".class")) {
-                if (in == null) {
-                    continue;
-                }
-                var cn = new ClassNode();
-                new ClassReader(in.readAllBytes()).accept(cn, 0);
-                collectInstanceMembers(cn, names, new HashSet<>());
-            } catch (IOException | RuntimeException e) {
-                // tolerated: the scan degrades to declared members only
-            }
-        }
-        INHERITED_INSTANCE_MEMBERS = names;
-        return names;
+    @TestOnly
+    public record InheritedMembers(Set<String> fields, Set<String> methods) {
     }
 
-    private static void collectInstanceMembers(ClassNode cn, Set<String> names, Set<String> seen) {
+    private static InheritedMembers INHERITED_MEMBERS;
+
+    /**
+     * @return the cached inherited-member sets
+     */
+    @TestOnly
+    public static synchronized InheritedMembers inheritedMembers() {
+        if (INHERITED_MEMBERS != null) {
+            return INHERITED_MEMBERS;
+        }
+        var fields = new HashSet<String>();
+        var methods = new HashSet<String>();
+        for (var internal : new String[]{BASE_COMMAND, REQUEST_HANDLER}) {
+            collectInstanceMembers(readClassOrFail(internal), fields, methods, new HashSet<>());
+        }
+        INHERITED_MEMBERS = new InheritedMembers(Set.copyOf(fields), Set.copyOf(methods));
+        return INHERITED_MEMBERS;
+    }
+
+    private static void collectInstanceMembers(ClassNode cn, Set<String> fields, Set<String> methods,
+                                               Set<String> seen) {
         if (cn == null || !seen.add(cn.name)) {
             return;
         }
         for (FieldNode f : cn.fields) {
             if ((f.access & Opcodes.ACC_STATIC) == 0) {
-                names.add(f.name);
+                fields.add(f.name);
             }
         }
         for (MethodNode m : cn.methods) {
             if ((m.access & Opcodes.ACC_STATIC) == 0 && !m.name.startsWith("<")) {
-                names.add(m.name);
+                methods.add(m.name);
             }
         }
         if (cn.superName != null && !OBJECT_INTERNAL.equals(cn.superName)) {
-            try (var in = SlotHubCaptureCheck.class.getClassLoader()
-                    .getResourceAsStream(cn.superName + ".class")) {
-                if (in != null) {
-                    var sup = new ClassNode();
-                    new ClassReader(in.readAllBytes()).accept(sup, 0);
-                    collectInstanceMembers(sup, names, seen);
-                }
-            } catch (IOException | RuntimeException e) {
-                // tolerated
+            collectInstanceMembers(readClassOrFail(cn.superName), fields, methods, seen);
+        }
+    }
+
+    /**
+     * Whether a Groovy class node inherits hand-off members from {@code io.velo.BaseCommand} or
+     * {@code io.velo.RequestHandler}.
+     * <p>
+     * The inherited-member rule only means anything for a class that really is one of those two: applying it
+     * unconditionally produced false positives on unrelated Groovy classes (the {@code dyn/src} script classes,
+     * for instance). When the chain cannot be decided — an unresolved superclass that is not on the classpath —
+     * the rule is applied anyway, because a false positive fails the ratchet loudly while a false negative hides
+     * a real capture.
+     *
+     * @param cn the Groovy class node
+     * @return true when the superclass chain reaches a hand-off owner, or cannot be decided
+     */
+    private static boolean extendsHandOffOwner(org.codehaus.groovy.ast.ClassNode cn) {
+        var seen = new HashSet<String>();
+        var cur = cn.getSuperClass();
+        while (cur != null) {
+            var name = cur.getName();
+            if (!seen.add(name)) {
+                return false;
             }
+            if (BASE_COMMAND_DOT.equals(name) || REQUEST_HANDLER_DOT.equals(name)) {
+                return true;
+            }
+            if (OBJECT_DOT.equals(name)) {
+                return false;
+            }
+            if (cur.isResolved()) {
+                // a resolved node knows its own superclass, so no class file has to be read
+                cur = cur.getSuperClass();
+                continue;
+            }
+            // The parsed-only AST keeps the name exactly as written, so a simple `extends BaseCommand` cannot be
+            // qualified here; match the two owner simple names directly.
+            if (BASE_COMMAND_SIMPLE.equals(name) || REQUEST_HANDLER_SIMPLE.equals(name)) {
+                return true;
+            }
+            var sup = readClassOrNull(name.replace('.', '/'));
+            if (sup == null && name.indexOf('.') < 0 && cn.getPackageName() != null) {
+                sup = readClassOrNull(cn.getPackageName().replace('.', '/') + '/' + name);
+            }
+            if (sup == null) {
+                // cannot decide: apply the rule rather than silently assume "not a BaseCommand"
+                return true;
+            }
+            if (sup.superName == null || OBJECT_INTERNAL.equals(sup.superName)) {
+                // the chain reached Object without passing through a hand-off owner
+                return false;
+            }
+            cur = new org.codehaus.groovy.ast.ClassNode(sup.superName.replace('/', '.'), 0, null);
+        }
+        return false;
+    }
+
+    /**
+     * Reads a class file through the class loader's resource stream, returning null when it is absent.
+     * <p>
+     * Only used to walk a Groovy superclass chain, where "cannot decide" is handled by the caller.
+     *
+     * @param internalName the internal (slash separated) class name
+     * @return the parsed class node, or null
+     */
+    private static ClassNode readClassOrNull(String internalName) {
+        try (var in = SlotHubCaptureCheck.class.getClassLoader()
+                .getResourceAsStream(internalName + ".class")) {
+            if (in == null) {
+                return null;
+            }
+            var cn = new ClassNode();
+            new ClassReader(in.readAllBytes()).accept(cn, 0);
+            return cn;
+        } catch (IOException | RuntimeException e) {
+            return null;
         }
     }
 
     private static final String OBJECT_INTERNAL = "java/lang/Object";
+    private static final String OBJECT_DOT = "java.lang.Object";
+    private static final String BASE_COMMAND_DOT = "io.velo.BaseCommand";
+    private static final String REQUEST_HANDLER_DOT = "io.velo.RequestHandler";
+    private static final String BASE_COMMAND_SIMPLE = "BaseCommand";
+    private static final String REQUEST_HANDLER_SIMPLE = "RequestHandler";
 
-    private static Set<String> INHERITED_INSTANCE_MEMBERS;
+    /**
+     * The files of the last {@link #scanGroovySources} whose semantic-analysis pass failed, so the scan fell
+     * back to the parsed-only AST. Public so a spec can assert the degraded path is visible rather than silent.
+     */
+    public static Set<String> LAST_GROOVY_RESOLVE_FALLBACKS = new LinkedHashSet<>();
+
+    /**
+     * How many Groovy source files the last {@link #scanGroovySources} actually parsed. Public so a spec can
+     * assert the scan parses each file exactly once.
+     */
+    public static final AtomicInteger PARSE_COUNT = new AtomicInteger();
 
     private static final class GroovyScan {
         private final org.codehaus.groovy.ast.ClassNode cn;
@@ -1227,9 +1383,13 @@ public class SlotHubCaptureCheck {
                 }
             }
             // Inherited BaseCommand / RequestHandler instance members: without these a closure that calls
-            // servicesSnapshot() or reads snowFlake reports clean.
-            fieldNames.addAll(inheritedInstanceMembers());
-            methodNames.addAll(inheritedInstanceMembers());
+            // servicesSnapshot() or reads snowFlake reports clean. Scoped to the classes that really do
+            // inherit them, and kept apart by kind.
+            if (extendsHandOffOwner(cn)) {
+                var inherited = inheritedMembers();
+                fieldNames.addAll(inherited.fields());
+                methodNames.addAll(inherited.methods());
+            }
         }
 
         void run() {
@@ -1395,9 +1555,11 @@ public class SlotHubCaptureCheck {
                         innerLocals.add(p.getName());
                     }
                 }
-                // The `this` that is the receiver of a call or a property access is decided by the method /
+                // Only the `this` that is the receiver of a call or a property access is decided by the method /
                 // property rules below; flagging it here as well would report every implicit-this call in the
                 // body, including calls on a local Closure variable (Groovy parses those as `this.name()`).
+                // A receiver that is NOT `this` must stay visible to visitVariableExpression, or a method call
+                // on an enclosing instance field (`snowFlake.nextId()`) would be invisible.
                 var receivers = Collections.newSetFromMap(new IdentityHashMap<Expression, Boolean>());
                 ce.getCode().visit(new ClassCodeVisitorSupport() {
                     @Override
@@ -1421,10 +1583,12 @@ public class SlotHubCaptureCheck {
 
                     @Override
                     public void visitPropertyExpression(PropertyExpression pe) {
-                        receivers.add(pe.getObjectExpression());
+                        var obj = pe.getObjectExpression();
+                        if (isThis(obj)) {
+                            receivers.add(obj);
+                        }
                         if (found[0] == null) {
                             var prop = pe.getPropertyAsString();
-                            var obj = pe.getObjectExpression();
                             if (prop != null && !GROOVY_MEMBER_ALLOWLIST.contains(prop)
                                     && !staticMemberNames.contains(prop)
                                     && (isThis(obj) || isEnclosingField(obj))) {
@@ -1436,24 +1600,31 @@ public class SlotHubCaptureCheck {
 
                     @Override
                     public void visitMethodCallExpression(MethodCallExpression mce) {
-                        receivers.add(mce.getObjectExpression());
+                        var obj = mce.getObjectExpression();
+                        if (isThis(obj)) {
+                            receivers.add(obj);
+                        }
                         if (found[0] == null) {
                             var m = mce.getMethodAsString();
-                            var obj = mce.getObjectExpression();
-                            if (m != null && !GROOVY_MEMBER_ALLOWLIST.contains(m)
-                                    && !staticMemberNames.contains(m)
-                                    && (isThis(obj) || isEnclosingField(obj) || obj == null)
-                                    && methodNames.contains(m)) {
-                                found[0] = "closure references enclosing method " + m;
-                            } else {
-                                var localName = localClosureNameOf(mce);
-                                if (localName != null && seenClosures.add(localName)) {
+                            var localName = localClosureNameOf(mce);
+                            if (localName != null) {
+                                if (seenClosures.add(localName)) {
                                     // A local Closure invoked from inside another closure body: follow it, or
                                     // a capture one level down stays invisible.
                                     var inner = reasonForClosureBody(localClosures.get(localName), seenClosures);
                                     if (inner != null) {
                                         found[0] = inner;
                                     }
+                                }
+                            } else if (m != null && !GROOVY_MEMBER_ALLOWLIST.contains(m)
+                                    && !staticMemberNames.contains(m)) {
+                                if (isThis(obj) || obj == null) {
+                                    // Any call on `this` runs a method of the enclosing instance on the target
+                                    // worker thread, including the ones this class does not declare (toString,
+                                    // getClass, ...).
+                                    found[0] = "closure references enclosing method " + m;
+                                } else if (isEnclosingField(obj) && methodNames.contains(m)) {
+                                    found[0] = "closure references enclosing method " + m;
                                 }
                             }
                         }
@@ -1488,6 +1659,8 @@ public class SlotHubCaptureCheck {
             private boolean isEnclosingField(Expression e) {
                 return e instanceof VariableExpression ve
                         && !locals.contains(ve.getName())
+                        && !GROOVY_MEMBER_ALLOWLIST.contains(ve.getName())
+                        && !staticMemberNames.contains(ve.getName())
                         && fieldNames.contains(ve.getName());
             }
 
