@@ -145,7 +145,7 @@ public final class SlotHub {
         }
         if (!aggregated.isDone()) {
             // Unreachable unless a slot got bound to another loop between the pre-check and the
-            // dispatch; still never return a promise a foreign thread would complete.
+            // dispatch; fail fast rather than blocking the off-reactor caller on aggregated.join() below.
             return Promise.ofException(offReactor("invokeAll", "invokeAllFuture"));
         }
         try {

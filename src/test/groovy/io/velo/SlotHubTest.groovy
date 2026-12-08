@@ -424,33 +424,58 @@ class SlotHubTest extends Specification {
     }
 
     def 'test handoff count counts only the branches that cross a thread boundary'() {
-        given: 'an inline slot, a no-loop slot and a foreign slot'
-        def inlineSlot = (short) 0
+        given: 'a bound owner-inline slot (foreignSlot) and a no-loop slot (noLoopSlot)'
+        def noLoopSlot = (short) 0
         def foreignSlot = (short) 1
-        def bound = localPersist.oneSlot(inlineSlot).getSlotWorkerEventloop()
-        localPersist.oneSlot(inlineSlot).setSlotWorkerEventloop(null)
+        def bound = localPersist.oneSlot(noLoopSlot).getSlotWorkerEventloop()
+        localPersist.oneSlot(noLoopSlot).setSlotWorkerEventloop(null)
         def before = SlotHub.handoffCount()
 
-        when: 'the inline and no-loop branches both resolve without touching another loop'
-        harness.runOnWorker(workerOf(foreignSlot)) {
-            SlotHub.invoke(inlineSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn)
-            SlotHub.invokeFuture(inlineSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn)
+        when: 'the owner-inline branch runs on the owning worker with a non-null event loop'
+        def inlinePostRan = new AtomicReference<Boolean>(false)
+        def ownerInlineChecks = harness.runOnWorker(workerOf(foreignSlot)) {
+            def owned = localPersist.oneSlot(foreignSlot).isOwnedByCurrentThread()
+            def hasLoop = localPersist.oneSlot(foreignSlot).getSlotWorkerEventloop() != null
+            SlotHub.invoke(foreignSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn)
+            SlotHub.invokeFuture(foreignSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn)
+            SlotHub.post(foreignSlot, ShardServices.unbound(), { ctx -> inlinePostRan.set(true) }, 'owner-inline')
+            return [owned, hasLoop]
         }
-        then: 'neither increments the counter'
+        then: 'it truly hit isOwnedByCurrentThread() with a non-null loop and did not increment handoffCount'
+        ownerInlineChecks == [true, true]
+        inlinePostRan.get()
         SlotHub.handoffCount() == before
 
-        when: 'the remote branch really dispatches to the other slot worker'
-        def done = new CountDownLatch(1)
-        harness.runOnWorker(workerOf(inlineSlot)) {
+        when: 'the no-loop branch runs off-owner against a slot whose event loop is null'
+        def noLoopPostRan = new AtomicReference<Boolean>(false)
+        def noLoopChecks = harness.runOnWorker(workerOf(foreignSlot)) {
+            def owned = localPersist.oneSlot(noLoopSlot).isOwnedByCurrentThread()
+            def hasLoop = localPersist.oneSlot(noLoopSlot).getSlotWorkerEventloop() != null
+            SlotHub.invoke(noLoopSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn)
+            SlotHub.invokeFuture(noLoopSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn)
+            SlotHub.post(noLoopSlot, ShardServices.unbound(), { ctx -> noLoopPostRan.set(true) }, 'no-loop')
+            return [owned, hasLoop]
+        }
+        then: 'it hit the loop == null branch and did not increment handoffCount'
+        noLoopChecks == [false, false]
+        noLoopPostRan.get()
+        SlotHub.handoffCount() == before
+
+        when: 'the remote branches really dispatch invoke, invokeFuture, and post to the other slot worker'
+        def done = new CountDownLatch(3)
+        harness.runOnWorker(workerOf(noLoopSlot)) {
             SlotHub.invoke(foreignSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn)
                     .whenComplete { r, e -> done.countDown() }
+            SlotHub.invokeFuture(foreignSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn)
+                    .whenComplete { r, e -> done.countDown() }
+            SlotHub.post(foreignSlot, ShardServices.unbound(), { ctx -> done.countDown() }, 'remote-post')
         }
-        then: 'exactly one hand-off is counted, and it is counted on the caller thread before the body runs'
+        then: 'all three remote dispatches are counted, once per cross-thread hand-off'
         done.await(5, TimeUnit.SECONDS)
-        SlotHub.handoffCount() == before + 1
+        SlotHub.handoffCount() == before + 3
 
         cleanup:
-        localPersist.oneSlot(inlineSlot).setSlotWorkerEventloop(bound)
+        localPersist.oneSlot(noLoopSlot).setSlotWorkerEventloop(bound)
     }
 
     def 'test invoke all from a non reactor thread fails loudly when a slot is foreign'() {
