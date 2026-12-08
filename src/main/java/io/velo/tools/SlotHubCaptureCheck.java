@@ -8,9 +8,11 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -1004,6 +1006,25 @@ public class SlotHubCaptureCheck {
      * @throws IOException on read failure
      */
     public static Report scanGroovySources(Path srcDir, List<String> onlyFiles) throws IOException {
+        return scanGroovySources(srcDir, onlyFiles, true);
+    }
+
+    /**
+     * Scans Groovy sources for R1 violations, optionally skipping the semantic-analysis pass.
+     * <p>
+     * The standalone ratchet runs with only {@code build/classes/java/main} and the Groovy jar on the
+     * classpath, so {@code Phases.SEMANTIC_ANALYSIS} cannot resolve every import and the scan falls back
+     * to the parsed-only AST — a different code path from a spec running on the full test classpath.
+     * Passing {@code false} pins that fallback so both paths stay covered.
+     *
+     * @param srcDir    the directory to walk for {@code .groovy} files
+     * @param onlyFiles when non-empty, only these file names (relative to {@code srcDir})
+     * @param resolve   whether to prefer the semantically analysed AST
+     * @return the report
+     * @throws IOException on read failure
+     */
+    public static Report scanGroovySources(Path srcDir, List<String> onlyFiles, boolean resolve)
+            throws IOException {
         var report = new Report();
         if (!Files.isDirectory(srcDir)) {
             return report;
@@ -1016,41 +1037,116 @@ public class SlotHubCaptureCheck {
                         && onlyFiles.stream().noneMatch(only -> rel.equals(only) || rel.endsWith("/" + only))) {
                     continue;
                 }
-                scanGroovyFile(f, rel, report);
+                scanGroovyFile(f, rel, report, resolve);
             }
         }
         return report;
     }
 
-    private static void scanGroovyFile(Path file, String rel, Report report) {
-        ModuleNode mn;
+    private static void scanGroovyFile(Path file, String rel, Report report, boolean resolve) {
+        List<ModuleNode> modules = new ArrayList<>();
         try {
             var cfg = new CompilerConfiguration();
             var su = new SourceUnit(file.toFile(), cfg, null, new ErrorCollector(cfg));
             su.parse();
             su.completePhase();
             su.convert();
-            mn = su.getAST();
+            if (su.getAST() != null) {
+                modules.add(su.getAST());
+            }
         } catch (Exception e) {
             return;
         }
-        if (mn == null) {
+        if (modules.isEmpty()) {
             return;
         }
-        // best effort: a ResolveVisitor pass populates VariableExpression.getAccessedVariable().
-        // The rule does not depend on it succeeding (imports may be unresolvable on this classpath);
-        // name resolution falls back to the enclosing class's fields / methods.
-        try {
-            var cu = new CompilationUnit(new CompilerConfiguration());
-            cu.addSource(file.toFile());
-            cu.compile(Phases.SEMANTIC_ANALYSIS);
-        } catch (Throwable ignored) {
-            // tolerated: fall back to name-based resolution below
+        if (resolve) {
+            // Prefer the semantically analysed AST: it populates VariableExpression.getAccessedVariable(), so a
+            // reference to an inherited / declared field resolves to its FieldNode. The pass needs a resolvable
+            // classpath, so fall back to the parsed-only module when it fails.
+            try {
+                var cu = new CompilationUnit(new CompilerConfiguration());
+                cu.addSource(file.toFile());
+                cu.compile(Phases.SEMANTIC_ANALYSIS);
+                var resolved = cu.getAST();
+                if (resolved != null && !resolved.getModules().isEmpty()) {
+                    modules = new ArrayList<>(resolved.getModules());
+                }
+            } catch (Throwable ignored) {
+                // tolerated: fall back to name-based resolution below
+            }
         }
-        for (var cn : mn.getClasses()) {
-            new GroovyScan(cn, rel, report).run();
+        for (var mn : modules) {
+            for (var cn : mn.getClasses()) {
+                new GroovyScan(cn, rel, report).run();
+            }
         }
     }
+
+    /**
+     * Instance field / method names declared anywhere up the {@code io.velo.BaseCommand} and
+     * {@code io.velo.RequestHandler} hierarchies.
+     * <p>
+     * A Groovy hand-off closure in {@code dyn/src} usually calls a member its own class does not declare —
+     * {@code servicesSnapshot()}, {@code snowFlake}, {@code set(...)} — so a declared-members-only scan is
+     * blind to the capture. Read from the class file through the class loader's resource stream, never by
+     * loading the class.
+     *
+     * @return the inherited instance member names, empty when the class files are not on the classpath
+     */
+    private static synchronized Set<String> inheritedInstanceMembers() {
+        if (INHERITED_INSTANCE_MEMBERS != null) {
+            return INHERITED_INSTANCE_MEMBERS;
+        }
+        var names = new HashSet<String>();
+        for (var internal : new String[]{BASE_COMMAND, REQUEST_HANDLER}) {
+            try (var in = SlotHubCaptureCheck.class.getClassLoader()
+                    .getResourceAsStream(internal + ".class")) {
+                if (in == null) {
+                    continue;
+                }
+                var cn = new ClassNode();
+                new ClassReader(in.readAllBytes()).accept(cn, 0);
+                collectInstanceMembers(cn, names, new HashSet<>());
+            } catch (IOException | RuntimeException e) {
+                // tolerated: the scan degrades to declared members only
+            }
+        }
+        INHERITED_INSTANCE_MEMBERS = names;
+        return names;
+    }
+
+    private static void collectInstanceMembers(ClassNode cn, Set<String> names, Set<String> seen) {
+        if (cn == null || !seen.add(cn.name)) {
+            return;
+        }
+        for (FieldNode f : cn.fields) {
+            if ((f.access & Opcodes.ACC_STATIC) == 0) {
+                names.add(f.name);
+            }
+        }
+        for (MethodNode m : cn.methods) {
+            if ((m.access & Opcodes.ACC_STATIC) == 0 && !m.name.startsWith("<")) {
+                names.add(m.name);
+            }
+        }
+        if (cn.superName != null && !OBJECT_INTERNAL.equals(cn.superName)) {
+            try (var in = SlotHubCaptureCheck.class.getClassLoader()
+                    .getResourceAsStream(cn.superName + ".class")) {
+                if (in != null) {
+                    var sup = new ClassNode();
+                    new ClassReader(in.readAllBytes()).accept(sup, 0);
+                    collectInstanceMembers(sup, names, seen);
+                }
+            } catch (IOException | RuntimeException e) {
+                // tolerated
+            }
+        }
+    }
+
+    private static final String OBJECT_INTERNAL = "java/lang/Object";
+
+    private static Set<String> INHERITED_INSTANCE_MEMBERS;
 
     private static final class GroovyScan {
         private final org.codehaus.groovy.ast.ClassNode cn;
@@ -1058,6 +1154,8 @@ public class SlotHubCaptureCheck {
         private final Report report;
         private final Set<String> fieldNames = new HashSet<>();
         private final Set<String> methodNames = new HashSet<>();
+        /** Declared field / method names that are static, so referencing them captures nothing. */
+        private final Set<String> staticMemberNames = new HashSet<>();
 
         GroovyScan(org.codehaus.groovy.ast.ClassNode cn, String rel, Report report) {
             this.cn = cn;
@@ -1065,13 +1163,23 @@ public class SlotHubCaptureCheck {
             this.report = report;
             for (org.codehaus.groovy.ast.FieldNode f : cn.getFields()) {
                 fieldNames.add(f.getName());
+                if (f.isStatic()) {
+                    staticMemberNames.add(f.getName());
+                }
             }
             for (var p : cn.getProperties()) {
                 fieldNames.add(p.getName());
             }
             for (org.codehaus.groovy.ast.MethodNode m : cn.getMethods()) {
                 methodNames.add(m.getName());
+                if (m.isStatic()) {
+                    staticMemberNames.add(m.getName());
+                }
             }
+            // Inherited BaseCommand / RequestHandler instance members: without these a closure that calls
+            // servicesSnapshot() or reads snowFlake reports clean.
+            fieldNames.addAll(inheritedInstanceMembers());
+            methodNames.addAll(inheritedInstanceMembers());
         }
 
         void run() {
@@ -1192,6 +1300,13 @@ public class SlotHubCaptureCheck {
                         continue;
                     }
                     if (cur instanceof MethodCallExpression mce) {
+                        var localName = localClosureNameOf(mce);
+                        if (localName != null) {
+                            if (!seenClosures.add(localName)) {
+                                return null;
+                            }
+                            return reasonForClosureBody(localClosures.get(localName), seenClosures);
+                        }
                         var inner = mce.getArguments();
                         if (inner instanceof ArgumentListExpression ale && ale.getExpressions().size() == 1) {
                             cur = ale.getExpressions().get(0);
@@ -1204,7 +1319,7 @@ public class SlotHubCaptureCheck {
                         return null;
                     }
                     if (cur instanceof ClosureExpression ce2) {
-                        return reasonForClosureBody(ce2);
+                        return reasonForClosureBody(ce2, seenClosures);
                     }
                     if (cur instanceof VariableExpression ve) {
                         if (locals.contains(ve.getName())) {
@@ -1212,7 +1327,7 @@ public class SlotHubCaptureCheck {
                             if (lc == null || !seenClosures.add(ve.getName())) {
                                 return null;
                             }
-                            return reasonForClosureBody(lc);
+                            return reasonForClosureBody(lc, seenClosures);
                         }
                         return enclosingMemberReason(ve.getName(), ve.getAccessedVariable());
                     }
@@ -1221,7 +1336,7 @@ public class SlotHubCaptureCheck {
                 return null;
             }
 
-            private String reasonForClosureBody(ClosureExpression ce) {
+            private String reasonForClosureBody(ClosureExpression ce, Set<String> seenClosures) {
                 var found = new String[1];
                 var innerLocals = new HashSet<>(locals);
                 var ps = ce.getParameters();
@@ -1230,6 +1345,10 @@ public class SlotHubCaptureCheck {
                         innerLocals.add(p.getName());
                     }
                 }
+                // The `this` that is the receiver of a call or a property access is decided by the method /
+                // property rules below; flagging it here as well would report every implicit-this call in the
+                // body, including calls on a local Closure variable (Groovy parses those as `this.name()`).
+                var receivers = Collections.newSetFromMap(new IdentityHashMap<Expression, Boolean>());
                 ce.getCode().visit(new ClassCodeVisitorSupport() {
                     @Override
                     protected org.codehaus.groovy.control.SourceUnit getSourceUnit() {
@@ -1238,19 +1357,26 @@ public class SlotHubCaptureCheck {
 
                     @Override
                     public void visitVariableExpression(VariableExpression ve) {
-                        if (found[0] == null && !innerLocals.contains(ve.getName())
-                                && !"this".equals(ve.getName())) {
-                            found[0] = enclosingMemberReason(ve.getName(), ve.getAccessedVariable());
+                        if (found[0] == null && !receivers.contains(ve)) {
+                            if ("this".equals(ve.getName())) {
+                                // A bare this inside a hand-off closure runs the origin instance on the
+                                // target worker thread — always a capture.
+                                found[0] = "closure references enclosing this at line " + ve.getLineNumber();
+                            } else if (!innerLocals.contains(ve.getName())) {
+                                found[0] = enclosingMemberReason(ve.getName(), ve.getAccessedVariable());
+                            }
                         }
                         super.visitVariableExpression(ve);
                     }
 
                     @Override
                     public void visitPropertyExpression(PropertyExpression pe) {
+                        receivers.add(pe.getObjectExpression());
                         if (found[0] == null) {
                             var prop = pe.getPropertyAsString();
                             var obj = pe.getObjectExpression();
                             if (prop != null && !GROOVY_MEMBER_ALLOWLIST.contains(prop)
+                                    && !staticMemberNames.contains(prop)
                                     && (isThis(obj) || isEnclosingField(obj))) {
                                 found[0] = "closure references enclosing member " + prop;
                             }
@@ -1260,19 +1386,49 @@ public class SlotHubCaptureCheck {
 
                     @Override
                     public void visitMethodCallExpression(MethodCallExpression mce) {
+                        receivers.add(mce.getObjectExpression());
                         if (found[0] == null) {
                             var m = mce.getMethodAsString();
                             var obj = mce.getObjectExpression();
                             if (m != null && !GROOVY_MEMBER_ALLOWLIST.contains(m)
+                                    && !staticMemberNames.contains(m)
                                     && (isThis(obj) || isEnclosingField(obj) || obj == null)
                                     && methodNames.contains(m)) {
                                 found[0] = "closure references enclosing method " + m;
+                            } else {
+                                var localName = localClosureNameOf(mce);
+                                if (localName != null && seenClosures.add(localName)) {
+                                    // A local Closure invoked from inside another closure body: follow it, or
+                                    // a capture one level down stays invisible.
+                                    var inner = reasonForClosureBody(localClosures.get(localName), seenClosures);
+                                    if (inner != null) {
+                                        found[0] = inner;
+                                    }
+                                }
                             }
                         }
                         super.visitMethodCallExpression(mce);
                     }
                 });
                 return found[0];
+            }
+
+            /**
+             * @param mce the call to inspect
+             * @return the name of the local {@code Closure} variable this call invokes, or null
+             */
+            private String localClosureNameOf(MethodCallExpression mce) {
+                var m = mce.getMethodAsString();
+                var obj = mce.getObjectExpression();
+                // Groovy parses `applyCutover()` on a Closure variable as `applyCutover.call()`.
+                if ("call".equals(m) && obj instanceof VariableExpression ve
+                        && localClosures.containsKey(ve.getName())) {
+                    return ve.getName();
+                }
+                if (m != null && localClosures.containsKey(m) && (isThis(obj) || obj == null)) {
+                    return m;
+                }
+                return null;
             }
 
             private boolean isThis(Expression e) {
@@ -1289,8 +1445,12 @@ public class SlotHubCaptureCheck {
                 if (GROOVY_MEMBER_ALLOWLIST.contains(name)) {
                     return null;
                 }
-                if (accessed instanceof org.codehaus.groovy.ast.FieldNode) {
-                    return "closure references enclosing field " + name;
+                if (accessed instanceof org.codehaus.groovy.ast.FieldNode fn) {
+                    // A static field is process-wide and never carries the enclosing instance.
+                    return fn.isStatic() ? null : "closure references enclosing field " + name;
+                }
+                if (staticMemberNames.contains(name)) {
+                    return null;
                 }
                 if (fieldNames.contains(name)) {
                     return "closure references enclosing field " + name;

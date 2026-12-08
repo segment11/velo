@@ -1364,6 +1364,12 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
 
         def asyncReply = new AsyncReply()
 
+        // Hoisted out of applyCutover: servicesSnapshot() reads and writes this BaseCommand's non-volatile
+        // servicesSnapshotCache, and applyCutover is invoked from inside the durability gate's ShardFn below
+        // (i.e. on the target slot worker thread). Evaluating it here keeps the read on the origin thread,
+        // exactly as every other migrated hand-off site does.
+        def fallbackCutover = servicesSnapshot()
+
         // Commits the ownership/topology change: move the slot to the target shard, clear migration markers, and
         // bump the epoch. Done ONLY after the local cutover succeeds (below), so a failed cutover never leaves
         // metadata advertising a slot this node cannot serve (routing must not run ahead of local state).
@@ -1414,7 +1420,6 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                 return
             }
 
-            def fallbackCutover = servicesSnapshot()
             SlotHub.invoke(oneSlot.slot(), fallbackCutover, { ShardContext ctx ->
                 def slotOwner = ctx.slot()
                 // Defense-in-depth re-check on the slot's own thread, immediately before the destructive local

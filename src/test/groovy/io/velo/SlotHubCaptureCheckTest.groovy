@@ -147,6 +147,62 @@ class SlotHubCaptureCheckTest extends Specification {
         violationsOf(r, 'closureReferencingAnAllowlistedMember').isEmpty()
     }
 
+    def 'test groovy fixture closure calling an inherited base command method is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
+                ['SlotHubCaptureGroovyFixture.groovy'])
+        then: 'servicesSnapshot() is declared on BaseCommand, not on the fixture'
+        violationsOf(r, 'closureCallingAnInheritedMethod').contains('invoke@2')
+        and: 'so is the snowFlake field'
+        violationsOf(r, 'closureReadingAnInheritedField').contains('invoke@2')
+    }
+
+    def 'test groovy fixture closure calling a local closure that touches an inherited member is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
+                ['SlotHubCaptureGroovyFixture.groovy'])
+        then: 'the local closure is invoked inside the ShardFn body, so its body must be followed'
+        violationsOf(r, 'closureCallingALocalClosureThatTouchesAnInheritedMember').contains('invoke@2')
+        and: 'a bare this inside a ShardFn body is a capture too'
+        violationsOf(r, 'closureReferencingBareThis').contains('invoke@2')
+    }
+
+    def 'test groovy fixture accepted shapes stay clean under the stronger scan'() {
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
+                ['SlotHubCaptureGroovyFixture.groovy'])
+        then:
+        violationsOf(r, 'closureUsingOnlyTheContextAndALocal').isEmpty()
+        violationsOf(r, 'closureReferencingAStaticMember').isEmpty()
+        violationsOf(r, 'closureCapturingOnlyLocals').isEmpty()
+        violationsOf(r, 'closureReferencingAnAllowlistedMember').isEmpty()
+        violationsOf(r, 'closurePassingAnAllowlistedMemberAsAnArgument').isEmpty()
+    }
+
+    def 'test the parsed only groovy fallback detects the same captures'() {
+        given: 'the standalone ratchet classpath cannot resolve every import, so it scans the parsed AST'
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
+                ['SlotHubCaptureGroovyFixture.groovy'], false)
+        then:
+        violationsOf(r, 'closureCallingAnInheritedMethod').contains('invoke@2')
+        violationsOf(r, 'closureReadingAnInheritedField').contains('invoke@2')
+        violationsOf(r, 'closureCallingALocalClosureThatTouchesAnInheritedMember').contains('invoke@2')
+        violationsOf(r, 'closureReferencingBareThis').contains('invoke@2')
+        and: 'and it accepts the same clean shapes'
+        violationsOf(r, 'closureUsingOnlyTheContextAndALocal').isEmpty()
+        violationsOf(r, 'closureReferencingAStaticMember').isEmpty()
+        violationsOf(r, 'closureCapturingOnlyLocals').isEmpty()
+        violationsOf(r, 'closureReferencingAnAllowlistedMember').isEmpty()
+    }
+
+    def 'test the parsed only groovy fallback keeps the dyn tree clean'() {
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('dyn/src'), [], false)
+        then:
+        r.r1.isEmpty()
+    }
+
     /** R2 count for one source file, matched by path suffix. */
     static int r2Of(SlotHubCaptureCheck.Report r, String suffix) {
         r.r2ByFile.findAll { k, v -> k.endsWith(suffix) }.values().sum() ?: 0
