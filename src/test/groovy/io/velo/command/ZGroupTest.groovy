@@ -2193,9 +2193,6 @@ zunionstore
         and: 'a cross-slot SlotHub hand-off really was dispatched'
         MultiWorkerTestHarness.handoffCount() > before
 
-        and: 'a reply comes back'
-        reply != null
-
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
 

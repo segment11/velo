@@ -899,13 +899,16 @@ class BlockingListTest extends Specification {
         def harness = new MultiWorkerTestHarness(2, (short) 4)
         def localPersist = LocalPersist.instance
         harness.assertEverySlotBound()
-
-        when: 'removeEverywhere is called on a worker that does not own the registered key'
         def key = harness.keyForWorker(1, 'bl')
         def s = BaseCommand.slot(key, (short) 4)
         def one = new BlockingList.PromiseWithLeftOrRightAndCreatedTime(
                 new AsyncReply(), null, true, System.currentTimeMillis(), null, 0, [s])
         harness.runOnKeyOwner(key) { BlockingList.addOne(key, one) }
+
+        expect: 'the waiter really is registered on the owning worker, so the post-condition cannot pass vacuously'
+        harness.runOnKeyOwner(key) { BlockingList.registeredWaiterCountOnCurrentWorker(key) } == 1
+
+        when: 'removeEverywhere is called on a worker that does not own the registered key'
         def before = MultiWorkerTestHarness.handoffCount()
         harness.runOnWorker(0) { BlockingList.removeEverywhere(one) }
 
@@ -916,9 +919,6 @@ class BlockingListTest extends Specification {
         MultiWorkerTestHarness.awaitTrue {
             harness.runOnKeyOwner(key) { BlockingList.registeredWaiterCountOnCurrentWorker(key) } == 0
         }
-
-        and: 'a reply comes back'
-        one != null
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2

@@ -3655,6 +3655,17 @@ httl
     }
 
 
+    /**
+     * DOCUMENTED EXCEPTION — this spec is one of the 24 two-worker specs but is the ONLY one that cannot
+     * assert {@code SlotHub.handoffCount()} grew, and it deliberately does not.
+     * <p>
+     * {@code io.velo.command.HGroup} has <b>zero</b> {@code SlotHub} sites: every hash command it implements
+     * ({@code hset} / {@code hget} / {@code hdel} / {@code hscan} / ...) resolves to a single slot, so there is
+     * no migrated cross-shard hand-off to drive. Verified by {@code grep -c SlotHub
+     * src/main/java/io/velo/command/HGroup.java} returning 0 both at HEAD and before Phase 2, and by the R2
+     * ratchet reporting 0 call sites for {@code command/HGroup.java}. The spec still runs on two bound workers
+     * so the owner-thread invariant is exercised; it just has no hand-off to count.
+     */
     def 'test h group runs on two bound workers'() {
         given: 'a fresh 2-worker harness'
         def harness = new MultiWorkerTestHarness(2, (short) 4)
@@ -3662,6 +3673,7 @@ httl
         harness.assertEverySlotBound()
         def hGroup = new HGroup(null, null, null)
         hGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+        def handoffBefore = MultiWorkerTestHarness.handoffCount()
 
         when: 'hset writes on the worker that owns the key'
         def key = harness.keyForWorker(1, 'hset')
@@ -3677,8 +3689,8 @@ httl
         readBack instanceof BulkReply
         (readBack as BulkReply).asString() == 'v'
 
-        and: 'a reply comes back'
-        reply != null
+        and: 'no hand-off was dispatched — HGroup has no SlotHub site at all (see the Javadoc above)'
+        MultiWorkerTestHarness.handoffCount() == handoffBefore
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2

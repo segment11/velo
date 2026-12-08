@@ -2,6 +2,7 @@ package io.velo
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -10,12 +11,18 @@ import java.util.concurrent.atomic.AtomicReference
 import io.activej.promise.Promise
 import io.velo.persist.LocalPersist
 import io.velo.persist.OneSlot
+import io.velo.reply.BulkReply
+import io.velo.reply.IntegerReply
 import spock.lang.Specification
 
 /**
  * Contract of the message-only hand-off primitive: every entry point carries an explicit
  * {@link ShardServices} fallback, {@code invoke} / {@code invokeAll} keep all three branches
- * (inline / reactor / non-reactor SettablePromise) and {@code post} rethrows on the inline path.
+ * (inline / reactor / off-reactor rejection) and {@code post} rethrows on the inline path.
+ * <p>
+ * No {@code SettablePromise} is created anywhere: an ActiveJ promise may only be completed by the
+ * thread that created and subscribes it, so a caller with neither the slot nor a reactor gets a
+ * failed promise instead of a promise published to a foreign loop thread.
  */
 class SlotHubTest extends Specification {
 
@@ -277,7 +284,7 @@ class SlotHubTest extends Specification {
         }
         f.get(5, TimeUnit.SECONDS)
         then:
-        def e = thrown(java.util.concurrent.ExecutionException)
+        def e = thrown(ExecutionException)
         e.cause.message.contains('slot not initialized')
     }
 
@@ -295,7 +302,7 @@ class SlotHubTest extends Specification {
         }
         f.get(5, TimeUnit.SECONDS)
         then:
-        def e = thrown(java.util.concurrent.ExecutionException)
+        def e = thrown(ExecutionException)
         e.cause.message.contains('no loop future boom')
         cleanup:
         oneSlot.setSlotWorkerEventloop(bound)
@@ -401,10 +408,56 @@ class SlotHubTest extends Specification {
         !ran.get()
     }
 
+    def 'test integer of accepts only the three integer reply shapes'() {
+        when:
+        def fromInstance = MultiWorkerTestHarness.integerOf(new IntegerReply(7L))
+        def fromZero = MultiWorkerTestHarness.integerOf(IntegerReply.REPLY_0)
+        def fromOne = MultiWorkerTestHarness.integerOf(IntegerReply.REPLY_1)
+        then: 'an IntegerReply instance plus the two anonymous singletons'
+        fromInstance == 7L
+        fromZero == 0L
+        fromOne == 1L
+        when: 'a non-integer reply is passed'
+        MultiWorkerTestHarness.integerOf(new BulkReply('1'.bytes))
+        then: 'it is rejected outright rather than parsed out of a dumpForTest string'
+        thrown(IllegalStateException)
+    }
+
+    def 'test handoff count counts only the branches that cross a thread boundary'() {
+        given: 'an inline slot, a no-loop slot and a foreign slot'
+        def inlineSlot = (short) 0
+        def foreignSlot = (short) 1
+        def bound = localPersist.oneSlot(inlineSlot).getSlotWorkerEventloop()
+        localPersist.oneSlot(inlineSlot).setSlotWorkerEventloop(null)
+        def before = SlotHub.handoffCount()
+
+        when: 'the inline and no-loop branches both resolve without touching another loop'
+        harness.runOnWorker(workerOf(foreignSlot)) {
+            SlotHub.invoke(inlineSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn)
+            SlotHub.invokeFuture(inlineSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn)
+        }
+        then: 'neither increments the counter'
+        SlotHub.handoffCount() == before
+
+        when: 'the remote branch really dispatches to the other slot worker'
+        def done = new CountDownLatch(1)
+        harness.runOnWorker(workerOf(inlineSlot)) {
+            SlotHub.invoke(foreignSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn)
+                    .whenComplete { r, e -> done.countDown() }
+        }
+        then: 'exactly one hand-off is counted, and it is counted on the caller thread before the body runs'
+        done.await(5, TimeUnit.SECONDS)
+        SlotHub.handoffCount() == before + 1
+
+        cleanup:
+        localPersist.oneSlot(inlineSlot).setSlotWorkerEventloop(bound)
+    }
+
     def 'test invoke all from a non reactor thread fails loudly when a slot is foreign'() {
         given: 'both slots belong to slot workers, so at least one body would cross a thread boundary'
         def slots = [(short) 0, (short) 1]
         def ran = new AtomicReference<Boolean>()
+        def before = SlotHub.handoffCount()
         when:
         def p = harness.runOnForeignThread {
             SlotHub.invokeAll(slots, ShardServices.unbound(), { ctx ->
@@ -412,11 +465,54 @@ class SlotHubTest extends Specification {
                 return 1L
             } as ShardFn)
         }
-        then:
+        then: 'the off reactor question is settled before any dispatch, so no body reached a worker'
         p.isComplete()
         p.getException() instanceof IllegalStateException
         p.getException().message.contains('invokeAllFuture')
+        SlotHub.handoffCount() == before
         !ran.get()
+    }
+
+    def 'test invoke all from a non reactor thread still succeeds when every slot resolves inline'() {
+        given: 'no slot has a loop, so nothing can cross a thread boundary, and 99 is uninitialized'
+        def slots = [(short) 0, (short) 99, (short) 1]
+        def bound0 = localPersist.oneSlot((short) 0).getSlotWorkerEventloop()
+        def bound1 = localPersist.oneSlot((short) 1).getSlotWorkerEventloop()
+        localPersist.oneSlot((short) 0).setSlotWorkerEventloop(null)
+        localPersist.oneSlot((short) 1).setSlotWorkerEventloop(null)
+        def before = SlotHub.handoffCount()
+        when:
+        def p = harness.runOnForeignThread {
+            SlotHub.invokeAll(slots, ShardServices.unbound(), { ctx -> ctx.slot().slot() } as ShardFn)
+        }
+        then: 'the inline result is returned in input order and no hand-off was counted'
+        p.isComplete()
+        p.getException() == null
+        p.getResult() == [(short) 0, (short) 1]
+        SlotHub.handoffCount() == before
+        cleanup:
+        localPersist.oneSlot((short) 0).setSlotWorkerEventloop(bound0)
+        localPersist.oneSlot((short) 1).setSlotWorkerEventloop(bound1)
+    }
+
+    def 'test invoke all from a non reactor thread propagates an inline body failure'() {
+        given: 'no slot has a loop, so the body runs inline and throws'
+        def bound = localPersist.oneSlot((short) 0).getSlotWorkerEventloop()
+        localPersist.oneSlot((short) 0).setSlotWorkerEventloop(null)
+        def before = SlotHub.handoffCount()
+        when:
+        def p = harness.runOnForeignThread {
+            SlotHub.invokeAll([(short) 0], ShardServices.unbound(), { ctx ->
+                throw new IllegalStateException('inline all boom')
+            } as ShardFn)
+        }
+        then: 'the body exception is unwrapped out of the aggregated future, and no hand-off was counted'
+        p.isComplete()
+        p.getException() instanceof IllegalStateException
+        p.getException().message.contains('inline all boom')
+        SlotHub.handoffCount() == before
+        cleanup:
+        localPersist.oneSlot((short) 0).setSlotWorkerEventloop(bound)
     }
 
     def 'test post on an uninitialized slot counts a failure and does not throw'() {

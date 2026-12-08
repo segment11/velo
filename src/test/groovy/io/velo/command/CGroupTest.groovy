@@ -1081,7 +1081,7 @@ class CGroupTest extends Specification {
                 harness.runOnWorker(0) { cGroup.execute("copy ${srcKey} ${dstKey}") })
 
         then: 'the reply type and value are exact'
-        reply instanceof Reply
+        reply === IntegerReply.REPLY_1
         MultiWorkerTestHarness.integerOf(reply) == 1L
 
         and: 'a cross-slot SlotHub hand-off really was dispatched'
@@ -1089,9 +1089,6 @@ class CGroupTest extends Specification {
 
         and: 'the copied value is readable on the worker that owns the destination key'
         harness.readStringOnOwner(dstKey) == 'v'
-
-        and: 'a reply comes back'
-        reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2

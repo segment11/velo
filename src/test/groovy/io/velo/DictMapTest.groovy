@@ -400,13 +400,12 @@ class DictMapTest extends Specification {
         and: 'the binlog head advanced on the first slot owner'
         MultiWorkerTestHarness.awaitTrue { firstOneSlot.seqBinlog.headLsn() > lsnBefore }
 
-        and: 'a reply comes back'
-        dictMap != null
-
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
 
         cleanup:
+        // close the FileOutputStream this spec opened on Consts.testDir before the harness wipes the dir
+        DictMap.instance.cleanUp()
         harness.stop()
     }
 }

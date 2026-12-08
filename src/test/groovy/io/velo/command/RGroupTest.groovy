@@ -1735,9 +1735,6 @@ class RGroupTest extends Specification {
         harness.readStringOnOwner(dstKey) == 'v'
         harness.readStringOnOwner(srcKey) == null
 
-        and: 'a reply comes back'
-        reply != null
-
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
 

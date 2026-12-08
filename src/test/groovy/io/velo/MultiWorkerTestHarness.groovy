@@ -1,5 +1,11 @@
 package io.velo
 
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
 import io.velo.acl.AclUsers
@@ -14,12 +20,6 @@ import io.velo.reply.IntegerReply
 import io.velo.reply.OKReply
 import io.velo.reply.Reply
 import io.velo.task.TaskRunnable
-
-import java.time.Duration
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Test harness: 2-4 real slot-worker event loops with bound {@link RequestHandler} / {@link io.velo.persist.OneSlot}
@@ -232,18 +232,6 @@ class MultiWorkerTestHarness {
     }
 
     /**
-     * Runs {@code c} on a slot worker that does <b>not</b> own {@code key}, so any {@code SlotHub} call
-     * for that key has to cross a thread boundary.
-     *
-     * @param key the key whose owner must not be the running worker
-     * @param c   the closure to run
-     * @return the closure's return value
-     */
-    def runOffKeyOwner(String key, Closure c) {
-        runOnWorker((workerOfKey(key) + 1) % slotWorkers, c)
-    }
-
-    /**
      * Awaits a reply: an {@link AsyncReply} still carrying a pending future is joined, so an exception
      * thrown inside a {@code ShardFn} body becomes a test failure instead of a reply nobody ever looks
      * at.
@@ -303,36 +291,23 @@ class MultiWorkerTestHarness {
     }
 
     /**
-     * Runs {@code c} and returns how many {@code SlotHub} hand-offs it dispatched, so a spec can assert
-     * that a cross-slot hand-off really happened rather than only that a reply came back.
-     *
-     * @param c the closure to run
-     * @return the hand-off count delta
-     */
-    static long handoffDelta(Closure c) {
-        def before = SlotHub.handoffCount()
-        c.call()
-        // the target loop may still be running the body; give the counter a moment to settle
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-        while (System.nanoTime() < deadline && SlotHub.handoffCount() == before) {
-            Thread.sleep(5)
-        }
-        return SlotHub.handoffCount() - before
-    }
-
-    /**
      * @param reply an integer reply, including the {@code IntegerReply.REPLY_0} / {@code REPLY_1}
      *              singletons, which are anonymous {@code Reply} implementations rather than
      *              {@code IntegerReply} instances
      * @return the integer value the reply carries
+     * @throws IllegalStateException when the reply is not one of the three accepted integer shapes
      */
     static long integerOf(Reply reply) {
         if (reply instanceof IntegerReply) {
             return (reply as IntegerReply).integer
         }
-        def sb = new StringBuilder()
-        reply.dumpForTest(sb, 0)
-        return Long.parseLong(sb.toString().trim())
+        if (reply === IntegerReply.REPLY_0) {
+            return 0L
+        }
+        if (reply === IntegerReply.REPLY_1) {
+            return 1L
+        }
+        throw new IllegalStateException("not an integer reply: ${reply?.getClass()?.name}")
     }
 
     /**

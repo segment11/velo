@@ -9,6 +9,7 @@ import io.velo.BaseCommand
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
+import io.velo.persist.OneSlot
 import io.velo.persist.Wal
 import io.velo.repl.cluster.MultiShard
 import io.velo.repl.cluster.Shard
@@ -1251,11 +1252,13 @@ class ManageCommandTest extends Specification {
 
         and: 'every slot owner really got the flag, so the hand-off had its effect there'
         MultiWorkerTestHarness.awaitTrue {
-            lp.initializedOneSlots().every { oneSlot -> oneSlot.walArray.every { wal -> wal.bulkLoad } }
+            lp.initializedOneSlots().every { OneSlot oneSlot ->
+                (0..<oneSlot.getWalGroupNumber()).every { int g ->
+                    Wal wal = oneSlot.getWalByGroupIndex(g)
+                    wal.bulkLoad
+                }
+            }
         }
-
-        and: 'a reply comes back'
-        reply != null
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2

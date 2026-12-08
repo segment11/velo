@@ -2404,9 +2404,6 @@ slots
         harness.readStringOnOwner(k0) == null
         harness.readStringOnOwner(k1) == null
 
-        and: 'a reply comes back'
-        reply != null
-
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
 

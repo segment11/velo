@@ -14,6 +14,7 @@ import io.velo.persist.LocalPersist
 import io.velo.persist.OneSlot
 import io.velo.repl.v2.BigStringStaging
 import io.velo.repl.v2.DownstreamRegistry
+import io.velo.repl.v2.ReplPayloads
 import io.velo.repl.v2.SeqBinlog
 import io.velo.repl.v2.UpstreamSession
 import io.velo.repl.v2.UpstreamTransport
@@ -1030,10 +1031,22 @@ class SocketInspectorTest extends Specification {
         def localPersist = LocalPersist.instance
         harness.assertEverySlotBound()
 
-        when: 'a downstream session disconnects on a worker that does not own its slot'
-        def lp = LocalPersist.instance
+        and: 'a downstream session registered on the worker that owns its slot'
         def downstreamSlot = (short) 1
-        def oneSlot = lp.oneSlot(downstreamSlot)
+        def ownerWorker = downstreamSlot % 2
+        def oneSlot = localPersist.oneSlot(downstreamSlot)
+        def registry = oneSlot.getDownstreamRegistry()
+        harness.runOnWorker(ownerWorker) {
+            def seqBinlog = oneSlot.getSeqBinlog()
+            registry.handleHello(777L, new ReplPayloads.HelloPayload(harness.slotNumber,
+                    oneSlot.getBucketsPerSlot(), 'localhost:7379', seqBinlog.replId(), seqBinlog.headLsn()))
+        }
+
+        expect: 'the session really is registered before the disconnect, so the effect check can fail'
+        registry.sessionsSnapshot().any { it.sessionId() == 777L }
+        harness.runOnWorker(ownerWorker) { registry.getSession(777L) } != null
+
+        when: 'a downstream session disconnects on a worker that does not own its slot'
         def sock = mockTcpSocket()
         def userData = SocketInspector.createUserDataIfNotSet(sock)
         userData.setDownstreamSessionId(777L)
@@ -1046,11 +1059,8 @@ class SocketInspectorTest extends Specification {
 
         and: 'the session was unregistered on the worker that owns the slot'
         MultiWorkerTestHarness.awaitTrue {
-            oneSlot.downstreamRegistry.sessionsSnapshot().every { it.sessionId() != 777L }
+            registry.sessionsSnapshot().every { it.sessionId() != 777L }
         }
-
-        and: 'a reply comes back'
-        oneSlot != null
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2

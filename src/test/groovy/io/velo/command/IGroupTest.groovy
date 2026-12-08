@@ -855,24 +855,100 @@ class IGroupTest extends Specification {
         def iGroup = new IGroup(null, null, null)
         iGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
-        when: 'incr writes on the worker that owns the key'
-        def key = harness.keyForWorker(1, 'incr')
-        def reply = MultiWorkerTestHarness.awaitReply(
-                harness.runOnKeyOwner(key) { iGroup.execute("incr ${key}") })
+        and: 'a csv whose two rows hash to slots owned by two different workers'
+        def keyPrefix = 'ig'
+        def k0 = harness.keyForWorker(0, keyPrefix)
+        def k1 = harness.keyForWorker(1, keyPrefix)
+        def s0 = BaseCommand.slot(k0, (short) 4).slot()
+        def s1 = BaseCommand.slot(k1, (short) 4).slot()
+        def dir = new File(Consts.persistDir, 'ingest-two-workers')
+        dir.mkdirs()
+        new File(dir, 'test.csv').withPrintWriter { w ->
+            w.println("${k0.substring(keyPrefix.length())},v0")
+            w.println("${k1.substring(keyPrefix.length())},v1")
+        }
 
-        then: 'the reply type and value are exact'
-        MultiWorkerTestHarness.integerOf(reply) == 1L
+        when: 'ingest fans out over every initialized slot from worker 0 (IGroup ingest -> SlotHub.invokeAll)'
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(harness.runOnWorker(0) {
+            iGroup.execute("ingest dir=${dir.absolutePath} file_pattern=test.csv file_format=csv " +
+                    "key_field_index=0 key_prefix=${keyPrefix} value_fields_indexes=1")
+        })
 
-        and: 'the counter is readable on the worker that owns the key'
-        harness.readStringOnOwner(key) == '1'
+        then: 'the reply type and every per-slot put / skip count are exact'
+        reply instanceof MultiBulkReply
+        def replies = (reply as MultiBulkReply).getReplies()
+        replies.length == 4
+        (0..<4).every { int i ->
+            int put = (i == s0 ? 1 : 0) + (i == s1 ? 1 : 0)
+            (replies[i] as BulkReply).asString() == "slot: ${i} put: ${put} skip: ${2 - put}"
+        }
 
-        and: 'a reply comes back'
-        reply != null
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'both rows really landed on the worker that owns their key'
+        harness.readStringOnOwner(k0) == 'v0'
+        harness.readStringOnOwner(k1) == 'v1'
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
 
         cleanup:
+        dir.deleteDir()
+        harness.stop()
+    }
+
+    def 'test i group ingest sst runs on two bound workers'() {
+        given: 'a fresh 2-worker harness'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        harness.assertEverySlotBound()
+        def iGroup = new IGroup(null, null, null)
+        iGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+
+        and: 'a rocks db sst directory whose two keys hash to slots owned by two different workers'
+        def k0 = harness.keyForWorker(0, 'sst')
+        def k1 = harness.keyForWorker(1, 'sst')
+        def s0 = BaseCommand.slot(k0, (short) 4).slot()
+        def s1 = BaseCommand.slot(k1, (short) 4).slot()
+        def dir = new File(Consts.persistDir, 'ingest-sst-two-workers')
+        dir.mkdirs()
+        def db = RocksDB.open(new Options().setCreateIfMissing(true), dir.absolutePath)
+        def writeBatch = new WriteBatch()
+        writeBatch.put(k0.bytes, 'v0'.bytes)
+        writeBatch.put(k1.bytes, 'v1'.bytes)
+        db.write(new WriteOptions(), writeBatch)
+        writeBatch.close()
+        db.close()
+
+        when: 'ingest_sst fans out over every initialized slot from worker 0 (IGroup ingest_sst -> SlotHub.invokeAll)'
+        def before = MultiWorkerTestHarness.handoffCount()
+        def reply = MultiWorkerTestHarness.awaitReply(harness.runOnWorker(0) {
+            iGroup.execute("ingest_sst dir=${dir.absolutePath}")
+        })
+
+        then: 'the reply type and every per-slot put / skip count are exact'
+        reply instanceof MultiBulkReply
+        def replies = (reply as MultiBulkReply).getReplies()
+        replies.length == 4
+        (0..<4).every { int i ->
+            int put = (i == s0 ? 1 : 0) + (i == s1 ? 1 : 0)
+            (replies[i] as BulkReply).asString() == "slot: ${i} put: ${put} skip: ${2 - put}"
+        }
+
+        and: 'a cross-slot SlotHub hand-off really was dispatched'
+        MultiWorkerTestHarness.handoffCount() > before
+
+        and: 'both sst rows really landed on the worker that owns their key'
+        harness.readStringOnOwner(k0) == 'v0'
+        harness.readStringOnOwner(k1) == 'v1'
+
+        and: 'the two slot owners are on pairwise distinct threads'
+        harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
+
+        cleanup:
+        dir.deleteDir()
         harness.stop()
     }
 }

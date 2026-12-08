@@ -51,6 +51,14 @@ public final class SlotHub {
      * Counts only the branches that cross a thread boundary: the inline branches (the caller already
      * owns the slot, or the slot has no loop) never increment it. A spec can therefore assert that a
      * command really reached its target worker.
+     * <p>
+     * <b>Why {@link AtomicLong} and not {@code LongAdder}:</b> the increment sits on the remote branch
+     * only, so single-slot hot paths never touch it, and a single-slot uncontended
+     * {@code incrementAndGet} is one {@code LOCK XADD}. A {@code LongAdder} would remove the shared
+     * cache-line bounce under heavy multi-worker cross-slot load, but it costs more on the uncontended
+     * path (a cell probe plus a CAS) and its {@code sum()} is <b>not</b> an atomic snapshot — which
+     * would make the exact-equality assertions in the two-worker specs ({@code handoffCount() == before})
+     * flaky. Exact, monotonic reads are worth more here than the contended-throughput win.
      */
     public static long handoffCount() {
         return HANDOFF_COUNT.get();
@@ -112,9 +120,10 @@ public final class SlotHub {
      * There is no aggregator argument: the {@code ShardFn} at argument position 2 <b>is</b> the
      * boundary-crossing function, and the R1 capture check inspects it.
      * <p>
-     * Off-reactor this only succeeds when every initialized slot resolved inline, i.e. when the
-     * aggregated future is already complete and nothing crossed a thread boundary; otherwise the
-     * caller gets a failed promise naming {@link #invokeAllFuture}.
+     * Off-reactor this only succeeds when every initialized slot resolves inline (the caller owns it,
+     * or it has no slot worker loop). That question is settled <b>before</b> anything is dispatched, so
+     * an off-reactor caller that must fail never runs {@code fn} on a foreign worker and never
+     * increments {@link #handoffCount()}; it gets a failed promise naming {@link #invokeAllFuture}.
      *
      * @param slots    the target slots
      * @param fallback the services to fall back to per component
@@ -123,14 +132,20 @@ public final class SlotHub {
      * @return the promise of the results, in input order
      */
     public static <T> Promise<List<T>> invokeAll(Collection<Short> slots, ShardServices fallback, ShardFn<T> fn) {
+        var onReactor = Reactor.getCurrentReactorOrNull() != null;
+        if (!onReactor && wouldDispatchToForeignLoop(slots)) {
+            // An ActiveJ promise cannot be completed from a foreign loop thread, so an off-reactor
+            // caller must be rejected before any body is handed to another worker - never after.
+            return Promise.ofException(offReactor("invokeAll", "invokeAllFuture"));
+        }
         var aggregated = aggregate(slots, fallback, fn);
-        if (Reactor.getCurrentReactorOrNull() != null) {
+        if (onReactor) {
             // Promise.ofFuture captures the caller's reactor and bounces the completion back to it
             return Promise.ofFuture(aggregated);
         }
         if (!aggregated.isDone()) {
-            // Still pending means at least one slot body was dispatched to another loop thread, and an
-            // ActiveJ promise cannot be completed from there.
+            // Unreachable unless a slot got bound to another loop between the pre-check and the
+            // dispatch; still never return a promise a foreign thread would complete.
             return Promise.ofException(offReactor("invokeAll", "invokeAllFuture"));
         }
         try {
@@ -138,6 +153,29 @@ public final class SlotHub {
         } catch (CompletionException e) {
             return Promise.ofException(unwrap(e));
         }
+    }
+
+    /**
+     * Whether {@link #aggregate} would hand at least one slot body to a slot worker loop other than
+     * the calling thread.
+     * <p>
+     * Mirrors the remote branch of {@link #invokeToFuture} exactly: uninitialized slots are skipped,
+     * an owned slot and a slot with no loop both resolve inline.
+     *
+     * @param slots the target slots
+     * @return true when at least one initialized slot would cross a thread boundary
+     */
+    private static boolean wouldDispatchToForeignLoop(Collection<Short> slots) {
+        for (var s : slots) {
+            if (!localPersist.isOneSlotInitialized(s)) {
+                continue;
+            }
+            var oneSlot = localPersist.oneSlot(s);
+            if (!oneSlot.isOwnedByCurrentThread() && oneSlot.getSlotWorkerEventloop() != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

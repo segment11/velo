@@ -1131,8 +1131,12 @@ class GGroupTest extends Specification {
         and: 'a cross-slot SlotHub hand-off really was dispatched'
         MultiWorkerTestHarness.handoffCount() > before
 
-        and: 'a reply comes back'
-        reply != null
+        and: 'geosearchstore is a WRITE: the dst key really exists on the worker that owns it'
+        def readBack = MultiWorkerTestHarness.awaitReply(
+                harness.runOnKeyOwner(dstKey) { gGroup.execute("geopos ${dstKey} m") })
+        readBack instanceof MultiBulkReply
+        (readBack as MultiBulkReply).getReplies().length == 1
+        (readBack as MultiBulkReply).getReplies()[0] instanceof MultiBulkReply
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2

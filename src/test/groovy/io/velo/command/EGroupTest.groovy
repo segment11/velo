@@ -450,6 +450,7 @@ class EGroupTest extends Specification {
         def k0 = harness.keyForWorker(0)
         def k1 = harness.keyForWorker(1)
         harness.seedString(k0, 'v0')
+        harness.seedString(k1, 'v1')
         def eGroup = new EGroup(null, null, null)
         eGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
 
@@ -459,16 +460,16 @@ class EGroupTest extends Specification {
         def reply = MultiWorkerTestHarness.awaitReply(
                 harness.runOnWorker(0) { eGroup.execute("exists ${k0} ${k1}") })
 
-        then: 'the reply type and value are exact'
+        then: 'the reply type and value are exact — 2, so worker 1 returned a real storage hit, not a default 0'
         reply instanceof IntegerReply
-        (reply as IntegerReply).integer == 1L
+        (reply as IntegerReply).integer == 2L
 
         and: 'a cross-slot SlotHub hand-off really was dispatched'
         MultiWorkerTestHarness.handoffCount() > before
 
-        and: 'the seeded value is readable on the worker that owns it'
+        and: 'both seeded values are readable on the workers that own them'
         harness.readStringOnOwner(k0) == 'v0'
-        harness.readStringOnOwner(k1) == null
+        harness.readStringOnOwner(k1) == 'v1'
 
         and: 'the two slot owners are on pairwise distinct threads'
         harness.owners.collect { it.ownerThreadId() }.toSet().size() == 2
