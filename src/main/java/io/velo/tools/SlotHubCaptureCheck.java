@@ -351,8 +351,8 @@ public class SlotHubCaptureCheck {
 
     /**
      * The methods of the last {@link #scanClasses} whose modelled operand stack overflowed
-     * {@code maxStack}, i.e. the model stopped tracking them. Public for the same reason as
-     * {@link #LAST_NON_CONVERGED}.
+     * {@code maxStack} or underflowed below 0, i.e. the model stopped tracking them. Public for the same reason
+     * as {@link #LAST_NON_CONVERGED}.
      */
     public static Set<String> LAST_POISONED = new LinkedHashSet<>();
 
@@ -1098,6 +1098,7 @@ public class SlotHubCaptureCheck {
             throws IOException {
         var report = new Report();
         LAST_GROOVY_RESOLVE_FALLBACKS = new LinkedHashSet<>();
+        PARSE_COUNT.set(0);
         if (!Files.isDirectory(srcDir)) {
             return report;
         }
@@ -1120,19 +1121,19 @@ public class SlotHubCaptureCheck {
         if (resolve) {
             // Prefer the semantically analysed AST: it populates VariableExpression.getAccessedVariable(), so a
             // reference to an inherited / declared field resolves to its FieldNode. The pass needs a resolvable
-            // classpath, so fall back to the parsed-only module when it fails — but record the fallback so a
-            // degraded scan is visible instead of silent. Parsing happens exactly once per file on the happy
-            // path: the CompilationUnit below is the only parse when it succeeds.
+            // classpath, so fall back to the parsed-only module when it fails — recording the fallback so a
+            // degraded scan is visible instead of silent. Parsing happens once per file on the happy path and
+            // twice (CompilationUnit + parseOnly) when semantic analysis fails; both passes are counted.
             try {
                 var cu = new CompilationUnit(new CompilerConfiguration());
                 cu.addSource(file.toFile());
+                PARSE_COUNT.incrementAndGet();
                 cu.compile(Phases.SEMANTIC_ANALYSIS);
                 var ast = cu.getAST();
                 if (ast != null && !ast.getModules().isEmpty()) {
                     modules = new ArrayList<>(ast.getModules());
-                    PARSE_COUNT.incrementAndGet();
                 }
-            } catch (Throwable t) {
+            } catch (Exception | LinkageError t) {
                 LAST_GROOVY_RESOLVE_FALLBACKS.add(rel);
             }
         }
@@ -1278,7 +1279,8 @@ public class SlotHubCaptureCheck {
         while (cur != null) {
             var name = cur.getName();
             if (!seen.add(name)) {
-                return false;
+                // Fail closed on a cycle in the superclass chain, matching the undecidable branch below.
+                return true;
             }
             if (BASE_COMMAND_DOT.equals(name) || REQUEST_HANDLER_DOT.equals(name)) {
                 return true;
@@ -1343,14 +1345,16 @@ public class SlotHubCaptureCheck {
     private static final String REQUEST_HANDLER_SIMPLE = "RequestHandler";
 
     /**
-     * The files of the last {@link #scanGroovySources} whose semantic-analysis pass failed, so the scan fell
-     * back to the parsed-only AST. Public so a spec can assert the degraded path is visible rather than silent.
+     * The files of the last {@link #scanGroovySources} (or {@link #run}) whose semantic-analysis pass failed,
+     * so the scan fell back to the parsed-only AST. Public so a spec can assert the degraded path is visible
+     * rather than silent.
      */
     public static Set<String> LAST_GROOVY_RESOLVE_FALLBACKS = new LinkedHashSet<>();
 
     /**
-     * How many Groovy source files the last {@link #scanGroovySources} actually parsed. Public so a spec can
-     * assert the scan parses each file exactly once.
+     * How many Groovy parse passes the last {@link #scanGroovySources} (or {@link #run}) performed: reset at
+     * the start of each scan, incremented once per file on the happy or parsed-only path, and twice when
+     * semantic analysis fails and falls back to {@code parseOnly}.
      */
     public static final AtomicInteger PARSE_COUNT = new AtomicInteger();
 
@@ -1360,8 +1364,10 @@ public class SlotHubCaptureCheck {
         private final Report report;
         private final Set<String> fieldNames = new HashSet<>();
         private final Set<String> methodNames = new HashSet<>();
-        /** Declared field / method names that are static, so referencing them captures nothing. */
-        private final Set<String> staticMemberNames = new HashSet<>();
+        /** Declared static field names, kept separate from static methods so kinds cannot mask each other. */
+        private final Set<String> staticFieldNames = new HashSet<>();
+        /** Declared static method names, kept separate from static fields so kinds cannot mask each other. */
+        private final Set<String> staticMethodNames = new HashSet<>();
 
         GroovyScan(org.codehaus.groovy.ast.ClassNode cn, String rel, Report report) {
             this.cn = cn;
@@ -1370,16 +1376,19 @@ public class SlotHubCaptureCheck {
             for (org.codehaus.groovy.ast.FieldNode f : cn.getFields()) {
                 fieldNames.add(f.getName());
                 if (f.isStatic()) {
-                    staticMemberNames.add(f.getName());
+                    staticFieldNames.add(f.getName());
                 }
             }
             for (var p : cn.getProperties()) {
                 fieldNames.add(p.getName());
+                if (p.isStatic()) {
+                    staticFieldNames.add(p.getName());
+                }
             }
             for (org.codehaus.groovy.ast.MethodNode m : cn.getMethods()) {
                 methodNames.add(m.getName());
                 if (m.isStatic()) {
-                    staticMemberNames.add(m.getName());
+                    staticMethodNames.add(m.getName());
                 }
             }
             // Inherited BaseCommand / RequestHandler instance members: without these a closure that calls
@@ -1590,8 +1599,8 @@ public class SlotHubCaptureCheck {
                         if (found[0] == null) {
                             var prop = pe.getPropertyAsString();
                             if (prop != null && !GROOVY_MEMBER_ALLOWLIST.contains(prop)
-                                    && !staticMemberNames.contains(prop)
-                                    && (isThis(obj) || isEnclosingField(obj))) {
+                                    && !staticFieldNames.contains(prop)
+                                    && isThis(obj)) {
                                 found[0] = "closure references enclosing member " + prop;
                             }
                         }
@@ -1617,15 +1626,13 @@ public class SlotHubCaptureCheck {
                                     }
                                 }
                             } else if (m != null && !GROOVY_MEMBER_ALLOWLIST.contains(m)
-                                    && !staticMemberNames.contains(m)) {
-                                if (isThis(obj) || obj == null) {
-                                    // Any call on `this` runs a method of the enclosing instance on the target
-                                    // worker thread, including the ones this class does not declare (toString,
-                                    // getClass, ...).
-                                    found[0] = "closure references enclosing method " + m;
-                                } else if (isEnclosingField(obj) && methodNames.contains(m)) {
-                                    found[0] = "closure references enclosing method " + m;
-                                }
+                                    && !staticMethodNames.contains(m)
+                                    && (isThis(obj) || obj == null)) {
+                                // Any call on `this` runs a method of the enclosing instance on the target
+                                // worker thread, including the ones this class does not declare (toString,
+                                // getClass, ...). Enclosing-field receivers are visited by visitVariableExpression
+                                // with the field's own name rather than the called method's name.
+                                found[0] = "closure references enclosing method " + m;
                             }
                         }
                         super.visitMethodCallExpression(mce);
@@ -1656,14 +1663,6 @@ public class SlotHubCaptureCheck {
                 return e instanceof VariableExpression ve && "this".equals(ve.getName());
             }
 
-            private boolean isEnclosingField(Expression e) {
-                return e instanceof VariableExpression ve
-                        && !locals.contains(ve.getName())
-                        && !GROOVY_MEMBER_ALLOWLIST.contains(ve.getName())
-                        && !staticMemberNames.contains(ve.getName())
-                        && fieldNames.contains(ve.getName());
-            }
-
             private String enclosingMemberReason(String name, org.codehaus.groovy.ast.Variable accessed) {
                 if (GROOVY_MEMBER_ALLOWLIST.contains(name)) {
                     return null;
@@ -1672,14 +1671,11 @@ public class SlotHubCaptureCheck {
                     // A static field is process-wide and never carries the enclosing instance.
                     return fn.isStatic() ? null : "closure references enclosing field " + name;
                 }
-                if (staticMemberNames.contains(name)) {
-                    return null;
-                }
                 if (fieldNames.contains(name)) {
-                    return "closure references enclosing field " + name;
+                    return staticFieldNames.contains(name) ? null : "closure references enclosing field " + name;
                 }
                 if (methodNames.contains(name)) {
-                    return "closure references enclosing method " + name;
+                    return staticMethodNames.contains(name) ? null : "closure references enclosing method " + name;
                 }
                 return null;
             }
@@ -1792,9 +1788,15 @@ public class SlotHubCaptureCheck {
 
         var report = new Report();
         report.merge(scanClasses(classRoots, onlyPrefixes, extraOwners));
+        var groovyFallbacks = new LinkedHashSet<String>();
+        int groovyParses = 0;
         for (var g : groovyRoots) {
             report.merge(scanGroovySources(g, onlyGroovyFiles));
+            groovyFallbacks.addAll(LAST_GROOVY_RESOLVE_FALLBACKS);
+            groovyParses += PARSE_COUNT.get();
         }
+        LAST_GROOVY_RESOLVE_FALLBACKS = groovyFallbacks;
+        PARSE_COUNT.set(groovyParses);
         report.merge(scanHelperCalls(sourceRoots.toArray(new Path[0])));
 
         out.println("R1: " + report.r1.size());
@@ -1809,6 +1811,8 @@ public class SlotHubCaptureCheck {
                 + "reaching a helper is not tracked (value-based tracker, not points-to); none exists today.");
         out.println("poisoned methods: " + LAST_POISONED.size() + " " + LAST_POISONED);
         out.println("non-converged methods: " + LAST_NON_CONVERGED.size() + " " + LAST_NON_CONVERGED);
+        out.println("groovy resolve fallbacks: " + LAST_GROOVY_RESOLVE_FALLBACKS.size()
+                + " " + LAST_GROOVY_RESOLVE_FALLBACKS);
         if (!noColor && System.console() != null) {
             out.println("\u001B[0m");
         }
@@ -1821,7 +1825,7 @@ public class SlotHubCaptureCheck {
      * lie. The check is only green when R1, R2, the poisoned set and the non-converged set are all empty.
      *
      * @param report        the scan result
-     * @param poisoned      the methods whose modelled stack overflowed {@code maxStack}
+     * @param poisoned      the methods whose modelled stack overflowed {@code maxStack} or underflowed
      * @param nonConverged  the methods whose worklist did not converge
      * @return 0 when everything is clean, 1 otherwise
      */

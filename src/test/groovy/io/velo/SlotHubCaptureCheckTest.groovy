@@ -359,18 +359,65 @@ class NoResolve extends BaseCommand {
         def src = Paths.get('src/test/groovy')
         def file = ['SlotHubCaptureGroovyFixture.groovy']
         when: 'the resolved path is used'
-        def before = SlotHubCaptureCheck.PARSE_COUNT.get()
         SlotHubCaptureCheck.scanGroovySources(src, file, true)
-        def resolvedParses = SlotHubCaptureCheck.PARSE_COUNT.get() - before
-        then: 'the CompilationUnit is the only parse when semantic analysis succeeds'
-        resolvedParses == 1
+        then: 'PARSE_COUNT is reset per scan and the CompilationUnit is the only parse when semantic analysis succeeds'
+        SlotHubCaptureCheck.PARSE_COUNT.get() == 1
         and: 'and no file had to fall back to the parsed-only AST'
         SlotHubCaptureCheck.LAST_GROOVY_RESOLVE_FALLBACKS.isEmpty()
         when: 'the parsed-only path is pinned'
-        before = SlotHubCaptureCheck.PARSE_COUNT.get()
         SlotHubCaptureCheck.scanGroovySources(src, file, false)
-        then: 'it parses once too'
-        SlotHubCaptureCheck.PARSE_COUNT.get() - before == 1
+        then: 'PARSE_COUNT resets again and counts 1 parse'
+        SlotHubCaptureCheck.PARSE_COUNT.get() == 1
+    }
+
+    def 'test groovy resolve fallback counts both parses and run prints fallbacks across roots'() {
+        given: 'two groovy roots whose files fail semantic analysis and fall back to parseOnly'
+        def dir1 = Files.createTempDirectory('slothub-fallback-1')
+        def dir2 = Files.createTempDirectory('slothub-fallback-2')
+        def emptyDir = Files.createTempDirectory('slothub-fallback-empty')
+        Files.writeString(dir1.resolve('FallbackA.groovy'), '''
+import com.example.DoesNotExistA
+class FallbackA {
+    void ok() {}
+}
+''')
+        Files.writeString(dir2.resolve('FallbackB.groovy'), '''
+import com.example.DoesNotExistB
+class FallbackB {
+    void ok() {}
+}
+''')
+
+        when: 'scanning one root with resolve=true'
+        SlotHubCaptureCheck.scanGroovySources(dir1, [], true)
+
+        then: 'the fallback is recorded and both parse passes (CompilationUnit + parseOnly) are counted'
+        SlotHubCaptureCheck.LAST_GROOVY_RESOLVE_FALLBACKS == (['FallbackA.groovy'] as Set)
+        SlotHubCaptureCheck.PARSE_COUNT.get() == 2
+
+        when: 'running the CLI across both --groovy-src roots'
+        def out = new ByteArrayOutputStream()
+        int code = SlotHubCaptureCheck.run([
+                '--no-color',
+                '--class-root', emptyDir.toString(),
+                '--groovy-src', dir1.toString(),
+                '--groovy-src', dir2.toString(),
+                '--source-root', emptyDir.toString()
+        ] as String[], new PrintStream(out))
+        def text = out.toString()
+
+        then: 'run prints the accumulated fallbacks from both roots and tracks total parses for the run'
+        code == 0
+        SlotHubCaptureCheck.LAST_GROOVY_RESOLVE_FALLBACKS == (['FallbackA.groovy', 'FallbackB.groovy'] as Set)
+        SlotHubCaptureCheck.PARSE_COUNT.get() == 4
+        text.contains('groovy resolve fallbacks: 2')
+        text.contains('FallbackA.groovy')
+        text.contains('FallbackB.groovy')
+
+        cleanup:
+        dir1.toFile().deleteDir()
+        dir2.toFile().deleteDir()
+        emptyDir.toFile().deleteDir()
     }
 
     def 'test an operand stack underflow fails the method closed'() {
@@ -493,6 +540,29 @@ class NoResolve extends BaseCommand {
         violationsOf(r, 'closureReadingAnAllowlistedPropertyOfAnEnclosingField').contains('invoke@2')
         violationsOf(r, 'closureReadingAPropertyOfThis').contains('invoke@2')
         violationsOf(r, 'closureCallingAnEnclosingMethodNameOnAnEnclosingField').contains('invoke@2')
+    }
+
+    def 'test enclosing field receiver reports the field name rather than a colliding method name'() {
+        when: 'scanning the fixture on both the resolved and parsed-only paths'
+        def resolved = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
+                ['SlotHubCaptureGroovyFixture.groovy'], true)
+        def parsedOnly = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
+                ['SlotHubCaptureGroovyFixture.groovy'], false)
+
+        then: 'sampleToTrainList.get(0) reports enclosing field sampleToTrainList, never enclosing method get'
+        def rReason = resolved.r1.find { it.method() == 'closureCallingAnEnclosingMethodNameOnAnEnclosingField' }.reason()
+        rReason.contains('enclosing field sampleToTrainList')
+        !rReason.contains('enclosing method get')
+
+        def pReason = parsedOnly.r1.find { it.method() == 'closureCallingAnEnclosingMethodNameOnAnEnclosingField' }.reason()
+        pReason.contains('enclosing field sampleToTrainList')
+        !pReason.contains('enclosing method get')
+
+        and: 'holder.log reports enclosing field holder on both paths'
+        resolved.r1.find { it.method() == 'closureReadingAnAllowlistedPropertyOfAnEnclosingField' }.reason()
+                .contains('enclosing field holder')
+        parsedOnly.r1.find { it.method() == 'closureReadingAnAllowlistedPropertyOfAnEnclosingField' }.reason()
+                .contains('enclosing field holder')
     }
 
     def 'test groovy fixture object method call on this is rejected'() {
@@ -732,6 +802,7 @@ class NoResolve extends BaseCommand {
         out.toString().contains('R2: 0')
         out.toString().contains('poisoned methods: 0')
         out.toString().contains('non-converged methods: 0')
+        out.toString().contains('groovy resolve fallbacks: 0')
     }
 
     def 'test a poisoned or non converged method fails the check closed'() {

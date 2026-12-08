@@ -1,12 +1,13 @@
 package io.velo
 
+import java.util.Objects
+
 import io.activej.common.function.RunnableEx
 import io.activej.common.function.SupplierEx
+
 import io.velo.persist.OneSlot
 import io.velo.reply.CommandResult
 import io.velo.reply.OKReply
-
-import java.util.Objects
 
 /**
  * Deliberately-capturing hand-off shapes for the AST half of the R1 capture check.
