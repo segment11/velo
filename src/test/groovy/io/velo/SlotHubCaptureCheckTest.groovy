@@ -119,6 +119,47 @@ class SlotHubCaptureCheckTest extends Specification {
         violationsOf(r, 'plainFunctionValueIsNotAHandOff').isEmpty()
     }
 
+    def 'test java fixture lambda behind a checkcast is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then: 'CHECKCAST must keep the lambda attribution of the value it pops'
+        violationsOf(r, 'capturingLambdaBehindCheckcast').contains('invoke@2')
+        and: 'and the non-capturing twin stays clean'
+        violationsOf(r, 'nonCapturingLambdaBehindCheckcast').isEmpty()
+    }
+
+    def 'test java fixture stack model stays in sync across int insns and wide array stores'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then: 'a drifted model must not cost the attribution'
+        violationsOf(r, 'capturingLambdaAfterDastoreAndLastore').contains('invoke@2')
+        violationsOf(r, 'capturingLambdaAfterBipushAndSipush').contains('invoke@2')
+        violationsOf(r, 'nonCapturingLambdaAfterBipushAndSipush').isEmpty()
+        and: 'and it must not poison any fixture method'
+        SlotHubCaptureCheck.LAST_POISONED.findAll { it.startsWith(FIXTURE) }.isEmpty()
+        SlotHubCaptureCheck.LAST_NON_CONVERGED.findAll { it.startsWith(FIXTURE) }.isEmpty()
+    }
+
+    def 'test java fixture stack model stays in sync across dup2 x1 and wide conversions'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then: 'DUP2_X1 (form 2) pops 3 and pushes 5; L2D / D2L are depth-neutral'
+        violationsOf(r, 'capturingLambdaAfterDup2X1').contains('invoke@2')
+        violationsOf(r, 'capturingLambdaAfterL2dAndD2l').contains('invoke@2')
+        violationsOf(r, 'nonCapturingLambdaAfterDup2X1').isEmpty()
+        and:
+        SlotHubCaptureCheck.LAST_POISONED.findAll { it.startsWith(FIXTURE) }.isEmpty()
+    }
+
+    def 'test no method in the tree poisons or fails to converge'() {
+        when:
+        SlotHubCaptureCheck.scanClasses(
+                [Paths.get('build/classes/java/main'), Paths.get('build/classes/groovy/main')], [], [])
+        then: 'a poisoned method silently returns Val.EMPTY, so every hand-off after the poison point is invisible'
+        SlotHubCaptureCheck.LAST_POISONED.isEmpty()
+        SlotHubCaptureCheck.LAST_NON_CONVERGED.isEmpty()
+    }
+
     def 'test groovy fixture closure inside supplier ex of is rejected'() {
         when:
         def r = SlotHubCaptureCheck.scanGroovySources(Paths.get('src/test/groovy'),
@@ -370,7 +411,25 @@ class SlotHubCaptureCheckTest extends Specification {
         code == 0
         out.toString().contains('R1: 0')
         out.toString().contains('R2: 0')
-        out.toString().contains('limits:')
+        out.toString().contains('poisoned methods: 0')
+        out.toString().contains('non-converged methods: 0')
+    }
+
+    def 'test a poisoned or non converged method fails the check closed'() {
+        given: 'a clean report and the two method sets the exit code depends on'
+        def clean = new SlotHubCaptureCheck.Report()
+        when:
+        def ok = SlotHubCaptureCheck.exitCode(clean, [] as Set, [] as Set)
+        def poisoned = SlotHubCaptureCheck.exitCode(clean, ['io.velo.Fake#poisoned'] as Set, [] as Set)
+        def nonConverged = SlotHubCaptureCheck.exitCode(clean, [] as Set, ['io.velo.Fake#slow'] as Set)
+        def r1 = new SlotHubCaptureCheck.Report()
+        r1.r1.add(new SlotHubCaptureCheck.Violation('io.velo.Fake', 'm', 'invoke', 2, 'x'))
+        def withR1 = SlotHubCaptureCheck.exitCode(r1, [] as Set, [] as Set)
+        then: 'a method the model stopped tracking must never report clean'
+        ok == 0
+        poisoned == 1
+        nonConverged == 1
+        withR1 == 1
     }
 
     def 'test baseline r2 count for all sources'() {

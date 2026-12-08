@@ -32,6 +32,7 @@ import groovyjarjarasm.asm.tree.FieldInsnNode;
 import groovyjarjarasm.asm.tree.FieldNode;
 import groovyjarjarasm.asm.tree.IincInsnNode;
 import groovyjarjarasm.asm.tree.InsnNode;
+import groovyjarjarasm.asm.tree.IntInsnNode;
 import groovyjarjarasm.asm.tree.InvokeDynamicInsnNode;
 import groovyjarjarasm.asm.tree.JumpInsnNode;
 import groovyjarjarasm.asm.tree.LabelNode;
@@ -330,8 +331,18 @@ public class SlotHubCaptureCheck {
         }
     }
 
-    static Set<String> LAST_NON_CONVERGED = new LinkedHashSet<>();
-    static Set<String> LAST_POISONED = new LinkedHashSet<>();
+    /**
+     * The methods of the last {@link #scanClasses} whose worklist did not converge. Public because the
+     * ratchet's fail-closed exit code depends on it and a spec asserts it stays empty.
+     */
+    public static Set<String> LAST_NON_CONVERGED = new LinkedHashSet<>();
+
+    /**
+     * The methods of the last {@link #scanClasses} whose modelled operand stack overflowed
+     * {@code maxStack}, i.e. the model stopped tracking them. Public for the same reason as
+     * {@link #LAST_NON_CONVERGED}.
+     */
+    public static Set<String> LAST_POISONED = new LinkedHashSet<>();
 
     private final Hierarchy hierarchy;
     private final Set<String> helperOwners;
@@ -744,7 +755,28 @@ public class SlotHubCaptureCheck {
         if (insn instanceof TypeInsnNode) {
             switch (op) {
                 case Opcodes.NEW -> push(f, Val.EMPTY, 1);
-                case Opcodes.ANEWARRAY, Opcodes.CHECKCAST, Opcodes.INSTANCEOF -> {
+                case Opcodes.CHECKCAST -> {
+                    // CHECKCAST only narrows the static type, so the value — and therefore any lambda
+                    // attribution it carries — must survive it.
+                    var v = pop(f, 1);
+                    push(f, v, 1);
+                }
+                case Opcodes.ANEWARRAY, Opcodes.INSTANCEOF -> {
+                    pop(f, 1);
+                    push(f, Val.EMPTY, 1);
+                }
+                default -> {
+                }
+            }
+            return;
+        }
+
+        if (insn instanceof IntInsnNode) {
+            switch (op) {
+                // BIPUSH / SIPUSH / NEWARRAY are IntInsnNode, a sibling of InsnNode: a model that only
+                // inspects InsnNode skips every byte / short constant push and desynchronizes the depth.
+                case Opcodes.BIPUSH, Opcodes.SIPUSH -> push(f, Val.EMPTY, 1);
+                case Opcodes.NEWARRAY -> {
                     pop(f, 1);
                     push(f, Val.EMPTY, 1);
                 }
@@ -784,8 +816,7 @@ public class SlotHubCaptureCheck {
                 }
                 case Opcodes.ACONST_NULL, Opcodes.ICONST_M1, Opcodes.ICONST_0, Opcodes.ICONST_1,
                      Opcodes.ICONST_2, Opcodes.ICONST_3, Opcodes.ICONST_4, Opcodes.ICONST_5,
-                     Opcodes.FCONST_0, Opcodes.FCONST_1, Opcodes.FCONST_2,
-                     Opcodes.BIPUSH, Opcodes.SIPUSH -> push(f, Val.EMPTY, 1);
+                     Opcodes.FCONST_0, Opcodes.FCONST_1, Opcodes.FCONST_2 -> push(f, Val.EMPTY, 1);
                 case Opcodes.LCONST_0, Opcodes.LCONST_1, Opcodes.DCONST_0, Opcodes.DCONST_1 ->
                         push(f, Val.EMPTY, 2);
                 case Opcodes.IALOAD, Opcodes.FALOAD, Opcodes.AALOAD, Opcodes.BALOAD,
@@ -799,7 +830,8 @@ public class SlotHubCaptureCheck {
                 }
                 case Opcodes.IASTORE, Opcodes.FASTORE, Opcodes.AASTORE, Opcodes.BASTORE,
                      Opcodes.CASTORE, Opcodes.SASTORE -> pop(f, 3);
-                case Opcodes.LASTORE, Opcodes.DASTORE -> pop(f, 3);
+                // arrayref(1) + index(1) + a 2-slot long / double = 4 slots, not 3
+                case Opcodes.LASTORE, Opcodes.DASTORE -> pop(f, 4);
                 case Opcodes.POP -> pop(f, 1);
                 case Opcodes.POP2 -> pop(f, 2);
                 case Opcodes.DUP -> {
@@ -830,21 +862,29 @@ public class SlotHubCaptureCheck {
                     push(f, v1, 1);
                 }
                 case Opcodes.DUP2_X1 -> {
+                    // Form 1 (all category-1 operands): ..., v3, v2, v1 -> ..., v2, v1, v3, v2, v1.
+                    // Pop 3 / push 5; the previous model popped 4 and pushed 5 (net +1 instead of +2).
                     var v1 = pop(f, 1);
-                    var v2 = pop(f, 2);
+                    var v2 = pop(f, 1);
                     var v3 = pop(f, 1);
+                    push(f, v2, 1);
                     push(f, v1, 1);
                     push(f, v3, 1);
-                    push(f, v2, 2);
+                    push(f, v2, 1);
                     push(f, v1, 1);
                 }
                 case Opcodes.DUP2_X2 -> {
+                    // Form 1 (all category-1 operands): ..., v4, v3, v2, v1 -> ..., v2, v1, v4, v3, v2, v1.
+                    // Pop 4 / push 6; the previous model popped 5 and pushed 6 (net +1 instead of +2).
                     var v1 = pop(f, 1);
-                    var v2 = pop(f, 2);
-                    var v3 = pop(f, 2);
+                    var v2 = pop(f, 1);
+                    var v3 = pop(f, 1);
+                    var v4 = pop(f, 1);
+                    push(f, v2, 1);
                     push(f, v1, 1);
-                    push(f, v3, 2);
-                    push(f, v2, 2);
+                    push(f, v4, 1);
+                    push(f, v3, 1);
+                    push(f, v2, 1);
                     push(f, v1, 1);
                 }
                 case Opcodes.SWAP -> {
@@ -862,9 +902,14 @@ public class SlotHubCaptureCheck {
                 }
                 case Opcodes.LADD, Opcodes.LSUB, Opcodes.LMUL, Opcodes.LDIV, Opcodes.LREM,
                      Opcodes.LAND, Opcodes.LOR, Opcodes.LXOR, Opcodes.DADD, Opcodes.DSUB,
-                     Opcodes.DMUL, Opcodes.DDIV, Opcodes.DREM, Opcodes.DCMPL, Opcodes.DCMPG -> {
+                     Opcodes.DMUL, Opcodes.DDIV, Opcodes.DREM -> {
                     pop(f, 4);
                     push(f, Val.EMPTY, 2);
+                }
+                case Opcodes.DCMPL, Opcodes.DCMPG -> {
+                    // two doubles in, an int out: pushing 2 leaves a phantom slot per comparison
+                    pop(f, 4);
+                    push(f, Val.EMPTY, 1);
                 }
                 case Opcodes.LSHL, Opcodes.LSHR, Opcodes.LUSHR -> {
                     pop(f, 3);
@@ -872,6 +917,11 @@ public class SlotHubCaptureCheck {
                 }
                 case Opcodes.I2L, Opcodes.I2D, Opcodes.F2L, Opcodes.F2D -> {
                     pop(f, 1);
+                    push(f, Val.EMPTY, 2);
+                }
+                case Opcodes.L2D, Opcodes.D2L -> {
+                    // depth-neutral, but must still be modelled so the value it consumes leaves the stack
+                    pop(f, 2);
                     push(f, Val.EMPTY, 2);
                 }
                 case Opcodes.L2I, Opcodes.L2F, Opcodes.D2I, Opcodes.D2F -> {
@@ -1584,14 +1634,27 @@ public class SlotHubCaptureCheck {
         }
         out.println("limits: a function value that passes through an array, a list or a field before "
                 + "reaching a helper is not tracked (value-based tracker, not points-to); none exists today.");
-        out.println("limits: the operand-stack model clamps at the method's maxStack, so a method whose "
-                + "modelled stack overflows stops tracking (" + LAST_POISONED.size() + " method(s): "
-                + LAST_POISONED + ").");
-        out.println("limits: non-converged methods: " + LAST_NON_CONVERGED.size() + " " + LAST_NON_CONVERGED);
+        out.println("poisoned methods: " + LAST_POISONED.size() + " " + LAST_POISONED);
+        out.println("non-converged methods: " + LAST_NON_CONVERGED.size() + " " + LAST_NON_CONVERGED);
         if (!noColor && System.console() != null) {
             out.println("\u001B[0m");
         }
-        return report.r1.isEmpty() && report.r2() == 0 ? 0 : 1;
+        return exitCode(report, LAST_POISONED, LAST_NON_CONVERGED);
+    }
+
+    /**
+     * The exit code, failing <b>closed</b>: a poisoned or non-converged method means the model stopped
+     * tracking it, so every hand-off after the poison point is invisible — reporting "clean" would be a
+     * lie. The check is only green when R1, R2, the poisoned set and the non-converged set are all empty.
+     *
+     * @param report        the scan result
+     * @param poisoned      the methods whose modelled stack overflowed {@code maxStack}
+     * @param nonConverged  the methods whose worklist did not converge
+     * @return 0 when everything is clean, 1 otherwise
+     */
+    public static int exitCode(Report report, Set<String> poisoned, Set<String> nonConverged) {
+        return report.r1.isEmpty() && report.r2() == 0 && poisoned.isEmpty() && nonConverged.isEmpty()
+                ? 0 : 1;
     }
 }
 

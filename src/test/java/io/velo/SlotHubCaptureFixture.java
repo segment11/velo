@@ -164,4 +164,79 @@ public class SlotHubCaptureFixture extends BaseCommand {
     private long helperForOneSlot(OneSlot oneSlot) {
         return oneSlot.getAllKeyCount();
     }
+
+    // ---------- operand-stack model shapes ----------
+
+    /**
+     * R1 clause 1 behind a {@code CHECKCAST}: the lambda value is stored in a local, reloaded and cast
+     * back to {@code ShardFn} before the hand-off. A model that replaces the popped value on
+     * {@code CHECKCAST} loses the lambda attribution and wrongly accepts.
+     */
+    public void capturingLambdaBehindCheckcast(OneSlot oneSlot) {
+        Object boxed = (ShardFn<Long>) (ctx -> this.helper());
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), (ShardFn<Long>) boxed);
+    }
+
+    /** Same {@code CHECKCAST} shape, but the lambda captures nothing. */
+    public void nonCapturingLambdaBehindCheckcast(OneSlot oneSlot) {
+        Object boxed = (ShardFn<Long>) (ctx -> 1L);
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), (ShardFn<Long>) boxed);
+    }
+
+    /**
+     * The operand-stack model must count {@code DASTORE} / {@code LASTORE} at their real 4 slots. A
+     * 3-slot pop leaves a phantom entry per store, and the next push then exceeds the method's real
+     * {@code maxStack} — which poisons the method, i.e. silently stops tracking it.
+     */
+    public void capturingLambdaAfterDastoreAndLastore(OneSlot oneSlot) {
+        double[] doubles = new double[2];
+        doubles[0] = 1.0D;
+        doubles[1] = 2.0D;
+        long[] longs = new long[2];
+        longs[0] =1L;
+        longs[1] = 2L;
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), ctx -> this.helper());
+    }
+
+    /**
+     * The operand-stack model must count {@code BIPUSH} / {@code SIPUSH} / {@code NEWARRAY}. They are
+     * {@code IntInsnNode}s, so a model that only inspects {@code InsnNode} skips them and the modelled
+     * depth drifts away from the real one.
+     */
+    public void capturingLambdaAfterBipushAndSipush(OneSlot oneSlot) {
+        byte[] bytes = new byte[200];
+        bytes[0] = (byte) 42;
+        short[] shorts = new short[300];
+        shorts[0] = (short) 7;
+        bytes[1] = (byte) (bytes[0] + 1);
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), ctx -> this.helper());
+    }
+
+    /** The accepted twin of {@link #capturingLambdaAfterBipushAndSipush}. */
+    public void nonCapturingLambdaAfterBipushAndSipush(OneSlot oneSlot) {
+        byte[] bytes = new byte[200];
+        bytes[0] = (byte) 42;
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), ctx -> (long) bytes[0]);
+    }
+
+    /** An instance counter read-modify-write: javac emits {@code DUP2_X1} (form 2, pop 3 / push 5). */
+    private long nextFixtureId;
+
+    public void capturingLambdaAfterDup2X1(OneSlot oneSlot) {
+        long id = nextFixtureId++;
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), ctx -> this.helper() + id);
+    }
+
+    /** {@code L2D} and {@code D2L} conversions before the hand-off; both are depth-neutral. */
+    public void capturingLambdaAfterL2dAndD2l(OneSlot oneSlot) {
+        double d = nextFixtureId;
+        long l = (long) d;
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), ctx -> this.helper() + l + (long) d);
+    }
+
+    /** The accepted twin of {@link #capturingLambdaAfterDup2X1}. */
+    public void nonCapturingLambdaAfterDup2X1(OneSlot oneSlot) {
+        long id = nextFixtureId++;
+        SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), ctx -> id);
+    }
 }
