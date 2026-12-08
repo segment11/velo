@@ -47,6 +47,8 @@ import org.codehaus.groovy.ast.expr.ConstantExpression;
 import org.codehaus.groovy.ast.expr.ConstructorCallExpression;
 import org.codehaus.groovy.ast.expr.DeclarationExpression;
 import org.codehaus.groovy.ast.expr.Expression;
+import org.codehaus.groovy.ast.expr.GStringExpression;
+import org.codehaus.groovy.ast.expr.ListExpression;
 import org.codehaus.groovy.ast.expr.MapEntryExpression;
 import org.codehaus.groovy.ast.expr.MapExpression;
 import org.codehaus.groovy.ast.expr.MethodCallExpression;
@@ -56,6 +58,7 @@ import org.codehaus.groovy.ast.expr.PropertyExpression;
 import org.codehaus.groovy.ast.expr.TupleExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.ast.stmt.BlockStatement;
+import org.codehaus.groovy.ast.stmt.CatchStatement;
 import org.codehaus.groovy.ast.stmt.ExpressionStatement;
 import org.codehaus.groovy.ast.stmt.ForStatement;
 import org.codehaus.groovy.ast.stmt.ReturnStatement;
@@ -196,13 +199,29 @@ public class TestFieldAccessCheck {
     ) {
     }
 
+    private record MapTypeArgs(String keyInternal, String valueInternal) {
+        static final MapTypeArgs UNKNOWN = new MapTypeArgs(null, null);
+    }
+
+    private record VarSnapshot(String varType, String elemType, MapTypeArgs mapTypes, MapTypeArgs entryTypes) {
+    }
+
+    private record ClosureBinding(String methodName, String elemInternal, MapTypeArgs mapTypes) {
+        boolean isMap() {
+            return mapTypes != null;
+        }
+    }
+
     private static final class FieldInfo {
         String owner;
         String pkg;
         String name;
         int access;
         String typeInternal;
+        String descriptor;
+        String genericSig;
         String elemTypeInternal;
+        MapTypeArgs mapTypes;
 
         boolean isPublic() {
             return (access & Opcodes.ACC_PUBLIC) != 0;
@@ -256,7 +275,10 @@ public class TestFieldAccessCheck {
         int access;
         int paramCount;
         String returnInternal;
+        String returnDescriptor;
+        String returnGenericSig;
         String returnElemInternal;
+        MapTypeArgs returnMapTypes;
 
         boolean isPublic() {
             return (access & Opcodes.ACC_PUBLIC) != 0;
@@ -295,7 +317,12 @@ public class TestFieldAccessCheck {
         final List<MethodInfo> methods = new ArrayList<>();
     }
 
+    private static final List<String> GROOVY_DEFAULT_IMPORTS = List.of(
+            "java.lang", "java.util", "java.io", "java.net", "groovy.lang", "groovy.util");
+
     private final Map<String, ClassInfo> classes = new HashMap<>();
+    private final Map<String, Boolean> mapTypeCache = new HashMap<>();
+    private final Map<String, String> externalClassCache = new HashMap<>();
     private final List<Finding> fieldFindings = new ArrayList<>();
     private final List<Finding> methodFindings = new ArrayList<>();
     private final List<Finding> unresolvedFindings = new ArrayList<>();
@@ -467,6 +494,8 @@ public class TestFieldAccessCheck {
      */
     public CheckResult run(Options options) throws IOException {
         classes.clear();
+        mapTypeCache.clear();
+        externalClassCache.clear();
         fieldFindings.clear();
         methodFindings.clear();
         unresolvedFindings.clear();
@@ -484,6 +513,7 @@ public class TestFieldAccessCheck {
                     "No compiled classes found under " + root.resolve("build/classes")
                             + ". Run './gradlew :compileJava :compileGroovy' first.");
         }
+        populateGenericTypes();
 
         List<Path> testFiles = collectTestFiles(root, options.targetFilter());
         if (testFiles.isEmpty()) {
@@ -640,9 +670,10 @@ public class TestFieldAccessCheck {
 
         sb.append(dividerOf(color)).append('\n');
         sb.append(style("## Unresolved Receivers (informational)", ANSI_BOLD + ANSI_CYAN, color)).append('\n');
-        sb.append(" A property access whose receiver type could not be resolved is NOT checked. A non-public\n");
-        sb.append(" field read through such a receiver is invisible to this tool. Type the receiver (for\n");
-        sb.append(" example an explicitly typed closure parameter) to close the gap.\n");
+        sb.append(" A property access whose receiver is untyped, typed as Object, or comes from an expression\n");
+        sb.append(" the checker cannot resolve is NOT checked (known JDK/third-party types are excluded).\n");
+        sb.append(" If the receiver holds an io.velo.* object, give the local or closure parameter an\n");
+        sb.append(" explicit type so the checker can verify visibility.\n");
         sb.append('\n');
         sb.append(String.format(" Distinct files : %d%n", byFile.size()));
         sb.append(" Top files by unresolved count:\n");
@@ -974,7 +1005,8 @@ public class TestFieldAccessCheck {
                         fi.name = name;
                         fi.access = access;
                         fi.typeInternal = typeDescToInternal(descriptor);
-                        fi.elemTypeInternal = extractGenericElem(signature, descriptor);
+                        fi.descriptor = descriptor;
+                        fi.genericSig = signature;
                         ci.fields.put(name, fi);
                         return null;
                     }
@@ -999,13 +1031,12 @@ public class TestFieldAccessCheck {
                         } else {
                             mi.returnInternal = ret.getDescriptor();
                         }
+                        mi.returnDescriptor = ret.getDescriptor();
                         if (signature != null) {
                             int rp = signature.lastIndexOf(')');
                             if (rp >= 0) {
-                                mi.returnElemInternal = extractGenericElem(signature.substring(rp + 1), ret.getDescriptor());
+                                mi.returnGenericSig = signature.substring(rp + 1);
                             }
-                        } else {
-                            mi.returnElemInternal = extractGenericElem(null, ret.getDescriptor());
                         }
                         ci.methods.add(mi);
                         return null;
@@ -1032,30 +1063,178 @@ public class TestFieldAccessCheck {
         return t.getDescriptor();
     }
 
-    private static String extractGenericElem(String sig, String desc) {
+    private void populateGenericTypes() {
+        for (ClassInfo ci : classes.values()) {
+            for (FieldInfo fi : ci.fields.values()) {
+                if (isMapType(fi.typeInternal)) {
+                    fi.mapTypes = extractMapTypeArgs(fi.genericSig);
+                    fi.elemTypeInternal = null;
+                } else {
+                    fi.elemTypeInternal = extractNonMapElem(fi.genericSig, fi.descriptor);
+                }
+            }
+            for (MethodInfo mi : ci.methods) {
+                if (isMapType(mi.returnInternal)) {
+                    mi.returnMapTypes = extractMapTypeArgs(mi.returnGenericSig);
+                    mi.returnElemInternal = null;
+                } else {
+                    mi.returnElemInternal = extractNonMapElem(mi.returnGenericSig, mi.returnDescriptor);
+                }
+            }
+        }
+    }
+
+    private boolean isMapType(String internalName) {
+        if (internalName == null || internalName.isEmpty() || internalName.startsWith("[") || internalName.length() == 1) {
+            return false;
+        }
+        Boolean cached = mapTypeCache.get(internalName);
+        if (cached != null) {
+            return cached;
+        }
+        boolean result = computeIsMapType(internalName, new HashSet<>());
+        mapTypeCache.put(internalName, result);
+        return result;
+    }
+
+    private boolean computeIsMapType(String internalName, Set<String> visited) {
+        if (internalName == null || !visited.add(internalName)) {
+            return false;
+        }
+        if ("java/util/Map".equals(internalName)) {
+            return true;
+        }
+        ClassInfo ci = classes.get(internalName);
+        if (ci != null) {
+            if (computeIsMapType(ci.superInternal, visited)) {
+                return true;
+            }
+            for (String iface : ci.interfaces) {
+                if (computeIsMapType(iface, visited)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        try {
+            Class<?> cls = Class.forName(internalName.replace('/', '.'), false,
+                    TestFieldAccessCheck.class.getClassLoader());
+            return Map.class.isAssignableFrom(cls);
+        } catch (ClassNotFoundException | LinkageError ignored) {
+            return internalName.startsWith("java/util/") && internalName.endsWith("Map");
+        }
+    }
+
+    private static MapTypeArgs extractMapTypeArgs(String typeSig) {
+        List<String> args = parseTopLevelTypeArgs(typeSig);
+        if (args.size() >= 2) {
+            String k = "java/lang/Object".equals(args.get(0)) ? null : args.get(0);
+            String v = "java/lang/Object".equals(args.get(1)) ? null : args.get(1);
+            return new MapTypeArgs(k, v);
+        }
+        return MapTypeArgs.UNKNOWN;
+    }
+
+    private static String extractNonMapElem(String sig, String desc) {
         Type t = Type.getType(desc);
         if (t.getSort() == Type.ARRAY && t.getElementType().getSort() == Type.OBJECT) {
             return t.getElementType().getInternalName();
         }
-        if (sig != null) {
-            int lt = sig.indexOf('<');
-            int gt = sig.lastIndexOf('>');
-            if (lt >= 0 && gt > lt) {
-                String inner = sig.substring(lt + 1, gt);
-                int lastL = inner.lastIndexOf("Lio/velo/");
-                if (lastL >= 0) {
-                    int semi = inner.indexOf(';', lastL);
-                    if (semi > lastL) {
-                        String name = inner.substring(lastL + 1, semi);
-                        int gen = name.indexOf('<');
-                        if (gen > 0) {
-                            name = name.substring(0, gen);
-                        }
-                        return name;
-                    }
+        List<String> args = parseTopLevelTypeArgs(sig);
+        if (args.size() == 1) {
+            String elem = args.get(0);
+            return "java/lang/Object".equals(elem) ? null : elem;
+        }
+        return null;
+    }
+
+    private static List<String> parseTopLevelTypeArgs(String typeSig) {
+        if (typeSig == null || typeSig.isEmpty()) {
+            return List.of();
+        }
+        int lt = typeSig.indexOf('<');
+        int firstSemi = typeSig.indexOf(';');
+        if (lt < 0 || (firstSemi >= 0 && firstSemi < lt)) {
+            return List.of();
+        }
+        List<String> args = new ArrayList<>();
+        int i = lt + 1;
+        int n = typeSig.length();
+        while (i < n && typeSig.charAt(i) != '>') {
+            char c = typeSig.charAt(i);
+            if (c == '+' || c == '-') {
+                i++;
+                continue;
+            }
+            if (c == '*') {
+                args.add(null);
+                i++;
+                continue;
+            }
+            if (c == 'T') {
+                int semi = typeSig.indexOf(';', i);
+                if (semi < 0) {
+                    break;
                 }
+                args.add(null);
+                i = semi + 1;
+                continue;
+            }
+            if (c == '[') {
+                int dims = 0;
+                while (i < n && typeSig.charAt(i) == '[') {
+                    dims++;
+                    i++;
+                }
+                if (i >= n) {
+                    break;
+                }
+                if (typeSig.charAt(i) == 'L') {
+                    int[] nextPos = new int[1];
+                    String internal = parseClassTypeArg(typeSig, i, nextPos);
+                    args.add(dims == 1 && internal != null ? "[" + internal : null);
+                    i = nextPos[0];
+                } else if (typeSig.charAt(i) == 'T') {
+                    int semi = typeSig.indexOf(';', i);
+                    if (semi < 0) {
+                        break;
+                    }
+                    args.add(null);
+                    i = semi + 1;
+                } else {
+                    args.add(null);
+                    i++;
+                }
+                continue;
+            }
+            if (c == 'L') {
+                int[] nextPos = new int[1];
+                args.add(parseClassTypeArg(typeSig, i, nextPos));
+                i = nextPos[0];
+                continue;
+            }
+            break;
+        }
+        return args;
+    }
+
+    private static String parseClassTypeArg(String sig, int start, int[] nextPos) {
+        int depth = 0;
+        var name = new StringBuilder();
+        for (int j = start + 1; j < sig.length(); j++) {
+            char ch = sig.charAt(j);
+            if (ch == '<') {
+                depth++;
+            } else if (ch == '>') {
+                depth--;
+            } else if (ch == ';' && depth == 0) {
+                nextPos[0] = j + 1;
+                return name.toString();
+            } else if (depth == 0) {
+                name.append(ch == '.' ? '$' : ch);
             }
         }
+        nextPos[0] = sig.length();
         return null;
     }
 
@@ -1221,6 +1400,50 @@ public class TestFieldAccessCheck {
         return res;
     }
 
+    private boolean isConcreteExternalType(String internalName) {
+        if (internalName == null || internalName.isEmpty() || "V".equals(internalName)
+                || "java/lang/Object".equals(internalName) || "groovy/lang/GroovyObject".equals(internalName)) {
+            return false;
+        }
+        if (internalName.startsWith("[") || internalName.length() == 1) {
+            return true;
+        }
+        return !internalName.startsWith("io/velo/") && !classes.containsKey(internalName);
+    }
+
+    private String resolveExternalClass(String fqn) {
+        if (fqn == null || fqn.isEmpty() || fqn.startsWith("io.velo.")) {
+            return null;
+        }
+        String cached = externalClassCache.get(fqn);
+        if (cached != null) {
+            return cached.isEmpty() ? null : cached;
+        }
+        try {
+            Class<?> cls = Class.forName(fqn, false, TestFieldAccessCheck.class.getClassLoader());
+            String internal = cls.getName().replace('.', '/');
+            externalClassCache.put(fqn, internal);
+            return internal;
+        } catch (ClassNotFoundException | LinkageError ignored) {
+            externalClassCache.put(fqn, "");
+            return null;
+        }
+    }
+
+    private static String primitiveToDesc(String name) {
+        return switch (name) {
+            case "boolean" -> "Z";
+            case "byte" -> "B";
+            case "char" -> "C";
+            case "short" -> "S";
+            case "int" -> "I";
+            case "long" -> "J";
+            case "float" -> "F";
+            case "double" -> "D";
+            default -> null;
+        };
+    }
+
     private final class TypeResolver {
         String filePkg;
         String currentOuterInternal;
@@ -1228,12 +1451,56 @@ public class TestFieldAccessCheck {
         List<String> starPkgs = new ArrayList<>();
         final Map<String, String> varTypes = new HashMap<>();
         final Map<String, String> varElemTypes = new HashMap<>();
+        final Map<String, MapTypeArgs> varMapTypes = new HashMap<>();
+        final Map<String, MapTypeArgs> varEntryTypes = new HashMap<>();
         Map<String, String> localMethodReturns = new HashMap<>();
         Map<String, Map<String, String>> localMethodMapKeys = new HashMap<>();
 
+        VarSnapshot snapshotVar(String name) {
+            return new VarSnapshot(
+                    varTypes.get(name),
+                    varElemTypes.get(name),
+                    varMapTypes.get(name),
+                    varEntryTypes.get(name)
+            );
+        }
+
+        void clearVar(String name) {
+            varTypes.remove(name);
+            varElemTypes.remove(name);
+            varMapTypes.remove(name);
+            varEntryTypes.remove(name);
+        }
+
+        void restoreVar(String name, VarSnapshot snap) {
+            restoreOrRemove(varTypes, name, snap.varType());
+            restoreOrRemove(varElemTypes, name, snap.elemType());
+            restoreOrRemove(varMapTypes, name, snap.mapTypes());
+            restoreOrRemove(varEntryTypes, name, snap.entryTypes());
+        }
+
+        private static <T> void restoreOrRemove(Map<String, T> map, String key, T val) {
+            if (val != null) {
+                map.put(key, val);
+            } else {
+                map.remove(key);
+            }
+        }
+
         String resolveTypeName(String rawName) {
-            if (rawName == null) {
+            if (rawName == null || rawName.isEmpty()) {
                 return null;
+            }
+            String prim = primitiveToDesc(rawName);
+            if (prim != null) {
+                return prim;
+            }
+            if (rawName.endsWith("[]")) {
+                String elem = resolveTypeName(rawName.substring(0, rawName.length() - 2));
+                return elem != null ? "[" + elem : "[Ljava/lang/Object;";
+            }
+            if (rawName.startsWith("[")) {
+                return rawName.replace('.', '/');
             }
             String n = rawName.replace('.', '/');
             if (classes.containsKey(n)) {
@@ -1247,9 +1514,18 @@ public class TestFieldAccessCheck {
                     for (int i = 1; i < parts.length; i++) {
                         cand.append('$').append(parts[i]);
                     }
-                    if (classes.containsKey(cand.toString())) {
-                        return cand.toString();
+                    String candStr = cand.toString();
+                    if (classes.containsKey(candStr)) {
+                        return candStr;
                     }
+                    String extInner = resolveExternalClass(candStr.replace('/', '.'));
+                    if (extInner != null) {
+                        return extInner;
+                    }
+                }
+                String extFqn = resolveExternalClass(rawName);
+                if (extFqn != null) {
+                    return extFqn;
                 }
             }
             return resolveSimple(rawName);
@@ -1278,6 +1554,52 @@ public class TestFieldAccessCheck {
                 if (classes.containsKey(candInner)) {
                     return candInner;
                 }
+                String extStar = resolveExternalClass(sp + "." + simple);
+                if (extStar != null) {
+                    return extStar;
+                }
+            }
+            if ("BigInteger".equals(simple) || "BigDecimal".equals(simple)) {
+                return "java/math/" + simple;
+            }
+            for (String pkg : GROOVY_DEFAULT_IMPORTS) {
+                String extDef = resolveExternalClass(pkg + "." + simple);
+                if (extDef != null) {
+                    return extDef;
+                }
+            }
+            return null;
+        }
+
+        MapTypeArgs inferMapTypes(Expression expr) {
+            if (expr instanceof VariableExpression ve) {
+                return varMapTypes.get(ve.getName());
+            }
+            if (expr instanceof MethodCallExpression mce) {
+                String recvType = inferExprType(mce.getObjectExpression());
+                if (recvType != null && classes.containsKey(recvType)) {
+                    int argc = mce.getArguments() instanceof ArgumentListExpression ale
+                            ? ale.getExpressions().size() : 0;
+                    MethodInfo mi = findMethod(classes.get(recvType), mce.getMethodAsString(), argc);
+                    if (mi != null) {
+                        return mi.returnMapTypes;
+                    }
+                }
+            }
+            if (expr instanceof PropertyExpression pe) {
+                String recvType = inferExprType(pe.getObjectExpression());
+                String prop = pe.getPropertyAsString();
+                if (recvType != null && prop != null && classes.containsKey(recvType)) {
+                    ClassInfo ci = classes.get(recvType);
+                    MethodInfo g = findAnyGetterIgnoreVis(ci, prop);
+                    if (g != null && g.returnMapTypes != null) {
+                        return g.returnMapTypes;
+                    }
+                    FieldInfo fi = findField(ci, prop);
+                    if (fi != null && fi.mapTypes != null) {
+                        return fi.mapTypes;
+                    }
+                }
             }
             return null;
         }
@@ -1287,11 +1609,24 @@ public class TestFieldAccessCheck {
                 return varElemTypes.get(ve.getName());
             }
             if (expr instanceof MethodCallExpression mce) {
+                String mname = mce.getMethodAsString();
+                if ("values".equals(mname)) {
+                    MapTypeArgs mt = inferMapTypes(mce.getObjectExpression());
+                    if (mt != null) {
+                        return mt.valueInternal();
+                    }
+                }
+                if ("keySet".equals(mname)) {
+                    MapTypeArgs mt = inferMapTypes(mce.getObjectExpression());
+                    if (mt != null) {
+                        return mt.keyInternal();
+                    }
+                }
                 String recvType = inferExprType(mce.getObjectExpression());
                 if (recvType != null && classes.containsKey(recvType)) {
                     int argc = mce.getArguments() instanceof ArgumentListExpression ale
                             ? ale.getExpressions().size() : 0;
-                    MethodInfo mi = findMethod(classes.get(recvType), mce.getMethodAsString(), argc);
+                    MethodInfo mi = findMethod(classes.get(recvType), mname, argc);
                     if (mi != null) {
                         return mi.returnElemInternal;
                     }
@@ -1338,14 +1673,31 @@ public class TestFieldAccessCheck {
             if (expr instanceof CastExpression ce) {
                 return resolveTypeName(ce.getType().getName());
             }
+            if (expr instanceof ConstantExpression ce && ce.getValue() != null) {
+                return ce.getValue().getClass().getName().replace('.', '/');
+            }
+            if (expr instanceof GStringExpression) {
+                return "groovy/lang/GString";
+            }
+            if (expr instanceof ListExpression) {
+                return "java/util/List";
+            }
+            if (expr instanceof MapExpression) {
+                return "java/util/Map";
+            }
             if (expr instanceof BinaryExpression be && be.getOperation().getType() == Types.LEFT_SQUARE_BRACKET) {
                 String leftType = inferExprType(be.getLeftExpression());
                 if (leftType != null && leftType.startsWith("[")) {
                     return leftType.substring(1);
                 }
                 String elem = inferElemType(be.getLeftExpression());
-                if (elem != null && classes.containsKey(elem)) {
+                if (elem != null && (classes.containsKey(elem) || isConcreteExternalType(elem))) {
                     return elem;
+                }
+                MapTypeArgs mt = inferMapTypes(be.getLeftExpression());
+                if (mt != null && mt.valueInternal() != null
+                        && (classes.containsKey(mt.valueInternal()) || isConcreteExternalType(mt.valueInternal()))) {
+                    return mt.valueInternal();
                 }
                 return null;
             }
@@ -1359,8 +1711,16 @@ public class TestFieldAccessCheck {
                 if ("get".equals(mname) || "getFirst".equals(mname) || "getLast".equals(mname)
                         || "first".equals(mname) || "last".equals(mname)) {
                     String elem = inferElemType(obj);
-                    if (elem != null && classes.containsKey(elem)) {
+                    if (elem != null && (classes.containsKey(elem) || isConcreteExternalType(elem))) {
                         return elem;
+                    }
+                    if ("get".equals(mname)) {
+                        MapTypeArgs mt = inferMapTypes(obj);
+                        if (mt != null && mt.valueInternal() != null
+                                && (classes.containsKey(mt.valueInternal())
+                                || isConcreteExternalType(mt.valueInternal()))) {
+                            return mt.valueInternal();
+                        }
                     }
                 }
                 String recvType = inferExprType(obj);
@@ -1368,8 +1728,9 @@ public class TestFieldAccessCheck {
                     int argc = mce.getArguments() instanceof ArgumentListExpression ale
                             ? ale.getExpressions().size() : 0;
                     MethodInfo mi = findMethod(classes.get(recvType), mname, argc);
-                    if (mi != null && (classes.containsKey(mi.returnInternal)
-                            || (mi.returnInternal != null && mi.returnInternal.startsWith("[")))) {
+                    if (mi != null && mi.returnInternal != null
+                            && (classes.containsKey(mi.returnInternal)
+                            || isConcreteExternalType(mi.returnInternal))) {
                         return mi.returnInternal;
                     }
                 }
@@ -1380,12 +1741,24 @@ public class TestFieldAccessCheck {
                 if (asClass != null) {
                     return asClass;
                 }
-                if (pe.getObjectExpression() instanceof VariableExpression ve && varTypes.containsKey(ve.getName())) {
-                    String vt = varTypes.get(ve.getName());
-                    if (vt.startsWith("MAP:")) {
-                        Map<String, String> m = localMethodMapKeys.get(vt.substring(4));
-                        if (m != null && m.containsKey(pe.getPropertyAsString())) {
-                            return m.get(pe.getPropertyAsString());
+                if (pe.getObjectExpression() instanceof VariableExpression ve) {
+                    if (varTypes.containsKey(ve.getName())) {
+                        String vt = varTypes.get(ve.getName());
+                        if (vt.startsWith("MAP:")) {
+                            Map<String, String> m = localMethodMapKeys.get(vt.substring(4));
+                            if (m != null && m.containsKey(pe.getPropertyAsString())) {
+                                return m.get(pe.getPropertyAsString());
+                            }
+                        }
+                    }
+                    MapTypeArgs entryTypes = varEntryTypes.get(ve.getName());
+                    if (entryTypes != null) {
+                        String p = pe.getPropertyAsString();
+                        if ("key".equals(p)) {
+                            return entryTypes.keyInternal();
+                        }
+                        if ("value".equals(p)) {
+                            return entryTypes.valueInternal();
                         }
                     }
                 }
@@ -1398,13 +1771,15 @@ public class TestFieldAccessCheck {
                         return inner;
                     }
                     MethodInfo g = findAnyGetterIgnoreVis(ci, prop);
-                    if (g != null && (classes.containsKey(g.returnInternal)
-                            || (g.returnInternal != null && g.returnInternal.startsWith("[")))) {
+                    if (g != null && g.returnInternal != null
+                            && (classes.containsKey(g.returnInternal)
+                            || isConcreteExternalType(g.returnInternal))) {
                         return g.returnInternal;
                     }
                     FieldInfo fi = findField(ci, prop);
-                    if (fi != null && (classes.containsKey(fi.typeInternal)
-                            || (fi.typeInternal != null && fi.typeInternal.startsWith("[")))) {
+                    if (fi != null && fi.typeInternal != null
+                            && (classes.containsKey(fi.typeInternal)
+                            || isConcreteExternalType(fi.typeInternal))) {
                         return fi.typeInternal;
                     }
                 }
@@ -1413,7 +1788,7 @@ public class TestFieldAccessCheck {
         }
     }
 
-    private void checkPropAccess(
+    private boolean checkPropAccess(
             String relFile,
             List<String> sourceLines,
             String testPkg,
@@ -1425,57 +1800,61 @@ public class TestFieldAccessCheck {
     ) {
         String prop = pe.getPropertyAsString();
         if (prop == null) {
-            return;
+            return true;
         }
         Expression objExpr = pe.getObjectExpression();
         if (objExpr instanceof VariableExpression ve
                 && ("this".equals(ve.getName()) || "super".equals(ve.getName()))) {
-            return;
+            return true;
         }
         if ("class".equals(prop) || "length".equals(prop) || "bytes".equals(prop)) {
-            return;
+            return true;
         }
 
         expressionsChecked++;
         String recvType = tr.inferExprType(objExpr);
         if (recvType != null && recvType.startsWith("MAP:")) {
             expressionsResolved++;
-            return;
+            return true;
+        }
+        if (recvType != null && !classes.containsKey(recvType) && isConcreteExternalType(recvType)) {
+            // Known JDK / third-party / array / primitive type: visibility checks only target io.velo.* classes,
+            // so this access is decided (clean) rather than an unresolved gap.
+            expressionsResolved++;
+            return true;
         }
         if (recvType == null || !classes.containsKey(recvType)) {
-            // The receiver type is unknown, so the checker cannot decide whether this access bypasses
-            // visibility. Record it instead of dropping it silently: the residual gap is then visible and
-            // reviewable. It is informational only and never changes the exit code.
+            // The receiver is genuinely undecidable (untyped, typed as Object, or from an unresolved expression).
+            // Record it informationally instead of dropping it silently; it never changes the exit code.
             unresolvedFindings.add(new Finding(
                     relFile, pe.getLineNumber(), testPkg,
                     "<unresolved>", "",
                     prop, isWrite ? "WRITE" : "READ", Category.UNRESOLVED_RECEIVER,
                     "receiver type of '" + objExpr.getText() + "' could not be resolved",
-                    "Type the receiver (e.g. an explicitly typed closure parameter or a typed local) "
-                            + "so the checker can resolve it",
+                    "If this receiver holds an io.velo.* object, add an explicit type to the local or closure parameter",
                     pe.getText(), lineAt(sourceLines, pe.getLineNumber())
             ));
-            return;
+            return false;
         }
         expressionsResolved++;
 
         if (classes.containsKey(recvType + "$" + prop)) {
-            return;
+            return true;
         }
         ClassInfo ci = classes.get(recvType);
         if (!ci.internalName.startsWith("io/velo/")) {
-            return;
+            return true;
         }
 
         FieldInfo fi = findField(ci, prop);
         if (fi != null && classes.containsKey(fi.owner) && classes.get(fi.owner).isTestClass) {
-            return;
+            return true;
         }
         String srcLine = lineAt(sourceLines, pe.getLineNumber());
 
         if (fi == null) {
             if (ci.isTestClass) {
-                return;
+                return true;
             }
             if (isWrite) {
                 if (findSetter(ci, prop, testPkg, callerClassInternal) == null) {
@@ -1506,7 +1885,7 @@ public class TestFieldAccessCheck {
                     ));
                 }
             }
-            return;
+            return true;
         }
 
         boolean fieldDirectlyAccessible = isFieldAccessible(fi, testPkg, callerClassInternal);
@@ -1523,15 +1902,15 @@ public class TestFieldAccessCheck {
                         pe.getText(), srcLine
                 ));
             }
-            return;
+            return true;
         }
 
         if (isWrite) {
             if (findSetter(ci, prop, testPkg, callerClassInternal) != null) {
-                return;
+                return true;
             }
             if (fieldDirectlyAccessible && !fi.isFinal()) {
-                return;
+                return true;
             }
             MethodInfo inaccSetter = findAnySetterIgnoreVis(ci, prop);
             Category cat = samePkg ? Category.PRIVATE_FIELD : Category.CROSS_PACKAGE;
@@ -1549,10 +1928,10 @@ public class TestFieldAccessCheck {
             ));
         } else {
             if (findGetter(ci, prop, testPkg, callerClassInternal) != null) {
-                return;
+                return true;
             }
             if (fieldDirectlyAccessible) {
-                return;
+                return true;
             }
             MethodInfo inaccGetter = findAnyGetterIgnoreVis(ci, prop);
             Category cat = samePkg ? Category.PRIVATE_FIELD : Category.CROSS_PACKAGE;
@@ -1569,6 +1948,7 @@ public class TestFieldAccessCheck {
                     prop, "READ", cat, decl, fix, pe.getText(), srcLine
             ));
         }
+        return true;
     }
 
     private void checkMethodAccess(
@@ -1631,14 +2011,112 @@ public class TestFieldAccessCheck {
     }
 
     /**
-     * Groovy collection methods whose single closure parameter receives the element type, so an untyped named
-     * parameter can be bound from the receiver's generic signature.
+     * The 28 Groovy {@code DefaultGroovyMethods} iteration methods whose closure parameter(s) receive the
+     * collection element type (or {@code Map.Entry} / key+value for {@code Map} receivers), so untyped named
+     * parameters can be bound from the receiver's generic signature.
      */
     private static final Set<String> ITERATION_METHODS = Set.of(
             "each", "eachWithIndex", "reverseEach", "collect", "collectMany", "collectEntries",
-            "find", "findAll", "findResult", "findIndex", "any", "every", "count", "sum",
+            "find", "findAll", "findResult", "findIndexOf", "findLastIndexOf", "findIndexValues",
+            "any", "every", "count", "sum",
             "min", "max", "sort", "toSorted", "unique", "groupBy", "removeAll", "retainAll",
             "split", "takeWhile", "dropWhile", "flatten");
+
+    private static final Set<String> TWO_PARAM_COMPARATOR_METHODS = Set.of(
+            "sort", "toSorted", "min", "max", "unique");
+
+    private ClosureBinding computeClosureBinding(TypeResolver tr, Expression objExpr, String mname) {
+        MapTypeArgs mt = tr.inferMapTypes(objExpr);
+        if (mt != null) {
+            return new ClosureBinding(mname, null, mt);
+        }
+        String elem = tr.inferElemType(objExpr);
+        if (elem == null) {
+            String rt = tr.inferExprType(objExpr);
+            if (rt != null && rt.startsWith("[")) {
+                elem = rt.substring(1);
+            }
+        }
+        if (elem != null) {
+            return new ClosureBinding(mname, elem, null);
+        }
+        return null;
+    }
+
+    private static void applyImplicitItBinding(TypeResolver tr, ClosureBinding binding) {
+        if (binding.isMap()) {
+            tr.varTypes.put("it", "java/util/Map$Entry");
+            tr.varEntryTypes.put("it", binding.mapTypes());
+        } else if (binding.elemInternal() != null) {
+            tr.varTypes.put("it", binding.elemInternal());
+        }
+    }
+
+    private static void applyInferredParamBinding(
+            TypeResolver tr,
+            String pname,
+            int index,
+            int paramCount,
+            ClosureBinding binding
+    ) {
+        String mname = binding.methodName();
+        if (binding.isMap()) {
+            MapTypeArgs mt = binding.mapTypes();
+            if ("eachWithIndex".equals(mname)) {
+                if (paramCount >= 3) {
+                    if (index == 0 && mt.keyInternal() != null) {
+                        tr.varTypes.put(pname, mt.keyInternal());
+                    } else if (index == 1 && mt.valueInternal() != null) {
+                        tr.varTypes.put(pname, mt.valueInternal());
+                    } else if (index == 2) {
+                        tr.varTypes.put(pname, "java/lang/Integer");
+                    }
+                } else if (index == 0) {
+                    tr.varTypes.put(pname, "java/util/Map$Entry");
+                    tr.varEntryTypes.put(pname, mt);
+                } else if (index == 1) {
+                    tr.varTypes.put(pname, "java/lang/Integer");
+                }
+                return;
+            }
+            if (TWO_PARAM_COMPARATOR_METHODS.contains(mname)) {
+                if (index == 0 || (index == 1 && paramCount == 2)) {
+                    tr.varTypes.put(pname, "java/util/Map$Entry");
+                    tr.varEntryTypes.put(pname, mt);
+                }
+                return;
+            }
+            if (paramCount == 1) {
+                tr.varTypes.put(pname, "java/util/Map$Entry");
+                tr.varEntryTypes.put(pname, mt);
+            } else if (paramCount == 2) {
+                if (index == 0 && mt.keyInternal() != null) {
+                    tr.varTypes.put(pname, mt.keyInternal());
+                } else if (index == 1 && mt.valueInternal() != null) {
+                    tr.varTypes.put(pname, mt.valueInternal());
+                }
+            }
+            return;
+        }
+
+        String elem = binding.elemInternal();
+        if (elem == null) {
+            return;
+        }
+        if ("eachWithIndex".equals(mname)) {
+            if (index == 0) {
+                tr.varTypes.put(pname, elem);
+            } else if (index == 1) {
+                tr.varTypes.put(pname, "java/lang/Integer");
+            }
+        } else if (TWO_PARAM_COMPARATOR_METHODS.contains(mname)) {
+            if (index == 0 || (index == 1 && paramCount == 2)) {
+                tr.varTypes.put(pname, elem);
+            }
+        } else if (index == 0) {
+            tr.varTypes.put(pname, elem);
+        }
+    }
 
     private static List<Expression> argumentExpressions(MethodCallExpression call) {
         Expression args = call.getArguments();
@@ -1715,7 +2193,7 @@ public class TestFieldAccessCheck {
             Map<String, String> classVarTypes = new HashMap<>();
             for (FieldNode fn : cn.getFields()) {
                 String t = baseTr.resolveTypeName(fn.getType().getName());
-                if (t == null && fn.getInitialExpression() != null) {
+                if ((t == null || "java/lang/Object".equals(t)) && fn.getInitialExpression() != null) {
                     t = baseTr.inferExprType(fn.getInitialExpression());
                 }
                 if (t != null) {
@@ -1740,11 +2218,32 @@ public class TestFieldAccessCheck {
                     }
                 }
                 Set<PropertyExpression> writeTargets = Collections.newSetFromMap(new IdentityHashMap<>());
+                Map<ClosureExpression, ClosureBinding> closureBindings = new IdentityHashMap<>();
 
                 CodeVisitorSupport visitor = new ClassCodeVisitorSupport() {
                     @Override
                     protected SourceUnit getSourceUnit() {
                         return su;
+                    }
+
+                    @Override
+                    public void visitCatchStatement(CatchStatement statement) {
+                        Parameter p = statement.getVariable();
+                        if (p != null) {
+                            VarSnapshot prev = tr.snapshotVar(p.getName());
+                            tr.clearVar(p.getName());
+                            String t = tr.resolveTypeName(p.getType().getName());
+                            if (t != null) {
+                                tr.varTypes.put(p.getName(), t);
+                            }
+                            try {
+                                super.visitCatchStatement(statement);
+                            } finally {
+                                tr.restoreVar(p.getName(), prev);
+                            }
+                            return;
+                        }
+                        super.visitCatchStatement(statement);
                     }
 
                     @Override
@@ -1785,6 +2284,10 @@ public class TestFieldAccessCheck {
                             if (et != null) {
                                 tr.varElemTypes.put(ve.getName(), et);
                             }
+                            MapTypeArgs mt = tr.inferMapTypes(expression.getRightExpression());
+                            if (mt != null) {
+                                tr.varMapTypes.put(ve.getName(), mt);
+                            }
                         }
                     }
 
@@ -1807,6 +2310,10 @@ public class TestFieldAccessCheck {
                                     if (et != null) {
                                         tr.varElemTypes.put(ve.getName(), et);
                                     }
+                                    MapTypeArgs mt = tr.inferMapTypes(right);
+                                    if (mt != null) {
+                                        tr.varMapTypes.put(ve.getName(), mt);
+                                    }
                                 }
                                 return;
                             }
@@ -1814,8 +2321,9 @@ public class TestFieldAccessCheck {
                                 writeTargets.add(pe);
                                 pe.getObjectExpression().visit(this);
                                 boolean isDirect = pe instanceof AttributeExpression;
-                                checkPropAccess(relFile, sourceLines, finalTestPkg, callerClassInternal, tr, pe, true, isDirect);
-                                if (op != Types.ASSIGN) {
+                                boolean resolved = checkPropAccess(relFile, sourceLines, finalTestPkg,
+                                        callerClassInternal, tr, pe, true, isDirect);
+                                if (resolved && op != Types.ASSIGN) {
                                     checkPropAccess(relFile, sourceLines, finalTestPkg, callerClassInternal, tr, pe, false, isDirect);
                                 }
                                 return;
@@ -1830,8 +2338,11 @@ public class TestFieldAccessCheck {
                             writeTargets.add(pe);
                             pe.getObjectExpression().visit(this);
                             boolean isDirect = pe instanceof AttributeExpression;
-                            checkPropAccess(relFile, sourceLines, finalTestPkg, callerClassInternal, tr, pe, true, isDirect);
-                            checkPropAccess(relFile, sourceLines, finalTestPkg, callerClassInternal, tr, pe, false, isDirect);
+                            boolean resolved = checkPropAccess(relFile, sourceLines, finalTestPkg,
+                                    callerClassInternal, tr, pe, true, isDirect);
+                            if (resolved) {
+                                checkPropAccess(relFile, sourceLines, finalTestPkg, callerClassInternal, tr, pe, false, isDirect);
+                            }
                             return;
                         }
                         super.visitPostfixExpression(expression);
@@ -1845,8 +2356,11 @@ public class TestFieldAccessCheck {
                             writeTargets.add(pe);
                             pe.getObjectExpression().visit(this);
                             boolean isDirect = pe instanceof AttributeExpression;
-                            checkPropAccess(relFile, sourceLines, finalTestPkg, callerClassInternal, tr, pe, true, isDirect);
-                            checkPropAccess(relFile, sourceLines, finalTestPkg, callerClassInternal, tr, pe, false, isDirect);
+                            boolean resolved = checkPropAccess(relFile, sourceLines, finalTestPkg,
+                                    callerClassInternal, tr, pe, true, isDirect);
+                            if (resolved) {
+                                checkPropAccess(relFile, sourceLines, finalTestPkg, callerClassInternal, tr, pe, false, isDirect);
+                            }
                             return;
                         }
                         super.visitPrefixExpression(expression);
@@ -1871,57 +2385,56 @@ public class TestFieldAccessCheck {
                     @Override
                     public void visitMethodCallExpression(MethodCallExpression call) {
                         String mname = call.getMethodAsString();
-                        String prevIt = tr.varTypes.get("it");
-                        List<String> boundNames = new ArrayList<>();
                         if (ITERATION_METHODS.contains(mname)) {
-                            String elem = tr.inferElemType(call.getObjectExpression());
-                            if (elem == null) {
-                                String rt = tr.inferExprType(call.getObjectExpression());
-                                if (rt != null && rt.startsWith("[")) {
-                                    elem = rt.substring(1);
-                                }
-                            }
-                            if (elem != null) {
-                                tr.varTypes.put("it", elem);
-                                // An UNTYPED named closure parameter is the biggest remaining hole: without this
-                                // binding `list.each { x -> x.privateField }` resolves nothing and is invisible.
-                                // An explicitly typed parameter still wins, because visitClosureExpression below
-                                // overwrites the binding with the declared type.
+                            ClosureBinding binding = computeClosureBinding(tr, call.getObjectExpression(), mname);
+                            if (binding != null) {
                                 for (Expression arg : argumentExpressions(call)) {
-                                    if (arg instanceof ClosureExpression ce && ce.getParameters() != null
-                                            && ce.getParameters().length > 0) {
-                                        String pname = ce.getParameters()[0].getName();
-                                        if (!tr.varTypes.containsKey(pname)) {
-                                            tr.varTypes.put(pname, elem);
-                                            boundNames.add(pname);
-                                        }
+                                    if (arg instanceof ClosureExpression ce) {
+                                        closureBindings.put(ce, binding);
                                     }
                                 }
                             }
                         }
                         super.visitMethodCallExpression(call);
-                        if (prevIt != null) {
-                            tr.varTypes.put("it", prevIt);
-                        } else {
-                            tr.varTypes.remove("it");
-                        }
-                        for (String n : boundNames) {
-                            tr.varTypes.remove(n);
-                        }
                         checkMethodAccess(relFile, sourceLines, finalTestPkg, callerClassInternal, tr, call);
                     }
 
                     @Override
                     public void visitClosureExpression(ClosureExpression expression) {
-                        if (expression.getParameters() != null) {
-                            for (Parameter p : expression.getParameters()) {
-                                String t = tr.resolveTypeName(p.getType().getName());
-                                if (t != null) {
-                                    tr.varTypes.put(p.getName(), t);
+                        ClosureBinding binding = closureBindings.remove(expression);
+                        Map<String, VarSnapshot> saved = new LinkedHashMap<>();
+
+                        Parameter[] params = expression.getParameters();
+                        if (!expression.isParameterSpecified() && (params == null || params.length == 0)) {
+                            saved.put("it", tr.snapshotVar("it"));
+                            tr.clearVar("it");
+                            if (binding != null) {
+                                applyImplicitItBinding(tr, binding);
+                            }
+                        } else if (params != null && params.length > 0) {
+                            for (int i = 0; i < params.length; i++) {
+                                Parameter p = params[i];
+                                String pname = p.getName();
+                                saved.computeIfAbsent(pname, tr::snapshotVar);
+                                tr.clearVar(pname);
+                                if (!p.isDynamicTyped()) {
+                                    String t = tr.resolveTypeName(p.getType().getName());
+                                    if (t != null) {
+                                        tr.varTypes.put(pname, t);
+                                    }
+                                } else if (binding != null) {
+                                    applyInferredParamBinding(tr, pname, i, params.length, binding);
                                 }
                             }
                         }
-                        super.visitClosureExpression(expression);
+
+                        try {
+                            super.visitClosureExpression(expression);
+                        } finally {
+                            for (Map.Entry<String, VarSnapshot> e : saved.entrySet()) {
+                                tr.restoreVar(e.getKey(), e.getValue());
+                            }
+                        }
                     }
                 };
                 if (m.getCode() != null) {
@@ -1934,7 +2447,7 @@ public class TestFieldAccessCheck {
     private void scanHelperMethods(ClassNode cn, TypeResolver baseTr, Map<String, String> classVarTypes) {
         for (MethodNode m : cn.getMethods()) {
             String rt = baseTr.resolveTypeName(m.getReturnType().getName());
-            if (rt != null) {
+            if (rt != null && !"java/lang/Object".equals(rt)) {
                 baseTr.localMethodReturns.put(m.getName(), rt);
                 continue;
             }

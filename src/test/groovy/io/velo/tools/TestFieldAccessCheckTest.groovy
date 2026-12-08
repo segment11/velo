@@ -26,10 +26,13 @@ package io.velo.alpha;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 public class SampleHolder {
     public int publicCount = 1;
     int pkgCount = 2;
+    int key = 11;
+    int blank = 12;
     protected String protectedTag = "tag";
     private final List<String> secretList = new ArrayList<>();
     private int hiddenIndex = 3;
@@ -62,6 +65,19 @@ public class SampleHolder {
         return new SampleHolder[]{this};
     }
 
+    public Map<String, SampleHolder> childMap() {
+        return Map.of("a", this);
+    }
+
+    @SuppressWarnings("rawtypes")
+    public Map rawMap() {
+        return Map.of("a", this);
+    }
+
+    public List<SampleOther> otherChildren() {
+        return List.of(new SampleOther());
+    }
+
     int getVirtualCount() {
         return pkgCount;
     }
@@ -72,6 +88,14 @@ public class SampleHolder {
 
     public record SampleRecord(int code) {
     }
+}
+''')
+
+        def otherFile = writeText(javaSrc.resolve('io/velo/alpha/SampleOther.java'), '''
+package io.velo.alpha;
+
+public class SampleOther {
+    int otherSecret = 99;
 }
 ''')
 
@@ -88,7 +112,7 @@ public class SampleSub extends SampleHolder {
         assert compiler != null
         def rc = compiler.run(null, null, null,
                 '-d', mainClasses.toString(),
-                alphaFile.toString(), subFile.toString())
+                alphaFile.toString(), otherFile.toString(), subFile.toString())
         assert rc == 0
 
         // Cross-package test with violations
@@ -329,6 +353,230 @@ class UntypedClosureParamTest {
         }
     }
 
+    def 'test map iteration binding, explicit JDK param types, and closure parameter scoping'() {
+        given: 'Map<String, SampleHolder>, raw Map, explicit String param, shadowed outer local, sibling closures, and 2-param sort'
+        def root = createFixtureProject()
+        writeText(root.resolve('src/test/groovy/io/velo/eps/MapAndScopeTest.groovy'), '''
+package io.velo.eps
+
+import io.velo.alpha.SampleHolder
+import io.velo.alpha.SampleOther
+
+class MapAndScopeTest {
+    def 'test map each k v'() {
+        given:
+        def h = new SampleHolder()
+        def m = h.childMap()
+
+        when:
+        m.each { k, v ->
+            def a = k.blank
+            def b = v.pkgCount
+        }
+
+        then:
+        m != null
+    }
+
+    def 'test map collect entry'() {
+        given:
+        def h = new SampleHolder()
+
+        when:
+        def res = h.childMap().collect { entry ->
+            def a = entry.key
+            return entry.value.pkgCount
+        }
+
+        then:
+        res != null
+    }
+
+    def 'test map each explicit String k'() {
+        given:
+        def h = new SampleHolder()
+
+        when:
+        h.childMap().each { String k, SampleHolder v ->
+            def a = k.blank
+            def b = v.pkgCount
+        }
+
+        then:
+        h != null
+    }
+
+    def 'test raw map leaves params unbound and unresolved without false positives'() {
+        given:
+        def h = new SampleHolder()
+
+        when:
+        h.rawMap().each { rk, rv ->
+            def a = rk.key
+            def b = rv.blank
+        }
+
+        then:
+        h != null
+    }
+
+    def 'test closure parameter shadows outer local and restores on exit'() {
+        given:
+        def h = new SampleHolder()
+        def x = new SampleOther()
+
+        when:
+        h.children().each { x ->
+            def inner = x.pkgCount
+        }
+        def after = x.otherSecret
+
+        then:
+        after >= 0
+    }
+
+    def 'test explicit JDK closure parameter shadows outer project local and restores'() {
+        given:
+        def h = new SampleHolder()
+        def k = new SampleHolder()
+
+        when:
+        h.children().each { String k ->
+            def inner = k.blank
+        }
+        def after = k.pkgCount
+
+        then:
+        after >= 0
+    }
+
+    def 'test sibling closures do not leak typed parameter bindings'() {
+        given:
+        def h = new SampleHolder()
+
+        when:
+        h.children().each { SampleHolder s ->
+            def a = s.pkgCount
+        }
+        h.otherChildren().each { s ->
+            def b = s.otherSecret
+        }
+
+        then:
+        h != null
+    }
+
+    def 'test map implicit it, eachWithIndex, and comparator closures'() {
+        given:
+        def h = new SampleHolder()
+        def m = h.childMap()
+
+        when:
+        m.each {
+            def k = it.key
+            def v = it.value.pkgCount
+        }
+        m.eachWithIndex { k, v, idx ->
+            def a = k.blank
+            def b = v.pkgCount
+        }
+        m.eachWithIndex { entry, idx ->
+            def a = entry.key
+            def b = entry.value.pkgCount
+        }
+        m.sort { e1, e2 ->
+            e1.value.pkgCount <=> e2.value.pkgCount
+        }
+        h.children().eachWithIndex { elem, idx ->
+            def c = elem.pkgCount
+        }
+
+        then:
+        m != null
+    }
+
+    def 'test two-param comparator binds both parameters'() {
+        given:
+        def h = new SampleHolder()
+
+        when:
+        h.children().sort { a, b ->
+            a.pkgCount <=> b.pkgCount
+        }
+
+        then:
+        h != null
+    }
+}
+''')
+
+        when:
+        def res = new TestFieldAccessCheck().run(TestFieldAccessCheck.parseArgs([
+                'MapAndScopeTest', '--dir', root.toString(), '--no-color'
+        ] as String[]))
+
+        then: 'no false positives on SampleHolder#blank or SampleHolder#key from String k / Map.Entry entry'
+        !res.fieldFindings().any { it.memberName() == 'blank' }
+        !res.fieldFindings().any { it.memberName() == 'key' }
+
+        and: 'every real cross-package violation is caught'
+        // 8 from above + 6 from implicit it, eachWithIndex (3-param, 2-param), map sort (2), list eachWithIndex = 14
+        res.fieldFindings().count {
+            it.targetClass() == 'io.velo.alpha.SampleHolder' &&
+                    it.memberName() == 'pkgCount' &&
+                    it.category() == TestFieldAccessCheck.Category.CROSS_PACKAGE
+        } == 14
+
+        and: 'restored outer x and second sibling closure s both catch SampleOther#otherSecret'
+        res.fieldFindings().count {
+            it.targetClass() == 'io.velo.alpha.SampleOther' &&
+                    it.memberName() == 'otherSecret' &&
+                    it.category() == TestFieldAccessCheck.Category.CROSS_PACKAGE
+        } == 2
+
+        and: 'raw Map params rk and rv are left unbound and reported as UNRESOLVED_RECEIVER'
+        res.unresolvedFindings().any { it.expressionText().contains('rk.key') }
+        res.unresolvedFindings().any { it.expressionText().contains('rv.blank') }
+    }
+
+    def 'test known oneSlot.walArray violation through untyped closure param is still reported CROSS-PKG'() {
+        given: 'a temp project with compiled LocalPersist and OneSlot classes and an untyped closure reading oneSlot.walArray'
+        def realPersistClasses = Path.of('build/classes/java/main/io/velo/persist').toAbsolutePath().normalize()
+        assert Files.isDirectory(realPersistClasses)
+        def projDir = tempDir.resolve('velo-wal-check')
+        def targetPersistClasses = projDir.resolve('build/classes/java/main/io/velo/persist')
+        Files.createDirectories(targetPersistClasses)
+        Files.copy(realPersistClasses.resolve('LocalPersist.class'), targetPersistClasses.resolve('LocalPersist.class'))
+        Files.copy(realPersistClasses.resolve('OneSlot.class'), targetPersistClasses.resolve('OneSlot.class'))
+        writeText(projDir.resolve('src/test/groovy/io/velo/command/UntypedWalArrayTest.groovy'), '''
+package io.velo.command
+
+import io.velo.persist.LocalPersist
+
+class UntypedWalArrayTest {
+    def 'test untyped oneSlot closure'() {
+        given:
+        def lp = LocalPersist.instance
+
+        expect:
+        lp.initializedOneSlots().every { oneSlot -> oneSlot.walArray != null }
+    }
+}
+''')
+
+        when:
+        def res = new TestFieldAccessCheck().run(TestFieldAccessCheck.parseArgs([
+                'UntypedWalArrayTest', '--dir', projDir.toString(), '--no-color'
+        ] as String[]))
+
+        then:
+        res.fieldFindings().any {
+            it.targetClass() == 'io.velo.persist.OneSlot' &&
+                    it.memberName() == 'walArray' &&
+                    it.category() == TestFieldAccessCheck.Category.CROSS_PACKAGE
+        }
+    }
+
     def 'test an unresolved receiver is reported informationally and does not change the exit code'() {
         given: 'a property access on a receiver whose type the checker cannot resolve'
         def root = createFixtureProject()
@@ -380,6 +628,83 @@ class UnresolvedReceiverTest {
         summary.code == 0
         (summary.out as String).contains('Unresolved Receivers (informational)')
         !(summary.out as String).contains('opaque.whatever')
+    }
+
+    def 'test explicitly typed JDK receivers are excluded from unresolved findings and iteration methods match Groovy'() {
+        given: 'a test mixing explicitly typed JDK receivers, genuinely opaque receivers, compound assigns, and findIndexOf'
+        def root = createFixtureProject()
+        writeText(root.resolve('src/test/groovy/io/velo/zeta/JdkVsUnresolvedTest.groovy'), '''
+package io.velo.zeta
+
+import java.io.File
+import io.velo.alpha.SampleHolder
+
+class JdkVsUnresolvedTest {
+    def 'test jdk receivers vs opaque receivers'() {
+        given:
+        File dir = new File('.')
+        String text = 'hello'
+        Exception ex = new Exception('boom')
+        def h = new SampleHolder()
+        def list = h.children()
+        def opaque = someUnknownFactory()
+        Object rawObj = new Object()
+
+        when:
+        def p = dir.absolutePath
+        def e1 = text.empty
+        def msg = ex.message
+        def e2 = list.empty
+        def u1 = opaque.whatever
+        def u2 = rawObj.something
+        opaque.counter += 1
+        def idx1 = h.children().findIndexOf { elem -> elem.pkgCount >= 0 }
+        def idx2 = h.children().findIndex { bogus -> bogus.pkgCount >= 0 }
+
+        then:
+        p != null
+        !e1
+        msg != null
+        !e2
+        u1 == null
+        u2 == null
+        idx1 >= 0
+        idx2 >= 0
+    }
+
+    private Object someUnknownFactory() {
+        return new Object()
+    }
+}
+''')
+
+        when:
+        def res = new TestFieldAccessCheck().run(TestFieldAccessCheck.parseArgs([
+                'JdkVsUnresolvedTest', '--dir', root.toString(), '--no-color'
+        ] as String[]))
+
+        then: 'explicitly typed JDK receivers (File, String, Exception, List) are NOT reported as unresolved'
+        !res.unresolvedFindings().any { it.expressionText().contains('dir.absolutePath') }
+        !res.unresolvedFindings().any { it.expressionText().contains('text.empty') }
+        !res.unresolvedFindings().any { it.expressionText().contains('ex.message') }
+        !res.unresolvedFindings().any { it.expressionText().contains('list.empty') }
+
+        and: 'genuinely undecidable receivers (opaque, Object, unknown closure param) ARE reported as unresolved'
+        res.unresolvedFindings().any { it.expressionText().contains('opaque.whatever') }
+        res.unresolvedFindings().any { it.expressionText().contains('rawObj.something') }
+        res.unresolvedFindings().count { it.expressionText().contains('opaque.counter') } == 1
+        res.unresolvedFindings().any { it.expressionText().contains('bogus.pkgCount') }
+
+        and: 'findIndexOf resolves elem (catching pkgCount) while non-existent findIndex does not'
+        res.fieldFindings().count {
+            it.targetClass() == 'io.velo.alpha.SampleHolder' &&
+                    it.memberName() == 'pkgCount' &&
+                    it.category() == TestFieldAccessCheck.Category.CROSS_PACKAGE
+        } == 1
+
+        and: 'CLI output gives actionable advice noting JDK/third-party exclusion'
+        def cli = runCli('JdkVsUnresolvedTest', '--dir', root.toString(), '--no-color')
+        (cli.out as String).contains('JDK/third-party')
     }
 
     def 'test CLI modes, filters, pretty formatting, and exit codes'() {
