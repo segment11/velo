@@ -98,6 +98,128 @@ class SocketInspectorTest extends Specification {
         !inspector.isSubscribed(null)
     }
 
+    def 'test the blocking list move delivery attributes to the waiter socket inline and via net worker hop'() {
+        given: 'a waiter socket whose user data has no net worker loop — the spec mock shape'
+        def inlineSocket = mockTcpSocket()
+        short slotZero = 0
+        short slotOne = 1
+
+        when: 'an attribution is applied inline'
+        def inlineRan = new AtomicReference<Boolean>(false)
+        def inlineTableWhenRan = new AtomicReference<Map<Short, Long>>()
+        SocketInspector.applyWriteAttributionOnNetWorker(inlineSocket, (short) 0, 7L, {
+            inlineTableWhenRan.set(SocketInspector.createUserDataIfNotSet(inlineSocket).getLastLsnBySlot())
+            inlineRan.set(true)
+        } as Runnable)
+
+        then: 'the table is written before the follow-up runs'
+        inlineRan.get()
+        inlineTableWhenRan.get() == [(slotZero): 7L]
+        SocketInspector.createUserDataIfNotSet(inlineSocket).getLastLsnBySlot() == [(slotZero): 7L]
+
+        and: 'a waiter socket bound to a real, running net worker loop through onConnect'
+        def loop = Eventloop.builder().withThreadName('test-attribution-net-worker').withIdleInterval(Duration.ofMillis(10)).build()
+        loop.keepAlive(true)
+        def loopThread = new Thread({ loop.run() }, 'test-attribution-net-worker')
+        loopThread.start()
+        def inspector = new SocketInspector(1, 1)
+        inspector.initByNetWorkerEventloopArray([loop] as Eventloop[], [loop] as Eventloop[])
+        def hopSocket = mockTcpSocket()
+        def connected = new CountDownLatch(1)
+        loop.execute {
+            inspector.onConnect(hopSocket)
+            connected.countDown()
+        }
+        connected.await(5, TimeUnit.SECONDS)
+
+        and: 'the net worker loop is held busy, so whatever is posted to it stays queued'
+        def loopHeld = new CountDownLatch(1)
+        def releaseLoop = new CountDownLatch(1)
+        loop.execute {
+            loopHeld.countDown()
+            releaseLoop.await(5, TimeUnit.SECONDS)
+        }
+        loopHeld.await(5, TimeUnit.SECONDS)
+
+        when: 'it is attributed from a foreign thread'
+        def hopRan = new AtomicReference<Boolean>(false)
+        def hopTableWhenRan = new AtomicReference<Map<Short, Long>>()
+        def hopThread = new AtomicReference<Thread>()
+        def attributed = new CountDownLatch(1)
+        Thread.start {
+            SocketInspector.applyWriteAttributionOnNetWorker(hopSocket, (short) 0, 9L, {
+                hopTableWhenRan.set(SocketInspector.createUserDataIfNotSet(hopSocket).getLastLsnBySlot())
+                hopThread.set(Thread.currentThread())
+                hopRan.set(true)
+            } as Runnable)
+            attributed.countDown()
+        }
+        attributed.await(5, TimeUnit.SECONDS)
+
+        then: 'nothing is written yet: the work was posted to the net worker loop, which has not run it'
+        !hopRan.get()
+        SocketInspector.createUserDataIfNotSet(hopSocket).getLastLsnBySlot().isEmpty()
+
+        when: 'the net worker loop is released and drains — a later task on it runs after the posted attribution'
+        def drained = new CountDownLatch(1)
+        loop.execute { drained.countDown() }
+        releaseLoop.countDown()
+        drained.await(5, TimeUnit.SECONDS)
+
+        then: 'recordLastLsn ran on the net worker, strictly before the follow-up completed'
+        hopRan.get()
+        hopTableWhenRan.get() == [(slotZero): 9L]
+        SocketInspector.createUserDataIfNotSet(hopSocket).getLastLsnBySlot() == [(slotZero): 9L]
+        hopThread.get() == loopThread
+
+        when: 'the same socket is attributed from the net worker loop itself'
+        def onLoopRan = new AtomicReference<Boolean>(false)
+        def onLoopTableWhenRan = new AtomicReference<Map<Short, Long>>()
+        def onLoopDone = new CountDownLatch(1)
+        loop.execute {
+            SocketInspector.applyWriteAttributionOnNetWorker(hopSocket, (short) 0, 11L, {
+                onLoopTableWhenRan.set(SocketInspector.createUserDataIfNotSet(hopSocket).getLastLsnBySlot())
+                onLoopRan.set(true)
+            } as Runnable)
+            onLoopDone.countDown()
+        }
+        onLoopDone.await(5, TimeUnit.SECONDS)
+
+        then: 'it runs inline on the loop thread'
+        onLoopRan.get()
+        onLoopTableWhenRan.get() == [(slotZero): 11L]
+
+        when: 'a null socket or a zero lsn is a no-op that still runs the follow-up'
+        def nullRan = new AtomicReference<Boolean>(false)
+        SocketInspector.applyWriteAttributionOnNetWorker(null, (short) 0, 1L, { nullRan.set(true) } as Runnable)
+        def zeroRan = new AtomicReference<Boolean>(false)
+        SocketInspector.applyWriteAttributionOnNetWorker(inlineSocket, (short) 0, 0L, { zeroRan.set(true) } as Runnable)
+
+        then:
+        nullRan.get()
+        zeroRan.get()
+        SocketInspector.createUserDataIfNotSet(inlineSocket).getLastLsnBySlot() == [(slotZero): 7L]
+
+        when: 'the 3-arg form records without a follow-up'
+        SocketInspector.applyWriteAttributionOnNetWorker(inlineSocket, (short) 1, 3L)
+
+        then:
+        SocketInspector.createUserDataIfNotSet(inlineSocket).getLastLsnBySlot() == [(slotZero): 7L, (slotOne): 3L]
+
+        when: 'the socket carries no user data at all'
+        def bareSocket = TcpSocket.wrapChannel(null, SocketChannel.open(), new InetSocketAddress('localhost', 46379), null)
+        def bareRan = new AtomicReference<Boolean>(false)
+        SocketInspector.applyWriteAttributionOnNetWorker(bareSocket, (short) 0, 1L, { bareRan.set(true) } as Runnable)
+
+        then: 'nothing can be recorded, but the follow-up still runs'
+        bareRan.get()
+
+        cleanup:
+        releaseLoop?.countDown()
+        loop?.breakEventloop()
+        loopThread?.join(3000)
+    }
+
     def 'test updateLastSetLsn keeps the highest lsn of every slot'() {
         given:
         def socket = mockTcpSocket()

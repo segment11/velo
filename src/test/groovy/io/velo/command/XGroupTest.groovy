@@ -1,7 +1,10 @@
 package io.velo.command
 
+import io.activej.config.Config
 import io.activej.eventloop.Eventloop
 import io.velo.BaseCommand
+import io.velo.RequestHandler
+import io.velo.decode.Request
 import io.velo.ConfForSlot
 import io.velo.SocketInspector
 import io.velo.SocketInspectorTest
@@ -29,6 +32,24 @@ import java.util.concurrent.TimeUnit
 
 class XGroupTest extends Specification {
     final short slot = 0
+
+    def 'test the request constructor attaches the request the repl dispatch built'() {
+        given: 'a request with the two fields the constructor copies by hand'
+        def handler = new RequestHandler((byte) 0, (byte) 1, (short) 1, null, Config.create())
+        def request = new Request(['x-repl', 'slot'].collect { it.bytes } as byte[][], false, false)
+        request.setSlotWithKeyHashList(new ArrayList<BaseCommand.SlotWithKeyHash>())
+        request.setCrossRequestWorker(true)
+
+        when: 'the 5-arg constructor the X-REPL dispatch uses runs, then a write is recorded'
+        def xGroup = new XGroup(Request.REPL_AS_CMD, null, null, handler, request)
+        xGroup.recordWrite((short) 0, 5L)
+
+        then: 'the attribution reaches the request built for it — the delegating 1-arg init must not have nulled it'
+        request.writeLsn() == 5L
+        and: 'the two hand-copied fields came along'
+        request.slotWithKeyHashList.isEmpty()
+        request.isCrossRequestWorker()
+    }
 
     def 'test parse slot and admin handle'() {
         given:

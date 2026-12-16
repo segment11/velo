@@ -14,6 +14,7 @@ import io.velo.SlotHub;
 import io.velo.ShardContext;
 import io.velo.ShardOpts;
 import io.velo.ShardStorage;
+import io.velo.decode.Request;
 import io.velo.Utils;
 import io.velo.persist.OneSlot;
 import io.velo.persist.ReadonlyException;
@@ -40,7 +41,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import org.jetbrains.annotations.Nullable;
+
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -443,6 +447,7 @@ public class RGroup extends BaseCommand {
         var asyncReply = new AsyncReply();
 
         final ShardOpts opts = shardOpts();
+        final var dstLsn = new AtomicLong();
         SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> {
             try {
                 if (isNx) {
@@ -453,7 +458,7 @@ public class RGroup extends BaseCommand {
                     }
                 }
 
-                ShardStorage.setCv(ctx, opts, srcCv, dstS);
+                dstLsn.set(ShardStorage.setCv(ctx, opts, srcCv, dstS));
                 return true;
             } catch (ReadonlyException e) {
                 // the destination slot rejected the write, the client must get an answer
@@ -479,6 +484,8 @@ public class RGroup extends BaseCommand {
             // and settle the reply only after source removal completes
             if (Boolean.TRUE.equals(r)) {
                 try {
+                    // before asyncReply.complete: the completion publishes the attributions to the net worker
+                    recordWrite(dstS.slot(), dstLsn.get());
                     removeDelay(srcSlotWithKeyHash);
                     asyncReply.complete(isNx ? IntegerReply.REPLY_1 : OKReply.INSTANCE);
                 } catch (ReadonlyException re) {
@@ -759,23 +766,26 @@ public class RGroup extends BaseCommand {
 
     void moveDstCallback(SlotWithKeyHash dstSlotWithKeyHash, boolean dstLeft, byte[] memberValueBytes,
                          Consumer<Reply> consumer) {
-        moveDstCallback(shardContext(dstSlotWithKeyHash.slot()), shardOpts(), dstSlotWithKeyHash, dstLeft,
-                memberValueBytes, consumer);
+        var r = moveDstCallback(shardContext(dstSlotWithKeyHash.slot()), shardOpts(), dstSlotWithKeyHash, dstLeft,
+                memberValueBytes);
+        recordWrite(dstSlotWithKeyHash.slot(), r.lsn());
+        consumer.accept(r.reply());
     }
 
     /**
      * Pushes the moved element onto the destination list. Stays package-private because
-     * {@code BlockingList} calls it.
+     * {@code BlockingList} calls it. It never completes a reply itself, so a caller can attribute
+     * {@code lsn} before it completes one.
      *
      * @param ctx               the destination worker's context
      * @param opts              the origin's options
      * @param dstSlotWithKeyHash the destination key
      * @param dstLeft           true to push to the head
      * @param memberValueBytes  the moved element
-     * @param consumer          receives the reply
+     * @return the reply to send and the binlog LSN of the destination write ({@code 0L} when nothing was written)
      */
-    static void moveDstCallback(ShardContext ctx, ShardOpts opts, SlotWithKeyHash dstSlotWithKeyHash,
-                                boolean dstLeft, byte[] memberValueBytes, Consumer<Reply> consumer) {
+    static MoveDstResult moveDstCallback(ShardContext ctx, ShardOpts opts, SlotWithKeyHash dstSlotWithKeyHash,
+                                         boolean dstLeft, byte[] memberValueBytes) {
         var cvDst = ShardStorage.getCv(ctx, opts, dstSlotWithKeyHash, true);
 
         RedisList rlDst;
@@ -783,8 +793,7 @@ public class RGroup extends BaseCommand {
             rlDst = new RedisList();
         } else {
             if (!cvDst.isList()) {
-                consumer.accept(ErrorReply.WRONG_TYPE);
-                return;
+                return new MoveDstResult(ErrorReply.WRONG_TYPE, 0L);
             }
 
             var encodedBytesDst = ShardStorage.getValueBytesByCv(ctx, opts, cvDst, dstSlotWithKeyHash);
@@ -797,8 +806,26 @@ public class RGroup extends BaseCommand {
             rlDst.addLast(memberValueBytes);
         }
 
-        ShardStorage.set(ctx, opts, rlDst.encode(), dstSlotWithKeyHash, CompressedValue.SP_TYPE_LIST, 0L, false);
-        consumer.accept(new BulkReply(memberValueBytes));
+        var lsn = ShardStorage.set(ctx, opts, rlDst.encode(), dstSlotWithKeyHash, CompressedValue.SP_TYPE_LIST, 0L, false);
+        return new MoveDstResult(new BulkReply(memberValueBytes), lsn);
+    }
+
+    /**
+     * The reply of a move delivery and the binlog LSN of its destination write.
+     *
+     * @param reply the reply to send
+     * @param lsn   the binlog LSN after the destination write, {@code 0L} when nothing was written
+     */
+    record MoveDstResult(Reply reply, long lsn) {
+    }
+
+    /**
+     * The element popped from a source list and the binlog LSN of the source write.
+     *
+     * @param memberValueBytes the popped element
+     * @param lsn              the binlog LSN after the source write, {@code 0L} when nothing was written
+     */
+    private record PopResult(byte[] memberValueBytes, long lsn) {
     }
 
     CommandResult move(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
@@ -848,6 +875,8 @@ public class RGroup extends BaseCommand {
 
         final ShardOpts opts = shardOpts();
         final var fallback = servicesSnapshot();
+        // hoisted: a Request is a plain value, so capturing it is not a capture of this command
+        final @Nullable Request req = this.request;
         // step 1: the destination worker validates the destination type
         SlotHub.post(dstSlotWithKeyHash.slot(), fallback, ctx -> {
             boolean dstTypeOk;
@@ -866,20 +895,24 @@ public class RGroup extends BaseCommand {
             // continuation runs on the loop that executed hop 1 — that is what keeps hop 3's target
             // and any blocking registration on the right worker.
             SlotHub.post(srcSlotWithKeyHash.slot(), fallback, ctx2 -> {
-                byte[] memberValueBytes;
+                PopResult popped;
                 try {
-                    memberValueBytes = popFromSource(ctx2, opts, srcSlotWithKeyHash, srcLeft);
+                    popped = popFromSource(ctx2, opts, srcSlotWithKeyHash, srcLeft);
                 } catch (Exception e) {
                     asyncReply.completeExceptionally(e);
                     return;
                 }
-                if (memberValueBytes == null) {
+                if (popped == null) {
                     asyncReply.complete(NilReply.INSTANCE);
                     return;
                 }
+                if (req != null) {
+                    req.recordWrite(srcSlotWithKeyHash.slot(), popped.lsn());
+                }
                 // step 3: the destination worker pushes the element
                 SlotHub.post(dstSlotWithKeyHash.slot(), fallback, ctx3 ->
-                                pushToDestination(ctx3, opts, dstSlotWithKeyHash, dstLeft, memberValueBytes, asyncReply),
+                                pushToDestination(ctx3, opts, dstSlotWithKeyHash, dstLeft, popped.memberValueBytes(),
+                                        asyncReply, req),
                         "RGroup.moveCrossWorkerStep3");
             }, "RGroup.moveCrossWorkerStep2");
         }, "RGroup.moveCrossWorkerStep1");
@@ -921,8 +954,10 @@ public class RGroup extends BaseCommand {
             rlDst = RedisList.decode(getValueBytesByCv(cvDst, dstSlotWithKeyHash));
         }
 
-        var memberValueBytes = popFromList(shardContext(srcSlotWithKeyHash.slot()), shardOpts(),
+        var popped = popFromList(shardContext(srcSlotWithKeyHash.slot()), shardOpts(),
                 srcSlotWithKeyHash, rlSrc, srcLeft);
+        var memberValueBytes = popped.memberValueBytes();
+        recordWrite(srcSlotWithKeyHash.slot(), popped.lsn());
         if (dstLeft) {
             rlDst.addFirst(memberValueBytes);
         } else {
@@ -952,18 +987,19 @@ public class RGroup extends BaseCommand {
      * @param srcSlotWithKeyHash the source key
      * @param rlSrc              the decoded source list
      * @param srcLeft            true to pop the first element, false to pop the last one
-     * @return the popped element bytes
+     * @return the popped element bytes and the binlog LSN of the source write
      */
-    private static byte[] popFromList(ShardContext ctx, ShardOpts opts, SlotWithKeyHash srcSlotWithKeyHash,
-                                      RedisList rlSrc, boolean srcLeft) {
+    private static PopResult popFromList(ShardContext ctx, ShardOpts opts, SlotWithKeyHash srcSlotWithKeyHash,
+                                         RedisList rlSrc, boolean srcLeft) {
         var memberValueBytes = srcLeft ? rlSrc.removeFirst() : rlSrc.removeLast();
+        long lsn;
         // save after remove, auto-delete empty list
         if (rlSrc.isEmpty()) {
-            ShardStorage.removeDelay(ctx, opts, srcSlotWithKeyHash);
+            lsn = ShardStorage.removeDelay(ctx, opts, srcSlotWithKeyHash);
         } else {
-            ShardStorage.set(ctx, opts, rlSrc.encode(), srcSlotWithKeyHash, CompressedValue.SP_TYPE_LIST, 0L, false);
+            lsn = ShardStorage.set(ctx, opts, rlSrc.encode(), srcSlotWithKeyHash, CompressedValue.SP_TYPE_LIST, 0L, false);
         }
-        return memberValueBytes;
+        return new PopResult(memberValueBytes, lsn);
     }
 
     /**
@@ -971,10 +1007,11 @@ public class RGroup extends BaseCommand {
      *
      * @param srcSlotWithKeyHash the source key
      * @param srcLeft            true to pop the first element, false to pop the last one
-     * @return the popped element bytes, or null when the source list is gone, empty or not a list
+     * @return the popped element bytes with the source write's LSN, or null when the source list is gone,
+     * empty or not a list
      */
-    private static byte[] popFromSource(ShardContext ctx, ShardOpts opts, SlotWithKeyHash srcSlotWithKeyHash,
-                                        boolean srcLeft) {
+    private static PopResult popFromSource(ShardContext ctx, ShardOpts opts, SlotWithKeyHash srcSlotWithKeyHash,
+                                           boolean srcLeft) {
         var cvSrc = ShardStorage.getCv(ctx, opts, srcSlotWithKeyHash, true);
         if (cvSrc == null || !cvSrc.isList()) {
             return null;
@@ -1058,6 +1095,8 @@ public class RGroup extends BaseCommand {
 
         final ShardOpts opts = shardOpts();
         final var fallback = servicesSnapshot();
+        // hoisted: a Request is a plain value, so capturing it is not a capture of this command
+        final @Nullable Request req = this.request;
         // step 1: the destination worker validates the destination type
         SlotHub.post(dstSlotWithKeyHash.slot(), fallback, ctx -> {
             boolean dstTypeOk;
@@ -1076,14 +1115,14 @@ public class RGroup extends BaseCommand {
             // that doBlockWhenMove's reactor.delay and addBlockingListPromiseByKey register against the
             // SRC worker, not the dst one — RGroupMoveChainThreadTest pins both observables.
             SlotHub.post(srcSlotWithKeyHash.slot(), fallback, ctx2 -> {
-                byte[] memberValueBytes;
+                PopResult popped;
                 try {
-                    memberValueBytes = popFromSource(ctx2, opts, srcSlotWithKeyHash, srcLeft);
+                    popped = popFromSource(ctx2, opts, srcSlotWithKeyHash, srcLeft);
                 } catch (Exception e) {
                     asyncReply.completeExceptionally(e);
                     return;
                 }
-                if (memberValueBytes == null) {
+                if (popped == null) {
                     // the source list is empty, wait for an element to arrive
                     var blockingReply = doBlockWhenMove(srcSlotWithKeyHash.rawKey(), srcLeft, timeoutSeconds,
                             dstSlotWithKeyHash, dstLeft, reqSocket);
@@ -1097,9 +1136,13 @@ public class RGroup extends BaseCommand {
                     });
                     return;
                 }
+                if (req != null) {
+                    req.recordWrite(srcSlotWithKeyHash.slot(), popped.lsn());
+                }
                 // step 3: the destination worker pushes the element
                 SlotHub.post(dstSlotWithKeyHash.slot(), fallback, ctx3 ->
-                                pushToDestination(ctx3, opts, dstSlotWithKeyHash, dstLeft, memberValueBytes, asyncReply),
+                                pushToDestination(ctx3, opts, dstSlotWithKeyHash, dstLeft, popped.memberValueBytes(),
+                                        asyncReply, req),
                         "RGroup.moveBlockCrossWorkerStep3");
             }, "RGroup.moveBlockCrossWorkerStep2");
         }, "RGroup.moveBlockCrossWorkerStep1");
@@ -1115,11 +1158,18 @@ public class RGroup extends BaseCommand {
      * @param dstLeft            true to push the element to the head of the destination list
      * @param memberValueBytes   the moved element bytes
      * @param asyncReply         the asynchronous reply that carries the reply
+     * @param req                the requesting request, may be null; the destination write is attributed on it
      */
     private static void pushToDestination(ShardContext ctx, ShardOpts opts, SlotWithKeyHash dstSlotWithKeyHash,
-                                          boolean dstLeft, byte[] memberValueBytes, AsyncReply asyncReply) {
+                                          boolean dstLeft, byte[] memberValueBytes, AsyncReply asyncReply,
+                                          @Nullable Request req) {
         try {
-            moveDstCallback(ctx, opts, dstSlotWithKeyHash, dstLeft, memberValueBytes, asyncReply::complete);
+            var r = moveDstCallback(ctx, opts, dstSlotWithKeyHash, dstLeft, memberValueBytes);
+            if (req != null) {
+                // before asyncReply.complete: the completion publishes the attribution to the net worker
+                req.recordWrite(dstSlotWithKeyHash.slot(), r.lsn());
+            }
+            asyncReply.complete(r.reply());
         } catch (ReadonlyException e) {
             // the destination slot rejected the write, the client must get an answer
             asyncReply.complete(ErrorReply.READONLY);

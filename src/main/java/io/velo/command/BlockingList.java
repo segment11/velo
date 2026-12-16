@@ -9,6 +9,7 @@ import io.velo.ThreadNeedLocal;
 import io.velo.ShardOpts;
 import io.velo.ShardServices;
 import io.velo.SlotHub;
+import io.velo.SocketInspector;
 import io.velo.persist.LocalPersist;
 import io.velo.reply.AsyncReply;
 import io.velo.reply.BulkReply;
@@ -516,10 +517,14 @@ public class BlockingList {
 
                     // Bug 96.4: the destination write is attributed to the BLOCKED WAITER's socket,
                     // not the pushing client's — hence opts.withSocket(promise.socket()).
-                    SlotHub.post(dstSlot, fallback, ctx ->
-                                    RGroup.moveDstCallback(ctx, opts.withSocket(promise.socket()),
-                                            xx.dstSlotWithKeyHash, xx.dstLeft, leftValueBytes, promise.asyncReply::complete),
-                            "BlockingList.moveDstCallback");
+                    SlotHub.post(dstSlot, fallback, ctx -> {
+                        var r = RGroup.moveDstCallback(ctx, opts.withSocket(promise.socket()),
+                                xx.dstSlotWithKeyHash, xx.dstLeft, leftValueBytes);
+                        // the waiter has no in-flight request: attribute on its own net worker, and complete
+                        // the waiter's reply only once the attribution was recorded there
+                        SocketInspector.applyWriteAttributionOnNetWorker(promise.socket(), dstSlot, r.lsn(),
+                                () -> promise.asyncReply().complete(r.reply()));
+                    }, "BlockingList.moveDstCallback");
                 } else if (promise.mpopCount > 0) {
                     // BLMPOP wake-up: peek up to mpopCount values before completing so a lost complete drops nothing
                     int available = fromLeftToRight.length - rightI - leftI;
@@ -565,10 +570,14 @@ public class BlockingList {
 
                     // Bug 96.4: the destination write is attributed to the BLOCKED WAITER's socket,
                     // not the pushing client's — hence opts.withSocket(promise.socket()).
-                    SlotHub.post(dstSlot, fallback, ctx ->
-                                    RGroup.moveDstCallback(ctx, opts.withSocket(promise.socket()),
-                                            xx.dstSlotWithKeyHash, xx.dstLeft, rightValueBytes, promise.asyncReply::complete),
-                            "BlockingList.moveDstCallback");
+                    SlotHub.post(dstSlot, fallback, ctx -> {
+                        var r = RGroup.moveDstCallback(ctx, opts.withSocket(promise.socket()),
+                                xx.dstSlotWithKeyHash, xx.dstLeft, rightValueBytes);
+                        // the waiter has no in-flight request: attribute on its own net worker, and complete
+                        // the waiter's reply only once the attribution was recorded there
+                        SocketInspector.applyWriteAttributionOnNetWorker(promise.socket(), dstSlot, r.lsn(),
+                                () -> promise.asyncReply().complete(r.reply()));
+                    }, "BlockingList.moveDstCallback");
                 } else if (promise.mpopCount > 0) {
                     int available = fromLeftToRight.length - rightI - leftI;
                     int take = Math.min(promise.mpopCount, available);

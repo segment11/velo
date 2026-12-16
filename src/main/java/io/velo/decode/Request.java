@@ -2,12 +2,15 @@ package io.velo.decode;
 
 import io.velo.BaseCommand;
 import io.velo.RequestHandler;
+import io.velo.WriteAttribution;
 import io.velo.acl.U;
 import io.velo.repl.ReplRequest;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.annotations.VisibleForTesting;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -221,6 +224,62 @@ public class Request {
     /** Command name used when the request is a replication request. */
     @VisibleForTesting
     public static final String REPL_AS_CMD = "x-repl";
+
+    /** The slot of the first write attribution; a single-slot write allocates nothing. */
+    private short writeSlot;
+
+    /** The binlog LSN of the first write attribution, {@code 0} when nothing was written to a binlog. */
+    private long writeLsn;
+
+    /** Every write attribution after the first one; {@code null} unless the request wrote more than once. */
+    private @Nullable List<WriteAttribution> extraWrites;
+
+    /**
+     * @return the slot of the first write attribution
+     */
+    public short writeSlot() {
+        return writeSlot;
+    }
+
+    /**
+     * @return the binlog LSN of the first write attribution, {@code 0} when nothing was written to a binlog
+     */
+    public long writeLsn() {
+        return writeLsn;
+    }
+
+    /**
+     * @return every write attribution after the first one, or {@code null} when there was at most one
+     */
+    public @Nullable List<WriteAttribution> extraWrites() {
+        return extraWrites;
+    }
+
+    /**
+     * Records one write attribution. The first non-zero attribution fills the primitive pair
+     * ({@code writeSlot} / {@code writeLsn}) so a single-slot write allocates nothing; every later one
+     * appends a {@link WriteAttribution} to {@code extraWrites} (the list is allocated on first append).
+     * <p>
+     * Slot workers call this while producing the reply; the reply's completion is the happens-before edge
+     * through which the net worker reads the attributions back.
+     *
+     * @param slot the slot that was written
+     * @param lsn  the binlog head LSN after the write; {@code 0} records nothing (bypassed, or binlog off)
+     */
+    public void recordWrite(short slot, long lsn) {
+        if (lsn == 0L) {
+            return;
+        }
+        if (writeLsn == 0L && extraWrites == null) {
+            writeSlot = slot;
+            writeLsn = lsn;
+            return;
+        }
+        if (extraWrites == null) {
+            extraWrites = new ArrayList<>(2);
+        }
+        extraWrites.add(new WriteAttribution(slot, lsn));
+    }
 
     /**
      * @return the command string

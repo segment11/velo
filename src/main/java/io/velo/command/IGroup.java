@@ -219,6 +219,13 @@ public class IGroup extends BaseCommand {
             java.util.regex.Pattern.compile("[+-]?(\\d+(\\.\\d*)?|\\.\\d+)([eE][+-]?\\d+)?");
 
 
+    /**
+     * One slot's share of an ingest: how many keys it put and skipped, with the highest binlog LSN of its
+     * writes so the request can attribute them.
+     */
+    private record IngestSlotResult(short slot, int put, int skip, long maxLsn) {
+    }
+
     private CommandResult info() {
         var scriptText = RefreshLoader.getScriptText("/dyn/src/io/velo/script/InfoCommandHandle.groovy");
 
@@ -370,6 +377,7 @@ public class IGroup extends BaseCommand {
             var oneSlot = ctx.slot();
             // put number + skip number
             int[] r = new int[2];
+            long maxLsn = 0L;
 
             for (var file : list) {
                 // re-arm bulk load for every file, the per-file finally below resets the flag
@@ -421,7 +429,7 @@ public class IGroup extends BaseCommand {
                                     }
                                     value = sb.toString();
                                 }
-                                ShardStorage.set(ctx, opts, value.getBytes(), slotWithKeyHash, 0, 0L, false);
+                                maxLsn = Math.max(maxLsn, ShardStorage.set(ctx, opts, value.getBytes(), slotWithKeyHash, 0, 0L, false));
                             } else {
                                 // json
                                 var map = objectMapper.readValue(line, HashMap.class);
@@ -459,7 +467,7 @@ public class IGroup extends BaseCommand {
                                         value = objectMapper.writeValueAsString(subMap);
                                     }
                                 }
-                                ShardStorage.set(ctx, opts, value.getBytes(), slotWithKeyHash, 0, 0L, false);
+                                maxLsn = Math.max(maxLsn, ShardStorage.set(ctx, opts, value.getBytes(), slotWithKeyHash, 0, 0L, false));
                             }
                         }
                     } catch (IOException e) {
@@ -502,7 +510,7 @@ public class IGroup extends BaseCommand {
                             if (key == null) {
                                 throw new IllegalArgumentException("parquet file: " + file.getAbsolutePath() + " key_field: " + keyField + " not found");
                             }
-                            ShardStorage.set(ctx, opts, objectMapper.writeValueAsBytes(map), s, 0, 0L, false);
+                            maxLsn = Math.max(maxLsn, ShardStorage.set(ctx, opts, objectMapper.writeValueAsBytes(map), s, 0, 0L, false));
                         }
                     } catch (IOException e) {
                         log.error("read parquet file error, file={}", file.getName(), e);
@@ -512,7 +520,7 @@ public class IGroup extends BaseCommand {
                 }
             }
 
-            return r;
+            return new IngestSlotResult(oneSlot.slot(), r[0], r[1], maxLsn);
         }).whenComplete((resultList, e) -> {
             if (e != null) {
                 log.error("async all error={}", e.getMessage());
@@ -522,8 +530,10 @@ public class IGroup extends BaseCommand {
             var replies = new Reply[resultList.size()];
             for (int i = 0; i < resultList.size(); i++) {
                 var r = resultList.get(i);
-                var str = "slot: " + i + " put: " + r[0] + " skip: " + r[1];
+                var str = "slot: " + i + " put: " + r.put() + " skip: " + r.skip();
                 replies[i] = new BulkReply(str);
+                // before asyncReply.complete: the completion publishes the attributions to the net worker
+                recordWrite(r.slot(), r.maxLsn());
             }
 
             log.warn("Ingest end, bulk load flags reset by each slot");
@@ -599,6 +609,7 @@ public class IGroup extends BaseCommand {
 
                 // put number + skip number
                 int[] r = new int[2];
+                long maxLsn = 0L;
                 try {
                     try (var it = db.newIterator()) {
                         it.seekToFirst();
@@ -610,7 +621,7 @@ public class IGroup extends BaseCommand {
                             if (slotWithKeyHash.slot() != oneSlot.slot()) {
                                 r[1]++;
                             } else {
-                                ShardStorage.set(ctx, opts, valueBytes, slotWithKeyHash, 0, 0L, false);
+                                maxLsn = Math.max(maxLsn, ShardStorage.set(ctx, opts, valueBytes, slotWithKeyHash, 0, 0L, false));
                                 r[0]++;
                             }
 
@@ -620,7 +631,7 @@ public class IGroup extends BaseCommand {
                 } finally {
                     oneSlot.resetWritePositionAfterBulkLoad();
                 }
-                return r;
+                return new IngestSlotResult(oneSlot.slot(), r[0], r[1], maxLsn);
             }).whenComplete((resultList, e) -> {
                 if (e != null) {
                     log.error("async all error={}", e.getMessage());
@@ -632,8 +643,10 @@ public class IGroup extends BaseCommand {
                 var replies = new Reply[resultList.size()];
                 for (int i = 0; i < resultList.size(); i++) {
                     var r = resultList.get(i);
-                    var str = "slot: " + i + " put: " + r[0] + " skip: " + r[1];
+                    var str = "slot: " + i + " put: " + r.put() + " skip: " + r.skip();
                     replies[i] = new BulkReply(str);
+                    // before slotsReply.complete: the completion publishes the attributions to the net worker
+                    recordWrite(r.slot(), r.maxLsn());
                 }
 
                 log.warn("Ingest sst end, bulk load flags reset by each slot");

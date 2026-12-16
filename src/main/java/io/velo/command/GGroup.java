@@ -567,8 +567,10 @@ public class GGroup extends BaseCommand {
     }
 
     @VisibleForTesting
-    void saveRedisGeo(RedisGeo rg, SlotWithKeyHash slotWithKeyHash) {
-        saveRedisGeo(shardContext(slotWithKeyHash.slot()), shardOpts(), rg, slotWithKeyHash);
+    long saveRedisGeo(RedisGeo rg, SlotWithKeyHash slotWithKeyHash) {
+        var lsn = saveRedisGeo(shardContext(slotWithKeyHash.slot()), shardOpts(), rg, slotWithKeyHash);
+        recordWrite(slotWithKeyHash.slot(), lsn);
+        return lsn;
     }
 
     /**
@@ -578,15 +580,15 @@ public class GGroup extends BaseCommand {
      * @param opts            the origin's options
      * @param rg              the geo value to store
      * @param slotWithKeyHash the key's slot and hash
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
      */
-    private static void saveRedisGeo(ShardContext ctx, ShardOpts opts, RedisGeo rg,
+    private static long saveRedisGeo(ShardContext ctx, ShardOpts opts, RedisGeo rg,
                                      SlotWithKeyHash slotWithKeyHash) {
         if (rg.isEmpty()) {
-            ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
-            return;
+            return ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
         }
 
-        ShardStorage.set(ctx, opts, rg.encode(), slotWithKeyHash, CompressedValue.SP_TYPE_GEO, 0L, false);
+        return ShardStorage.set(ctx, opts, rg.encode(), slotWithKeyHash, CompressedValue.SP_TYPE_GEO, 0L, false);
     }
 
     private Reply geoadd() {
@@ -769,14 +771,12 @@ public class GGroup extends BaseCommand {
         var asyncReply = new AsyncReply();
 
         final ShardOpts opts = shardOpts();
-        var p = SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> {
-            ShardStorage.removeDelay(ctx, opts, dstS);
-            return null;
-        });
+        var p = SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> ShardStorage.removeDelay(ctx, opts, dstS));
         p.whenComplete((v, t) -> {
             if (t != null) {
                 asyncReply.completeExceptionally(Utils.wrapException("geosearchstore", t));
             } else {
+                recordWrite(dstS.slot(), v);
                 asyncReply.complete(IntegerReply.REPLY_0);
             }
         });
@@ -1055,16 +1055,16 @@ public class GGroup extends BaseCommand {
                     // dst slot eventloop so it stays on the owning slot thread
                     final ShardOpts opts = shardOpts();
                     final DictMap dictMapFinal = DictMap.getInstance();
-                    SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> {
-                        ZGroup.saveRedisZSet(dstRz, dstS, ctx, opts, dictMapFinal);
-                        return null;
-                    }).whenComplete((v, t) -> {
-                        if (t != null) {
-                            asyncReply.completeExceptionally(Utils.wrapException("geosearchstore", t));
-                        } else {
-                            asyncReply.complete(new IntegerReply(dstRz.size()));
-                        }
-                    });
+                    SlotHub.invoke(dstS.slot(), servicesSnapshot(),
+                            ctx -> ZGroup.saveRedisZSet(dstRz, dstS, ctx, opts, dictMapFinal))
+                            .whenComplete((v, t) -> {
+                                if (t != null) {
+                                    asyncReply.completeExceptionally(Utils.wrapException("geosearchstore", t));
+                                } else {
+                                    recordWrite(dstS.slot(), v);
+                                    asyncReply.complete(new IntegerReply(dstRz.size()));
+                                }
+                            });
 
                     return asyncReply;
                 }
@@ -1087,16 +1087,15 @@ public class GGroup extends BaseCommand {
                 // handle() runs on the src key's slot worker, dispatch the dst write to the
                 // dst slot eventloop so it stays on the owning slot thread
                 final ShardOpts opts = shardOpts();
-                SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> {
-                    saveRedisGeo(ctx, opts, dstRg, dstS);
-                    return null;
-                }).whenComplete((v, t) -> {
-                    if (t != null) {
-                        asyncReply.completeExceptionally(Utils.wrapException("geosearchstore", t));
-                    } else {
-                        asyncReply.complete(new IntegerReply(dstRg.size()));
-                    }
-                });
+                SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> saveRedisGeo(ctx, opts, dstRg, dstS))
+                        .whenComplete((v, t) -> {
+                            if (t != null) {
+                                asyncReply.completeExceptionally(Utils.wrapException("geosearchstore", t));
+                            } else {
+                                recordWrite(dstS.slot(), v);
+                                asyncReply.complete(new IntegerReply(dstRg.size()));
+                            }
+                        });
 
                 return asyncReply;
             }

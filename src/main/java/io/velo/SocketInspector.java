@@ -100,6 +100,69 @@ public class SocketInspector implements TcpSocket.Inspector {
     }
 
     /**
+     * Applies one write attribution on the net worker that owns {@code socket}'s connection.
+     * <p>
+     * The {@code WAIT} write table is net-worker-owned: a slot worker that writes on behalf of a client
+     * with no in-flight request (a blocking wake-up, a blocking move delivery) hands the attribution to
+     * the waiter's net worker through this method instead of writing the table itself.
+     *
+     * @param socket the client socket whose table must advance, may be null
+     * @param slot   the slot that was written
+     * @param lsn    the binlog head LSN after the write
+     */
+    public static void applyWriteAttributionOnNetWorker(@Nullable ITcpSocket socket, short slot, long lsn) {
+        applyWriteAttributionOnNetWorker(socket, slot, lsn, null);
+    }
+
+    /**
+     * Applies one write attribution on {@code socket}'s net worker, then invokes {@code afterAttribution}
+     * strictly after {@code recordLastLsn} completed, so a waiter's {@code AsyncReply} cannot wake the
+     * net worker before its write table was updated.
+     * <p>
+     * Inline when the socket has no net-worker loop (a spec mock socket — nothing to hop to) or when the
+     * caller already is that loop's reactor thread; otherwise the work is posted to the loop.
+     *
+     * @param socket           the client socket whose table must advance, may be null
+     * @param slot             the slot that was written
+     * @param lsn              the binlog head LSN after the write; {@code 0} records nothing
+     * @param afterAttribution runs once the table was updated, may be null; always runs, even when
+     *                         nothing was recorded
+     */
+    public static void applyWriteAttributionOnNetWorker(@Nullable ITcpSocket socket, short slot, long lsn,
+                                                        @Nullable Runnable afterAttribution) {
+        if (socket == null || lsn == 0L) {
+            if (afterAttribution != null) {
+                afterAttribution.run();
+            }
+            return;
+        }
+
+        var veloUserData = (VeloUserDataInSocket) ((TcpSocket) socket).getUserData();
+        if (veloUserData == null) {
+            if (afterAttribution != null) {
+                afterAttribution.run();
+            }
+            return;
+        }
+
+        var loop = veloUserData.netWorkerEventloop;
+        if (loop == null || loop.inReactorThread()) {
+            veloUserData.recordLastLsn(slot, lsn);
+            if (afterAttribution != null) {
+                afterAttribution.run();
+            }
+            return;
+        }
+
+        loop.execute(() -> {
+            veloUserData.recordLastLsn(slot, lsn);
+            if (afterAttribution != null) {
+                afterAttribution.run();
+            }
+        });
+    }
+
+    /**
      * Checks if the socket uses RESP3 protocol.
      *
      * @param socket the socket to check

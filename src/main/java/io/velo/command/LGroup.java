@@ -41,6 +41,7 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Handles Redis commands starting with letter 'L'.
@@ -454,34 +455,37 @@ public class LGroup extends BaseCommand {
         return RedisList.decode(encodedBytes);
     }
 
-    static void saveRedisList(RedisList rl, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap) {
-        saveRedisList(rl, slotWithKeyHash, baseCommand, dictMap, CompressedValue.NO_EXPIRE);
+    static long saveRedisList(RedisList rl, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap) {
+        return saveRedisList(rl, slotWithKeyHash, baseCommand, dictMap, CompressedValue.NO_EXPIRE);
     }
 
     /**
      * @param expireAt the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
      */
-    static void saveRedisList(RedisList rl, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap,
+    static long saveRedisList(RedisList rl, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap,
                               long expireAt) {
-        saveRedisList(rl, slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand),
-                dictMap, expireAt);
+        var lsn = saveRedisList(rl, slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()),
+                ShardOpts.of(baseCommand), dictMap, expireAt);
+        baseCommand.recordWrite(slotWithKeyHash.slot(), lsn);
+        return lsn;
     }
 
-    static void saveRedisList(RedisList rl, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
+    static long saveRedisList(RedisList rl, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
                               DictMap dictMap) {
-        saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMap, CompressedValue.NO_EXPIRE);
+        return saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMap, CompressedValue.NO_EXPIRE);
     }
 
     /**
      * Saves a list on the target worker.
      *
      * @param expireAt the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
      */
-    static void saveRedisList(RedisList rl, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
+    static long saveRedisList(RedisList rl, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
                               DictMap dictMap, long expireAt) {
         if (rl.isEmpty()) {
-            ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
-            return;
+            return ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
         }
 
         var keyPrefixOrSuffix = TrainSampleJob.keyPrefixOrSuffixGroup(slotWithKeyHash.rawKey());
@@ -489,15 +493,15 @@ public class LGroup extends BaseCommand {
         if (preferDict == null) {
             preferDict = Dict.SELF_ZSTD_DICT;
         }
-        ShardStorage.set(ctx, opts, rl.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_LIST, expireAt, false);
+        return ShardStorage.set(ctx, opts, rl.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_LIST, expireAt, false);
     }
 
     private RedisList getRedisList(SlotWithKeyHash slotWithKeyHash) {
         return getRedisList(slotWithKeyHash, this);
     }
 
-    private void saveRedisList(RedisList rl, SlotWithKeyHash slotWithKeyHash, DictMap dictMap) {
-        saveRedisList(rl, slotWithKeyHash, this, dictMap);
+    private long saveRedisList(RedisList rl, SlotWithKeyHash slotWithKeyHash, DictMap dictMap) {
+        return saveRedisList(rl, slotWithKeyHash, this, dictMap);
     }
 
     private Reply linsert() {
@@ -687,11 +691,17 @@ public class LGroup extends BaseCommand {
     }
 
     private Reply lmpopOneKey(SlotWithKeyHash slotWithKeyHash, byte[] keyBytes, boolean isLeft, int count) {
-        return lmpopOneKey(shardContext(slotWithKeyHash.slot()), shardOpts(), slotWithKeyHash, keyBytes, isLeft, count);
+        var lsnSink = new AtomicLong();
+        var reply = lmpopOneKey(shardContext(slotWithKeyHash.slot()), shardOpts(), slotWithKeyHash, keyBytes, isLeft,
+                count, lsnSink);
+        if (reply != null) {
+            recordWrite(slotWithKeyHash.slot(), lsnSink.get());
+        }
+        return reply;
     }
 
     private static Reply lmpopOneKey(ShardContext ctx, ShardOpts opts, SlotWithKeyHash slotWithKeyHash,
-                                     byte[] keyBytes, boolean isLeft, int count) {
+                                     byte[] keyBytes, boolean isLeft, int count, AtomicLong lsnSink) {
         var cv = ShardStorage.getCv(ctx, opts, slotWithKeyHash, true);
         if (cv == null) {
             return null;
@@ -710,7 +720,7 @@ public class LGroup extends BaseCommand {
             valueReplies[j] = new BulkReply(isLeft ? rl.removeFirst() : rl.removeLast());
         }
 
-        saveRedisList(rl, slotWithKeyHash, ctx, opts, DictMap.getInstance());
+        lsnSink.set(saveRedisList(rl, slotWithKeyHash, ctx, opts, DictMap.getInstance()));
 
         var keyReply = new BulkReply(keyBytes);
         var arr = new Reply[]{keyReply, new MultiBulkReply(valueReplies)};
@@ -726,9 +736,17 @@ public class LGroup extends BaseCommand {
         var keyBytes = keyBytesArr[idx];
         var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
         final ShardOpts opts = shardOpts();
+        final var lsn = new AtomicLong();
         return SlotHub.invoke(oneSlot.slot(), servicesSnapshot(),
-                        ctx -> lmpopOneKey(ctx, opts, slotWithKeyHash, keyBytes, isLeft, count))
-                .then(reply -> reply != null ? Promise.of(reply) : lmpopNextKeyAsync(idx + 1, slots, keyBytesArr, isLeft, count));
+                        ctx -> lmpopOneKey(ctx, opts, slotWithKeyHash, keyBytes, isLeft, count, lsn))
+                .then(reply -> {
+                    if (reply != null) {
+                        // before the reply is handed on: its completion publishes the attribution to the net worker
+                        recordWrite(slotWithKeyHash.slot(), lsn.get());
+                        return Promise.of(reply);
+                    }
+                    return lmpopNextKeyAsync(idx + 1, slots, keyBytesArr, isLeft, count);
+                });
     }
 
     private CommandResult lmpop() {
@@ -1272,6 +1290,13 @@ public class LGroup extends BaseCommand {
                 log.error("Load rdb {} write failed", filePath, e);
                 asyncReply.complete(writeFailedReply(e));
                 return;
+            }
+
+            // before asyncReply.complete: the completion publishes the attributions to the net worker.
+            // Promises.all only completes once every write promise did, so each result is available.
+            for (var p : eventListener.getPromises()) {
+                var writeAttribution = p.getResult();
+                recordWrite(writeAttribution.slot(), writeAttribution.lsn());
             }
 
             log.warn("Load rdb {}, skip key count={}, update key count={}", filePath,

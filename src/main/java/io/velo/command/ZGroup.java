@@ -751,34 +751,37 @@ public class ZGroup extends BaseCommand {
         return rz;
     }
 
-    static void saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap) {
-        saveRedisZSet(rz, slotWithKeyHash, baseCommand, dictMap, CompressedValue.NO_EXPIRE);
+    static long saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap) {
+        return saveRedisZSet(rz, slotWithKeyHash, baseCommand, dictMap, CompressedValue.NO_EXPIRE);
     }
 
     /**
      * @param expireAt the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
      */
-    static void saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap,
+    static long saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap,
                               long expireAt) {
-        saveRedisZSet(rz, slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand),
-                dictMap, expireAt);
+        var lsn = saveRedisZSet(rz, slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()),
+                ShardOpts.of(baseCommand), dictMap, expireAt);
+        baseCommand.recordWrite(slotWithKeyHash.slot(), lsn);
+        return lsn;
     }
 
-    static void saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
+    static long saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
                               DictMap dictMap) {
-        saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMap, CompressedValue.NO_EXPIRE);
+        return saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMap, CompressedValue.NO_EXPIRE);
     }
 
     /**
      * Saves a sorted set on the target worker and wakes the blocking clients waiting on the key.
      *
      * @param expireAt the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
      */
-    static void saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
+    static long saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
                               DictMap dictMap, long expireAt) {
         if (rz.isEmpty()) {
-            ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
-            return;
+            return ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
         }
 
         var keyPrefixOrSuffix = TrainSampleJob.keyPrefixOrSuffixGroup(slotWithKeyHash.rawKey());
@@ -786,14 +789,15 @@ public class ZGroup extends BaseCommand {
         if (preferDict == null) {
             preferDict = Dict.SELF_ZSTD_DICT;
         }
-        ShardStorage.set(ctx, opts, rz.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_ZSET, expireAt, false);
+        var lsn = ShardStorage.set(ctx, opts, rz.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_ZSET, expireAt, false);
 
         // wake the blocking sorted set clients waiting on this key, no-op when nobody waits
         BlockingZSet.onZSetSaved(slotWithKeyHash, ctx, opts, dictMap);
+        return lsn;
     }
 
-    private void saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash) {
-        saveRedisZSet(rz, slotWithKeyHash, this, dictMap);
+    private long saveRedisZSet(RedisZSet rz, SlotWithKeyHash slotWithKeyHash) {
+        return saveRedisZSet(rz, slotWithKeyHash, this, dictMap);
     }
 
     private record Member(double score, String e) {
@@ -1322,15 +1326,14 @@ public class ZGroup extends BaseCommand {
         final ShardOpts opts = shardOpts();
         final DictMap dictMapFinal = DictMap.getInstance();
         SlotHub.invoke(dstSlotWithKeyHash.slot(), servicesSnapshot(),
-                        ctx -> {
-                            ZGroup.saveRedisZSet(rz, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
-                            return null;
-                        })
+                        ctx -> ZGroup.saveRedisZSet(rz, dstSlotWithKeyHash, ctx, opts, dictMapFinal))
                 .whenComplete((v, t) -> {
                     if (t != null) {
                         log.error("zstore to dst error={}", t.getMessage());
                         asyncReply.completeExceptionally(Utils.wrapException("zstore", t));
                     } else {
+                        // before asyncReply.complete: the completion publishes the attribution to the net worker
+                        recordWrite(dstSlotWithKeyHash.slot(), v);
                         asyncReply.complete(new IntegerReply(count));
                     }
                 });
@@ -1975,21 +1978,22 @@ public class ZGroup extends BaseCommand {
         var asyncReply = new AsyncReply();
         final ShardOpts opts = shardOpts();
         final DictMap dictMapFinal = DictMap.getInstance();
-        SlotHub.invoke(dstSlotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
-            ZGroup.saveRedisZSet(dstRz, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
-            return null;
-        }).whenComplete((r, e) -> {
-            if (e != null) {
-                if (e instanceof ReadonlyException || e.getCause() instanceof ReadonlyException) {
-                    asyncReply.complete(ErrorReply.READONLY);
-                } else {
-                    log.error("zrangestore to destination slot={} failed", dstSlotWithKeyHash.slot(), e);
-                    asyncReply.completeExceptionally(Utils.wrapException("zrangestore", e));
-                }
-                return;
-            }
-            asyncReply.complete(resultReply);
-        });
+        SlotHub.invoke(dstSlotWithKeyHash.slot(), servicesSnapshot(),
+                ctx -> ZGroup.saveRedisZSet(dstRz, dstSlotWithKeyHash, ctx, opts, dictMapFinal))
+                .whenComplete((r, e) -> {
+                    if (e != null) {
+                        if (e instanceof ReadonlyException || e.getCause() instanceof ReadonlyException) {
+                            asyncReply.complete(ErrorReply.READONLY);
+                        } else {
+                            log.error("zrangestore to destination slot={} failed", dstSlotWithKeyHash.slot(), e);
+                            asyncReply.completeExceptionally(Utils.wrapException("zrangestore", e));
+                        }
+                        return;
+                    }
+                    // before asyncReply.complete: the completion publishes the attribution to the net worker
+                    recordWrite(dstSlotWithKeyHash.slot(), r);
+                    asyncReply.complete(resultReply);
+                });
         return asyncReply;
     }
 
@@ -2943,21 +2947,22 @@ public class ZGroup extends BaseCommand {
                 // runs on the last source's worker and the slot hub submits to the owner.
                 var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
                 var resultReply = new MultiBulkReply(arr);
-                SlotHub.invoke(oneSlot.slot(), fallback, ctx -> {
-                    ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMapFinal);
-                    return null;
-                }).whenComplete((sr, se) -> {
-                    if (se != null) {
-                        if (se instanceof ReadonlyException || se.getCause() instanceof ReadonlyException) {
-                            asyncReply.complete(ErrorReply.READONLY);
-                        } else {
-                            log.error("zmpop save error={}", se.getMessage());
-                            asyncReply.completeExceptionally(Utils.wrapException("zmpop", se));
-                        }
-                        return;
-                    }
-                    asyncReply.complete(resultReply);
-                });
+                SlotHub.invoke(oneSlot.slot(), fallback,
+                        ctx -> ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMapFinal))
+                        .whenComplete((sr, se) -> {
+                            if (se != null) {
+                                if (se instanceof ReadonlyException || se.getCause() instanceof ReadonlyException) {
+                                    asyncReply.complete(ErrorReply.READONLY);
+                                } else {
+                                    log.error("zmpop save error={}", se.getMessage());
+                                    asyncReply.completeExceptionally(Utils.wrapException("zmpop", se));
+                                }
+                                return;
+                            }
+                            // before asyncReply.complete: the completion publishes the attribution to the net worker
+                            recordWrite(slotWithKeyHash.slot(), sr);
+                            asyncReply.complete(resultReply);
+                        });
                 return;
             }
 

@@ -5,6 +5,7 @@ import io.activej.promise.Promise;
 import io.activej.promise.Promises;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
+import io.velo.RemoveResult;
 import io.velo.SlotHub;
 import io.velo.ShardContext;
 import io.velo.persist.LocalPersist;
@@ -308,7 +309,9 @@ public class DGroup extends BaseCommand {
         }
 
         final ShardOpts opts = shardOpts();
-        ArrayList<Promise<ArrayList<Boolean>>> promises = new ArrayList<>();
+        ArrayList<Promise<ArrayList<RemoveResult>>> promises = new ArrayList<>();
+        // filled together with promises, so index i of one is index i of the other
+        ArrayList<Short> promiseSlots = new ArrayList<>();
         // group by slot
         var groupBySlot = slotWithKeyHashListParsed.stream().collect(Collectors.groupingBy(SlotWithKeyHash::slot));
         for (var entry : groupBySlot.entrySet()) {
@@ -317,13 +320,14 @@ public class DGroup extends BaseCommand {
 
             var oneSlot = localPersist.oneSlot(slot);
             var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
-                ArrayList<Boolean> valueList = new ArrayList<>();
+                ArrayList<RemoveResult> valueList = new ArrayList<>();
                 for (var slotWithKeyHash : subList) {
                     valueList.add(ShardStorage.remove(ctx, opts, slotWithKeyHash));
                 }
                 return valueList;
             });
             promises.add(p);
+            promiseSlots.add(slot);
         }
 
         var asyncReply = new AsyncReply();
@@ -336,11 +340,14 @@ public class DGroup extends BaseCommand {
             }
 
             int n = 0;
-            for (var p : promises) {
-                for (var b : p.getResult()) {
-                    if (b) {
+            for (int i = 0; i < promises.size(); i++) {
+                short slot = promiseSlots.get(i);
+                for (var result : promises.get(i).getResult()) {
+                    if (result.removed()) {
                         n++;
                     }
+                    // before asyncReply.complete: the completion publishes the attributions to the net worker
+                    recordWrite(slot, result.lsn());
                 }
             }
 

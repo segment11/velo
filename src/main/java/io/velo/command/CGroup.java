@@ -8,8 +8,10 @@ import io.velo.SlotHub;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.ConfForGlobal;
+import io.velo.decode.Request;
 import io.velo.SocketInspector;
 import io.velo.VeloUserDataInSocket;
+import org.jetbrains.annotations.Nullable;
 import io.velo.dyn.CachedGroovyClassLoader;
 import io.velo.dyn.RefreshLoader;
 import io.velo.reply.AsyncReply;
@@ -682,6 +684,8 @@ public class CGroup extends BaseCommand {
 
         boolean finalReplace = replace;
         final ShardOpts opts = shardOpts();
+        // hoisted: a Request is a plain value, so capturing it is not a capture of this command
+        final @Nullable Request req = this.request;
         SlotHub.post(dstSlot, servicesSnapshot(), ctx -> {
             try {
                 if (ShardStorage.exists(ctx, opts, dstSlotWithKeyHash) && !finalReplace) {
@@ -689,7 +693,11 @@ public class CGroup extends BaseCommand {
                     return;
                 }
 
-                ShardStorage.setCv(ctx, opts, srcCv, dstSlotWithKeyHash);
+                var lsn = ShardStorage.setCv(ctx, opts, srcCv, dstSlotWithKeyHash);
+                if (req != null) {
+                    // before asyncReply.complete: the completion publishes the attribution to the net worker
+                    req.recordWrite(dstSlot, lsn);
+                }
                 asyncReply.complete(IntegerReply.REPLY_1);
             } catch (Exception e) {
                 log.error("Copy cross slot error, dst slot={}", dstSlot, e);

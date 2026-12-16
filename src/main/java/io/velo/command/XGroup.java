@@ -79,6 +79,7 @@ public class XGroup extends BaseCommand {
         super.init(requestHandler);
         this.slotWithKeyHashListParsed = request.getSlotWithKeyHashList();
         this.isCrossRequestWorker = request.isCrossRequestWorker();
+        this.request = request;
     }
 
     @Override

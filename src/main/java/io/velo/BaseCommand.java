@@ -160,6 +160,13 @@ public abstract class BaseCommand {
     }
 
     /**
+     * The request this command is producing the reply for, or {@code null} when there is none (a spec
+     * driving {@code execute}, or a command built through the 1-arg {@code init}). Write attributions are
+     * recorded on it; see {@link #recordWrite(short, long)}.
+     */
+    protected @Nullable Request request;
+
+    /**
      * Resets the command string, data array, and network socket connection.
      *
      * @param cmd the command string received from the client
@@ -171,10 +178,37 @@ public abstract class BaseCommand {
         this.cmd = cmd;
         this.data = data;
         this.socket = socket;
+        this.request = request;
         this.servicesSnapshotCache = null;
         this.slotWithKeyHashListParsed = request.getSlotWithKeyHashList();
         this.isCrossRequestWorker = request.isCrossRequestWorker();
         this.bigStringNoMemoryCopy = request.getBigStringNoMemoryCopy();
+    }
+
+    /**
+     * Records one write attribution on the attached request, so the net worker can attribute the write to
+     * the client's {@code WAIT} table. A no-op when no request is attached (a spec, or a 1-arg
+     * {@code init}). Must be called <b>before</b> the reply it belongs to completes: the completion is the
+     * happens-before edge through which the net worker reads the attributions.
+     *
+     * @param slot the slot that was written
+     * @param lsn  the binlog head LSN after the write
+     */
+    public void recordWrite(short slot, long lsn) {
+        if (request == null) {
+            return;
+        }
+        request.recordWrite(slot, lsn);
+    }
+
+    /**
+     * Attaches a request for a spec, so write attributions are observable without a net worker.
+     *
+     * @param request the request to attach, or null to detach
+     */
+    @TestOnly
+    public void attachRequestForTest(@Nullable Request request) {
+        this.request = request;
     }
 
     /**
@@ -416,6 +450,7 @@ public abstract class BaseCommand {
         this.slotWithKeyHashListParsed = other.slotWithKeyHashListParsed;
         this.isCrossRequestWorker = other.isCrossRequestWorker;
         this.bigStringNoMemoryCopy = other.bigStringNoMemoryCopy;
+        this.request = other.request;
 
         if (other.byPassGetSet != null) {
             this.byPassGetSet = other.byPassGetSet;
@@ -437,6 +472,7 @@ public abstract class BaseCommand {
         this.snowFlake = requestHandler.snowFlake;
         this.trainSampleJob = requestHandler.trainSampleJob;
         this.sampleToTrainList = requestHandler.sampleToTrainList;
+        this.request = null;
         return this;
     }
 
@@ -523,6 +559,7 @@ public abstract class BaseCommand {
 
         this.cmd = dataStringsArray[0];
         this.data = data;
+        this.request = null;
 
         if (replacer != null) {
             replacer.replace(data);
@@ -799,6 +836,8 @@ public abstract class BaseCommand {
         this.slotWithKeyHashListParsed = request.getSlotWithKeyHashList();
         this.isCrossRequestWorker = request.isCrossRequestWorker();
         this.bigStringNoMemoryCopy = request.getBigStringNoMemoryCopy();
+        // last: the delegating 1-arg init above nulls the field
+        this.request = request;
         return this;
     }
 
@@ -1005,8 +1044,8 @@ public abstract class BaseCommand {
      * @param expireAt the expiration time
      */
     public void setNumber(Number value, SlotWithKeyHash slotWithKeyHashReuse, long expireAt) {
-        ShardStorage.setNumber(shardContext(slotWithKeyHashReuse.slot()), shardOpts(), value,
-                slotWithKeyHashReuse, expireAt);
+        recordWrite(slotWithKeyHashReuse.slot(), ShardStorage.setNumber(shardContext(slotWithKeyHashReuse.slot()),
+                shardOpts(), value, slotWithKeyHashReuse, expireAt));
     }
 
     /**
@@ -1016,7 +1055,8 @@ public abstract class BaseCommand {
      * @param slotWithKeyHash the precomputed slot and hash information
      */
     public void setCv(CompressedValue cv, @NotNull SlotWithKeyHash slotWithKeyHash) {
-        ShardStorage.setCv(shardContext(slotWithKeyHash.slot()), shardOpts(), cv, slotWithKeyHash);
+        recordWrite(slotWithKeyHash.slot(),
+                ShardStorage.setCv(shardContext(slotWithKeyHash.slot()), shardOpts(), cv, slotWithKeyHash));
     }
 
     /**
@@ -1066,8 +1106,8 @@ public abstract class BaseCommand {
      *                       readonly slave/migrating slot)
      */
     public void set(byte[] valueBytes, @NotNull SlotWithKeyHash slotWithKeyHash, int spType, long expireAt, boolean ignoreReadonly) {
-        ShardStorage.set(shardContext(slotWithKeyHash.slot), shardOpts(), valueBytes, slotWithKeyHash,
-                spType, expireAt, ignoreReadonly);
+        recordWrite(slotWithKeyHash.slot(), ShardStorage.set(shardContext(slotWithKeyHash.slot), shardOpts(),
+                valueBytes, slotWithKeyHash, spType, expireAt, ignoreReadonly));
     }
 
     /**
@@ -1084,7 +1124,8 @@ public abstract class BaseCommand {
      *                       write to a readonly slave/migrating slot, e.g. big-string exists-phase bookkeeping)
      */
     protected void putToOneSlot(short slot, @NotNull SlotWithKeyHash slotWithKeyHash, CompressedValue cv, boolean ignoreReadonly) {
-        ShardStorage.putToOneSlot(shardContext(slot), shardOpts(), slot, slotWithKeyHash, cv, ignoreReadonly);
+        recordWrite(slot, ShardStorage.putToOneSlot(shardContext(slot), shardOpts(), slot, slotWithKeyHash, cv,
+                ignoreReadonly));
     }
 
     /**
@@ -1094,7 +1135,9 @@ public abstract class BaseCommand {
      * @return true if the key was found and removed
      */
     public boolean remove(SlotWithKeyHash slotWithKeyHash) {
-        return ShardStorage.remove(shardContext(slotWithKeyHash.slot), shardOpts(), slotWithKeyHash);
+        var r = ShardStorage.remove(shardContext(slotWithKeyHash.slot), shardOpts(), slotWithKeyHash);
+        recordWrite(slotWithKeyHash.slot(), r.lsn());
+        return r.removed();
     }
 
     /**
@@ -1103,7 +1146,8 @@ public abstract class BaseCommand {
      * @param slotWithKeyHash the precomputed slot and hash information
      */
     public void removeDelay(SlotWithKeyHash slotWithKeyHash) {
-        ShardStorage.removeDelay(shardContext(slotWithKeyHash.slot), shardOpts(), slotWithKeyHash);
+        recordWrite(slotWithKeyHash.slot(),
+                ShardStorage.removeDelay(shardContext(slotWithKeyHash.slot), shardOpts(), slotWithKeyHash));
     }
 
     /**

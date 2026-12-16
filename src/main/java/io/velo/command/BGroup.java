@@ -10,6 +10,7 @@ import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.ShardServices;
 import io.velo.SlotHub;
+import io.velo.SocketInspector;
 import io.velo.ShardContext;
 import io.velo.ShardOpts;
 import io.velo.ShardStorage;
@@ -659,15 +660,18 @@ public class BGroup extends BaseCommand {
      * Writes the bitwise operation result to the destination key, an empty result deletes the key.
      * Must run on the owner thread of the destination slot.
      *
-     * @param dstS   the destination key slot and hash
-     * @param result the result bytes
+     * @param dstS    the destination key slot and hash
+     * @param result  the result bytes
+     * @param lsnSink receives the binlog LSN of the destination write, {@code 0L} when nothing was written
      * @return the integer reply with the result length
      */
-    private static Reply storeBitopResult(ShardContext ctx, ShardOpts opts, SlotWithKeyHash dstS, byte[] result) {
+    private static Reply storeBitopResult(ShardContext ctx, ShardOpts opts, SlotWithKeyHash dstS, byte[] result,
+                                          AtomicLong lsnSink) {
         if (result.length > 0) {
-            ShardStorage.set(ctx, opts, result, dstS, 0, 0L, false);
+            lsnSink.set(ShardStorage.set(ctx, opts, result, dstS, 0, 0L, false));
         } else {
-            ShardStorage.remove(ctx, opts, dstS);
+            // the `removed` bit stays deliberately discarded: BITOP answers 0 for an empty result
+            lsnSink.set(ShardStorage.remove(ctx, opts, dstS).lsn());
         }
         return new IntegerReply(result.length);
     }
@@ -711,8 +715,11 @@ public class BGroup extends BaseCommand {
                 return ErrorReply.WRONG_TYPE;
             }
 
-            return storeBitopResult(shardContext(dstS.slot()), shardOpts(), dstS,
-                    computeBitop(isAnd, isOr, isXor, isNot, srcValues));
+            var dstLsn = new AtomicLong();
+            var reply = storeBitopResult(shardContext(dstS.slot()), shardOpts(), dstS,
+                    computeBitop(isAnd, isOr, isXor, isNot, srcValues), dstLsn);
+            recordWrite(dstS.slot(), dstLsn.get());
+            return reply;
         }
 
         final int srcKeyCount = data.length - 3;
@@ -759,13 +766,17 @@ public class BGroup extends BaseCommand {
 
                 // the destination key may only be touched on its owning slot worker thread,
                 // see the pfmerge bug 84.1 note
+                final var dstLsn = new AtomicLong();
                 SlotHub.invoke(dstS.slot(), servicesSnapshot(),
-                                ctx -> storeBitopResult(ctx, opts, dstS, computeBitop(isAnd, isOr, isXor, isNot, srcValues)))
+                                ctx -> storeBitopResult(ctx, opts, dstS, computeBitop(isAnd, isOr, isXor, isNot, srcValues),
+                                        dstLsn))
                         .whenComplete((r1, e1) -> {
                             if (e1 != null) {
                                 asyncReply.completeExceptionally(Utils.wrapException("bitop", e1));
                                 return;
                             }
+                            // before asyncReply.complete: the completion publishes the attribution to the net worker
+                            recordWrite(dstS.slot(), dstLsn.get());
                             asyncReply.complete(r1);
                         });
             } catch (Exception e1) {
@@ -1419,6 +1430,7 @@ public class BGroup extends BaseCommand {
         var slotWithKeyHash = slots.get(fromIndex);
         final ShardOpts opts = shardOpts();
         final DictMap dictMapFinal = DictMap.getInstance();
+        final var lsn = new AtomicLong();
         return SlotHub.invoke(slotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
             var rl = LGroup.getRedisList(slotWithKeyHash, ctx, opts);
             if (rl == null || rl.isEmpty()) {
@@ -1426,12 +1438,13 @@ public class BGroup extends BaseCommand {
             }
 
             var valueBytes = isLeft ? rl.removeFirst() : rl.removeLast();
-            LGroup.saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMapFinal);
+            lsn.set(LGroup.saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMapFinal));
             var replies = new Reply[2];
             replies[0] = new BulkReply(keyBytes);
             replies[1] = new BulkReply(valueBytes);
             return (Reply) new MultiBulkReply(replies);
-        }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyAsync(fromIndex + 1, keys, slots, isLeft));
+        }).then(reply -> recordPoppedWrite(reply, slotWithKeyHash, lsn)
+                ? Promise.of(reply) : popOtherKeyAsync(fromIndex + 1, keys, slots, isLeft));
     }
 
     /**
@@ -1543,6 +1556,9 @@ public class BGroup extends BaseCommand {
         if (!one.tryMarkDelivered()) {
             return false;
         }
+        if (one.asyncReply().isDone()) {
+            return false;
+        }
 
         BlockingList.removeOne(Wal.keyString(keyBytes), one);
         // a multi key block registers the waiter on every key, release all of them
@@ -1552,11 +1568,45 @@ public class BGroup extends BaseCommand {
         var replies = new Reply[2];
         replies[0] = new BulkReply(keyBytes);
         replies[1] = new BulkReply(valueBytes);
-        var won = one.asyncReply().complete(new MultiBulkReply(replies));
-        if (won) {
-            LGroup.saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMap);
+        var reply = new MultiBulkReply(replies);
+        var lsn = LGroup.saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMap);
+        completeWaiterReplyAfterAttribution(one.socket(), slotWithKeyHash, lsn, reply,
+                () -> one.asyncReply().complete(reply));
+        return true;
+    }
+
+    /**
+     * Completes a blocked waiter's reply once the write it consumed was attributed to the waiter's
+     * socket, on the waiter's own net worker. The waiter has no in-flight request, so its {@code WAIT}
+     * attribution can only go through its socket.
+     *
+     * @param waiterSocket     the blocked client's socket, may be null
+     * @param slotWithKeyHash  the key that was written
+     * @param lsn              the binlog LSN of the write, {@code 0L} when nothing was written
+     * @param reply            the reply, only used for logging
+     * @param completeReply    completes the waiter's reply
+     */
+    private static void completeWaiterReplyAfterAttribution(ITcpSocket waiterSocket,
+                                                             BaseCommand.SlotWithKeyHash slotWithKeyHash, long lsn,
+                                                             Reply reply, Runnable completeReply) {
+        SocketInspector.applyWriteAttributionOnNetWorker(waiterSocket, slotWithKeyHash.slot(), lsn, completeReply);
+    }
+
+    /**
+     * Records the write a popped reply consumed on the request, before the reply is handed on.
+     *
+     * @param reply           the reply of the pop, null when nothing was popped
+     * @param slotWithKeyHash the key that was written
+     * @param lsn             the binlog LSN of the write
+     * @return true when {@code reply} is not null
+     */
+    private boolean recordPoppedWrite(Reply reply, SlotWithKeyHash slotWithKeyHash, AtomicLong lsn) {
+        if (reply == null) {
+            return false;
         }
-        return won;
+        // before the reply is handed on: its completion publishes the attribution to the net worker
+        recordWrite(slotWithKeyHash.slot(), lsn.get());
+        return true;
     }
 
     private CommandResult blmpop() {
@@ -1717,14 +1767,16 @@ public class BGroup extends BaseCommand {
         var slotWithKeyHash = slots.get(fromIndex);
         final ShardOpts opts = shardOpts();
         final DictMap dictMapFinal = DictMap.getInstance();
+        final var lsn = new AtomicLong();
         return SlotHub.invoke(slotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
             var rl = LGroup.getRedisList(slotWithKeyHash, ctx, opts);
             if (rl == null || rl.isEmpty()) {
                 return (Reply) null;
             }
 
-            return popMpopReply(ctx, opts, dictMapFinal, slotWithKeyHash, keyBytes, rl, isLeft, count);
-        }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyMpopAsync(fromIndex + 1, keys, slots, isLeft, count));
+            return popMpopReply(ctx, opts, dictMapFinal, slotWithKeyHash, keyBytes, rl, isLeft, count, lsn);
+        }).then(reply -> recordPoppedWrite(reply, slotWithKeyHash, lsn)
+                ? Promise.of(reply) : popOtherKeyMpopAsync(fromIndex + 1, keys, slots, isLeft, count));
     }
 
     /**
@@ -1756,15 +1808,18 @@ public class BGroup extends BaseCommand {
     private static Reply popMpopReply(BaseCommand baseCommand, DictMap dictMap,
                                       BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes, RedisList rl,
                                       boolean isLeft, int count) {
-        return popMpopReply(baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand), dictMap,
-                slotWithKeyHash, keyBytes, rl, isLeft, count);
+        var lsnSink = new AtomicLong();
+        var reply = popMpopReply(baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand), dictMap,
+                slotWithKeyHash, keyBytes, rl, isLeft, count, lsnSink);
+        baseCommand.recordWrite(slotWithKeyHash.slot(), lsnSink.get());
+        return reply;
     }
 
     private static Reply popMpopReply(ShardContext ctx, ShardOpts opts, DictMap dictMap,
                                       BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes, RedisList rl,
-                                      boolean isLeft, int count) {
+                                      boolean isLeft, int count, AtomicLong lsnSink) {
         var reply = buildMpopReply(keyBytes, rl, isLeft, count);
-        LGroup.saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMap);
+        lsnSink.set(LGroup.saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMap));
         return reply;
     }
 
@@ -1831,15 +1886,18 @@ public class BGroup extends BaseCommand {
             return false;
         }
 
+        if (one.asyncReply().isDone()) {
+            return false;
+        }
+
         BlockingList.removeOne(Wal.keyString(keyBytes), one);
         // a multi key block registers the waiter on every key, release all of them
         BlockingList.removeEverywhere(one);
         var reply = buildMpopReply(keyBytes, rl, isLeft, count);
-        var won = one.asyncReply().complete(reply);
-        if (won) {
-            LGroup.saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMap);
-        }
-        return won;
+        var lsn = LGroup.saveRedisList(rl, slotWithKeyHash, ctx, opts, dictMap);
+        completeWaiterReplyAfterAttribution(one.socket(), slotWithKeyHash, lsn, reply,
+                () -> one.asyncReply().complete(reply));
+        return true;
     }
 
     /**
@@ -2134,14 +2192,16 @@ public class BGroup extends BaseCommand {
         var slotWithKeyHash = slots.get(fromIndex);
         final ShardOpts opts = shardOpts();
         final DictMap dictMapFinal = DictMap.getInstance();
+        final var lsn = new AtomicLong();
         return SlotHub.invoke(slotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
             var rz = ZGroup.getRedisZSet(slotWithKeyHash, ctx, opts);
             if (rz == null || rz.isEmpty()) {
                 return (Reply) null;
             }
 
-            return popZSetOneReply(ctx, opts, dictMapFinal, slotWithKeyHash, keyBytes, rz, isMin);
-        }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyZAsync(fromIndex + 1, keys, slots, isMin));
+            return popZSetOneReply(ctx, opts, dictMapFinal, slotWithKeyHash, keyBytes, rz, isMin, lsn);
+        }).then(reply -> recordPoppedWrite(reply, slotWithKeyHash, lsn)
+                ? Promise.of(reply) : popOtherKeyZAsync(fromIndex + 1, keys, slots, isMin));
     }
 
     /**
@@ -2165,14 +2225,16 @@ public class BGroup extends BaseCommand {
         var slotWithKeyHash = slots.get(fromIndex);
         final ShardOpts opts = shardOpts();
         final DictMap dictMapFinal = DictMap.getInstance();
+        final var lsn = new AtomicLong();
         return SlotHub.invoke(slotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
             var rz = ZGroup.getRedisZSet(slotWithKeyHash, ctx, opts);
             if (rz == null || rz.isEmpty()) {
                 return (Reply) null;
             }
 
-            return popZSetValuesReply(ctx, opts, dictMapFinal, slotWithKeyHash, keyBytes, rz, isMin, count);
-        }).then(reply -> reply != null ? Promise.of(reply) : popOtherKeyZMpopAsync(fromIndex + 1, keys, slots, isMin, count));
+            return popZSetValuesReply(ctx, opts, dictMapFinal, slotWithKeyHash, keyBytes, rz, isMin, count, lsn);
+        }).then(reply -> recordPoppedWrite(reply, slotWithKeyHash, lsn)
+                ? Promise.of(reply) : popOtherKeyZMpopAsync(fromIndex + 1, keys, slots, isMin, count));
     }
 
     /**
@@ -2199,15 +2261,18 @@ public class BGroup extends BaseCommand {
     private static Reply popZSetOneReply(BaseCommand baseCommand, DictMap dictMap,
                                          BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
                                          RedisZSet rz, boolean isMin) {
-        return popZSetOneReply(baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand), dictMap,
-                slotWithKeyHash, keyBytes, rz, isMin);
+        var lsnSink = new AtomicLong();
+        var reply = popZSetOneReply(baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand),
+                dictMap, slotWithKeyHash, keyBytes, rz, isMin, lsnSink);
+        baseCommand.recordWrite(slotWithKeyHash.slot(), lsnSink.get());
+        return reply;
     }
 
     private static Reply popZSetOneReply(ShardContext ctx, ShardOpts opts, DictMap dictMap,
                                          BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
-                                         RedisZSet rz, boolean isMin) {
+                                         RedisZSet rz, boolean isMin, AtomicLong lsnSink) {
         var reply = buildZSetOneReply(keyBytes, rz, isMin);
-        ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMap);
+        lsnSink.set(ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMap));
         return reply;
     }
 
@@ -2240,15 +2305,18 @@ public class BGroup extends BaseCommand {
     private static Reply popZSetValuesReply(BaseCommand baseCommand, DictMap dictMap,
                                             BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
                                             RedisZSet rz, boolean isMin, int count) {
-        return popZSetValuesReply(baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand),
-                dictMap, slotWithKeyHash, keyBytes, rz, isMin, count);
+        var lsnSink = new AtomicLong();
+        var reply = popZSetValuesReply(baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand),
+                dictMap, slotWithKeyHash, keyBytes, rz, isMin, count, lsnSink);
+        baseCommand.recordWrite(slotWithKeyHash.slot(), lsnSink.get());
+        return reply;
     }
 
     private static Reply popZSetValuesReply(ShardContext ctx, ShardOpts opts, DictMap dictMap,
                                             BaseCommand.SlotWithKeyHash slotWithKeyHash, byte[] keyBytes,
-                                            RedisZSet rz, boolean isMin, int count) {
+                                            RedisZSet rz, boolean isMin, int count, AtomicLong lsnSink) {
         var reply = buildZSetValuesReply(keyBytes, rz, isMin, count);
-        ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMap);
+        lsnSink.set(ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMap));
         return reply;
     }
 
@@ -2354,6 +2422,9 @@ public class BGroup extends BaseCommand {
             BlockingZSet.removeOne(Wal.keyString(keyBytes), one);
             return false;
         }
+        if (one.asyncReply().isDone()) {
+            return false;
+        }
 
         BlockingZSet.removeOne(Wal.keyString(keyBytes), one);
         // a multi key block registers the waiter on every key, release all of them
@@ -2361,10 +2432,9 @@ public class BGroup extends BaseCommand {
         Reply reply = one.mpopCount() > 0
                 ? buildZSetValuesReply(keyBytes, rz, one.isMin(), one.mpopCount())
                 : buildZSetOneReply(keyBytes, rz, one.isMin());
-        var won = one.asyncReply().complete(reply);
-        if (won) {
-            ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMap);
-        }
-        return won;
+        var lsn = ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMap);
+        completeWaiterReplyAfterAttribution(one.socket(), slotWithKeyHash, lsn, reply,
+                () -> one.asyncReply().complete(reply));
+        return true;
     }
 }

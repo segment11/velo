@@ -8,12 +8,13 @@ import org.jetbrains.annotations.Nullable;
 /**
  * The origin's non-worker-owned storage options, as one immutable value.
  * <p>
- * Today every cross-slot lambda reaches storage through the {@code BaseCommand} wrappers, which honour
- * the origin's {@code byPassGetSet} / {@code isXGroup} / {@code bigStringNoMemoryCopy} / {@code socket}.
- * A {@link ShardContext} built by {@link SlotHub} holds the <b>real</b> target slot, so a migrated
- * helper that received no bypass would read and write {@code OneSlot} instead of the in-memory store
- * and silently stop recording the destination slot's LSN. Threading the four values as one record
- * turns a forgotten option into a compile error rather than a silent wrong-store bug.
+ * Every cross-slot lambda reaches storage through the {@code BaseCommand} wrappers or the {@code save*}
+ * twins, which honour the origin's {@code byPassGetSet} / {@code isXGroup} /
+ * {@code bigStringNoMemoryCopy} / {@code socket}. A {@link ShardContext} built by {@link SlotHub} holds
+ * the <b>real</b> target slot, so a migrated helper that received no bypass would read and write
+ * {@code OneSlot} instead of the in-memory store. Threading the four values as one record turns a
+ * forgotten option into a compile error rather than a silent wrong-store bug. The writes themselves
+ * <b>return</b> the binlog LSN; nothing here records it on the socket.
  * <p>
  * A migrated lambda hoists one final local — {@code final ShardOpts opts = shardOpts();} — evaluated
  * <b>outside</b> the hand-off, so reading {@code this} there is not a capture. {@code ShardOpts} joins
@@ -22,7 +23,8 @@ import org.jetbrains.annotations.Nullable;
  * @param bypass   the in-memory bypass store, or null
  * @param isXGroup whether the command is an XGroup (relaxes the can-read gate)
  * @param big      the big-string no-memory-copy helper, or null
- * @param socket   the client socket whose per-slot LSN table must advance, or null
+ * @param socket   the client socket a blocking delivery attributes its write to, on the socket's own
+ *                 net worker, or null
  */
 public record ShardOpts(@Nullable ByPassGetSet bypass, boolean isXGroup,
                         @Nullable BigStringNoMemoryCopy big, @Nullable ITcpSocket socket) {
@@ -51,7 +53,8 @@ public record ShardOpts(@Nullable ByPassGetSet bypass, boolean isXGroup,
      * <p>
      * {@code BlockingList}'s move delivery must attribute the destination write to the <b>blocked
      * waiter's</b> socket ({@code promise.socket()}), not the pushing client's, while still inheriting
-     * the pusher's bypass / isXGroup / big.
+     * the pusher's bypass / isXGroup / big. The attribution goes through
+     * {@link SocketInspector#applyWriteAttributionOnNetWorker}; a slot worker never writes the table.
      *
      * @param s the socket to record the write against
      * @return the options with the replaced socket

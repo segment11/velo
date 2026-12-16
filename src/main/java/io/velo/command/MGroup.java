@@ -7,6 +7,7 @@ import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.ShardOpts;
 import io.velo.ShardStorage;
+import io.velo.SocketInspector;
 import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.dyn.CachedGroovyClassLoader;
@@ -405,20 +406,24 @@ public class MGroup extends BaseCommand {
         }
 
         final ShardOpts opts = shardOpts();
-        ArrayList<Promise<Void>> promises = new ArrayList<>();
+        ArrayList<Promise<Long>> promises = new ArrayList<>();
+        // filled together with promises, so index i of one is index i of the other
+        ArrayList<Short> promiseSlots = new ArrayList<>();
         var groupBySlot = list.stream().collect(Collectors.groupingBy(one -> one.slotWithKeyHash.slot()));
         for (var entry : groupBySlot.entrySet()) {
             var slot = entry.getKey();
             var subList = entry.getValue();
 
             var oneSlot = localPersist.oneSlot(slot);
-            Promise<Void> p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
+            Promise<Long> p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
+                long maxLsn = 0L;
                 for (var one : subList) {
-                    ShardStorage.set(ctx, opts, one.valueBytes, one.slotWithKeyHash, 0, 0L, false);
+                    maxLsn = Math.max(maxLsn, ShardStorage.set(ctx, opts, one.valueBytes, one.slotWithKeyHash, 0, 0L, false));
                 }
-                return null;
+                return maxLsn;
             });
             promises.add(p);
+            promiseSlots.add(slot);
         }
 
         var asyncReply = new AsyncReply();
@@ -428,6 +433,11 @@ public class MGroup extends BaseCommand {
                 log.error("mset error={}", e.getMessage());
                 asyncReply.completeExceptionally(Utils.wrapException("mset", e));
                 return;
+            }
+
+            // before asyncReply.complete: the completion publishes the attributions to the net worker
+            for (int i = 0; i < promises.size(); i++) {
+                recordWrite(promiseSlots.get(i), promises.get(i).getResult());
             }
 
             asyncReply.complete(OKReply.INSTANCE);
@@ -505,25 +515,26 @@ public class MGroup extends BaseCommand {
             }
 
             final var fallback = servicesSnapshot();
-            List<Promise<Boolean>> writePromises = new ArrayList<>();
+            List<Promise<MsetnxSlotResult>> writePromises = new ArrayList<>();
             for (var entry : groupBySlot.entrySet()) {
                 var slot = entry.getKey();
                 var subList = entry.getValue();
 
                 var oneSlot = localPersist.oneSlot(slot);
-                Promise<Boolean> p = SlotHub.invoke(slot, fallback, ctx -> {
+                Promise<MsetnxSlotResult> p = SlotHub.invoke(slot, fallback, ctx -> {
                     // the check and the write must run in the same slot task, so that no other
                     // command can create the key between them, the key of another client must
                     // never be overwritten by the msetnx command
                     for (var one : subList) {
                         if (ShardStorage.exists(ctx, opts, one.slotWithKeyHash)) {
-                            return false;
+                            return new MsetnxSlotResult(slot, false, 0L);
                         }
                     }
+                    long maxLsn = 0L;
                     for (var one : subList) {
-                        ShardStorage.set(ctx, opts, one.valueBytes, one.slotWithKeyHash, 0, 0L, false);
+                        maxLsn = Math.max(maxLsn, ShardStorage.set(ctx, opts, one.valueBytes, one.slotWithKeyHash, 0, 0L, false));
                     }
-                    return true;
+                    return new MsetnxSlotResult(slot, true, maxLsn);
                 });
                 writePromises.add(p);
             }
@@ -534,7 +545,14 @@ public class MGroup extends BaseCommand {
                     asyncReply.completeExceptionally(Utils.wrapException("msetnx", writeEx));
                     return;
                 }
-                var allWritten = writePromises.stream().allMatch(Promise::getResult);
+                var allWritten = writePromises.stream().allMatch(p -> p.getResult().written());
+                // before asyncReply.complete: the completion publishes the attributions to the net worker
+                for (var p : writePromises) {
+                    var result = p.getResult();
+                    if (result.written()) {
+                        recordWrite(result.slot(), result.maxLsn());
+                    }
+                }
                 asyncReply.complete(allWritten ? IntegerReply.REPLY_1 : IntegerReply.REPLY_0);
             });
         });
@@ -543,6 +561,13 @@ public class MGroup extends BaseCommand {
     }
 
     private record DumpBytesAndTtlAndIndex(byte[] dumpBytes, long expireAt, int index) {
+    }
+
+    /**
+     * The outcome of one slot's share of an {@code MSETNX}: whether that slot's keys were written, with the
+     * highest binlog LSN of its writes so the request can attribute them.
+     */
+    private record MsetnxSlotResult(short slot, boolean written, long maxLsn) {
     }
 
     static final Reply NOKEY_REPLY = new BulkReply("NOKEY");
@@ -749,7 +774,10 @@ public class MGroup extends BaseCommand {
                                 // path), so asyncExecute submits the removal to the owner
                                 var slotWithKeyHash = one.slotWithKeyHash;
                                 SlotHub.post(slotWithKeyHash.slot(), fallback, ctx -> {
-                                    ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
+                                    // fire-and-forget: there is no reply to carry the attribution, so the
+                                    // removal is attributed to the client's socket directly, on its net worker
+                                    var lsn = ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
+                                    SocketInspector.applyWriteAttributionOnNetWorker(opts.socket(), slotWithKeyHash.slot(), lsn);
                                 }, "MGroup.migrateCopyRemove");
                             }
                         }

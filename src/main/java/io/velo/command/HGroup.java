@@ -514,16 +514,19 @@ public class HGroup extends BaseCommand {
         return RedisHashKeys.decode(keysValueBytes);
     }
 
-    void saveRedisHashKeys(RedisHashKeys rhk, String key) {
-        saveRedisHashKeys(rhk, key, CompressedValue.NO_EXPIRE);
+    long saveRedisHashKeys(RedisHashKeys rhk, String key) {
+        return saveRedisHashKeys(rhk, key, CompressedValue.NO_EXPIRE);
     }
 
     /**
      * @param expireAt the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
      */
-    void saveRedisHashKeys(RedisHashKeys rhk, String key, long expireAt) {
-        saveRedisHashKeys(shardContext(BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumber).slot()), shardOpts(),
-                rhk, key, slotNumber, expireAt);
+    long saveRedisHashKeys(RedisHashKeys rhk, String key, long expireAt) {
+        final short keysKeySlot = BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumber).slot();
+        var lsn = saveRedisHashKeys(shardContext(keysKeySlot), shardOpts(), rhk, key, slotNumber, expireAt);
+        recordWrite(keysKeySlot, lsn);
+        return lsn;
     }
 
     /**
@@ -539,15 +542,15 @@ public class HGroup extends BaseCommand {
      * @param key        the hash key
      * @param slotNumber the total slot number
      * @param expireAt   the absolute expire time in milliseconds
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
      */
-    static void saveRedisHashKeys(ShardContext ctx, ShardOpts opts, RedisHashKeys rhk, String key,
+    static long saveRedisHashKeys(ShardContext ctx, ShardOpts opts, RedisHashKeys rhk, String key,
                                   short slotNumber, long expireAt) {
         var keysKey = RedisHashKeys.keysKey(key);
         var slotWithKeyHash = BaseCommand.slot(keysKey, slotNumber);
 
         if (rhk.isEmpty()) {
-            ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
-            return;
+            return ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
         }
 
         var keyPrefixOrSuffix = TrainSampleJob.keyPrefixOrSuffixGroup(key);
@@ -555,7 +558,7 @@ public class HGroup extends BaseCommand {
         if (preferDict == null) {
             preferDict = Dict.SELF_ZSTD_DICT;
         }
-        ShardStorage.set(ctx, opts, rhk.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_HASH, expireAt, false);
+        return ShardStorage.set(ctx, opts, rhk.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_HASH, expireAt, false);
     }
 
     private RedisHH getRedisHH(SlotWithKeyHash slotWithKeyHash) {
@@ -567,15 +570,18 @@ public class HGroup extends BaseCommand {
         return RedisHH.decode(encodedBytes);
     }
 
-    void saveRedisHH(RedisHH rhh, SlotWithKeyHash slotWithKeyHash) {
-        saveRedisHH(rhh, slotWithKeyHash, CompressedValue.NO_EXPIRE);
+    long saveRedisHH(RedisHH rhh, SlotWithKeyHash slotWithKeyHash) {
+        return saveRedisHH(rhh, slotWithKeyHash, CompressedValue.NO_EXPIRE);
     }
 
     /**
      * @param expireAt the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
      */
-    void saveRedisHH(RedisHH rhh, SlotWithKeyHash slotWithKeyHash, long expireAt) {
-        saveRedisHH(shardContext(slotWithKeyHash.slot()), shardOpts(), rhh, slotWithKeyHash, expireAt);
+    long saveRedisHH(RedisHH rhh, SlotWithKeyHash slotWithKeyHash, long expireAt) {
+        var lsn = saveRedisHH(shardContext(slotWithKeyHash.slot()), shardOpts(), rhh, slotWithKeyHash, expireAt);
+        recordWrite(slotWithKeyHash.slot(), lsn);
+        return lsn;
     }
 
     /**
@@ -586,12 +592,12 @@ public class HGroup extends BaseCommand {
      * @param rhh             the value to store
      * @param slotWithKeyHash the key's slot and hash
      * @param expireAt        the absolute expire time in milliseconds
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
      */
-    static void saveRedisHH(ShardContext ctx, ShardOpts opts, RedisHH rhh, SlotWithKeyHash slotWithKeyHash,
+    static long saveRedisHH(ShardContext ctx, ShardOpts opts, RedisHH rhh, SlotWithKeyHash slotWithKeyHash,
                             long expireAt) {
         if (rhh.isEmpty()) {
-            ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
-            return;
+            return ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
         }
 
         var keyPrefixOrSuffix = TrainSampleJob.keyPrefixOrSuffixGroup(slotWithKeyHash.rawKey());
@@ -599,7 +605,7 @@ public class HGroup extends BaseCommand {
         if (preferDict == null) {
             preferDict = Dict.SELF_ZSTD_DICT;
         }
-        ShardStorage.set(ctx, opts, rhh.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_HH, expireAt, false);
+        return ShardStorage.set(ctx, opts, rhh.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_HH, expireAt, false);
     }
 
     static boolean isUseHH(byte[] keyBytes) {

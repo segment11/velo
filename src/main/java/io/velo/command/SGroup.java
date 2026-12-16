@@ -1216,17 +1216,18 @@ public class SGroup extends BaseCommand {
         return RedisHashKeys.decode(encodedBytes);
     }
 
-    static void saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap) {
-        saveRedisSet(rhk, slotWithKeyHash, baseCommand, dictMap, false);
+    static long saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap) {
+        return saveRedisSet(rhk, slotWithKeyHash, baseCommand, dictMap, false);
     }
 
     /**
      * @param ignoreReadonly when true, bypass the slot readonly gate — used by the big-string exists-phase
      *                       replication apply, which records fetched-uuid bookkeeping on a readonly
      *                       slave/migrating slot.
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
      */
-    static void saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap, boolean ignoreReadonly) {
-        saveRedisSet(rhk, slotWithKeyHash, baseCommand, dictMap, ignoreReadonly, CompressedValue.NO_EXPIRE);
+    static long saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap, boolean ignoreReadonly) {
+        return saveRedisSet(rhk, slotWithKeyHash, baseCommand, dictMap, ignoreReadonly, CompressedValue.NO_EXPIRE);
     }
 
     /**
@@ -1234,16 +1235,19 @@ public class SGroup extends BaseCommand {
      *                       replication apply, which records fetched-uuid bookkeeping on a readonly
      *                       slave/migrating slot.
      * @param expireAt       the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
      */
-    static void saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap,
+    static long saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, BaseCommand baseCommand, DictMap dictMap,
                              boolean ignoreReadonly, long expireAt) {
-        saveRedisSet(rhk, slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()), ShardOpts.of(baseCommand),
-                dictMap, ignoreReadonly, expireAt);
+        var lsn = saveRedisSet(rhk, slotWithKeyHash, baseCommand.shardContext(slotWithKeyHash.slot()),
+                ShardOpts.of(baseCommand), dictMap, ignoreReadonly, expireAt);
+        baseCommand.recordWrite(slotWithKeyHash.slot(), lsn);
+        return lsn;
     }
 
-    public static void saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
+    public static long saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
                                     DictMap dictMap) {
-        saveRedisSet(rhk, slotWithKeyHash, ctx, opts, dictMap, false, CompressedValue.NO_EXPIRE);
+        return saveRedisSet(rhk, slotWithKeyHash, ctx, opts, dictMap, false, CompressedValue.NO_EXPIRE);
     }
 
     /**
@@ -1251,12 +1255,12 @@ public class SGroup extends BaseCommand {
      *
      * @param ignoreReadonly when true, bypass the slot readonly gate
      * @param expireAt       the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
      */
-    public static void saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
+    public static long saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
                                     DictMap dictMap, boolean ignoreReadonly, long expireAt) {
         if (rhk.isEmpty()) {
-            ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
-            return;
+            return ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
         }
 
         var keyPrefixOrSuffix = TrainSampleJob.keyPrefixOrSuffixGroup(slotWithKeyHash.rawKey());
@@ -1264,11 +1268,11 @@ public class SGroup extends BaseCommand {
         if (preferDict == null) {
             preferDict = Dict.SELF_ZSTD_DICT;
         }
-        ShardStorage.set(ctx, opts, rhk.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_SET, expireAt, ignoreReadonly);
+        return ShardStorage.set(ctx, opts, rhk.encode(preferDict), slotWithKeyHash, CompressedValue.SP_TYPE_SET, expireAt, ignoreReadonly);
     }
 
-    private void saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash) {
-        saveRedisSet(rhk, slotWithKeyHash, this, dictMap);
+    private long saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash) {
+        return saveRedisSet(rhk, slotWithKeyHash, this, dictMap);
     }
 
     private Reply sadd() {
@@ -1585,11 +1589,9 @@ public class SGroup extends BaseCommand {
         final DictMap dictMapFinal = DictMap.getInstance();
         SlotHub.invoke(dstSlotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
             if (rhkToSave == null) {
-                ShardStorage.removeDelay(ctx, opts, dstSlotWithKeyHash);
-            } else {
-                SGroup.saveRedisSet(rhkToSave, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
+                return ShardStorage.removeDelay(ctx, opts, dstSlotWithKeyHash);
             }
-            return null;
+            return SGroup.saveRedisSet(rhkToSave, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
         }).whenComplete((r, ex) -> {
             if (ex != null) {
                 if (ex instanceof ReadonlyException || ex.getCause() instanceof ReadonlyException) {
@@ -1600,6 +1602,8 @@ public class SGroup extends BaseCommand {
                 }
                 return;
             }
+            // before asyncReply.complete: the completion publishes the attribution to the net worker
+            recordWrite(dstSlotWithKeyHash.slot(), r);
             asyncReply.complete(successReply);
         });
     }
@@ -1988,15 +1992,15 @@ public class SGroup extends BaseCommand {
 
                 final ShardOpts opts = shardOpts();
                 final DictMap dictMapFinal = DictMap.getInstance();
-                var p = SlotHub.invoke(targetOneSlot.slot(), servicesSnapshot(), ctx -> {
-                    LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
-                    return null;
-                });
+                var p = SlotHub.invoke(targetOneSlot.slot(), servicesSnapshot(),
+                        ctx -> LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, ctx, opts, dictMapFinal));
 
                 p.whenComplete((v, t) -> {
                     if (t != null) {
                         asyncReply.completeExceptionally(Utils.wrapException("sort", t));
                     } else {
+                        // before asyncReply.complete: the completion publishes the attribution to the net worker
+                        recordWrite(dstSlotWithKeyHash.slot(), v);
                         asyncReply.complete(new IntegerReply(subListSize));
                     }
                 });
@@ -2077,15 +2081,15 @@ public class SGroup extends BaseCommand {
 
                 final ShardOpts opts = shardOpts();
                 final DictMap dictMapFinal = DictMap.getInstance();
-                var p = SlotHub.invoke(targetOneSlot.slot(), servicesSnapshot(), ctx -> {
-                    LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
-                    return null;
-                });
+                var p = SlotHub.invoke(targetOneSlot.slot(), servicesSnapshot(),
+                        ctx -> LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, ctx, opts, dictMapFinal));
 
                 p.whenComplete((v, t) -> {
                     if (t != null) {
                         asyncReply.completeExceptionally(Utils.wrapException("sort", t));
                     } else {
+                        // before asyncReply.complete: the completion publishes the attribution to the net worker
+                        recordWrite(dstSlotWithKeyHash.slot(), v);
                         asyncReply.complete(new IntegerReply(subListSize));
                     }
                 });
@@ -2170,15 +2174,15 @@ public class SGroup extends BaseCommand {
 
                 final ShardOpts opts = shardOpts();
                 final DictMap dictMapFinal = DictMap.getInstance();
-                var p = SlotHub.invoke(targetOneSlot.slot(), servicesSnapshot(), ctx -> {
-                    LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
-                    return null;
-                });
+                var p = SlotHub.invoke(targetOneSlot.slot(), servicesSnapshot(),
+                        ctx -> LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, ctx, opts, dictMapFinal));
 
                 p.whenComplete((v, t) -> {
                     if (t != null) {
                         asyncReply.completeExceptionally(Utils.wrapException("sort", t));
                     } else {
+                        // before asyncReply.complete: the completion publishes the attribution to the net worker
+                        recordWrite(dstSlotWithKeyHash.slot(), v);
                         asyncReply.complete(new IntegerReply(subListSize));
                     }
                 });
@@ -2256,8 +2260,7 @@ public class SGroup extends BaseCommand {
             }
             dstRhk.add(member);
 
-            SGroup.saveRedisSet(dstRhk, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
-            return dstRhk;
+            return SGroup.saveRedisSet(dstRhk, dstSlotWithKeyHash, ctx, opts, dictMapFinal);
         }).whenComplete((r, e) -> {
             if (e != null) {
                 log.error("smove dst error={}", e.getMessage());
@@ -2266,6 +2269,7 @@ public class SGroup extends BaseCommand {
             }
 
             // on the reactor path this callback is bounced back to the src slot worker
+            recordWrite(dstSlotWithKeyHash.slot(), r);
             saveRedisSet(srcRhk, srcSlotWithKeyHash);
             asyncReply.complete(IntegerReply.REPLY_1);
         });

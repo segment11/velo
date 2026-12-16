@@ -30,6 +30,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
@@ -373,13 +374,21 @@ public class PGroup extends BaseCommand {
         return IntegerReply.REPLY_1;
     }
 
-    private void saveHll(SlotWithKeyHash s, HyperLogLog hll, long expireAt) throws IOException {
-        saveHll(shardContext(s.slot()), shardOpts(), s, hll, expireAt);
+    /**
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
+     */
+    private long saveHll(SlotWithKeyHash s, HyperLogLog hll, long expireAt) throws IOException {
+        var lsn = saveHll(shardContext(s.slot()), shardOpts(), s, hll, expireAt);
+        recordWrite(s.slot(), lsn);
+        return lsn;
     }
 
-    private static void saveHll(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s, HyperLogLog hll,
+    /**
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
+     */
+    private static long saveHll(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s, HyperLogLog hll,
                                 long expireAt) throws IOException {
-        saveHllBytes(ctx, opts, s, serializeHll(hll), expireAt);
+        return saveHllBytes(ctx, opts, s, serializeHll(hll), expireAt);
     }
 
     private static byte[] serializeHll(HyperLogLog hll) throws IOException {
@@ -388,11 +397,19 @@ public class PGroup extends BaseCommand {
         return os.toByteArray();
     }
 
-    private void saveHllBytes(SlotWithKeyHash s, byte[] encoded, long expireAt) throws IOException {
-        saveHllBytes(shardContext(s.slot()), shardOpts(), s, encoded, expireAt);
+    /**
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
+     */
+    private long saveHllBytes(SlotWithKeyHash s, byte[] encoded, long expireAt) throws IOException {
+        var lsn = saveHllBytes(shardContext(s.slot()), shardOpts(), s, encoded, expireAt);
+        recordWrite(s.slot(), lsn);
+        return lsn;
     }
 
-    private static void saveHllBytes(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s, byte[] encoded,
+    /**
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
+     */
+    private static long saveHllBytes(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s, byte[] encoded,
                                      long expireAt) throws IOException {
         var beginT = System.nanoTime();
         var compressed = Zstd.compress(encoded);
@@ -404,7 +421,7 @@ public class PGroup extends BaseCommand {
         cv.setKeyHash(s.keyHash());
         cv.setExpireAt(expireAt);
         cv.setCompressedData(compressed);
-        ShardStorage.putToOneSlot(ctx, opts, s.slot(), s, cv, false);
+        var lsn = ShardStorage.putToOneSlot(ctx, opts, s.slot(), s, cv, false);
 
         // stats
         var stats = ctx.compressStats();
@@ -412,6 +429,7 @@ public class PGroup extends BaseCommand {
         stats.incCompressedCount();
         stats.addCompressedTotalLength(compressed.length);
         stats.addCompressedCostTimeTotalUs(costT);
+        return lsn;
     }
 
     /**
@@ -662,6 +680,7 @@ public class PGroup extends BaseCommand {
                 // to the dst slot eventloop instead — see bug 84.1.
                 var dstOneSlot = localPersist.oneSlot(dstS.slot());
                 // `opts` is already hoisted above the source fan-out in this method
+                final var dstLsn = new AtomicLong();
                 SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> {
                     HllWithBytes dstHllWithBytes;
                     try {
@@ -677,7 +696,7 @@ public class PGroup extends BaseCommand {
                     for (var hll : srcHllList) {
                         mergeHllInto(dstHll, hll);
                     }
-                    saveHll(ctx, opts, dstS, dstHll, dstHllWithBytes.expireAt());
+                    dstLsn.set(saveHll(ctx, opts, dstS, dstHll, dstHllWithBytes.expireAt()));
                     return Boolean.TRUE;
                 }).whenComplete((r1, e1) -> {
                     if (e1 != null) {
@@ -688,6 +707,8 @@ public class PGroup extends BaseCommand {
                         asyncReply.complete(ErrorReply.WRONG_TYPE_HLL);
                         return;
                     }
+                    // before asyncReply.complete: the completion publishes the attribution to the net worker
+                    recordWrite(dstS.slot(), dstLsn.get());
                     asyncReply.complete(OKReply.INSTANCE);
                 });
             } catch (Exception e1) {

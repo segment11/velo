@@ -1,14 +1,26 @@
 package io.velo
 
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 import com.moilioncircle.redis.replicator.rdb.datatype.TTLValue
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueHash
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueTTLHash
 import com.moilioncircle.redis.replicator.util.TTLByteArrayMap
+import io.velo.command.BGroup
+import io.velo.command.DGroup
+import io.velo.command.HGroup
+import io.velo.command.IGroup
 import io.velo.command.LGroup
+import io.velo.command.MGroup
 import io.velo.command.MyRDBVisitorEventListener
+import io.velo.command.RGroup
 import io.velo.command.SGroup
+import io.velo.command.ZGroup
+import io.velo.decode.BigStringNoMemoryCopy
+import io.velo.decode.Request
+import io.velo.reply.IntegerReply
+import io.velo.reply.Reply
 import io.velo.type.RedisHashKeys
 import io.velo.tools.SlotHubCaptureCheck
 import java.nio.file.Paths
@@ -72,6 +84,42 @@ class ShardStorageTest extends Specification {
         cv.setDictSeqOrSpType(CompressedValue.NULL_DICT_SEQ)
         cv.setCompressedData('task3'.bytes)
         cv
+    }
+
+    private static String key0(String prefix) {
+        keyForSlot(prefix, (short) 0)
+    }
+
+    private static String key1(String prefix) {
+        keyForSlot(prefix, (short) 1)
+    }
+
+    /**
+     * A request carrying the parsed slot list and the cross-worker flag, the way the server builds one
+     * before dispatching it through resetContext.
+     */
+    private static Request requestFor(BaseCommand group, String... args) {
+        def data = args.collect { it.getBytes(StandardCharsets.UTF_8) } as byte[][]
+        def request = new Request(data, false, false)
+        def slots = group.parseSlots(args[0], data, group.slotNumber)
+        request.setSlotWithKeyHashList(slots)
+        if (slots.size() > 1 && slots.collect { it.slot() % 2 }.toSet().size() > 1) {
+            request.setCrossRequestWorker(true)
+        }
+        request
+    }
+
+    /**
+     * Runs one command the way the production path does — {@code resetContext} (which attaches the
+     * request) then {@code handle} — on the worker that owns the first key's slot.
+     */
+    private Reply runWithRequest(BaseCommand group, Request request) {
+        def firstSlot = request.slotWithKeyHashList[0].slot()
+        def reply = harness.runOnWorker(workerOf(firstSlot)) {
+            group.resetContext(request.cmd(), request.data, null, request)
+            group.handle()
+        }
+        MultiWorkerTestHarness.awaitReply(reply) as Reply
     }
 
     private static CompressedValue bigStringCv() {
@@ -437,22 +485,297 @@ class ShardStorageTest extends Specification {
         cv.getSeq() > 0
     }
 
-    def 'test set updates the socket last set lsn'() {
-        given: 'binlog on, a real seq binlog, and a socket carrying VeloUserDataInSocket'
+    def 'test set returns the lsn and records it on the request'() {
+        given: 'binlog on, a real seq binlog, and a request attached to the command'
         def group = newGroup()
         def s = BaseCommand.slot('k13', 4 as short)
         def oneSlot = localPersist.oneSlot(s.slot())
-        def sock = SocketInspectorTest.mockTcpSocket()
-        group.socket = sock
+        def request = requestFor(group, 'set', 'k13', 'v13')
+        group.attachRequestForTest(request)
+        when:
         harness.runOnWorker(workerOf(s.slot())) {
             oneSlot.dynConfig.setBinlogOn(true)
             group.set('v13'.bytes, s, 0, 0L, false)
         }
+        then: 'the leaf wrapper recorded the write on the request'
+        request.writeSlot() == s.slot()
+        request.writeLsn() == oneSlot.seqBinlog.headLsn()
+        request.writeLsn() > 0L
+        request.extraWrites() == null
+    }
+
+    def 'test a single slot set records the write on the request'() {
+        given:
+        def group = newGroup()
+        def s = BaseCommand.slot(key0('req-a-'), 4 as short)
+        def request = requestFor(group, 'set', s.rawKey(), 'v')
+        group.attachRequestForTest(request)
+        def oneSlot = localPersist.oneSlot(s.slot())
         when:
-        def lsn = SocketInspector.createUserDataIfNotSet(sock).getLastLsnBySlot().get(s.slot())
-        then:
-        lsn != null
+        harness.runOnWorker(workerOf(s.slot())) {
+            oneSlot.dynConfig.setBinlogOn(true)
+            group.set('v'.bytes, s, 0, 0L, false)
+        }
+        then: 'the primitive pair carries the only attribution, with no list allocated'
+        request.writeSlot() == s.slot()
+        request.writeLsn() == oneSlot.seqBinlog.headLsn()
+        request.writeLsn() > 0L
+        request.extraWrites() == null
+    }
+
+    def 'test a bypassed write records nothing'() {
+        given:
+        def group = newGroup()
+        def s = BaseCommand.slot(key1('req-b-'), 4 as short)
+        def request = requestFor(group, 'set', s.rawKey(), 'v')
+        group.attachRequestForTest(request)
+        group.setByPassGetSet(new InMemoryGetSet())
+        when:
+        group.set('v'.bytes, s, 0, 0L, false)
+        then: 'nothing reached a slot, so nothing is attributed'
+        request.writeSlot() != s.slot()
+        request.writeLsn() == 0L
+        request.extraWrites() == null
+    }
+
+    def 'test a cross slot fan out merges the extra writes'() {
+        given:
+        def group = newGroup()
+        def request = requestFor(group, 'set', key0('req-c0-'), 'v')
+        group.attachRequestForTest(request)
+        def s1 = BaseCommand.slot(key0('req-c1-'), 4 as short)
+        def s2 = BaseCommand.slot(key1('req-c2-'), 4 as short)
+        [s1, s2].each { s -> harness.runOnWorker(workerOf(s.slot())) { localPersist.oneSlot(s.slot()).dynConfig.setBinlogOn(true) } }
+        when: 'two hand-offs each return the attribution of the slot they wrote'
+        def attributions = [s1, s2].collect { s ->
+            SlotHub.invokeFuture(s.slot(), ShardServices.unbound(), { ctx ->
+                new WriteAttribution(s.slot(),
+                        ShardStorage.set(ctx, ShardOpts.empty(), 'v'.bytes, s, 0, 0L, false))
+            } as ShardFn<WriteAttribution>).join()
+        }
+        attributions.each { group.recordWrite(it.slot(), it.lsn()) }
+        then: 'the first lands in the primitive pair, the second in the extra list'
+        request.writeSlot() == s1.slot()
+        request.writeLsn() == attributions[0].lsn()
+        request.writeLsn() == localPersist.oneSlot(s1.slot()).seqBinlog.headLsn()
+        request.extraWrites() == [attributions[1]] as List
+    }
+
+    def 'test a save twin propagates the lsn'() {
+        given:
+        def group = newGroup()
+        def request = requestFor(group, 'set', key0('req-d0-'), 'v')
+        group.attachRequestForTest(request)
+        def dstS = BaseCommand.slot(key1('req-d1-'), 4 as short)
+        harness.runOnWorker(workerOf(dstS.slot())) { localPersist.oneSlot(dstS.slot()).dynConfig.setBinlogOn(true) }
+        def rhk = new RedisHashKeys()
+        rhk.add('a')
+        when: 'the ShardContext twin of saveRedisSet runs on the destination owner'
+        def lsn = SlotHub.invokeFuture(dstS.slot(), ShardServices.unbound(), { ctx ->
+            SGroup.saveRedisSet(rhk, dstS, ctx, ShardOpts.empty(), DictMap.instance)
+        } as ShardFn<Long>).join()
+        group.recordWrite(dstS.slot(), lsn)
+        then: 'a non-zero destination LSN reaches the request'
         lsn > 0L
+        lsn == localPersist.oneSlot(dstS.slot()).seqBinlog.headLsn()
+        request.writeSlot() == dstS.slot()
+        request.writeLsn() == lsn
+    }
+
+    def 'test del counts correctly with the binlog off'() {
+        given: 'a DGroup with a present key and an absent key, both in slot 0'
+        def dGroup = new DGroup(null, null, null)
+        dGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+        def present = BaseCommand.slot(key0('req-e1-'), 4 as short)
+        def absent = BaseCommand.slot(key0('req-e2-'), 4 as short)
+        def oneSlot = localPersist.oneSlot(present.slot())
+        def seed = {
+            harness.runOnWorker(workerOf(present.slot())) {
+                def cv = new CompressedValue()
+                cv.keyHash = present.keyHash()
+                cv.compressedData = 'v'.bytes
+                oneSlot.put(present.rawKey(), present.bucketIndex(), cv)
+            }
+        }
+        harness.runOnWorker(workerOf(present.slot())) { oneSlot.dynConfig.setBinlogOn(false) }
+        seed()
+        def requestOff = requestFor(dGroup, 'del', present.rawKey(), absent.rawKey())
+
+        when: 'DEL runs with the binlog off'
+        def replyOff = runWithRequest(dGroup, requestOff)
+
+        then: 'the removed count is right and nothing is attributed, because nothing was written to a binlog'
+        (replyOff as IntegerReply).integer == 1L
+        requestOff.writeLsn() == 0L
+        requestOff.extraWrites() == null
+        and: 'remove itself reports the removed bit with a zero LSN'
+        def rOff = harness.runOnWorker(workerOf(present.slot())) {
+            ShardStorage.remove(ShardContext.of(oneSlot, servicesOf(workerOf(present.slot()))), ShardOpts.empty(), absent)
+        }
+        !rOff.removed()
+        rOff.lsn() == 0L
+
+        when: 'DEL runs with the binlog on against an existing key'
+        harness.runOnWorker(workerOf(present.slot())) { oneSlot.dynConfig.setBinlogOn(true) }
+        seed()
+        def requestOn = requestFor(dGroup, 'del', present.rawKey(), absent.rawKey())
+        def replyOn = runWithRequest(dGroup, requestOn)
+
+        then: 'the count is still right and the non-zero LSN reaches the request'
+        (replyOn as IntegerReply).integer == 1L
+        requestOn.writeLsn() > 0L
+        requestOn.writeSlot() == present.slot()
+    }
+
+    def 'test every numeric and big string write returns an lsn'() {
+        given: 'binlog on for slot 0'
+        def iGroup = new IGroup(null, null, null)
+        iGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+        def dGroup = new DGroup(null, null, null)
+        dGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+        def sGroup = newGroup()
+        harness.runOnWorker(0) { localPersist.oneSlot((short) 0).dynConfig.setBinlogOn(true) }
+
+        when: 'INCR'
+        def incrRequest = requestFor(iGroup, 'incr', key0('req-f1-'))
+        runWithRequest(iGroup, incrRequest)
+        then:
+        incrRequest.writeLsn() > 0L
+
+        when: 'DECR'
+        def decrRequest = requestFor(dGroup, 'decr', key0('req-f1-'))
+        runWithRequest(dGroup, decrRequest)
+        then:
+        decrRequest.writeLsn() > 0L
+
+        when: 'INCRBYFLOAT'
+        def floatRequest = requestFor(iGroup, 'incrbyfloat', key0('req-f2-'), '1.5')
+        runWithRequest(iGroup, floatRequest)
+        then:
+        floatRequest.writeLsn() > 0L
+
+        when: 'SET of a numeric-looking string'
+        def numericRequest = requestFor(sGroup, 'set', key0('req-f3-'), '12345')
+        runWithRequest(sGroup, numericRequest)
+        then:
+        numericRequest.writeLsn() > 0L
+
+        when: 'SET through the big-string branch of ShardStorage'
+        def sBig = BaseCommand.slot(key0('req-f4-'), 4 as short)
+        def bigLsn = harness.runOnWorker(0) {
+            ShardStorage.set(ShardContext.of(localPersist.oneSlot((short) 0), servicesOf(0)),
+                    new ShardOpts(null, false, new BigStringNoMemoryCopy(offset: 0, length: 64), null),
+                    new byte[64], sBig, 0, 0L, false)
+        }
+        then:
+        bigLsn > 0L
+    }
+
+    def 'test a reused command instance never attributes to a stale request'() {
+        given: 'a request attached through resetContext'
+        def group = newGroup()
+        def s = BaseCommand.slot(key0('req-g-'), 4 as short)
+        def requestA = requestFor(group, 'set', s.rawKey(), 'v')
+        harness.runOnWorker(0) { localPersist.oneSlot((short) 0).dynConfig.setBinlogOn(true) }
+        group.resetContext('set', requestA.data, null, requestA)
+
+        when: 'execute() runs, which has no request and nulls the field, then a write follows'
+        harness.runOnWorker(0) { group.execute("set ${s.rawKey()} v2") }
+        harness.runOnWorker(0) { group.set('v3'.bytes, s, 0, 0L, false) }
+        then: 'nothing is attributed to request A'
+        requestA.writeLsn() == 0L
+
+        when: 'a second request is attached, then the 1-arg init runs and a write follows'
+        def s2 = BaseCommand.slot(key0('req-g2-'), 4 as short)
+        def requestB = requestFor(group, 'set', s2.rawKey(), 'v')
+        group.resetContext('set', requestB.data, null, requestB)
+        group.init(harness.handlers[0])
+        harness.runOnWorker(0) { group.set('v'.bytes, s2, 0, 0L, false) }
+        then: 'nothing is attributed to request B either'
+        requestB.writeLsn() == 0L
+
+        when: 'a clone built by from() carries the request'
+        def s3 = BaseCommand.slot(key0('req-g3-'), 4 as short)
+        def requestC = requestFor(group, 'set', s3.rawKey(), 'v')
+        def clone = new SGroup(null, null, null)
+        group.attachRequestForTest(requestC)
+        clone.from(group)
+        harness.runOnWorker(0) { clone.set('v'.bytes, s3, 0, 0L, false) }
+        then:
+        requestC.writeLsn() > 0L
+    }
+
+    def 'test same slot save wrappers and cross slot write lambdas record attributions on the request'() {
+        given: 'binlog on for every slot'
+        (0..<4).each { i -> harness.runOnWorker(i % 2) { localPersist.oneSlot(i as short).dynConfig.setBinlogOn(true) } }
+        def mockGroup = { BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4) }
+
+        when: 'SADD, same slot, through the saveRedisSet instance wrapper'
+        def sGroup = newGroup()
+        def saddRequest = requestFor(sGroup, 'sadd', key0('req-i-sadd-'), 'a')
+        runWithRequest(sGroup, saddRequest)
+        then:
+        saddRequest.writeLsn() > 0L
+
+        when: 'HSET, same slot, through saveRedisHashKeys / saveRedisHH'
+        def hGroup = new HGroup(null, null, null)
+        hGroup.from(mockGroup())
+        def hsetRequest = requestFor(hGroup, 'hset', key0('req-i-hset-'), 'f', 'v')
+        runWithRequest(hGroup, hsetRequest)
+        then:
+        hsetRequest.writeLsn() > 0L
+
+        when: 'LPUSH, same slot, through saveRedisList'
+        def lGroup = new LGroup(null, null, null)
+        lGroup.from(mockGroup())
+        def lpushRequest = requestFor(lGroup, 'lpush', key0('req-i-lpush-'), 'a')
+        runWithRequest(lGroup, lpushRequest)
+        then:
+        lpushRequest.writeLsn() > 0L
+
+        when: 'ZADD, same slot, through saveRedisZSet'
+        def zGroup = new ZGroup(null, null, null)
+        zGroup.from(mockGroup())
+        def zaddRequest = requestFor(zGroup, 'zadd', key0('req-i-zadd-'), '1', 'm')
+        runWithRequest(zGroup, zaddRequest)
+        then:
+        zaddRequest.writeLsn() > 0L
+
+        when: 'MSET across two slots'
+        def mGroup = new MGroup(null, null, null)
+        mGroup.from(mockGroup())
+        def m1 = key0('req-i-m1-')
+        def m2 = key1('req-i-m2-')
+        def msetRequest = requestFor(mGroup, 'mset', m1, 'v', m2, 'v')
+        runWithRequest(mGroup, msetRequest)
+        then: 'both slots are attributed'
+        msetRequest.writeLsn() > 0L
+        ([msetRequest.writeSlot()] + msetRequest.extraWrites()*.slot()) as Set ==
+                [BaseCommand.slot(m1, 4 as short).slot(), BaseCommand.slot(m2, 4 as short).slot()] as Set
+
+        when: 'BITOP with a non-empty result into a destination key'
+        def bGroup = new BGroup(null, null, null)
+        bGroup.from(mockGroup())
+        def src = key0('req-i-bsrc-')
+        def dst = key0('req-i-bdst-')
+        runWithRequest(sGroup, requestFor(sGroup, 'set', src, '5'))
+        def bitopRequest = requestFor(bGroup, 'bitop', 'or', dst, src)
+        runWithRequest(bGroup, bitopRequest)
+        then:
+        bitopRequest.writeLsn() > 0L
+        bitopRequest.writeSlot() == BaseCommand.slot(dst, 4 as short).slot()
+
+        when: 'RENAME from slot 0 to slot 1'
+        def rGroup = new RGroup(null, null, null)
+        rGroup.from(mockGroup())
+        def renameSrc = key0('req-i-rsrc-')
+        def renameDst = key1('req-i-rdst-')
+        runWithRequest(sGroup, requestFor(sGroup, 'set', renameSrc, 'v'))
+        def renameRequest = requestFor(rGroup, 'rename', renameSrc, renameDst)
+        runWithRequest(rGroup, renameRequest)
+        then: 'the destination write is attributed on the destination slot'
+        renameRequest.writeLsn() > 0L
+        ([renameRequest.writeSlot()] + renameRequest.extraWrites()*.slot()).contains(BaseCommand.slot(renameDst, 4 as short).slot())
     }
 
     def 'test base command wrappers delegate to shard storage'() {
