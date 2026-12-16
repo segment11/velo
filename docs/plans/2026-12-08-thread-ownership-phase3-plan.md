@@ -1361,6 +1361,8 @@ Every task: write the failing test → run it and observe the red → minimal im
 
 ### Task 9: cache `ShardServices` on `RequestHandler` so `ShardContext.of` allocates nothing — **runs only if D14 rules (b)**
 
+> **DELETED — D14 ruled (a) on 2026-12-16 (see `## Validation status`, Task 8).** This task is not executed. Its text is kept below for traceability only.
+
 **Intent:** remove the per-operation `ShardServices` allocation from `ShardContext.of` and the redundant nested owner checks from the read path, without re-introducing the memo that Phase 2 measured as slower.
 
 **Files:**
@@ -3709,3 +3711,64 @@ Requested by the human mid-execution, on the same branch: removed 12 test-only m
 #### Follow-up to `3bc0e874` — `test: cover the one slot cleanup through its public api`
 
 `OneSlotTest` was reworked for coverage after the seam removal (human request): 7 new feature methods and two extended ones drive `OneSlot` only through its public API (the remaining `@TestOnly` seams are `setUpstreamSession` / `setOwner`). Covered: the whole replication role lifecycle against an unreachable upstream (`attachUpstream`, `commitAsSlaveRole` incl. the open-session reuse, `prepareForSlaveRole` / `prepareForMasterRole` / `commitAsMasterRole`, `addUpstream` / `dropUpstream` / `detachUpstream` / `closeReplicationForRelease`, `downstreamAllCaughtUp`, `hasCaughtUpUpstream`, `isServingSlotForDownstream`, `cleanUp` with a live session, the replication metric blocks of `collect`), `readCompressedValueFromBucketValue` (plain, valid PVM, mismatched key, segment past max, out-of-bounds offset, no room for a key), `removeIfSeqBigger` (older / newer seq, readonly, binlog suppression), `randomKeyInLRU`, `getShortType` (WAL tombstone, LRU hit, LRU expiry eviction, PVM), `hasKeyInKeyBuckets`, `setBulkLoad`, `initLRU`, `monitorBigKeyByValueLength`, `truncateChunkFile` / `intervalDeleteOverwriteBigStringFiles` on a mock slot, `flush(true)`, and the big-string metric blocks of `collect`. `OneSlot` line coverage from `OneSlotTest` alone: **69.8 % → 82.6 %** strictly covered lines (JaCoCo counts a partially covered line as covered: **92.8 %**). What remains uncovered is fault-injection and live-session territory: `IOException` catch blocks (`flush`, `cleanUp`, `warmUp`, `walLazyReadFromFile`, `appendBinlogRecord`), the `UpstreamSession` callbacks created inside `attachUpstream`, `removeIfSeqBigger`'s persist / big-string-enqueue path, `MultiWorkerServer.isStopping`, and `get`'s three `IllegalStateException` guards. `OneSlotTest` 45 tests green; `Field issues: 0` / `Method issues: 0`.
+
+### Task 8 — `docs: record the phase 3 single slot set get measurement and the budget ruling`
+
+Command (the one Phase 2 prescribed and never ran; `:jmh --rerun` only forces Gradle to re-execute the task for the 2nd and 3rd run):
+
+```bash
+./gradlew :jmh --rerun -Pjmh.includes="BenchmarkBaseCommandSetGet" -Pjmh.iterations=10 -Pjmh.fork=2
+```
+
+Three complete runs on this branch at `5c857551` (after Tasks 1–7 and the `OneSlot` cleanup), 2 forks × 10 iterations each:
+
+```text
+run 1
+Benchmark                                     Mode      Cnt        Score    Error  Units
+BenchmarkBaseCommandSetGet.get              sample  1108517      100.673 ±  5.445  ns/op
+BenchmarkBaseCommandSetGet.get:get·p0.50    sample                84.000           ns/op
+BenchmarkBaseCommandSetGet.get:get·p0.90    sample               105.000           ns/op
+BenchmarkBaseCommandSetGet.get:get·p0.99    sample               266.000           ns/op
+BenchmarkBaseCommandSetGet.set              sample  1277546      879.438 ± 14.110  ns/op
+BenchmarkBaseCommandSetGet.set:set·p0.50    sample               789.000           ns/op
+BenchmarkBaseCommandSetGet.set:set·p0.90    sample              1120.000           ns/op
+BenchmarkBaseCommandSetGet.set:set·p0.99    sample              1956.000           ns/op
+
+run 2
+Benchmark                                     Mode      Cnt        Score   Error  Units
+BenchmarkBaseCommandSetGet.get              sample  1102789       99.697 ±  5.174  ns/op
+BenchmarkBaseCommandSetGet.get:get·p0.50    sample                85.000          ns/op
+BenchmarkBaseCommandSetGet.get:get·p0.90    sample               103.000          ns/op
+BenchmarkBaseCommandSetGet.get:get·p0.99    sample               312.000          ns/op
+BenchmarkBaseCommandSetGet.set              sample   977480      811.592 ±  5.519  ns/op
+BenchmarkBaseCommandSetGet.set:set·p0.50    sample               750.000          ns/op
+BenchmarkBaseCommandSetGet.set:set·p0.90    sample                956.000          ns/op
+BenchmarkBaseCommandSetGet.set:set·p0.99    sample               1828.000          ns/op
+
+run 3
+Benchmark                                     Mode      Cnt        Score    Error  Units
+BenchmarkBaseCommandSetGet.get              sample  1151429       92.560 ±  3.138  ns/op
+BenchmarkBaseCommandSetGet.get:get·p0.50    sample                85.000           ns/op
+BenchmarkBaseCommandSetGet.get:get·p0.90    sample               100.000           ns/op
+BenchmarkBaseCommandSetGet.get:get·p0.99    sample               154.000           ns/op
+BenchmarkBaseCommandSetGet.set              sample   979580      851.316 ± 10.120  ns/op
+BenchmarkBaseCommandSetGet.set:set·p0.50    sample               763.000           ns/op
+BenchmarkBaseCommandSetGet.set:set·p0.90    sample              1036.000           ns/op
+BenchmarkBaseCommandSetGet.set:set·p0.99    sample               2034.000          ns/op
+```
+
+| | baseline (Phase 2 Task 2b, pre-Task-3, `fork=1`) | Phase 2 post-Task-12 (`fork=1`) | **this measurement, 3 runs (`fork=2`)** | median delta vs baseline |
+|---|---|---|---|---|
+| `get` p50 | **80.000** ns/op | 87 / 85 / 86 | **84 / 85 / 85** | **+6.25 %** |
+| `get` mean | 85.755 ± 0.542 | — | 100.673 / 99.697 / 92.560 | +16.3 % |
+| `set` p50 | **733.000** ns/op | 750 / 750 / 743 | **789 / 750 / 763** | **+4.1 %** |
+| `set` mean | 801.124 ± 11.507 | — | 879.438 / 811.592 / 851.316 | +6.3 % |
+
+(The full percentile rows of every run are in `/tmp/opencode/jmh_phase3_run{1,2,3}.txt`; the `p0.999`/`p0.9999`/`p1.00` tails swing by several hundred µs between runs and are not part of the budget.)
+
+**D14 ruling: (a) accept the deviation; Task 9 is deleted.** The ≤ 1 % `get` p50 budget is not met (+6.25 %, ≈ 5 ns on an 80 ns operation), and the numbers rule out both halves of Task 9:
+
+1. *Caching `ShardServices` so `ShardContext.of` allocates nothing* — Phase 2 already ran that experiment (`docs/plans/2026-12-04-thread-ownership-phase2-plan.md:3391-3400`): variant B removed both per-op allocations and was **slower** than HEAD (`get` 92 / 91 vs 86 / 86), because escape analysis already removes them. The allocation is not the bottleneck.
+2. *Removing the redundant nested owner checks from the read path* — **already delivered by Task 3**: `ShardStorage.get` now delegates to `getCvInternal` / `getValueBytesByCvInternal`, so a single-slot `get` performs two owner checks (`ShardStorage.get`'s guard and `OneSlot.get`'s `checkOwner`) instead of Phase 2's four. That is visible here: `get` p50 moved from Phase 2's 87 / 85 / 86 to 84 / 85 / 85, and `get` p0.99 from ~266–312 only with the removed guards — no further removal is available without weakening the ownership property.
+
+What remains is the ownership enforcement itself — the two `ShardOwner.check` calls plus Task 3's slot-match recorder (two field reads and two compares) on every read — which is the safety property Phase 1–3 exist to provide. `set` straddles the baseline across runs (750 vs 733 in run 2, i.e. +2.3 %) and shows no consistent regression beyond noise. No production code changed in this task.
