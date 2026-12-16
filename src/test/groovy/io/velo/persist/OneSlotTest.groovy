@@ -2079,4 +2079,461 @@ class OneSlotTest extends Specification {
         oneSlot.cleanUp()
         Consts.persistDir.deleteDir()
     }
+
+    private static int freeClosedPort() {
+        def ss = new ServerSocket(0)
+        int port = ss.getLocalPort()
+        ss.close()
+        return port
+    }
+
+    /** A 12-byte {@code PersistValueMeta} encoding: short 0 marker, shortType, subBlockIndex, segmentIndex, segmentOffset. */
+    private static byte[] craftPvm(int segmentIndex, int segmentOffset) {
+        def bytes = new byte[12]
+        def buf = ByteBuffer.wrap(bytes)
+        buf.putShort((short) 0)
+        buf.put(KeyLoader.typeAsByteString)
+        buf.put((byte) 0)
+        buf.putInt(segmentIndex)
+        buf.putInt(segmentOffset)
+        bytes
+    }
+
+    def 'test replication role transitions and upstream lifecycle'() {
+        given: 'a slot bound to this thread with a loop, and an upstream port nothing listens on'
+        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+        oneSlot.setSlotWorkerEventloop(Eventloop.builder().withCurrentThread().build())
+        def closedPort = freeClosedPort()
+        def hello = new ReplPayloads.HelloPayload((short) 2, ConfForSlot.global.confBucket.bucketsPerSlot,
+                'localhost:6380', 0L, 0L)
+
+        when: 'a downstream replica registers through HELLO'
+        oneSlot.getDownstreamRegistry().handleHello(11L, hello)
+
+        then: 'the slot serves it and is not caught up yet'
+        oneSlot.hasDownstream()
+        oneSlot.isHasDownstreamReplicas()
+        oneSlot.isServingSlotForDownstream()
+        !oneSlot.downstreamAllCaughtUp()
+        !oneSlot.isAsSlave()
+
+        when: 'the slot is demoted to slave'
+        oneSlot.prepareForSlaveRole()
+
+        then: 'it is fenced, downstream is closed and binlog is off'
+        oneSlot.isReadonly()
+        !oneSlot.isCanRead()
+        !oneSlot.hasDownstream()
+        !oneSlot.dynConfig.isBinlogOn()
+
+        when: 'the slave role is committed against an unreachable upstream'
+        oneSlot.commitAsSlaveRole('127.0.0.1', closedPort)
+        def firstSession = oneSlot.upstreamSession
+
+        then: 'an upstream session is attached and the slot is not serving downstream'
+        oneSlot.isAsSlave()
+        oneSlot.hasUpstream()
+        oneSlot.upstreamSession != null
+        !oneSlot.hasCaughtUpUpstream()
+        !oneSlot.isServingSlotForDownstream()
+        and: 'with no downstream, every downstream replica is trivially caught up'
+        oneSlot.downstreamAllCaughtUp()
+
+        when: 'the same target is committed again while the session is still open'
+        oneSlot.commitAsSlaveRole('127.0.0.1', closedPort)
+
+        then: 'the open session is reused instead of re-attaching'
+        oneSlot.upstreamSession.is(firstSession)
+
+        when: 'the slot is promoted back to master'
+        oneSlot.prepareForMasterRole()
+
+        then: 'the upstream is detached and the slot stays fenced'
+        !oneSlot.isAsSlave()
+        oneSlot.isReadonly()
+
+        when: 'the master role is committed'
+        oneSlot.commitAsMasterRole(999L)
+
+        then: 'reads and writes reopen and the binlog is rebased'
+        !oneSlot.isReadonly()
+        oneSlot.isCanRead()
+        oneSlot.dynConfig.isBinlogOn()
+        oneSlot.seqBinlog.replId() == 999L
+
+        when: 'a dual-role migration link is added and dropped'
+        oneSlot.addUpstream('127.0.0.1', closedPort)
+
+        then:
+        oneSlot.hasUpstream()
+        oneSlot.isReadonly()
+        !oneSlot.isCanRead()
+        oneSlot.dynConfig.isBinlogOn()
+
+        when:
+        oneSlot.dropUpstream()
+
+        then:
+        !oneSlot.hasUpstream()
+        !oneSlot.isReadonly()
+        oneSlot.isCanRead()
+
+        when: 'the replication pair is torn down for slot release'
+        oneSlot.getDownstreamRegistry().handleHello(12L, hello)
+        oneSlot.attachUpstream('127.0.0.1', closedPort)
+        oneSlot.closeReplicationForRelease()
+
+        then:
+        !oneSlot.hasUpstream()
+        !oneSlot.hasDownstream()
+        oneSlot.downstreamAllCaughtUp()
+
+        when: 'the test-only session setter clears the session'
+        oneSlot.setUpstreamSession(null)
+
+        then:
+        !oneSlot.isAsSlave()
+
+        when: 'collect exports the replication metrics'
+        oneSlot.attachUpstream('127.0.0.1', closedPort)
+        oneSlot.getDownstreamRegistry().handleHello(13L, hello)
+        def metrics = oneSlot.collect()
+
+        then:
+        metrics.containsKey('repl_as_slave_is_all_caught_up')
+        metrics.containsKey('repl_as_master_downstream_count')
+        metrics['repl_as_master_downstream_count'] == 1.0d
+
+        when: 'an upstream session is live and the slot is cleaned up'
+        oneSlot.getDownstreamRegistry().closeAll()
+        oneSlot.attachUpstream('127.0.0.1', closedPort)
+        oneSlot.cleanUp()
+
+        then: 'the live session is cleaned up with the slot'
+        !oneSlot.hasUpstream()
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test read compressed value from bucket value covers plain and pvm values'() {
+        given: 'a slot whose key buckets hold persisted values'
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+
+        and: 'a plain encoded value that is not a PVM'
+        def key = 'plain-key'
+        def sKey = BaseCommand.slot(key, slotNumber)
+        def cv = new CompressedValue()
+        cv.keyHash = sKey.keyHash()
+        cv.compressedData = 'hello'.bytes
+        cv.expireAt = CompressedValue.NO_EXPIRE
+
+        when: 'a non-PVM value is read back'
+        def plain = oneSlot.readCompressedValueFromBucketValue(key, sKey.keyHash(), cv.encode())
+
+        then:
+        plain != null
+
+        when: 'enough keys are written that the key buckets hold PVM entries'
+        ConfForSlot.global.confWal.shortValueSizeTrigger = 100
+        def keyList = batchPut(oneSlot, 300, 200, 0, slotNumber)
+        def persistedKey = keyList[0]
+        def sPersisted = BaseCommand.slot(persistedKey, slotNumber)
+        def valueBytes = oneSlot.getKeyLoader()
+                .getValueXByKey(sPersisted.bucketIndex(), persistedKey, sPersisted.keyHash()).valueBytes()
+
+        then: 'the bucket entry really is a PVM'
+        PersistValueMeta.isPvm(valueBytes)
+
+        when: 'the PVM is read with its own key'
+        def decoded = oneSlot.readCompressedValueFromBucketValue(persistedKey, sPersisted.keyHash(), valueBytes)
+
+        then:
+        decoded != null
+
+        when: 'the short type is read for a segment-backed key once the WAL no longer shadows it'
+        oneSlot.getWalByGroupIndex(0).clear()
+        def shortType = oneSlot.getShortType(persistedKey, sPersisted.bucketIndex(), sPersisted.keyHash())
+
+        then:
+        shortType == KeyLoader.typeAsByteString
+
+        when: 'the same PVM is read with a different key'
+        def mismatched = oneSlot.readCompressedValueFromBucketValue('another-key', sPersisted.keyHash(), valueBytes)
+
+        then: 'the persisted key check rejects it'
+        mismatched == null
+
+        when: 'a PVM points past the last segment'
+        def beyondMax = oneSlot.readCompressedValueFromBucketValue(persistedKey, sPersisted.keyHash(),
+                craftPvm(oneSlot.getChunk().getMaxSegmentIndex() + 1, 0))
+
+        then:
+        beyondMax == null
+
+        when: 'a PVM offset is out of bounds for its segment'
+        def pvm = PersistValueMeta.decode(valueBytes)
+        def segmentBytes = oneSlot.getChunk().readOneSegment(pvm.segmentIndex, false)
+        def outOfBounds = oneSlot.readCompressedValueFromBucketValue(persistedKey, sPersisted.keyHash(),
+                craftPvm(pvm.segmentIndex, segmentBytes.length))
+
+        then:
+        outOfBounds == null
+
+        when: 'a PVM offset leaves no room for a persisted key'
+        def noRoomForKey = oneSlot.readCompressedValueFromBucketValue(persistedKey, sPersisted.keyHash(),
+                craftPvm(pvm.segmentIndex, segmentBytes.length - 2))
+
+        then:
+        noRoomForKey == null
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test remove if seq bigger writes a tombstone only for a newer seq'() {
+        given:
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+        def key = 'tombstone-key'
+        def sKey = BaseCommand.slot(key, slotNumber)
+        def cv = new CompressedValue()
+        cv.keyHash = sKey.keyHash()
+        cv.compressedData = 'v'.bytes
+        cv.expireAt = CompressedValue.NO_EXPIRE
+        cv.seq = oneSlot.snowFlake.nextId()
+        oneSlot.put(key, sKey.bucketIndex(), cv)
+
+        when: 'the tombstone seq is older than the WAL entry'
+        def older = oneSlot.removeIfSeqBigger(key, sKey.bucketIndex(), sKey.keyHash(), cv.seq - 1, false)
+
+        then:
+        !older
+        oneSlot.exists(key, sKey.bucketIndex(), sKey.keyHash())
+
+        when: 'the tombstone seq is newer'
+        def newer = oneSlot.removeIfSeqBigger(key, sKey.bucketIndex(), sKey.keyHash(), cv.seq + 1, false)
+
+        then:
+        newer
+        !oneSlot.exists(key, sKey.bucketIndex(), sKey.keyHash())
+
+        when: 'the slot is readonly and the caller does not bypass it'
+        oneSlot.setReadonly(true)
+        oneSlot.removeIfSeqBigger(key, sKey.bucketIndex(), sKey.keyHash(), cv.seq + 2, false)
+
+        then:
+        thrown(ReadonlyException)
+
+        when: 'the caller bypasses readonly and suppresses the binlog append'
+        oneSlot.setReadonly(false)
+        oneSlot.dynConfig.setBinlogOn(true)
+        def headBefore = oneSlot.seqBinlog.headLsn()
+        def bypassed = oneSlot.removeIfSeqBigger(key, sKey.bucketIndex(), sKey.keyHash(), cv.seq + 3, true, false)
+
+        then:
+        bypassed
+        oneSlot.seqBinlog.headLsn() == headBefore
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test lru random key, short type and key bucket presence'() {
+        given: 'a slot whose key buckets hold short values, with the WAL cleared so reads come from the buckets and then the LRU'
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+        ConfForSlot.global.confWal.shortValueSizeTrigger = 100
+        def keyList = batchPut(oneSlot, 300, 10, 0, slotNumber)
+        oneSlot.getWalByGroupIndex(0).clear()
+        def firstKey = keyList[0]
+        def sFirst = BaseCommand.slot(firstKey, slotNumber)
+
+        expect: 'nothing is cached yet, so the LRU yields no key and an unknown key is in no bucket'
+        oneSlot.randomKeyInLRU(0) == null
+        oneSlot.randomKeyInLRU(99) == null
+        oneSlot.clearKvInTargetWalGroupIndexLRU(99) == 0
+        !oneSlot.hasKeyInKeyBuckets(0, 'no-such-key', 1L)
+
+        when: 'the key is read, which caches it in the LRU'
+        def bytes = oneSlot.get(firstKey, sFirst.bucketIndex(), sFirst.keyHash())
+
+        then:
+        bytes != null
+        oneSlot.randomKeyInLRU(0) != null
+        oneSlot.hasKeyInKeyBuckets(sFirst.bucketIndex(), firstKey, sFirst.keyHash())
+        oneSlot.getShortType(firstKey, sFirst.bucketIndex(), sFirst.keyHash()) == KeyLoader.typeAsByteString
+
+        when: 'a tombstone for another key sits in the WAL'
+        def goneKey = 'gone-key'
+        def sGone = BaseCommand.slot(goneKey, slotNumber)
+        def cvGone = new CompressedValue()
+        cvGone.keyHash = sGone.keyHash()
+        cvGone.compressedData = 'v'.bytes
+        cvGone.seq = oneSlot.snowFlake.nextId()
+        oneSlot.put(goneKey, sGone.bucketIndex(), cvGone)
+        oneSlot.dynConfig.setBinlogOn(true)
+        oneSlot.removeDelay(goneKey, sGone.bucketIndex(), sGone.keyHash())
+
+        then: 'the WAL answers with the tombstone'
+        oneSlot.getShortType(goneKey, sGone.bucketIndex(), sGone.keyHash()) == -1
+        oneSlot.get(goneKey, sGone.bucketIndex(), sGone.keyHash()) == null
+
+        when: 'a short value with a near expiry is persisted and cached in the LRU'
+        def ttlKey = 'ttl-lru-key'
+        def sTtl = BaseCommand.slot(ttlKey, slotNumber)
+        def expireAtSoon = System.currentTimeMillis() + 600
+        def ttlList = Mock.prepareShortValueList(1, sTtl.bucketIndex()) { v ->
+            // the expiry must live inside the encoded value, because the LRU only sees the encoded bytes
+            def cvTtl = new CompressedValue()
+            cvTtl.keyHash = sTtl.keyHash()
+            cvTtl.compressedData = new byte[8]
+            cvTtl.seq = v.seq()
+            cvTtl.expireAt = expireAtSoon
+            new Wal.V(v.seq(), v.bucketIndex(), sTtl.keyHash(), expireAtSoon,
+                    v.spType(), ttlKey, cvTtl.encode(), v.isFromMerge())
+        }
+        oneSlot.keyLoader.persistShortValueListBatchInOneWalGroup(Wal.calcWalGroupIndex(sTtl.bucketIndex()), ttlList)
+        def cached = oneSlot.get(ttlKey, sTtl.bucketIndex(), sTtl.keyHash())
+
+        then: 'it is cached and reported as a string'
+        cached != null
+        oneSlot.getShortType(ttlKey, sTtl.bucketIndex(), sTtl.keyHash()) == KeyLoader.typeAsByteString
+
+        when: 'the expiry passes'
+        Thread.sleep(700)
+        def afterExpiry = oneSlot.getShortType(ttlKey, sTtl.bucketIndex(), sTtl.keyHash())
+
+        then: 'the cached entry is reported as gone and evicted from the LRU'
+        afterExpiry == -1
+        oneSlot.kvLRUMissTotal > 0
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test bulk load, lru re-init and big key monitoring'() {
+        given:
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+        def savedMaxSize = ConfForSlot.global.lruKeyAndCompressedValueEncoded.maxSize
+
+        when: 'bulk-load mode is toggled'
+        oneSlot.setBulkLoad(true)
+        oneSlot.resetWritePositionAfterBulkLoad()
+        oneSlot.setBulkLoad(false)
+
+        then:
+        noExceptionThrown()
+
+        when: 'the LRU is re-initialised with stats removal and a tiny max size'
+        ConfForSlot.global.lruKeyAndCompressedValueEncoded.maxSize = 1
+        oneSlot.initLRU(true)
+
+        then: 'the per-group floor of 10 is applied'
+        oneSlot.kvByWalGroupIndexLRUCountTotal() == 0
+
+        when: 'a key is tracked as big, then overwritten by a small value'
+        oneSlot.monitorBigKeyByValueLength('big', ConfForGlobal.bigKeyLengthCheckMinSize)
+        oneSlot.bigKeyTopK.size() == 1
+        oneSlot.monitorBigKeyByValueLength('big', 1)
+
+        then: 'the small overwrite drops it again'
+        oneSlot.bigKeyTopK.size() == 0
+
+        when: 'the LRU is re-initialised without stats removal'
+        oneSlot.initLRU(false)
+
+        then:
+        noExceptionThrown()
+
+        when: 'the slot is flushed with the binlog append requested while the binlog is on'
+        oneSlot.dynConfig.setBinlogOn(true)
+        oneSlot.flush(true)
+        oneSlot.dynConfig.setBinlogOn(false)
+        oneSlot.flush(false)
+
+        then:
+        noExceptionThrown()
+
+        cleanup:
+        ConfForSlot.global.lruKeyAndCompressedValueEncoded.maxSize = savedMaxSize
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test interval delete and truncate tolerate a slot without key loader or chunk'() {
+        given: 'a mock slot with no key loader and no chunk'
+        def oneSlot = new OneSlot(slot, Consts.slotDir, null, null)
+        oneSlot.setOwner(ShardOwner.forTestThreadId(0, Thread.currentThread().threadId()))
+
+        when:
+        oneSlot.intervalDeleteOverwriteBigStringFiles()
+        oneSlot.truncateChunkFile(0)
+        oneSlot.doTask(0)
+
+        then:
+        noExceptionThrown()
+        oneSlot.getWalGroupNumber() == 1
+
+        when: 'a bare slot with no big key index monitors a big value'
+        def bare = new OneSlot(slot)
+        bare.monitorBigKeyByValueLength('k', ConfForGlobal.bigKeyLengthCheckMinSize)
+
+        then: 'there is nothing to record it in'
+        noExceptionThrown()
+        bare.bigKeyTopK == null
+
+        cleanup:
+        oneSlot.cleanUp()
+    }
+
+    def 'test collect exports big string file metrics'() {
+        given:
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+        def bigStringFiles = oneSlot.getBigStringFiles()
+        def key = 'collect-big-string-key'
+        def sKey = BaseCommand.slot(key, slotNumber)
+        long uuid = 123456789L
+        def payload = new byte[4096]
+
+        when: 'a big string file is written, read back and deleted'
+        bigStringFiles.writeBigStringBytes(uuid, sKey.bucketIndex(), sKey.keyHash(), payload)
+        def readBack = bigStringFiles.getBigStringBytes(uuid, sKey.bucketIndex(), sKey.keyHash())
+        def deleted = bigStringFiles.deleteBigStringFileIfExist(uuid, sKey.bucketIndex(), sKey.keyHash())
+        def metrics = oneSlot.collect()
+
+        then: 'every big string metric block is exported'
+        readBack.length == payload.length
+        deleted
+        metrics['big_string_files_read_file_count'] == 1.0d
+        metrics['big_string_files_write_file_count'] == 1.0d
+        metrics['big_string_files_delete_file_count'] == 1.0d
+        metrics.containsKey('big_string_files_read_file_cost_us_avg')
+        metrics.containsKey('big_string_files_write_byte_length_avg')
+        metrics.containsKey('big_string_files_delete_byte_length_avg')
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
 }
