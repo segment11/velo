@@ -10,7 +10,6 @@ import io.velo.ShardContext;
 import io.velo.persist.LocalPersist;
 import io.velo.ShardOpts;
 import io.velo.ShardStorage;
-import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.persist.OneSlot;
 import io.velo.persist.Wal;

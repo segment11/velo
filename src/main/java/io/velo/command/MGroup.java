@@ -693,7 +693,7 @@ public class MGroup extends BaseCommand {
                 var subList = entry.getValue();
 
                 var oneSlot = localPersist.oneSlot(slot);
-                var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
+                var p = SlotHub.invoke(slot, fallback, ctx -> {
                     ArrayList<DumpBytesAndTtlAndIndex> dumpBytesList = new ArrayList<>();
                     for (var one : subList) {
                         var cv = ShardStorage.getCv(ctx, opts, one.slotWithKeyHash, true);
