@@ -980,15 +980,6 @@ public abstract class BaseCommand {
         return get(slotWithKeyHash, false);
     }
 
-    private static boolean contain(Integer[] expectSpTypeArray, int spType) {
-        for (var expectSpType : expectSpTypeArray) {
-            if (expectSpType == spType) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     /**
      * @param slotWithKeyHash the precomputed slot and hash information
      * @param expectTypeString whether to expect the CompressedValue to be a string type or ignore
@@ -1056,8 +1047,6 @@ public abstract class BaseCommand {
         set(valueBytes, slotWithKeyHash, spType, CompressedValue.NO_EXPIRE);
     }
 
-    private static final int MAX_LONG_VALUE_IN_BYTES_LENGTH = String.valueOf(Long.MAX_VALUE).length();
-
     /**
      * @param valueBytes the value bytes
      * @param slotWithKeyHash the precomputed slot and hash information
@@ -1096,13 +1085,6 @@ public abstract class BaseCommand {
      */
     protected void putToOneSlot(short slot, @NotNull SlotWithKeyHash slotWithKeyHash, CompressedValue cv, boolean ignoreReadonly) {
         ShardStorage.putToOneSlot(shardContext(slot), shardOpts(), slot, slotWithKeyHash, cv, ignoreReadonly);
-    }
-
-    private void updateLastSetLsnIfPresent(@NotNull OneSlot oneSlot, short slot) {
-        var seqBinlog = oneSlot.getSeqBinlog();
-        if (seqBinlog != null && oneSlot.getDynConfig() != null && oneSlot.getDynConfig().isBinlogOn()) {
-            SocketInspector.updateLastSetLsn(socket, seqBinlog.headLsn(), slot);
-        }
     }
 
     /**
