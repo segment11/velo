@@ -264,6 +264,11 @@ public class TopologyService implements AutoCloseable {
         canonicalVersion++;
         snapshotRef.set(next.buildSnapshot(canonicalVersion, canonicalMyEpoch, canonicalCurrentEpoch));
 
+        // the slot re-initialisation fans out to each slot owner after the snapshot is published, on the
+        // writer thread — it never blocks this thread and never runs on a caller's worker
+        var localPersist = io.velo.persist.LocalPersist.getInstance();
+        localPersist.initSlotsAgainAfterMultiShardLoadedOrChangedAsync();
+
         var committed = new CommittedTopology(List.copyOf(canonicalShards), canonicalMyEpoch, canonicalCurrentEpoch);
         var callback = onCommitted;
         if (callback != null) {

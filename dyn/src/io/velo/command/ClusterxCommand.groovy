@@ -1424,7 +1424,8 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         LocalPersist.innerSlotsForClientSlotRanges(ranges).each { short innerSlot ->
             localPersist.ensureOneSlotInitialized(innerSlot)
         }
-        localPersist.initSlotsAgainAfterMultiShardLoadedOrChanged()
+        // the re-initialisation fans out to each slot owner instead of mutating foreign slots here
+        localPersist.initSlotsAgainAfterMultiShardLoadedOrChangedAsync()
     }
 
     /**

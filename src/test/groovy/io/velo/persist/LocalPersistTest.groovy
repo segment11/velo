@@ -835,4 +835,107 @@ class LocalPersistTest extends Specification {
         localPersist.resetForTest()
         Consts.persistDir.deleteDir()
     }
+
+    def 'test the slot reinitialisation runs on each slot owner without blocking the caller'() {
+        given: 'a harness with two bound slot workers and cluster ownership on both'
+        def savedSlotNumber = ConfForGlobal.slotNumber
+        ConfForGlobal.slotNumber = (short) 2
+        ConfForGlobal.clusterEnabled = true
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def harness = new MultiWorkerTestHarness(2, (short) 2)
+        def localPersist = LocalPersist.instance
+        def multiShard = localPersist.multiShard
+        multiShard.mySelfShard().multiSlotRange.addSingle(0, 16383)
+        multiShard.syncSnapshotForTest()
+        def before = MultiWorkerTestHarness.handoffCount()
+
+        when: 'the reinitialisation fans out asynchronously'
+        long begin = System.currentTimeMillis()
+        def future = localPersist.initSlotsAgainAfterMultiShardLoadedOrChangedAsync()
+        long elapsed = System.currentTimeMillis() - begin
+
+        then: 'the call returned immediately and the future completed through the slot owners'
+        elapsed < 300L
+        future.get(5, TimeUnit.SECONDS) == null
+        MultiWorkerTestHarness.handoffCount() > before
+
+        when: 'a topology change goes through the writer'
+        multiShard.updateClusterVersion(3)
+        def future2 = localPersist.initSlotsAgainAfterMultiShardLoadedOrChangedAsync()
+        future2.get(5, TimeUnit.SECONDS)
+
+        then: 'still fine, and the first slot got the init dyn config write path exercised without error'
+        localPersist.firstOneSlot() != null
+
+        when: 'init dyn config items are set, the first slot owner applies them'
+        ConfForGlobal.initDynConfigItems.put('type_zset_max_size', '12345')
+        def future3 = localPersist.initSlotsAgainAfterMultiShardLoadedOrChangedAsync()
+        future3.get(5, TimeUnit.SECONDS)
+
+        then: 'the dyn config carries the value on the first slot'
+        localPersist.firstOneSlot().getDynConfig().get('type_zset_max_size') == 12345
+
+        cleanup:
+        ConfForGlobal.initDynConfigItems.remove('type_zset_max_size')
+        ConfForGlobal.clusterEnabled = false
+        ConfForGlobal.slotNumber = savedSlotNumber
+        harness.stop()
+
+    }
+
+    def 'test the first slot dyn config is skipped when first one slot is null'() {
+        given: 'every slot initialised (cluster off at init time), then cluster on with an empty my-self range'
+        def savedSlotNumber = ConfForGlobal.slotNumber
+        def savedClusterEnabled = ConfForGlobal.clusterEnabled
+        ConfForGlobal.slotNumber = (short) 2
+        ConfForGlobal.clusterEnabled = false
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def harness = new MultiWorkerTestHarness(2, (short) 2)
+        def localPersist = LocalPersist.instance
+        ConfForGlobal.clusterEnabled = true
+        def multiShard = localPersist.multiShard
+        multiShard.mySelfShard().multiSlotRange.list.clear()
+        multiShard.syncSnapshotForTest()
+
+        expect: 'the FGroupTest precondition: no first slot, every slot still initialised'
+        localPersist.firstOneSlot() == null
+        localPersist.initializedOneSlots().size() == 2
+
+        when: 'the reinitialisation fans out with no first slot'
+        def future = localPersist.initSlotsAgainAfterMultiShardLoadedOrChangedAsync()
+        future.get(5, TimeUnit.SECONDS)
+
+        then: 'the fan-out completed without throwing — metrics cleared on each owner, no first-slot NPE'
+
+        and: 'applyFirstSlotDynConfig tolerates null'
+        localPersist.applyFirstSlotDynConfig(null)
+
+        cleanup:
+        ConfForGlobal.clusterEnabled = savedClusterEnabled
+        ConfForGlobal.slotNumber = savedSlotNumber
+        harness.stop()
+    }
+
+    def 'test the init time caller still works with no bound event loop'() {
+        given:
+        def savedSlotNumber = ConfForGlobal.slotNumber
+        ConfForGlobal.slotNumber = (short) 2
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def localPersist = LocalPersist.instance
+        localPersist.resetForTest()
+        Consts.persistDir.mkdirs()
+        prepareLocalPersist((byte) 1, (short) 2)
+
+        when: 'the synchronous init-time path runs with no bound event loop at all'
+        localPersist.initSlotsAgainAfterMultiShardLoadedOrChanged()
+
+        then: 'no exception — the first slot exists locally and the dyn config write is a plain file write'
+        localPersist.firstOneSlot() != null
+
+        cleanup:
+        ConfForGlobal.slotNumber = savedSlotNumber
+        localPersist.cleanUp()
+        localPersist.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
 }

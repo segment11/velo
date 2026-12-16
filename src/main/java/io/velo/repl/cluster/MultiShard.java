@@ -174,15 +174,6 @@ vars currentEpoch 0 lastVoteEpoch 0
     }
 
     /**
-     * Re-initializes the slots on the calling thread after a succeeded mutation. Task 18 moves this
-     * fan-out onto the topology-writer thread.
-     */
-    private void initSlotsAgainOnCallingThread() throws IOException {
-        var localPersist = LocalPersist.getInstance();
-        localPersist.initSlotsAgainAfterMultiShardLoadedOrChanged();
-    }
-
-    /**
      * Resets all shards to only the local node, optionally resetting cluster epochs.
      *
      * @param isResetEpoch whether to reset the cluster epochs to zero
@@ -200,7 +191,6 @@ vars currentEpoch 0 lastVoteEpoch 0
             return builder;
         });
         syncFromWriter(committed);
-        initSlotsAgainOnCallingThread();
     }
 
     /**
@@ -242,7 +232,6 @@ vars currentEpoch 0 lastVoteEpoch 0
             return builder;
         });
         syncFromWriter(committed);
-        initSlotsAgainOnCallingThread();
     }
 
     /**
@@ -307,7 +296,6 @@ vars currentEpoch 0 lastVoteEpoch 0
             return false;
         }
         syncFromWriter(committed);
-        initSlotsAgainOnCallingThread();
         return true;
     }
 
@@ -339,7 +327,6 @@ vars currentEpoch 0 lastVoteEpoch 0
             return;
         }
         syncFromWriter(committed);
-        initSlotsAgainOnCallingThread();
     }
 
     /**
@@ -381,7 +368,6 @@ vars currentEpoch 0 lastVoteEpoch 0
             return builder;
         });
         syncFromWriter(committed);
-        initSlotsAgainOnCallingThread();
     }
 
     /**

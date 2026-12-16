@@ -85,6 +85,12 @@ public class LocalPersist implements NeedCleanUp {
 
     private static final Logger log = LoggerFactory.getLogger(LocalPersist.class);
 
+    /**
+     * Sentinel for {@code initSlotsAgainAfterMultiShardLoadedOrChangedAsync}: no slot carries the first
+     * client slot, so no owner applies the first-slot dyn config.
+     */
+    private static final short NO_FIRST_SLOT = -1;
+
     private LocalPersist() {
     }
 
@@ -517,6 +523,10 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Re-initialises every initialised slot after the cluster topology changed: clears each slot's global
+     * metrics collector and re-applies the first slot's dyn config. The synchronous init-time path — used
+     * before any slot worker event loop is bound, where the calling thread owns every slot.
+     *
      * @throws IOException if an I/O error occurs during reinitialization
      */
     public void initSlotsAgainAfterMultiShardLoadedOrChanged() throws IOException {
@@ -526,12 +536,52 @@ public class LocalPersist implements NeedCleanUp {
 
         var firstOneSlot = firstOneSlot();
         if (firstOneSlot != null) {
-            firstOneSlot.addGlobalMetricsCollect();
+            applyFirstSlotDynConfig(firstOneSlot);
+        }
+    }
 
-            if (!ConfForGlobal.initDynConfigItems.isEmpty()) {
-                for (var entry : ConfForGlobal.initDynConfigItems.entrySet()) {
-                    firstOneSlot.getDynConfig().update(entry.getKey(), entry.getValue());
-                }
+    /**
+     * Async twin of {@link #initSlotsAgainAfterMultiShardLoadedOrChanged()} for the writer thread: fans the
+     * re-initialisation out to each slot's owner via {@link SlotHub#invokeAllFuture}, so no foreign slot's
+     * metrics or dyn config is ever touched from the calling thread. {@code firstOneSlot()} is resolved once,
+     * lock-free from the published {@code TopologySnapshot}, on the calling thread before the fan-out.
+     *
+     * @return a future completing when every slot owner ran its part
+     */
+    public CompletableFuture<Void> initSlotsAgainAfterMultiShardLoadedOrChangedAsync() {
+        var slots = initializedSlotNumbers();
+        if (slots.isEmpty()) {
+            // no initialised slot — first is provably null, nothing to fan out
+            return CompletableFuture.completedFuture(null);
+        }
+
+        var first = firstOneSlot();
+        short firstSlot = first == null ? NO_FIRST_SLOT : first.slot();
+        return SlotHub.invokeAllFuture(slots, ShardServices.unbound(), ctx -> {
+            ctx.slot().clearGlobalMetricsCollect();
+            if (ctx.slot().slot() == firstSlot) {
+                applyFirstSlotDynConfig(ctx.slot());
+            }
+            return null;
+        }).thenApply(r -> null);
+    }
+
+    /**
+     * Applies the init dyn config items to the first slot and re-arms its global metrics collector. Null
+     * tolerant: with no first slot there is no dyn config target (preserving the old skip behaviour).
+     *
+     * @param first the first slot, or null when the topology assigns this node nothing
+     * @throws IOException if writing the dyn config fails
+     */
+    void applyFirstSlotDynConfig(@Nullable OneSlot first) throws IOException {
+        if (first == null) {
+            return;
+        }
+        first.addGlobalMetricsCollect();
+
+        if (!ConfForGlobal.initDynConfigItems.isEmpty()) {
+            for (var entry : ConfForGlobal.initDynConfigItems.entrySet()) {
+                first.getDynConfig().update(entry.getKey(), entry.getValue());
             }
         }
     }
