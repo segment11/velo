@@ -630,6 +630,68 @@ class UnresolvedReceiverTest {
         !(summary.out as String).contains('opaque.whatever')
     }
 
+    def 'test unresolved method call receivers are reported and never change the exit code'() {
+        given: 'a package-private method called through an untyped receiver, and a public one through a typed receiver'
+        def root = createFixtureProject()
+        writeText(root.resolve('src/test/groovy/io/velo/zeta/UnresolvedMethodReceiverTest.groovy'), '''
+package io.velo.zeta
+
+import io.velo.alpha.SampleHolder
+
+class UnresolvedMethodReceiverTest {
+    def 'test opaque method receiver'() {
+        given:
+        def opaque = someUnknownFactory()
+
+        when:
+        def v = opaque.getHiddenIndex()
+
+        then:
+        v == null
+    }
+
+    def 'test typed method receiver'() {
+        given:
+        SampleHolder typed = new SampleHolder()
+
+        when:
+        def v = typed.getReadableCount()
+
+        then:
+        v == 1
+    }
+
+    private Object someUnknownFactory() {
+        return new Object()
+    }
+}
+''')
+
+        when:
+        def res = new TestFieldAccessCheck().run(TestFieldAccessCheck.parseArgs([
+                'UnresolvedMethodReceiverTest', '--dir', root.toString(), '--no-color'
+        ] as String[]))
+
+        then: 'the untyped call is recorded as UNRESOLVED_RECEIVER, not silently dropped'
+        res.unresolvedFindings().any {
+            it.category() == TestFieldAccessCheck.Category.UNRESOLVED_RECEIVER &&
+                    it.memberName().startsWith('getHiddenIndex') &&
+                    it.expressionText().contains('opaque.getHiddenIndex')
+        }
+        and: 'the typed call is resolved, so it is neither unresolved nor a finding'
+        !res.unresolvedFindings().any { it.expressionText().contains('typed.getReadableCount') }
+        res.fieldFindings().isEmpty()
+        res.methodFindings().isEmpty()
+
+        when: 'the CLI runs on the same file'
+        def cli = runCli('UnresolvedMethodReceiverTest', '--dir', root.toString(), '--no-color', '--show-unresolved')
+
+        then: 'the exit code is unchanged and the finding is visible with the flag'
+        cli.code == 0
+        (cli.out as String).contains('Unresolved Receivers (informational)')
+        (cli.out as String).contains('opaque.getHiddenIndex')
+    }
+
     def 'test explicitly typed JDK receivers are excluded from unresolved findings and iteration methods match Groovy'() {
         given: 'a test mixing explicitly typed JDK receivers, genuinely opaque receivers, compound assigns, and findIndexOf'
         def root = createFixtureProject()

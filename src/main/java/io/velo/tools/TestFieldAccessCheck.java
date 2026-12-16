@@ -1968,8 +1968,29 @@ public class TestFieldAccessCheck {
                 && ("this".equals(ve.getName()) || "super".equals(ve.getName()))) {
             return;
         }
+        int argc = mce.getArguments() instanceof ArgumentListExpression ale ? ale.getExpressions().size() : -1;
         String recvType = tr.inferExprType(objExpr);
-        if (recvType == null || recvType.startsWith("MAP:") || !classes.containsKey(recvType)) {
+        if (recvType != null && recvType.startsWith("MAP:")) {
+            return;
+        }
+        if (recvType != null && !classes.containsKey(recvType) && isConcreteExternalType(recvType)) {
+            // Known JDK / third-party / array / primitive type: visibility checks only target io.velo.*
+            // classes, so this call is decided (clean) rather than an unresolved gap — the same exclusion
+            // checkPropAccess applies.
+            return;
+        }
+        if (recvType == null || !classes.containsKey(recvType)) {
+            // The receiver is genuinely undecidable (untyped, typed as Object, or from an unresolved
+            // expression). Record it informationally instead of dropping it silently; it never changes the
+            // exit code, because execute() computes hasIssues from fieldFindings() and methodFindings() only.
+            unresolvedFindings.add(new Finding(
+                    relFile, mce.getLineNumber(), testPkg,
+                    "<unresolved>", "",
+                    mname + "(" + argc + " args)", "CALL", Category.UNRESOLVED_RECEIVER,
+                    "receiver type of '" + objExpr.getText() + "' could not be resolved",
+                    "If this receiver holds an io.velo.* object, add an explicit type to the local or closure parameter",
+                    mce.getText(), lineAt(sourceLines, mce.getLineNumber())
+            ));
             return;
         }
         ClassInfo ci = classes.get(recvType);
@@ -1981,7 +2002,6 @@ public class TestFieldAccessCheck {
         if (matches.isEmpty()) {
             return;
         }
-        int argc = mce.getArguments() instanceof ArgumentListExpression ale ? ale.getExpressions().size() : -1;
         List<MethodInfo> exactMatches = new ArrayList<>();
         for (MethodInfo m : matches) {
             if (argc < 0 || m.paramCount == argc) {
