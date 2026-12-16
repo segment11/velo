@@ -380,6 +380,7 @@ slots
         shard0.exportMigratingSlot = Shard.NO_MIGRATING_SLOT
         shard0.importMigratingSlot = Shard.NO_MIGRATING_SLOT
         shard0.multiSlotRange.addSingle(0, 16383)
+        localPersist.multiShard.syncSnapshotForTest()
         reply = clusterx.info()
         then:
         infoToLines(reply).find { it.contains('cluster_state:ok') } != null

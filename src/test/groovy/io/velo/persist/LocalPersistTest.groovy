@@ -134,6 +134,7 @@ class LocalPersistTest extends Specification {
         ConfForGlobal.clusterEnabled = true
         ConfForGlobal.slotNumber = (short) 2
         localPersist.multiShard.shards << new Shard(nodes: [new Node(master: true, host: 'localhost', port: 7380)])
+        localPersist.multiShard.syncSnapshotForTest()
         then:
         localPersist.firstOneSlot() == null
         localPersist.lastOneSlot() == null
@@ -141,6 +142,7 @@ class LocalPersistTest extends Specification {
 
         when:
         localPersist.multiShard.shards[0].multiSlotRange.addSingle(8192, 16383)
+        localPersist.multiShard.syncSnapshotForTest()
         then:
         localPersist.firstOneSlot() == localPersist.oneSlots()[1]
         localPersist.lastOneSlot() == localPersist.oneSlots()[1]
@@ -369,6 +371,7 @@ class LocalPersistTest extends Specification {
 
         when: 'self shard owns no slots yet'
         localPersist.multiShard.mySelfShard().multiSlotRange.list.clear()
+        localPersist.multiShard.syncSnapshotForTest()
 
         then: 'nothing is owned (no fallback-slot-0 ownership for serving downstream replicas)'
         !localPersist.isInnerSlotOwnedByMySelfShard((short) 0)
@@ -779,6 +782,55 @@ class LocalPersistTest extends Specification {
         localPersist.oneSlot((short) 1).getSnowFlake() == localPersist.oneSlot((short) 5).getSnowFlake()
 
         cleanup:
+        localPersist.cleanUp()
+        localPersist.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test first last next one slot read from topology snapshot without blocking'() {
+        given:
+        def savedSlotNumber = ConfForGlobal.slotNumber
+        ConfForGlobal.slotNumber = (short) 2
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def localPersist = LocalPersist.instance
+        localPersist.resetForTest()
+        Consts.persistDir.mkdirs()
+        prepareLocalPersist((byte) 1, (short) 2)
+        ConfForGlobal.clusterEnabled = true
+
+        and: 'myself owns 8192-16383 (inner slot 1), a peer owns 0-8191 (inner slot 0)'
+        def multiShard = localPersist.getMultiShard()
+        multiShard.mySelfShard().multiSlotRange.addSingle(8192, 16383)
+        def peerShard = new Shard(nodes: [new Node(master: true, host: '10.0.0.2', port: 7379)])
+        peerShard.multiSlotRange.addSingle(0, 8191)
+        multiShard.shards << peerShard
+        multiShard.syncSnapshotForTest()
+
+        when: 'the MultiShard monitor is held by a slow legacy reader'
+        def holder = Thread.start {
+            synchronized (multiShard) {
+                sleep(400)
+            }
+        }
+        sleep(100)
+
+        and: 'the three readers run from the test thread'
+        long begin = System.currentTimeMillis()
+        def first = localPersist.firstOneSlot()
+        def last = localPersist.lastOneSlot()
+        def next = localPersist.nextOneSlot((short) 0)
+        long elapsed = System.currentTimeMillis() - begin
+
+        then: 'they answered from the snapshot without waiting for the monitor; the globally first client slot 0 belongs to the peer, and both inner slots are initialized locally'
+        holder.join(5000)
+        elapsed < 300L
+        first == localPersist.oneSlots()[0]
+        last == localPersist.oneSlots()[1]
+        next == localPersist.oneSlots()[1]
+
+        cleanup:
+        ConfForGlobal.clusterEnabled = false
+        ConfForGlobal.slotNumber = savedSlotNumber
         localPersist.cleanUp()
         localPersist.resetForTest()
         Consts.persistDir.deleteDir()

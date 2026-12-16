@@ -37,6 +37,7 @@ import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 class MultiWorkerServerTest extends Specification {
@@ -1732,6 +1733,7 @@ class MultiWorkerServerTest extends Specification {
         shard1.multiSlotRange = new MultiSlotRange(list: [])
         shard1.multiSlotRange.addSingle(8192, 16383)
         multiShard.shards << shard1
+        multiShard.syncSnapshotForTest()
 
         when:
         AclUsers.instance.initForTest()
@@ -1763,6 +1765,7 @@ class MultiWorkerServerTest extends Specification {
         def socket = SocketInspectorTest.mockTcpSocket()
         multiShard.shards[0].nodes[0].mySelf = false
         multiShard.shards[1].nodes[0].mySelf = true
+        multiShard.syncSnapshotForTest()
         m.handleRequest(getRequest, socket)
         then:
         1 == 1
@@ -1787,6 +1790,7 @@ class MultiWorkerServerTest extends Specification {
         shard2.multiSlotRange = new MultiSlotRange(list: [])
         shard2.multiSlotRange.addSingle(4096, 8191)
         multiShard.shards << shard2
+        multiShard.syncSnapshotForTest()
         m.handleRequest(getRequest2, socket)
         then:
         1 == 1
@@ -1831,6 +1835,7 @@ class MultiWorkerServerTest extends Specification {
         shard1.multiSlotRange = new MultiSlotRange(list: [])
         shard1.multiSlotRange.addSingle(8192, 16383)
         multiShard.shards << shard1
+        multiShard.syncSnapshotForTest()
         and:
         def getData2 = new byte[2][]
         getData2[0] = 'get'.bytes
@@ -3239,5 +3244,192 @@ class MultiWorkerServerTest extends Specification {
 
         cleanup:
         rig?.stop()
+    }
+
+    def 'test check cluster slot never blocks on the topology writer'() {
+        given:
+        ConfForGlobal.clusterEnabled = true
+        def m = new MultiWorkerServer()
+        m.isMockHandle = true
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+
+        and:
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def multiShard = localPersist.getMultiShard()
+        multiShard.mySelfShard().multiSlotRange.addSingle(0, 8191)
+        def shard1 = new Shard()
+        shard1.nodes << new Node(master: true, host: 'localhost', port: 7380)
+        shard1.multiSlotRange = new MultiSlotRange(list: [])
+        shard1.multiSlotRange.addSingle(8192, 16383)
+        multiShard.shards << shard1
+        multiShard.syncSnapshotForTest()
+
+        and:
+        def snowFlake = new SnowFlake(1, 1)
+        def requestHandler = new RequestHandler(workerId0, netWorkers, slotNumber, snowFlake, Config.create())
+        def getData = new byte[2][]
+        getData[0] = 'get'.bytes
+        getData[1] = 'key'.bytes
+        def getRequest = new Request(getData, false, false)
+        getRequest.slotNumber = slotNumber
+        requestHandler.parseSlots(getRequest)
+
+        when: 'the MultiShard monitor is held by a slow legacy reader'
+        def holder = Thread.start {
+            synchronized (multiShard) {
+                sleep(400)
+            }
+        }
+        sleep(100)
+
+        and: 'check cluster slot runs from another thread'
+        long begin = System.currentTimeMillis()
+        def error = m.checkClusterSlot(getRequest.slotWithKeyHashList)
+        long elapsed = System.currentTimeMillis() - begin
+
+        then: 'it answered from the snapshot without waiting for the monitor'
+        holder.join(5000)
+        elapsed < 300L
+        error instanceof ErrorReply
+        (error as ErrorReply).message == "MOVED ${getRequest.slotWithKeyHashList.first().toClientSlot()} localhost:7380"
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+        ConfForGlobal.clusterEnabled = false
+    }
+
+    def 'test check cluster slot answers from a one step stale snapshot'() {
+        given:
+        ConfForGlobal.clusterEnabled = true
+        def m = new MultiWorkerServer()
+        m.isMockHandle = true
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+
+        and:
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def multiShard = localPersist.getMultiShard()
+        multiShard.mySelfShard().multiSlotRange.addSingle(0, 8191)
+        def shard1 = new Shard()
+        shard1.nodes << new Node(master: true, host: 'localhost', port: 7380)
+        shard1.multiSlotRange = new MultiSlotRange(list: [])
+        shard1.multiSlotRange.addSingle(8192, 16383)
+        multiShard.shards << shard1
+        multiShard.syncSnapshotForTest()
+
+        and:
+        def snowFlake = new SnowFlake(1, 1)
+        def requestHandler = new RequestHandler(workerId0, netWorkers, slotNumber, snowFlake, Config.create())
+        def getData = new byte[2][]
+        getData[0] = 'get'.bytes
+        getData[1] = 'key'.bytes
+        def getRequest = new Request(getData, false, false)
+        getRequest.slotNumber = slotNumber
+        requestHandler.parseSlots(getRequest)
+
+        when: 'a mutator flips between two topologies, both covering every slot'
+        def stop = new AtomicBoolean(false)
+        def refreshFailed = new AtomicReference<Throwable>()
+        def mutator = Thread.start {
+            int version = 10
+            try {
+                while (!stop.get()) {
+                    boolean even = version % 2 == 0
+                    def mySelfNode = new Node(master: true, mySelf: true, host: 'localhost', port: 7379)
+                    def peerNode = new Node(master: true, host: 'localhost', port: 7380)
+                    def s0 = new Shard(nodes: [even ? mySelfNode : peerNode])
+                    s0.multiSlotRange.addSingle(0, 8191)
+                    def s1 = new Shard(nodes: [even ? peerNode : mySelfNode])
+                    s1.multiSlotRange.addSingle(8192, 16383)
+                    multiShard.refreshAllShards([s0, s1] as ArrayList<Shard>, version)
+                    version++
+                }
+            } catch (Throwable t) {
+                refreshFailed.set(t)
+            }
+        }
+
+        and: 'a reader keeps checking a key in the 8192+ range for one second'
+        def badReplies = []
+        long deadline = System.currentTimeMillis() + 1000
+        while (System.currentTimeMillis() < deadline) {
+            def error = m.checkClusterSlot(getRequest.slotWithKeyHashList)
+            boolean movedAway = error != null && error.message == "MOVED ${getRequest.slotWithKeyHashList.first().toClientSlot()} localhost:7380"
+            if (error != null && !movedAway) {
+                badReplies << error.message
+            }
+        }
+        stop.set(true)
+        mutator.join(5000)
+
+        then: 'every answer was the pre-flip or post-flip one, never a half-applied topology'
+        refreshFailed.get() == null
+        badReplies.isEmpty()
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+        ConfForGlobal.clusterEnabled = false
+    }
+
+    def 'test check cluster slot answers not set for the degenerate topologies'() {
+        given:
+        ConfForGlobal.clusterEnabled = true
+        def m = new MultiWorkerServer()
+        m.isMockHandle = true
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+
+        and:
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def multiShard = localPersist.getMultiShard()
+
+        and:
+        def snowFlake = new SnowFlake(1, 1)
+        def requestHandler = new RequestHandler(workerId0, netWorkers, slotNumber, snowFlake, Config.create())
+        def getData = new byte[2][]
+        getData[0] = 'get'.bytes
+        getData[1] = 'key'.bytes
+        def getRequest = new Request(getData, false, false)
+        getRequest.slotNumber = slotNumber
+        requestHandler.parseSlots(getRequest)
+
+        when: 'the published topology has no my-self shard at all'
+        def peerOnly = new Shard()
+        peerOnly.nodes << new Node(master: true, host: 'localhost', port: 7380)
+        peerOnly.multiSlotRange.addSingle(0, 16383)
+        multiShard.shards.clear()
+        multiShard.shards << peerOnly
+        multiShard.syncSnapshotForTest()
+        def error1 = m.checkClusterSlot(getRequest.slotWithKeyHashList)
+
+        then:
+        error1 == ErrorReply.CLUSTER_SLOT_NOT_SET
+
+        when: 'no shard covers the key slot'
+        def myselfOnly = new Shard()
+        myselfOnly.nodes << new Node(master: true, mySelf: true, host: 'localhost', port: 7379)
+        myselfOnly.multiSlotRange.addSingle(0, 100)
+        multiShard.shards.clear()
+        multiShard.shards << myselfOnly
+        multiShard.syncSnapshotForTest()
+        def error2 = m.checkClusterSlot(getRequest.slotWithKeyHashList)
+
+        then:
+        error2 == ErrorReply.CLUSTER_SLOT_NOT_SET
+
+        when: 'there is no topology service yet'
+        localPersist.resetForTest()
+        def error3 = m.checkClusterSlot(getRequest.slotWithKeyHashList)
+
+        then:
+        error3 == ErrorReply.CLUSTER_SLOT_NOT_SET
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+        ConfForGlobal.clusterEnabled = false
     }
 }

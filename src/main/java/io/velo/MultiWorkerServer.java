@@ -49,6 +49,7 @@ import io.velo.monitor.RuntimeCpuCollector;
 import io.velo.persist.LocalPersist;
 import io.velo.persist.Wal;
 import io.velo.repl.cluster.Shard;
+import io.velo.repl.cluster.ShardView;
 import io.velo.repl.support.JedisPoolHolder;
 import io.velo.repl.v2.RoleController;
 import io.velo.reply.AsyncReply;
@@ -374,19 +375,20 @@ public class MultiWorkerServer extends Launcher {
      */
     @VisibleForTesting
     ErrorReply checkClusterSlot(ArrayList<BaseCommand.SlotWithKeyHash> slotWithKeyHashList) {
-        // check if cross-shards or not my shard
-        var multiShard = LocalPersist.getInstance().getMultiShard();
-        if (multiShard == null) {
+        // one snapshot per request, never one per key — no MultiShard monitor on the request hot path
+        var topologyService = LocalPersist.getInstance().getTopologyService();
+        if (topologyService == null) {
             return ErrorReply.CLUSTER_SLOT_NOT_SET;
         }
 
-        var mySelfShard = multiShard.mySelfShard();
+        var snapshot = topologyService.current();
+        var mySelfShard = snapshot.mySelf();
         if (mySelfShard == null) {
             return ErrorReply.CLUSTER_SLOT_NOT_SET;
         }
 
         boolean isIncludeMySelfShard = false;
-        Shard movedToShard = null;
+        ShardView movedToShard = null;
         int movedToClientSlot = 0;
         for (var slotWithKeyHash : slotWithKeyHashList) {
             var toClientSlot = slotWithKeyHash.toClientSlot();
@@ -394,17 +396,17 @@ public class MultiWorkerServer extends Launcher {
                 continue;
             }
 
-            var expectRequestShard = multiShard.getShardBySlot(toClientSlot);
+            var expectRequestShard = snapshot.slotToShard()[toClientSlot];
             if (expectRequestShard == null) {
                 return ErrorReply.CLUSTER_SLOT_NOT_SET;
             }
 
-            if (expectRequestShard != mySelfShard) {
+            if (expectRequestShard.shardIndex() != mySelfShard.shardIndex()) {
                 if (movedToShard == null) {
                     movedToShard = expectRequestShard;
                     movedToClientSlot = toClientSlot;
                 } else {
-                    if (expectRequestShard != movedToShard) {
+                    if (expectRequestShard.shardIndex() != movedToShard.shardIndex()) {
                         return ErrorReply.CLUSTER_SLOT_CROSS_SHARDS;
                     }
                 }
@@ -418,8 +420,7 @@ public class MultiWorkerServer extends Launcher {
                 return ErrorReply.CLUSTER_SLOT_CROSS_SHARDS;
             }
 
-            var master = movedToShard.master();
-            return ErrorReply.clusterMoved(movedToClientSlot, master.getHost(), master.getPort());
+            return ErrorReply.clusterMoved(movedToClientSlot, movedToShard.masterHost(), movedToShard.masterPort());
         }
 
         return null;

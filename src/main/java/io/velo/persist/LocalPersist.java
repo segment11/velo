@@ -466,14 +466,14 @@ public class LocalPersist implements NeedCleanUp {
         if (!ConfForGlobal.clusterEnabled || multiShard == null) {
             return slots;
         }
-        var mySelfShard = multiShard.mySelfShard();
-        if (mySelfShard == null || mySelfShard.getMultiSlotRange().getList().isEmpty()) {
+        var mySelf = multiShard.getTopologyService().current().mySelf();
+        if (mySelf == null || mySelf.slotRanges().isEmpty()) {
             // Keep a minimal local slot available before cluster ownership metadata assigns real slots.
             slots.add((short) 0);
             return slots;
         }
 
-        return innerSlotsForClientSlotRanges(mySelfShard.getMultiSlotRange().getList());
+        return innerSlotsForClientSlotRanges(mySelf.slotRanges());
     }
 
     /**
@@ -489,11 +489,11 @@ public class LocalPersist implements NeedCleanUp {
         if (!ConfForGlobal.clusterEnabled || multiShard == null) {
             return true;
         }
-        var mySelfShard = multiShard.mySelfShard();
-        if (mySelfShard == null || mySelfShard.getMultiSlotRange().getList().isEmpty()) {
+        var mySelf = multiShard.getTopologyService().current().mySelf();
+        if (mySelf == null || mySelf.slotRanges().isEmpty()) {
             return false;
         }
-        return innerSlotsForClientSlotRanges(mySelfShard.getMultiSlotRange().getList()).contains(innerSlot);
+        return innerSlotsForClientSlotRanges(mySelf.slotRanges()).contains(innerSlot);
     }
 
     /**
@@ -697,7 +697,8 @@ public class LocalPersist implements NeedCleanUp {
             return oneSlots[0];
         }
 
-        var toClientSlot = multiShard == null ? null : multiShard.firstToClientSlot();
+        var topologyService = multiShard == null ? null : multiShard.getTopologyService();
+        var toClientSlot = topologyService == null ? null : topologyService.current().firstToClientSlot();
         return getInnerOneSlotByToClientSlot(toClientSlot);
     }
 
@@ -711,7 +712,8 @@ public class LocalPersist implements NeedCleanUp {
             return oneSlots[oneSlots.length - 1];
         }
 
-        var toClientSlot = multiShard == null ? null : multiShard.lastToClientSlot();
+        var topologyService = multiShard == null ? null : multiShard.getTopologyService();
+        var toClientSlot = topologyService == null ? null : topologyService.current().lastToClientSlot();
         return getInnerOneSlotByToClientSlot(toClientSlot);
     }
 
@@ -730,7 +732,9 @@ public class LocalPersist implements NeedCleanUp {
         }
 
         var eachInnerSlotChargeToClientSlotNumber = MultiShard.TO_CLIENT_SLOT_NUMBER / ConfForGlobal.slotNumber;
-        var toClientSlotNext = multiShard.nextToClientSlot(slot * eachInnerSlotChargeToClientSlotNumber);
+        var topologyService = multiShard == null ? null : multiShard.getTopologyService();
+        var toClientSlotNext = topologyService == null ? null
+                : topologyService.current().nextToClientSlot(slot * eachInnerSlotChargeToClientSlotNumber);
         if (toClientSlotNext == null) {
             return null;
         }
