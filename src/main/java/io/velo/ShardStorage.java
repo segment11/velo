@@ -407,8 +407,6 @@ public final class ShardStorage {
         var slot = s.slot();
         var activeSnowFlake = snowFlake(ctx);
         var activeCompressStats = compressStats(ctx);
-        var activeTrainSampleJob = trainSampleJob(ctx);
-        var activeSampleToTrainList = sampleToTrainList(ctx);
         var activeTrainSampleListMaxSize = trainSampleListMaxSize(ctx);
 
         var bigStringNoMemoryCopy = opts.big();
@@ -528,6 +526,8 @@ public final class ShardStorage {
             activeCompressStats.addCompressedCostTimeTotalUs(costT);
 
             if (ConfForGlobal.isOnDynTrainDictForCompression) {
+                var activeTrainSampleJob = trainSampleJob(ctx);
+                var activeSampleToTrainList = sampleToTrainList(ctx);
                 if (dict == Dict.SELF_ZSTD_DICT) {
                     // add to the train sample list
                     if (activeSampleToTrainList.size() < activeTrainSampleListMaxSize) {
@@ -551,6 +551,8 @@ public final class ShardStorage {
             putToOneSlot(ctx, opts, slot, s, cvRaw, ignoreReadonly);
 
             if (ConfForGlobal.isValueSetUseCompression && ConfForGlobal.isOnDynTrainDictForCompression) {
+                var activeTrainSampleJob = trainSampleJob(ctx);
+                var activeSampleToTrainList = sampleToTrainList(ctx);
                 // add to the train sample list
                 if (activeSampleToTrainList.size() < activeTrainSampleListMaxSize) {
                     if (preferDoCompress) {

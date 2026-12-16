@@ -115,6 +115,41 @@ class ShardStorageTest extends Specification {
         !e3.message.contains('Ownership violation')
     }
 
+    def 'test set with unbound training services still writes when training is off'() {
+        given: 'a context whose training services are unbound, built for the slot owner thread'
+        def s = BaseCommand.slot('k-task2', 4 as short)
+        def w = workerOf(s.slot())
+        def oneSlot = localPersist.oneSlot(s.slot())
+        def h = harness.handlers[w]
+        def ctx = new ShardContext(oneSlot, oneSlot.owner(),
+                new ShardServices(h.snowFlake, h.compressStats, null, List.of(), 0))
+        def savedValueSetUseCompression = ConfForGlobal.isValueSetUseCompression
+        def savedOnDynTrain = ConfForGlobal.isOnDynTrainDictForCompression
+
+        when: 'training is off, so set never dereferences the training services'
+        ConfForGlobal.isOnDynTrainDictForCompression = false
+        harness.runOnWorker(w) {
+            ShardStorage.set(ctx, ShardOpts.empty(), 'v-task2'.bytes, s, 0, 0L, false)
+        }
+        then: 'the plain string write lands and is readable'
+        noExceptionThrown()
+        harness.runOnWorker(w) { ShardStorage.get(ctx, ShardOpts.empty(), s, true, new Integer[0]) } == 'v-task2'.bytes
+
+        when: 'training is switched on, so the raw branch really needs the training services'
+        ConfForGlobal.isValueSetUseCompression = true
+        ConfForGlobal.isOnDynTrainDictForCompression = true
+        harness.runOnWorker(w) {
+            ShardStorage.set(ctx, ShardOpts.empty(), 'v-task2b'.bytes, s, 0, 0L, false)
+        }
+        then: 'the require(...) guard is not simply deleted — it fails loudly where it is used'
+        def e = thrown(IllegalStateException)
+        e.message.contains('unbound shard services: trainSampleJob')
+
+        cleanup:
+        ConfForGlobal.isValueSetUseCompression = savedValueSetUseCompression
+        ConfForGlobal.isOnDynTrainDictForCompression = savedOnDynTrain
+    }
+
     def 'test set with a null owner is unchecked'() {
         given: 'a context whose slot has no bound owner'
         def s = BaseCommand.slot('k3', 4 as short)
