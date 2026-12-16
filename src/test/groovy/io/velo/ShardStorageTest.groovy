@@ -7,6 +7,7 @@ import io.velo.type.RedisHashKeys
 import io.velo.tools.SlotHubCaptureCheck
 import java.nio.file.Paths
 import io.velo.mock.InMemoryGetSet
+import io.velo.persist.BigStringFileMissingException
 import io.velo.persist.LocalPersist
 import io.velo.persist.OneSlot
 import spock.lang.Specification
@@ -74,6 +75,44 @@ class ShardStorageTest extends Specification {
         }
         then:
         thrown(OwnershipViolationException)
+    }
+
+    def 'test put to one slot and load big string body reject a foreign thread'() {
+        given: 'a context for slot 0, which worker 0 owns, plus a plain cv and a big-string cv'
+        def key = (0..<500).collect { "task1-k${it}" }.find { BaseCommand.slot(it, 4 as short).slot() == (short) 0 }
+        def s = BaseCommand.slot(key, 4 as short)
+        def ctxOfSlot0 = ShardContext.of(localPersist.oneSlot((short) 0), servicesOf(0))
+        def cv = new CompressedValue()
+        cv.setDictSeqOrSpType(CompressedValue.NULL_DICT_SEQ)
+        cv.setCompressedData('task1'.bytes)
+        def bigStringCv = new CompressedValue()
+        bigStringCv.setDictSeqOrSpType(CompressedValue.SP_TYPE_BIG_STRING)
+        bigStringCv.setCompressedDataAsBigString(1L, CompressedValue.NULL_DICT_SEQ)
+
+        when: 'the caller runs on worker 1, which does not own slot 0'
+        harness.runOnWorker(1) {
+            ShardStorage.putToOneSlot(ctxOfSlot0, ShardOpts.empty(), (short) 0, s, cv, false)
+        }
+        then: "ShardStorage's own guard names the entry point, not OneSlot's"
+        def e1 = thrown(OwnershipViolationException)
+        e1.message.contains('ShardStorage.putToOneSlot')
+
+        when: 'the big-string body loader is called from the same foreign worker'
+        harness.runOnWorker(1) {
+            ShardStorage.loadBigStringBody(ctxOfSlot0, ShardOpts.empty(), bigStringCv, s)
+        }
+        then:
+        def e2 = thrown(OwnershipViolationException)
+        e2.message.contains('ShardStorage.loadBigStringBody')
+
+        when: 'the same two entry points run on worker 0, which owns slot 0'
+        harness.runOnWorker(0) {
+            ShardStorage.putToOneSlot(ctxOfSlot0, ShardOpts.empty(), (short) 0, s, cv, false)
+            ShardStorage.loadBigStringBody(ctxOfSlot0, ShardOpts.empty(), bigStringCv, s)
+        }
+        then: 'the guard lets the owner through — the failure is the missing big string file, not ownership'
+        def e3 = thrown(BigStringFileMissingException)
+        !e3.message.contains('Ownership violation')
     }
 
     def 'test set with a null owner is unchecked'() {

@@ -140,6 +140,7 @@ public final class ShardStorage {
         if (!cv.isBigString()) {
             return;
         }
+        guard(ctx, "loadBigStringBody");
 
         var oneSlot = localPersist.oneSlot(s.slot());
 
@@ -621,6 +622,7 @@ public final class ShardStorage {
      */
     public static void putToOneSlot(ShardContext ctx, ShardOpts opts, short slot,
                                     @NotNull SlotWithKeyHash s, CompressedValue cv, boolean ignoreReadonly) {
+        guard(ctx, "putToOneSlot");
         if (opts.bypass() != null) {
             opts.bypass().put(slot, s.rawKey(), s.bucketIndex(), cv);
         } else {
