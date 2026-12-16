@@ -20,6 +20,7 @@ import io.velo.repl.RoleTransitionState;
 import io.velo.Utils;
 import io.velo.repl.cluster.MultiShard;
 import io.velo.repl.cluster.SlotRange;
+import io.velo.repl.cluster.TopologyService;
 import io.velo.repl.v2.LocalPersistSlotRoleOperations;
 import io.velo.repl.v2.RoleController;
 import io.velo.reply.AsyncReply;
@@ -432,6 +433,10 @@ public class LocalPersist implements NeedCleanUp {
         this.oneSlots = new OneSlot[slotNumber];
 
         // load cluster metadata before deciding which slots to initialize
+        if (this.multiShard != null) {
+            // shut the prior service's writer thread down before overwriting the handle
+            this.multiShard.close();
+        }
         this.multiShard = new MultiShard(persistDir);
 
         var localSlots = localAssignedInnerSlots();
@@ -779,6 +784,16 @@ public class LocalPersist implements NeedCleanUp {
         return multiShard;
     }
 
+    /**
+     * Returns the topology service publishing the immutable cluster topology snapshot.
+     *
+     * @return the topology service, or null when no MultiShard exists yet
+     */
+    public @Nullable TopologyService getTopologyService() {
+        var multiShard = this.multiShard;
+        return multiShard != null ? multiShard.getTopologyService() : null;
+    }
+
     private SocketInspector socketInspector;
 
     /**
@@ -799,6 +814,9 @@ public class LocalPersist implements NeedCleanUp {
     @Override
     public void cleanUp() {
         roleTransitionWriteFenced = false;
+        if (multiShard != null) {
+            multiShard.close();
+        }
         for (var oneSlot : initializedOneSlots()) {
             oneSlot.setOwner(ShardOwner.forCurrentThread(0));
             oneSlot.cleanUp();
@@ -815,6 +833,9 @@ public class LocalPersist implements NeedCleanUp {
     @TestOnly
     public void resetForTest() {
         oneSlots = new OneSlot[0];
+        if (multiShard != null) {
+            multiShard.close();
+        }
         multiShard = null;
         persistDir = null;
         persistConfig = null;

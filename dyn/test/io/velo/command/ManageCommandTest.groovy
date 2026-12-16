@@ -1017,6 +1017,7 @@ class ManageCommandTest extends Specification {
         (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == OKReply.INSTANCE
 
         cleanup:
+        multiShard?.close()
         ConfForGlobal.clusterEnabled = false
         ConfForGlobal.slotNumber = (short) 1
         localPersist.cleanUp()

@@ -131,6 +131,8 @@ class MultiShardTest extends Specification {
         multiShard.clusterCurrentEpoch == 0
 
         cleanup:
+        multiShard?.close()
+        multiShard2?.close()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
@@ -188,6 +190,7 @@ class MultiShardTest extends Specification {
         multiShard.shards[0].nodes[0].port == 9999
 
         cleanup:
+        multiShard?.close()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
@@ -267,6 +270,8 @@ class MultiShardTest extends Specification {
         multiShard.clusterCurrentEpoch == 30
 
         cleanup:
+        multiShard?.close()
+        reloadedAfterReset?.close()
         tmpDir?.deleteDir()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()

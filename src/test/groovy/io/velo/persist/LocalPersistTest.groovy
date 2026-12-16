@@ -331,6 +331,7 @@ class LocalPersistTest extends Specification {
         localPersist.firstOneSlot().slot() == 2
 
         cleanup:
+        multiShard?.close()
         ConfForGlobal.clusterEnabled = false
         ConfForGlobal.slotNumber = (short) 1
         localPersist.cleanUp()
@@ -374,6 +375,7 @@ class LocalPersistTest extends Specification {
         !localPersist.isInnerSlotOwnedByMySelfShard((short) 2)
 
         cleanup:
+        multiShard?.close()
         ConfForGlobal.clusterEnabled = false
         ConfForGlobal.slotNumber = savedSlotNumber
         localPersist.cleanUp()
@@ -410,6 +412,7 @@ class LocalPersistTest extends Specification {
         !localPersist.isOneSlotInitialized((short) 3)
 
         cleanup:
+        multiShard?.close()
         ConfForGlobal.clusterEnabled = false
         ConfForGlobal.slotNumber = savedSlotNumber
         localPersist.cleanUp()
@@ -447,6 +450,7 @@ class LocalPersistTest extends Specification {
         !localPersist.isOneSlotInitialized((short) 3)
 
         cleanup:
+        multiShard?.close()
         ConfForGlobal.clusterEnabled = false
         ConfForGlobal.slotNumber = savedSlotNumber
         localPersist.cleanUp()
@@ -527,6 +531,7 @@ class LocalPersistTest extends Specification {
         (reply.future.getNow(null) as IntegerReply).integer == 1L
 
         cleanup:
+        multiShard?.close()
         ConfForGlobal.clusterEnabled = false
         ConfForGlobal.slotNumber = savedSlotNumber
         localPersist.cleanUp()
@@ -568,6 +573,7 @@ class LocalPersistTest extends Specification {
         localPersist.firstOneSlot() == null
 
         cleanup:
+        multiShard?.close()
         ConfForGlobal.clusterEnabled = false
         ConfForGlobal.slotNumber = savedSlotNumber
         localPersist.cleanUp()

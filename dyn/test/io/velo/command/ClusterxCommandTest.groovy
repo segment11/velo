@@ -1427,6 +1427,7 @@ slots
         ((IntegerReply) reply).integer == 0
 
         cleanup:
+        multiShard?.close()
         ConfForGlobal.clusterEnabled = false
         ConfForGlobal.slotNumber = (short) 1
         localPersist.cleanUp()

@@ -1335,6 +1335,13 @@ public class MultiWorkerServer extends Launcher {
             var jedisPoolHolder = JedisPoolHolder.getInstance();
             jedisPoolHolder.cleanUp();
 
+            // shut the topology writer down before slot cleanup, so no in-flight fan-out races it
+            var topologyService = localPersist.getTopologyService();
+            if (topologyService != null) {
+                topologyService.close();
+                log.info("Topology service closed");
+            }
+
             // close local persist on each owning slot worker thread
             localPersist.cleanUpAsync().get(30, TimeUnit.SECONDS);
 
