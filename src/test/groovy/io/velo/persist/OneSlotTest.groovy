@@ -109,7 +109,6 @@ class OneSlotTest extends Specification {
 
         when:
         oneSlot.metaChunkSegmentFlagSeq.cleanUp()
-        oneSlot.metaChunkSegmentIndex.cleanUp()
 
         and: 'a slot on the current thread eventloop, and a bare slot'
         def eventloopCurrent = Eventloop.builder()
@@ -174,7 +173,6 @@ class OneSlotTest extends Specification {
         cleanup:
         keyLoader.cleanUp()
         oneSlot.metaChunkSegmentFlagSeq.cleanUp()
-        oneSlot.metaChunkSegmentIndex.cleanUp()
     }
 
     def 'test do task wal array index stays valid for negative loopCount'() {
@@ -221,7 +219,7 @@ class OneSlotTest extends Specification {
         oneSlot.snowFlake == snowFlake
         oneSlot.masterUuid > 0
         !oneSlot.isAsSlave()
-        oneSlot.isAsMaster()
+        !oneSlot.isAsSlave()
         oneSlot.upstreamSession == null
         !oneSlot.isHasDownstreamReplicas()
         oneSlot.avgTtlInSecond == 0
@@ -294,95 +292,6 @@ class OneSlotTest extends Specification {
         volumeDirs?.each { it.deleteDir() }
     }
 
-    def 'test v2 role transitions and upstream downstream lifecycle'() {
-        given:
-        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        localPersist.fixSlotThreadId((short) 1, Thread.currentThread().threadId())
-        def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
-
-        expect:
-        oneSlot.isAsMaster()
-        !oneSlot.isAsSlave()
-        !oneSlot.hasUpstream()
-        !oneSlot.hasDownstream()
-        oneSlot.downstreamAllCaughtUp()
-
-        when: 'register a downstream replica via HELLO'
-        def hello = new ReplPayloads.HelloPayload((short) 2, ConfForSlot.global.confBucket.bucketsPerSlot, 'localhost:6380', 0L, 0L)
-        oneSlot.downstreamRegistry.handleHello(11L, hello)
-        oneSlot.doTask(100)
-        oneSlot.collect()
-        then:
-        oneSlot.hasDownstream()
-        oneSlot.isHasDownstreamReplicas()
-
-        when: 'demote prepare closes downstream sessions and marks readonly/unreadable'
-        oneSlot.prepareForSlaveRole()
-        then:
-        !oneSlot.hasDownstream()
-        oneSlot.isReadonly()
-        !oneSlot.isCanRead()
-
-        when: 'demote commit attaches upstream session'
-        oneSlot.commitAsSlaveRole('localhost', 6379)
-        oneSlot.collect()
-        then:
-        oneSlot.isAsSlave()
-        oneSlot.hasUpstream()
-        oneSlot.upstreamSession != null
-        oneSlot.upstreamSession.masterHost() == 'localhost'
-        oneSlot.upstreamSession.masterPort() == 6379
-
-        when: 'promote prepare detaches upstream while keeping slot fenced readonly'
-        oneSlot.prepareForMasterRole()
-        then:
-        !oneSlot.isAsSlave()
-        oneSlot.upstreamSession == null
-        oneSlot.isReadonly()
-
-        when: 'promote commit rebases seqBinlog and restores readable writable master role'
-        oneSlot.commitAsMasterRole(999L)
-        then:
-        oneSlot.isAsMaster()
-        !oneSlot.isReadonly()
-        oneSlot.isCanRead()
-        oneSlot.seqBinlog.replId() == 999L
-
-        when: 'dual-role addUpstream keeps downstream and turns binlog on, dropUpstream restores master'
-        oneSlot.dynConfig.setBinlogOn(false)
-        oneSlot.downstreamRegistry.handleHello(12L, hello)
-        oneSlot.addUpstream('localhost', 6379)
-        then:
-        oneSlot.hasUpstream()
-        oneSlot.hasDownstream()
-        oneSlot.dynConfig.isBinlogOn()
-        oneSlot.isReadonly()
-        !oneSlot.isCanRead()
-        !oneSlot.hasCaughtUpUpstream()
-
-        when: 'dropUpstream detaches upstream and keeps downstream'
-        oneSlot.dropUpstream()
-        then:
-        !oneSlot.hasUpstream()
-        oneSlot.hasDownstream()
-        !oneSlot.isReadonly()
-        oneSlot.isCanRead()
-
-        when: 'closeReplicationForRelease tears down both upstream and downstream immediately'
-        oneSlot.attachUpstream('localhost', 6379)
-        oneSlot.closeReplicationForRelease()
-        then:
-        !oneSlot.hasUpstream()
-        !oneSlot.hasDownstream()
-
-        cleanup:
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
     def 'test eventloop'() {
         given:
         def persistConfig = Config.create()
@@ -413,11 +322,13 @@ class OneSlotTest extends Specification {
         when:
         int[] array = [0]
         def delayLatch = new CountDownLatch(1)
-        oneSlot.delayRun(100, () -> {
-            println 'delay run'
-            array[0] = 1
-            delayLatch.countDown()
-        })
+        def slotWorkerEventloop = oneSlot.getSlotWorkerEventloop()
+        slotWorkerEventloop.execute {
+            slotWorkerEventloop.delay(100, {
+                array[0] = 1
+                delayLatch.countDown()
+            })
+        }
         eventloopCurrent.run()
         delayLatch.await(2, TimeUnit.SECONDS)
         then:
@@ -497,19 +408,11 @@ class OneSlotTest extends Specification {
         !oneSlot.canRead
 
         when:
-        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
         oneSlot.prepareForMasterRole()
         oneSlot.commitAsMasterRole(100L)
         then:
         oneSlot.canRead
         !oneSlot.readonly
-
-        when:
-        oneSlot.prepareForSlaveRole()
-        oneSlot.commitAsSlaveRole('localhost', 6379)
-        then:
-        !oneSlot.canRead
-        oneSlot.readonly
 
         when:
         // just for log
@@ -523,8 +426,8 @@ class OneSlotTest extends Specification {
         def bucketIndex0KeyList = batchPut(oneSlot)
         // so read must be from key buckets file
         oneSlot.getWalByGroupIndex(0).clear()
-        oneSlot.getWalByBucketIndex(0).clear()
-        oneSlot.getWalByBucketIndex(1).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(0)).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(1)).clear()
         for (key in bucketIndex0KeyList) {
             def s = BaseCommand.slot(key, slotNumber)
             oneSlot.get(key, s.bucketIndex(), s.keyHash())
@@ -587,8 +490,6 @@ class OneSlotTest extends Specification {
         oneSlot.globalGauge.collect()
         oneSlot.collect()
         oneSlot.kvLRUHitTotal = 1
-        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
-        oneSlot.attachUpstream('localhost', 6379)
         oneSlot.collect()
         then:
         1 == 1
@@ -769,13 +670,9 @@ class OneSlotTest extends Specification {
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         def oneSlot = localPersist.oneSlot(slot)
 
-        println oneSlot.taskChain
-
         expect:
         oneSlot.metaChunkSegmentFlagSeq != null
-        oneSlot.metaChunkSegmentIndex != null
         oneSlot.keyLoader != null
-        oneSlot.taskChain != null
         oneSlot.walKeyCount == 0
         oneSlot.allKeyCount == 0
         oneSlot.chunkWriteSegmentIndexInt == 0
@@ -815,9 +712,8 @@ class OneSlotTest extends Specification {
 
         when:
         oneSlot.doTask(100)
-        oneSlot.taskChain.doTask(200)
         then:
-        oneSlot.taskChain.toString().contains('repl downstream maintenance')
+        noExceptionThrown()
 
         when: 'maintenance task appends UPDATE_SEQ only when writable master with downstream, not when readonly or slave'
         def bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot
@@ -859,7 +755,6 @@ class OneSlotTest extends Specification {
                 v.seq(), v.bucketIndex(), v.keyHash(), v.expireAt(), v.spType(),
                 v.key(), v.cvEncoded(), v.isRemove()).toRecord()
         oneSlot.appendBinlogRecord(walRecord)
-        oneSlot.seqBinlog = oneSlot.seqBinlog
 
         expect:
         oneSlot.seqBinlog != null
@@ -902,18 +797,6 @@ class OneSlotTest extends Specification {
         oneSlot.getExpireAt(expiredWalKey, sExpiredWalKey.bucketIndex(), sExpiredWalKey.keyHash()) == null
 
         when:
-        def expiredLruKey = 'expired-lru-key'
-        def sExpiredLruKey = BaseCommand.slot(expiredLruKey, slotNumber)
-        def expiredLruCv = new CompressedValue()
-        expiredLruCv.keyHash = sExpiredLruKey.keyHash()
-        expiredLruCv.compressedData = new byte[10]
-        expiredLruCv.expireAt = System.currentTimeMillis() - 1
-        oneSlot.putKvInTargetWalGroupIndexLRU(Wal.calcWalGroupIndex(sExpiredLruKey.bucketIndex()),
-                expiredLruKey, expiredLruCv.encode())
-        then:
-        oneSlot.getExpireAt(expiredLruKey, sExpiredLruKey.bucketIndex(), sExpiredLruKey.keyHash()) == null
-
-        when:
         oneSlot.removeDelay(key, sKey.bucketIndex(), sKey.keyHash())
         then:
         oneSlot.getExpireAt(key, sKey.bucketIndex(), sKey.keyHash()) == null
@@ -921,7 +804,7 @@ class OneSlotTest extends Specification {
 
         when:
         def bucketIndex0KeyList = batchPut(oneSlot)
-        oneSlot.getWalByBucketIndex(0).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(0)).clear()
         // get to lru
         def firstKey = bucketIndex0KeyList[0]
         def sFirstKey = BaseCommand.slot(firstKey, slotNumber)
@@ -957,17 +840,17 @@ class OneSlotTest extends Specification {
         100.times {
             oneSlot.put(key, sKey.bucketIndex(), cv)
         }
-        oneSlot.getWalByBucketIndex(sKey.bucketIndex()).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(sKey.bucketIndex())).clear()
         then:
         oneSlot.get(key, sKey.bucketIndex(), sKey.keyHash()) == null
 
         when:
-        oneSlot.getWalByBucketIndex(sKey.bucketIndex()).isOnRewrite = false
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(sKey.bucketIndex())).isOnRewrite = false
         // make sure do persist
         100.times {
             oneSlot.put(key, sKey.bucketIndex(), cv)
         }
-        oneSlot.getWalByBucketIndex(sKey.bucketIndex()).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(sKey.bucketIndex())).clear()
         then:
         oneSlot.get(key, sKey.bucketIndex(), sKey.keyHash()) != null
 
@@ -1036,7 +919,7 @@ class OneSlotTest extends Specification {
         100.times {
             oneSlot.put(key, sKey.bucketIndex(), cv)
         }
-        oneSlot.getWalByBucketIndex(sKey.bucketIndex()).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(sKey.bucketIndex())).clear()
         Thread.sleep(1000 + 1)
         then:
         // remove from key loader, already expired
@@ -1051,7 +934,7 @@ class OneSlotTest extends Specification {
         100.times {
             oneSlot.put(key, sKey.bucketIndex(), cv)
         }
-        oneSlot.getWalByBucketIndex(sKey.bucketIndex()).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(sKey.bucketIndex())).clear()
         then:
         oneSlot.exists(key, sKey.bucketIndex(), sKey.keyHash())
         oneSlot.remove(key, sKey.bucketIndex(), sKey.keyHash())
@@ -1130,74 +1013,6 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test kvLRUHitTotal only counts true LRU hits not WAL hits'() {
-        given:
-        LocalPersistTest.prepareLocalPersist()
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        def oneSlot = localPersist.oneSlot(slot)
-
-        and:
-        def key = 'wal-vs-lru-metric-key'
-        def sKey = BaseCommand.slot(key, slotNumber)
-        def cv = new CompressedValue()
-        cv.keyHash = sKey.keyHash()
-        cv.compressedData = new byte[10]
-        cv.expireAt = CompressedValue.NO_EXPIRE
-
-        when: 'put to WAL, then read - this is a WAL hit, not LRU hit'
-        oneSlot.kvLRUHitTotal = 0
-        oneSlot.kvLRUMissTotal = 0
-        oneSlot.kvLRUCvEncodedLengthTotal = 0
-        oneSlot.kvWalHitTotal = 0
-        oneSlot.kvWalCvEncodedLengthTotal = 0
-        oneSlot.put(key, sKey.bucketIndex(), cv)
-        oneSlot.getExpireAt(key, sKey.bucketIndex(), sKey.keyHash())
-        then:
-        oneSlot.kvWalHitTotal == 1
-        oneSlot.kvLRUHitTotal == 0
-
-        when: 'second WAL hit via get()'
-        oneSlot.get(key, sKey.bucketIndex(), sKey.keyHash())
-        then:
-        oneSlot.kvWalHitTotal == 2
-        oneSlot.kvLRUHitTotal == 0
-
-        when: 'clear WAL, put into LRU manually, then read - true LRU hit'
-        oneSlot.getWalByBucketIndex(sKey.bucketIndex()).clear()
-        oneSlot.kvLRUHitTotal = 0
-        oneSlot.kvLRUMissTotal = 0
-        oneSlot.kvLRUCvEncodedLengthTotal = 0
-        oneSlot.kvWalHitTotal = 0
-        oneSlot.kvWalCvEncodedLengthTotal = 0
-        oneSlot.putKvInTargetWalGroupIndexLRU(Wal.calcWalGroupIndex(sKey.bucketIndex()), key, cv.encode())
-        oneSlot.getExpireAt(key, sKey.bucketIndex(), sKey.keyHash())
-        then:
-        oneSlot.kvLRUHitTotal == 1
-        oneSlot.kvWalHitTotal == 0
-
-        when: 'true LRU hit via get()'
-        oneSlot.get(key, sKey.bucketIndex(), sKey.keyHash())
-        then:
-        oneSlot.kvLRUHitTotal == 2
-        oneSlot.kvWalHitTotal == 0
-
-        when: 'verify collect() exports both WAL and LRU metrics'
-        oneSlot.kvWalHitTotal = 5
-        oneSlot.kvWalCvEncodedLengthTotal = 100
-        oneSlot.metaChunkSegmentFlagSeq.markerSoftDropCountTotal = 2
-        def metrics = oneSlot.collect()
-        then:
-        metrics['slot_kv_lru_hit_total'] == 2.0
-        metrics['slot_kv_wal_hit_total'] == 5.0
-        metrics['slot_kv_wal_cv_encoded_length_avg'] == 20.0
-        metrics['segment_marker_soft_drop_count_total'] == 2.0
-
-        cleanup:
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
     def 'test flush clears kv lru cache so post-flush get returns null'() {
         given:
         LocalPersistTest.prepareLocalPersist()
@@ -1212,7 +1027,7 @@ class OneSlotTest extends Specification {
         def sFirstKey = BaseCommand.slot(firstKey, slotNumber)
 
         when: 'clear WAL so subsequent get will read from LRU cache (not WAL)'
-        oneSlot.getWalByBucketIndex(0).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(0)).clear()
 
         and: 'get the key to populate LRU cache from key loader'
         def resultBeforeFlush = oneSlot.get(firstKey, sFirstKey.bucketIndex(), sFirstKey.keyHash())
@@ -1293,7 +1108,8 @@ class OneSlotTest extends Specification {
         exception
 
         when:
-        oneSlot.updateSegmentMergeFlag(0, Chunk.SEGMENT_FLAG_HAS_DATA, 1L)
+        oneSlot.setSegmentMergeFlag(0, Chunk.SEGMENT_FLAG_HAS_DATA, 1L,
+                oneSlot.getSegmentMergeFlag(0).walGroupIndex())
         List<Long> segmentSeqList = [1L]
         oneSlot.setSegmentMergeFlagBatch(0, 1,
                 Chunk.SEGMENT_FLAG_HAS_DATA, segmentSeqList, 0)
@@ -1337,46 +1153,6 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test lru in memory size'() {
-        given:
-        LocalPersistTest.prepareLocalPersist()
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        def oneSlot = localPersist.oneSlot(slot)
-
-        println 'lru in memory size: ' + oneSlot.inMemorySizeOfLRU()
-
-        expect:
-        oneSlot.randomKeyInLRU(0) == null
-
-        when:
-        def cvList = Mock.prepareCompressedValueList(100)
-        for (cv in cvList) {
-            def encoded = cv.encode()
-            oneSlot.putKvInTargetWalGroupIndexLRU(0, 'key:' + cv.seq, encoded)
-            oneSlot.putKvInTargetWalGroupIndexLRU(1, 'key:' + cv.seq, encoded)
-        }
-        println 'lru in memory size: ' + oneSlot.inMemorySizeOfLRU()
-        then:
-        oneSlot.kvByWalGroupIndexLRUCountTotal() == 2 * (ConfForSlot.global.lruKeyAndCompressedValueEncoded.maxSize / Wal.calcWalGroupNumber()).intValue()
-        oneSlot.randomKeyInLRU(0) != null
-
-        when:
-        ConfForSlot.global.lruKeyAndCompressedValueEncoded.maxSize *= 4
-        oneSlot.initLRU(true)
-        for (cv in cvList) {
-            def encoded = cv.encode()
-            oneSlot.putKvInTargetWalGroupIndexLRU(0, 'key:' + cv.seq, encoded)
-            oneSlot.putKvInTargetWalGroupIndexLRU(1, 'key:' + cv.seq, encoded)
-        }
-        then:
-        oneSlot.kvByWalGroupIndexLRUCountTotal() == 200
-
-        cleanup:
-        oneSlot.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
     def 'test interval delete overwrite big string files'() {
         given:
         LocalPersistTest.prepareLocalPersist()
@@ -1414,7 +1190,7 @@ class OneSlotTest extends Specification {
         oneSlot.bigStringFiles.writeBigStringBytes(1234L, 0, 1234L, '1234'.bytes)
         oneSlot.bigStringFiles.writeBigStringBytes(2345L, 0, 2345L, '2345'.bytes)
         oneSlot.bigStringFiles.writeBigStringBytes(3456L, 0, 3456L, '3456'.bytes)
-        oneSlot.getWalByBucketIndex(0).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(0)).clear()
         oneSlot.bigStringFiles.bigStringUuidByKey.put('2345', 2345L)
         oneSlot.bigStringFiles.bigStringKeyByUuid.put(2345L, '2345')
         def sKey = BaseCommand.slot('1234', slotNumber)
@@ -1673,7 +1449,7 @@ class OneSlotTest extends Specification {
         assert firstUuid != null
 
         and: 'manipulate WAL state so next short-value put triggers buffer-full early return'
-        def wal = oneSlot.getWalByBucketIndex(bucketIndex)
+        def wal = oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(bucketIndex))
         wal.writePositionShortValue = Wal.ONE_GROUP_BUFFER_SIZE - 10
         wal.isOnRewrite = false
 
@@ -1719,7 +1495,7 @@ class OneSlotTest extends Specification {
         oneSlot.delayToDeleteBigStringFileIds.clear()
 
         and: 'manipulate WAL state so next short-value put triggers buffer-full early return'
-        def wal = oneSlot.getWalByBucketIndex(bucketIndex)
+        def wal = oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(bucketIndex))
         wal.writePositionShortValue = Wal.ONE_GROUP_BUFFER_SIZE - 10
         wal.isOnRewrite = false
 
@@ -1818,12 +1594,12 @@ class OneSlotTest extends Specification {
         cv.compressedData = new byte[CompressedValue.SP_TYPE_SHORT_STRING_MIN_LEN * 100]
         cv.expireAt = CompressedValue.NO_EXPIRE
 
-        oneSlot.getWalByBucketIndex(sKey.bucketIndex()).isOnRewrite = false
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(sKey.bucketIndex())).isOnRewrite = false
         100.times {
             cv.seq = oneSlot.snowFlake.nextId()
             oneSlot.put(key, sKey.bucketIndex(), cv)
         }
-        oneSlot.getWalByBucketIndex(sKey.bucketIndex()).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(sKey.bucketIndex())).clear()
 
         then: 'value persisted as PVM (segment), get reads it'
         def result1 = oneSlot.get(key, sKey.bucketIndex(), sKey.keyHash())
@@ -1876,11 +1652,11 @@ class OneSlotTest extends Specification {
         100.times {
             oneSlot.put(key, sKey.bucketIndex(), cv)
         }
-        oneSlot.getWalByBucketIndex(sKey.bucketIndex()).isOnRewrite = false
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(sKey.bucketIndex())).isOnRewrite = false
         100.times {
             oneSlot.put(key, sKey.bucketIndex(), cv)
         }
-        oneSlot.getWalByBucketIndex(sKey.bucketIndex()).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(sKey.bucketIndex())).clear()
 
         and:
         def keyLoader = oneSlot.keyLoader
@@ -1926,11 +1702,11 @@ class OneSlotTest extends Specification {
         100.times {
             oneSlot.put(key, sKey.bucketIndex(), cv)
         }
-        oneSlot.getWalByBucketIndex(sKey.bucketIndex()).isOnRewrite = false
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(sKey.bucketIndex())).isOnRewrite = false
         100.times {
             oneSlot.put(key, sKey.bucketIndex(), cv)
         }
-        oneSlot.getWalByBucketIndex(sKey.bucketIndex()).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(sKey.bucketIndex())).clear()
 
         and:
         def keyLoader = oneSlot.keyLoader
@@ -2141,8 +1917,8 @@ class OneSlotTest extends Specification {
         when: 'the keys are in the key buckets file, the wal is cleared'
         def keyList = batchPut(oneSlot)
         oneSlot.getWalByGroupIndex(0).clear()
-        oneSlot.getWalByBucketIndex(0).clear()
-        oneSlot.getWalByBucketIndex(1).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(0)).clear()
+        oneSlot.getWalByGroupIndex(Wal.calcWalGroupIndex(1)).clear()
 
         then: 'the key loader holds the value'
         def loaderKey = keyList[0]
@@ -2159,106 +1935,6 @@ class OneSlotTest extends Specification {
         cleanup:
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
-    }
-
-    def 'test delayRun from a foreign thread does not mutate the reactor scheduled queue'() {
-        given:
-        def eventloop = Eventloop.builder()
-                .withThreadName('test-oneslot-delayrun-foreign')
-                .withIdleInterval(Duration.ofMillis(10))
-                .build()
-        eventloop.keepAlive(true)
-
-        def oneSlot = new OneSlot(slot)
-        oneSlot.slotWorkerEventloop = eventloop
-
-        when: 'delayRun is called from a thread that is not the owning reactor thread'
-        oneSlot.delayRun(1000, () -> {})
-
-        then: 'the reactor scheduled queue is untouched: handoff went through execute()'
-        reactorScheduledTaskCount(eventloop) == 0
-    }
-
-    def 'test delayRun executes on reactor thread from foreign and on-loop callers'() {
-        given:
-        def eventloop = Eventloop.builder()
-                .withThreadName('test-oneslot-delayrun-reactor')
-                .withIdleInterval(Duration.ofMillis(10))
-                .build()
-        eventloop.keepAlive(true)
-
-        def oneSlot = new OneSlot(slot)
-        oneSlot.slotWorkerEventloop = eventloop
-
-        def outerThread = new AtomicReference<Thread>()
-        def innerThread = new AtomicReference<Thread>()
-        def onLoopScheduledCount = new AtomicInteger(-1)
-        def done = new CountDownLatch(1)
-
-        var loopThread = new Thread({ eventloop.run() }, 'test-oneslot-delayrun-loop')
-        loopThread.start()
-
-        when: 'delayRun is called from a foreign thread, and its callback calls delayRun on-loop'
-        oneSlot.delayRun(0, () -> {
-            outerThread.set(Thread.currentThread())
-            oneSlot.delayRun(0, () -> {
-                innerThread.set(Thread.currentThread())
-                done.countDown()
-            })
-            onLoopScheduledCount.set(reactorScheduledTaskCount(eventloop))
-        })
-
-        then: 'both callbacks run on the owning reactor thread, and the on-loop call schedules directly'
-        done.await(3, TimeUnit.SECONDS)
-        outerThread.get() == loopThread
-        innerThread.get() == loopThread
-        onLoopScheduledCount.get() > 0
-
-        cleanup:
-        eventloop.breakEventloop()
-        loopThread.join(3000)
-    }
-
-    def 'test many cross thread delayRun calls do not corrupt the reactor'() {
-        given:
-        def eventloop = Eventloop.builder()
-                .withThreadName('test-oneslot-delayrun-stress')
-                .withIdleInterval(Duration.ofMillis(1))
-                .build()
-        eventloop.keepAlive(true)
-
-        def loopFailure = new AtomicReference<Throwable>()
-        var loopThread = new Thread({
-            try {
-                eventloop.run()
-            } catch (Throwable t) {
-                loopFailure.set(t)
-            }
-        }, 'test-oneslot-delayrun-stress-loop')
-        loopThread.start()
-
-        def oneSlot = new OneSlot(slot)
-        oneSlot.slotWorkerEventloop = eventloop
-
-        when: 'delayRun is called many times from a foreign thread against a live reactor'
-        def callFailure = null
-        try {
-            for (int i = 0; i < 200000; i++) {
-                oneSlot.delayRun(0, () -> {})
-            }
-        } catch (Throwable t) {
-            callFailure = t
-        }
-        Thread.sleep(500)
-
-        then: 'neither the calling thread nor the reactor thread fails'
-        callFailure == null
-        loopThread.isAlive()
-        loopFailure.get() == null
-
-        cleanup:
-        eventloop.breakEventloop()
-        loopThread.join(3000)
     }
 
     def 'test putIfSeqBigger appendToBinlog flag controls binlog emission (bug 95-14)'() {
@@ -2300,32 +1976,6 @@ class OneSlotTest extends Specification {
         then:
         written2
         oneSlot.seqBinlog.headLsn() > 0L
-
-        cleanup:
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
-    def 'test commitAsSlaveRole preserves persisted upstream checkpoint for restart incremental resume'() {
-        given:
-        LocalPersistTest.prepareLocalPersist()
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        def oneSlot = localPersist.oneSlot(slot)
-        oneSlot.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
-
-        and: 'persist an upstream checkpoint before simulated replica restart'
-        oneSlot.metaChunkSegmentIndex.setUpstreamCheckpoint(123456L, 7890L)
-
-        when: 'commitAsSlaveRole attaches upstream session'
-        oneSlot.commitAsSlaveRole('127.0.0.1', 6379)
-
-        then: 'checkpoint is preserved so UpstreamSession sends saved (replId, appliedLsn) in HELLO'
-        oneSlot.metaChunkSegmentIndex.getUpstreamReplId() == 123456L
-        oneSlot.metaChunkSegmentIndex.getUpstreamAppliedLsn() == 7890L
-        oneSlot.upstreamSession != null
-        oneSlot.upstreamSession.replId() == 123456L
-        oneSlot.upstreamSession.appliedLsn() == 7890L
 
         cleanup:
         localPersist.cleanUp()

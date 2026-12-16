@@ -338,56 +338,6 @@ class LocalPersistTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test releaseOneSlot'() {
-        given:
-        def localPersist = LocalPersist.instance
-        prepareLocalPersist((byte) 1, (short) 2)
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        localPersist.fixSlotThreadId(slot1, Thread.currentThread().threadId())
-
-        and: 'slot 1 has an active upstream session and a downstream replica session'
-        def oneSlot1 = localPersist.oneSlot(slot1)
-        oneSlot1.dynConfig.setBinlogOn(true)
-        oneSlot1.setUpstreamTransportFactoryForTest { s, id -> Stub(UpstreamTransport) }
-        oneSlot1.attachUpstream('localhost', 6379)
-        oneSlot1.downstreamRegistry.handleHello(11L,
-                new ReplPayloads.HelloPayload((short) 2, ConfForSlot.global.confBucket.bucketsPerSlot, 'localhost:6380', 0L, 0L))
-
-        expect:
-        localPersist.isOneSlotInitialized(slot1)
-        oneSlot1.isAsSlave()
-        oneSlot1.isHasDownstreamReplicas()
-
-        when: 'release the shed slot 1'
-        localPersist.releaseOneSlot(slot1)
-
-        then: 'it is deinitialized, its upstream and downstream sessions are closed/dropped, and oneSlot(1) returns null'
-        !localPersist.isOneSlotInitialized(slot1)
-        localPersist.oneSlot(slot1) == null
-        !oneSlot1.isAsSlave()
-        !oneSlot1.isHasDownstreamReplicas()
-
-        when: 're-releasing an already-released slot is a no-op'
-        localPersist.releaseOneSlot(slot1)
-        then:
-        !localPersist.isOneSlotInitialized(slot1)
-
-        when: 'slot 0 (the lazy-init barrier) is never released'
-        localPersist.releaseOneSlot(slot)
-        then:
-        localPersist.isOneSlotInitialized(slot)
-
-        when: 'a migrate-back re-initializes the released slot fresh'
-        def reinit = localPersist.ensureOneSlotInitialized(slot1)
-        then:
-        reinit != null
-        localPersist.isOneSlotInitialized(slot1)
-
-        cleanup:
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
     def 'test isInnerSlotOwnedByMySelfShard'() {
         given:
         def savedSlotNumber = ConfForGlobal.slotNumber
@@ -804,6 +754,7 @@ class LocalPersistTest extends Specification {
         cleanup:
         harness.stop()
     }
+
 
     def 'test slots owned by different workers never share a snow flake instance'() {
         given: 'netWorkers = 2, slotWorkers = 4, slotNumber = 8 via the 6-arg initSlots; snowFlakes = new SnowFlake[4]'

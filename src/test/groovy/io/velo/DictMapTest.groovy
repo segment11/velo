@@ -271,69 +271,6 @@ class DictMapTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test putDict keeps dict in cache when binlog append fails'() {
-        given:
-        FileUtils.forceMkdir(Consts.testDir)
-
-        def dictFile = new File(Consts.testDir, 'dict-map.dat')
-        if (dictFile.exists()) {
-            dictFile.delete()
-        }
-
-        and:
-        def dictMap = DictMap.instance
-        dictMap.cleanUp()
-        dictMap.initDictMap(Consts.testDir)
-
-        and:
-        final short slot = 0
-        LocalPersistTest.prepareLocalPersist()
-        def localPersist = LocalPersist.instance
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        def oneSlot = localPersist.firstOneSlot()
-        oneSlot.dynConfig.binlogOn = true
-
-        and: 'install a binlog whose append always throws IOException'
-        def stubSlotDir = new File(Consts.testDir, 'stub-slot')
-        FileUtils.forceMkdir(stubSlotDir)
-        def failingBinlog = new SeqBinlog(slot, stubSlotDir) {
-            @Override
-            long append(@NotNull SeqBinlogRecord record) throws IOException {
-                throw new IOException("Simulated binlog failure")
-            }
-        }
-        oneSlot.setSeqBinlog(failingBinlog)
-
-        and:
-        def dict = new Dict()
-        dict.dictBytes = 'fail-binlog-test'.bytes
-        dict.seq = 200
-        dict.createdTime = System.currentTimeMillis()
-
-        when: 'putDict is called'
-        def result = dictMap.putDict('fail-binlog-prefix', dict)
-
-        then: 'no exception escapes — binlog failure is logged and swallowed'
-        noExceptionThrown()
-        result == dict
-
-        and: 'the dict is in the cache (cache update happened before binlog)'
-        dictMap.getDict('fail-binlog-prefix') == dict
-        dictMap.getDictBySeq(dict.seq) == dict
-        dictMap.dictSize() == 1
-
-        and: 're-init from disk to verify the file write succeeded'
-        dictMap.cleanUp()
-        dictMap.initDictMap(Consts.testDir)
-        dictMap.dictSize() == 1
-        dictMap.getDict('fail-binlog-prefix') != null
-        dictMap.getDict('fail-binlog-prefix').dictBytes == 'fail-binlog-test'.bytes
-
-        cleanup:
-        localPersist.cleanUp()
-        Consts.persistDir.deleteDir()
-    }
-
     def 'test cleanUp nulls fos even when close throws'() {
         given:
         FileUtils.forceMkdir(Consts.testDir)

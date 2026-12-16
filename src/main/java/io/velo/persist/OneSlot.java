@@ -7,7 +7,6 @@ import io.activej.config.Config;
 import io.activej.eventloop.Eventloop;
 import io.activej.promise.Promise;
 import io.activej.promise.SettablePromise;
-import io.activej.reactor.Reactor;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.velo.CompressedValue;
@@ -65,7 +64,6 @@ import java.util.Map;
 import java.util.Random;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.BiFunction;
 
 import static io.activej.config.converter.ConfigConverters.ofBoolean;
 import static io.velo.persist.Chunk.SegmentFlag;
@@ -382,16 +380,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         return downstreamRegistry;
     }
 
-    /**
-     * Replaces the downstream registry. Test only.
-     *
-     * @param downstreamRegistry the downstream registry to install
-     */
-    @TestOnly
-    public void setDownstreamRegistry(@Nullable DownstreamRegistry downstreamRegistry) {
-        this.downstreamRegistry = downstreamRegistry;
-    }
-
     private volatile @Nullable UpstreamSession upstreamSession;
 
     /**
@@ -414,20 +402,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         this.upstreamSession = upstreamSession;
     }
 
-    @TestOnly
-    private @Nullable BiFunction<Short, Long, UpstreamTransport> upstreamTransportFactoryForTest;
-
-    /**
-     * Installs an optional test transport factory used by {@link #attachUpstream(String, int)}
-     * instead of opening a real {@link TcpClient}. Test only.
-     *
-     * @param factory factory receiving {@code (slot, masterUuid)} and returning an {@link UpstreamTransport}
-     */
-    @TestOnly
-    public void setUpstreamTransportFactoryForTest(@Nullable BiFunction<Short, Long, UpstreamTransport> factory) {
-        this.upstreamTransportFactoryForTest = factory;
-    }
-
     /**
      * Returns whether this slot is currently acting as a slave (has an attached upstream session).
      *
@@ -435,15 +409,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      */
     public boolean isAsSlave() {
         return upstreamSession != null;
-    }
-
-    /**
-     * Returns whether this slot is currently acting as a master (no upstream session attached).
-     *
-     * @return {@code true} if no upstream replication session is attached
-     */
-    public boolean isAsMaster() {
-        return upstreamSession == null;
     }
 
     /**
@@ -491,13 +456,8 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                 ? dynConfig.getLongValue("repl_connect_timeout_millis", 5000)
                 : 5000L;
         UpstreamTransport transport;
-        TcpClient tcpClient = null;
-        if (upstreamTransportFactoryForTest != null) {
-            transport = upstreamTransportFactoryForTest.apply(slot, masterUuid);
-        } else {
-            tcpClient = new TcpClient(slot, slotWorkerEventloop, connectTimeoutMs);
-            transport = tcpClient;
-        }
+        TcpClient tcpClient = new TcpClient(slot, slotWorkerEventloop, connectTimeoutMs);
+        transport = tcpClient;
 
         UpstreamSession.CheckpointStore checkpointStore = new UpstreamSession.CheckpointStore() {
             @Override
@@ -563,9 +523,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                 UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES,
                 null);
         holder[0] = session;
-        if (tcpClient != null) {
-            tcpClient.setUpstreamSession(session);
-        }
+        tcpClient.setUpstreamSession(session);
         this.upstreamSession = session;
         session.start();
         log.warn("Repl attached upstream session, host={}, port={}, slot={}, sessionId={}",
@@ -664,29 +622,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     public boolean isOwnedByCurrentThread() {
         var o = owner;
         return o != null && o.isOwnerThread();
-    }
-
-    /**
-     * Schedules the given runnable to run on this slot's event loop after the given delay.
-     * Hands off via {@link Eventloop#execute} when called from a foreign thread because
-     * {@link Eventloop#delay} mutates an unsynchronized priority queue.
-     *
-     * @param millis   the delay in milliseconds
-     * @param runnable the work to run
-     */
-    public void delayRun(int millis, @NotNull Runnable runnable) {
-        var loop = slotWorkerEventloop;
-        // for unit test
-        if (loop == null) {
-            return;
-        }
-
-        if (Reactor.getCurrentReactorOrNull() == loop) {
-            loop.delay(millis, runnable);
-            return;
-        }
-
-        loop.execute(() -> loop.delay(millis, runnable));
     }
 
     final ArrayList<HandlerWhenCvExpiredOrDeleted> handlersRegisteredList = new ArrayList<>();
@@ -838,23 +773,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         return n;
     }
 
-    /**
-     * Puts an encoded compressed value into the given WAL group's LRU cache. Test only.
-     *
-     * @param walGroupIndex the WAL group index
-     * @param key           the key
-     * @param cvEncoded     the encoded compressed value bytes
-     */
-    @TestOnly
-    public void putKvInTargetWalGroupIndexLRU(int walGroupIndex, @NotNull String key, byte[] cvEncoded) {
-        var lru = kvByWalGroupIndexLRU.get(walGroupIndex);
-        if (lru == null) {
-            return;
-        }
-
-        lru.put(key, cvEncoded);
-    }
-
     @VisibleForTesting
     long kvLRUHitTotal = 0;
     @VisibleForTesting
@@ -974,17 +892,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
-     * Returns the WAL owning the given bucket index.
-     *
-     * @param bucketIndex the bucket index
-     * @return the WAL for that bucket's group
-     */
-    public Wal getWalByBucketIndex(int bucketIndex) {
-        var walGroupIndex = Wal.calcWalGroupIndex(bucketIndex);
-        return walArray[walGroupIndex];
-    }
-
-    /**
      * Returns the WAL for the given WAL group index.
      *
      * @param walGroupIndex the WAL group index
@@ -1069,15 +976,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     MetaChunkSegmentIndex metaChunkSegmentIndex;
 
     /**
-     * Returns the chunk segment index metadata store.
-     *
-     * @return the meta chunk segment index
-     */
-    public MetaChunkSegmentIndex getMetaChunkSegmentIndex() {
-        return metaChunkSegmentIndex;
-    }
-
-    /**
      * Returns the current chunk write segment index. Visible for testing.
      *
      * @return the current write segment index
@@ -1129,16 +1027,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      */
     public @Nullable SeqBinlog getSeqBinlog() {
         return seqBinlog;
-    }
-
-    /**
-     * Sets the sequential replication binlog. Test only.
-     *
-     * @param seqBinlog the sequential binlog to use
-     */
-    @TestOnly
-    public void setSeqBinlog(@Nullable SeqBinlog seqBinlog) {
-        this.seqBinlog = seqBinlog;
     }
 
     /**
@@ -1204,15 +1092,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     private final TaskChain taskChain = new TaskChain();
-
-    /**
-     * Returns the task chain that runs periodic maintenance tasks for this slot.
-     *
-     * @return the task chain
-     */
-    public TaskChain getTaskChain() {
-        return taskChain;
-    }
 
     /**
      * Runs one tick of periodic tasks, including the task chain and chunk-file truncation checks.
@@ -1293,28 +1172,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
     @TestOnly
     boolean intervalDeleteOverwriteBigStringFilesForceThrowForTest = false;
-
-    @TestOnly
-    boolean resetAsSlaveForceThrowAfterFenceForTest = false;
-
-    @TestOnly
-    boolean commitPreparedAsMasterForceThrowForTest = false;
-
-    /**
-     * @param value true to inject a demotion failure immediately after fencing
-     */
-    @TestOnly
-    public void setResetAsSlaveForceThrowAfterFenceForTest(boolean value) {
-        resetAsSlaveForceThrowAfterFenceForTest = value;
-    }
-
-    /**
-     * @param value true to inject a prepared-promotion commit failure
-     */
-    @TestOnly
-    public void setCommitPreparedAsMasterForceThrowForTest(boolean value) {
-        commitPreparedAsMasterForceThrowForTest = value;
-    }
 
     void intervalDeleteOverwriteBigStringFiles() {
         // unit test
@@ -2785,19 +2642,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
-     * Updates a single segment's merge flag, preserving its existing WAL group index. Test only.
-     *
-     * @param segmentIndex the segment index
-     * @param flagByte     the new flag byte
-     * @param segmentSeq   the new segment sequence
-     */
-    @TestOnly
-    public void updateSegmentMergeFlag(int segmentIndex, byte flagByte, long segmentSeq) {
-        var segmentFlag = getSegmentMergeFlag(segmentIndex);
-        setSegmentMergeFlag(segmentIndex, flagByte, segmentSeq, segmentFlag.walGroupIndex());
-    }
-
-    /**
      * Sets a single segment's merge flag with the given WAL group index.
      *
      * @param segmentIndex  the segment index
@@ -2857,9 +2701,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      */
     public void commitAsMasterRole(long newReplId) throws IOException {
         checkOwner();
-        if (commitPreparedAsMasterForceThrowForTest) {
-            throw new IOException("Commit prepared master forced failure");
-        }
         if (seqBinlog != null) {
             seqBinlog.rebase(newReplId);
         }
@@ -2895,9 +2736,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             if (isCanRead()) {
                 setCanRead(false);
             }
-        }
-        if (resetAsSlaveForceThrowAfterFenceForTest) {
-            throw new IOException("Reset as slave forced failure after fence");
         }
         if (downstreamRegistry != null) {
             downstreamRegistry.closeAll();

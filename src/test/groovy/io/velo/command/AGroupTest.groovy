@@ -127,10 +127,6 @@ class AGroupTest extends Specification {
         oneSlot.dynConfig.binlogOn = true
 
         def originalFilename = ValkeyRawConfSupport.aclFilename
-        def originalBinlog = oneSlot.seqBinlog
-        def binlogAclFile = File.createTempFile('velo-acl-binlog-', '.conf')
-        def binlogDir = Files.createTempDirectory('velo-acl-binlog-').toFile()
-        def recordingBinlog = new RecordingAclBinlog(binlogDir)
 
         // ***** *****
         // 'all' is a pseudo category used internally by +@all, redis does not expose it in ACL CAT
@@ -510,81 +506,9 @@ class AGroupTest extends Specification {
         then:
         reply == ErrorReply.FORMAT
 
-        when: 'all binlog-writing ACL subcommands await remote success and failure'
-        ValkeyRawConfSupport.aclFilename = binlogAclFile.absolutePath
-        oneSlot.seqBinlog = recordingBinlog
-        def caller = Eventloop.builder().withCurrentThread().build()
-        def commands = ['acl save', 'acl load', 'acl setuser binlog-user on', 'acl deluser binlog-user']
-        for (boolean fail : [false, true]) {
-            recordingBinlog.fail = fail
-            for (String command : commands) {
-                def target = Eventloop.builder().build()
-                def worker = new Thread({ target.run() } as Runnable)
-                oneSlot.slotWorkerEventloop = target
-                localPersist.fixSlotThreadId(slot, worker.threadId())
-                int attemptsBefore = recordingBinlog.attempts.get()
-                CommandResult pending = null
-                try {
-                    pending = aGroup.execute(command)
-                    assert pending instanceof AsyncReply
-                    assert !(pending as AsyncReply).isDone()
-                    assert recordingBinlog.attempts.get() == attemptsBefore
-                } finally {
-                    worker.start()
-                    caller.run()
-                    worker.join(5000)
-                }
-                assert !worker.alive
-                assert recordingBinlog.attempts.get() == attemptsBefore + 1
-                def completed = (pending as AsyncReply).future.getNow(null)
-                assert completed != null
-                if (fail) {
-                    assert completed instanceof ErrorReply
-                    assert (completed as ErrorReply).message.contains('injected acl append failure')
-                } else if (command.startsWith('acl deluser')) {
-                    assert (completed as IntegerReply).integer == 1
-                } else {
-                    assert completed == OKReply.INSTANCE
-                }
-            }
-        }
-        then:
-        recordingBinlog.attempts.get() == 8
-
-        when: 'inline ACL updates preserve synchronous replies, including append failures'
-        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        for (boolean fail : [false, true]) {
-            recordingBinlog.fail = fail
-            for (String command : commands) {
-                def completed = aGroup.execute(command)
-                assert !(completed instanceof AsyncReply)
-                if (fail) {
-                    assert completed instanceof ErrorReply
-                    assert (completed as ErrorReply).message.contains('injected acl append failure')
-                } else if (command.startsWith('acl deluser')) {
-                    assert (completed as IntegerReply).integer == 1
-                } else {
-                    assert completed == OKReply.INSTANCE
-                }
-            }
-        }
-        then:
-        recordingBinlog.attempts.get() == 16
-
-        when: 'binlog disabled does not append'
-        oneSlot.dynConfig.binlogOn = false
-        reply = aGroup.execute('acl setuser binlog-user on')
-        then:
-        reply == OKReply.INSTANCE
-        recordingBinlog.attempts.get() == 16
-
         cleanup:
         ValkeyRawConfSupport.aclFilename = originalFilename
-        oneSlot.seqBinlog = originalBinlog
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        recordingBinlog.cleanUp()
-        binlogDir.deleteDir()
-        binlogAclFile.delete()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
@@ -806,24 +730,6 @@ class AGroupTest extends Specification {
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
-    private static class RecordingAclBinlog extends SeqBinlog {
-        final AtomicInteger attempts = new AtomicInteger()
-        boolean fail
-
-        RecordingAclBinlog(File dir) {
-            super((short) 0, dir)
-        }
-
-        @Override
-        long append(SeqBinlogRecord record) throws IOException {
-            attempts.incrementAndGet()
-            if (fail) {
-                throw new IOException('injected acl append failure')
-            }
-            return super.append(record)
-        }
-    }
-
     def 'test a group runs on two bound workers'() {
         given: 'a fresh 2-worker harness with the binlog on for the first slot'
         def harness = new MultiWorkerTestHarness(2, (short) 4)

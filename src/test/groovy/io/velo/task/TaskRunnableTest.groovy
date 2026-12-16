@@ -25,7 +25,6 @@ class TaskRunnableTest extends Specification {
         given:
         final short slot = 0
         def oneSlot = new OneSlot(slot, Consts.slotDir, null, null)
-        oneSlot.taskChain.add(new TaskChainTest.Task1())
 
         OneSlot[] oneSlots = new OneSlot[1]
         oneSlots[0] = oneSlot
@@ -63,9 +62,7 @@ class TaskRunnableTest extends Specification {
         given:
         final short slot = 0
         def oneSlot = new OneSlot(slot, Consts.slotDir, null, null)
-        oneSlot.taskChain.add(new TaskChainTest.Task1())
         def oneSlot2 = new OneSlot((byte) 1, Consts.slotDir, null, null)
-        oneSlot2.taskChain.add(new TaskChainTest.Task1())
 
 
         OneSlot[] oneSlots = new OneSlot[2]
