@@ -92,7 +92,8 @@ public class WGroup extends BaseCommand {
         }
 
         var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
-        // the writes of this session, a cross slot write is done by several slot workers
+        // the writes of this session, a cross slot write is done by several slot workers; the table is
+        // written and cleared by the net worker, this command only reads it
         var lastLsnBySlot = veloUserData.getLastLsnBySlot();
         if (lastLsnBySlot.isEmpty()) {
             // Redis waits on offset 0 for a client without writes, satisfied by every online replica.
@@ -118,7 +119,7 @@ public class WGroup extends BaseCommand {
             targets.add(new SlotTarget(entry.getKey(), registry, entry.getValue()));
         }
         if (targets.isEmpty()) {
-            veloUserData.clearLastLsnBySlot();
+            // nothing to wait for; the net worker clears the table when it writes this reply
             return IntegerReply.REPLY_0;
         }
 
@@ -154,8 +155,8 @@ public class WGroup extends BaseCommand {
             for (var timer : timers) {
                 timer.cancel();
             }
-            // the writes of this session are answered by this reply
-            veloUserData.clearLastLsnBySlot();
+            // the writes of this session are answered by this reply; the net worker clears the table
+            // when it serialises it, never the slot worker that settled the wait
             asyncReply.complete(new IntegerReply(caughtUpReplicas.get().size()));
         };
 

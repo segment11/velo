@@ -617,6 +617,7 @@ public class MultiWorkerServer extends Launcher {
 
             if (result instanceof Reply reply && !(reply instanceof ErrorReply)) {
                 applyAttributions(request, socket);
+                clearWaitTableIfWait(request, socket);
             }
 
             if (veloUserData.replyMode != VeloUserDataInSocket.ReplyMode.on) {
@@ -704,6 +705,7 @@ public class MultiWorkerServer extends Launcher {
             var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
             if (e == null && reply != null && !(reply instanceof ErrorReply)) {
                 applyAttributions(request, socket);
+                clearWaitTableIfWait(request, socket);
             }
 
             if (veloUserData.replyMode != VeloUserDataInSocket.ReplyMode.on) {
@@ -727,6 +729,7 @@ public class MultiWorkerServer extends Launcher {
             var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
             if (e == null && r != null && !(r instanceof ErrorReply)) {
                 applyAttributions(request, socket);
+                clearWaitTableIfWait(request, socket);
             }
 
             if (veloUserData.replyMode != VeloUserDataInSocket.ReplyMode.on) {
@@ -769,6 +772,23 @@ public class MultiWorkerServer extends Launcher {
         }
     }
 
+    private static final String WAIT_COMMAND = "wait";
+
+    /**
+     * Clears the client's {@code WAIT} table once its {@code WAIT} reply is produced — the writes it
+     * waited for are answered by that reply, so a following {@code WAIT} must not wait for them again.
+     * Runs on the net worker, which owns the table; {@code WAIT} is a pipeline barrier, so the writes of
+     * the pipelined commands before it were already applied when this runs.
+     *
+     * @param request the request whose reply is being produced
+     * @param socket  the client socket, may be null
+     */
+    private static void clearWaitTableIfWait(Request request, ITcpSocket socket) {
+        if (WAIT_COMMAND.equals(request.cmd())) {
+            SocketInspector.createUserDataIfNotSet(socket).clearLastLsnBySlot();
+        }
+    }
+
     /**
      * @param request the request that generated the reply
      * @param reply   the asynchronous reply
@@ -793,7 +813,7 @@ public class MultiWorkerServer extends Launcher {
                 || "readwrite".equals(cmd)
                 // WAIT is a barrier: it has to run after the writes of the preceding pipelined commands,
                 // otherwise it snapshots an incomplete set of writes
-                || "wait".equals(cmd);
+                || WAIT_COMMAND.equals(cmd);
     }
 
     /**

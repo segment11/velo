@@ -333,6 +333,7 @@ class WGroupTest extends Specification {
         and: 'binlog on, so the writes of the session have an lsn'
         oneSlot0.dynConfig.setBinlogOn(true)
         oneSlot1.dynConfig.setBinlogOn(true)
+        def userData = SocketInspector.createUserDataIfNotSet(socket)
 
         and: 'the writes of the session, one per slot'
         long lsn0 = oneSlot0.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(1L, 0L).toRecord())
@@ -366,6 +367,9 @@ class WGroupTest extends Specification {
         def resolved2 = awaitReply(reply2)
         then: 'now the replica is caught up in both slots, so it counts'
         (resolved2 as IntegerReply).integer == 1L
+        // the net worker clears the table when it writes the WAIT reply; execute() has no net worker,
+        // so the spec does it here, exactly as MultiWorkerServer.clearWaitTableIfWait would
+        userData.clearLastLsnBySlot()
 
         when: 'the written slot was released, there is nothing to wait for'
         runOnLoop {
@@ -379,6 +383,76 @@ class WGroupTest extends Specification {
         cleanup:
         RoleController.resetForTest()
         eventloop.breakEventloop()
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test wait still answers from the live table on the spec path and a slot worker never clears it'() {
+        given: 'a slot on its own event loop, binlog on, one append so the session has a write'
+        def socket = SocketInspectorTest.mockTcpSocket()
+        def wGroup = new WGroup(null, null, socket)
+        wGroup.from(BaseCommand.mockAGroup())
+
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+        oneSlot.dynConfig.setBinlogOn(true)
+        long lsn = oneSlot.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(1L, 0L).toRecord())
+
+        def eventloop = Eventloop.builder().withIdleInterval(Duration.ofMillis(20)).build()
+        eventloop.keepAlive(true)
+        def started = new CountDownLatch(1)
+        Thread.start {
+            started.countDown()
+            eventloop.run()
+        }
+        assert started.await(2, TimeUnit.SECONDS)
+        Thread.sleep(50)
+        localPersist.fixSlotThreadId(slot, eventloop.eventloopThread.threadId())
+        oneSlot.slotWorkerEventloop = eventloop
+        def runOnLoop = { Runnable task ->
+            def latch = new CountDownLatch(1)
+            eventloop.execute {
+                try {
+                    task.run()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            assert latch.await(2, TimeUnit.SECONDS)
+        }
+        def userData = SocketInspector.createUserDataIfNotSet(socket)
+
+        when: 'a wait runs through execute, which has no Request and no net worker, with the table seeded the way the net worker seeds it'
+        userData.recordLastLsn(slot, lsn)
+        def reply = wGroup.execute('wait 1 0')
+
+        then: 'it answers from the live table: the seeded write is really waited for'
+        reply instanceof AsyncReply
+        !(reply as AsyncReply).isDone()
+        and: 'the slot worker did not clear the table — that is the net worker job once the reply is written'
+        userData.getLastLsnBySlot() == [(slot): lsn]
+
+        when: 'the wait settles because the registry closed (demotion)'
+        runOnLoop { oneSlot.downstreamRegistry.closeAll() }
+        def resolved = awaitReply(reply)
+
+        then: 'the reply is 0 and the table is still populated — the slot worker that settled the wait did not clear it'
+        (resolved as IntegerReply).integer == 0L
+        userData.getLastLsnBySlot() == [(slot): lsn]
+
+        when: 'a second wait runs before any net worker serialised the first reply'
+        def reply2 = wGroup.execute('wait 1 0')
+
+        then: 'it still sees the write — an empty-table fallback would answer at once'
+        reply2 instanceof AsyncReply
+        !(reply2 as AsyncReply).isDone()
+        ((reply2 as AsyncReply).future.cancel(false))
+
+        cleanup:
+        eventloop.breakEventloop()
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }

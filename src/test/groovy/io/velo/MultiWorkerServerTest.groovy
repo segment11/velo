@@ -21,6 +21,7 @@ import io.velo.reply.OKReply
 import io.velo.reply.Reply
 import io.velo.reply.NullArrayReply
 import io.velo.reply.BulkReply
+import io.velo.reply.IntegerReply
 import io.velo.reply.ErrorReply
 import io.velo.reply.NilReply
 import io.velo.task.TaskRunnable
@@ -2936,7 +2937,12 @@ class MultiWorkerServerTest extends Specification {
      * @return the thread the net worker's reply callback ran on
      */
     private static Thread dispatchCrossWorker(AttributionRig rig, List<List> attributions, Closure<AsyncReply> settle) {
-        def req = new Request(['set'.bytes, 'k'.bytes, 'v'.bytes] as byte[][], false, false)
+        dispatchCrossWorker(rig, new Request(['set'.bytes, 'k'.bytes, 'v'.bytes] as byte[][], false, false), attributions, settle)
+    }
+
+    /** The same dispatch for an arbitrary request. */
+    private static Thread dispatchCrossWorker(AttributionRig rig, Request req, List<List> attributions,
+                                              Closure<AsyncReply> settle) {
         def asyncReply = new AsyncReply()
         def handled = new CountDownLatch(1)
         rig.stubHandler.responder = { r, s ->
@@ -3115,6 +3121,121 @@ class MultiWorkerServerTest extends Specification {
         then:
         modeAfter == VeloUserDataInSocket.ReplyMode.on
         rig.userData().getLastLsnBySlot() == [(slot0): 15L]
+
+        cleanup:
+        rig?.stop()
+    }
+
+    /** Dispatches {@code req} on the single-worker (reused event loop) path; the stub answers {@code resultFactory}. */
+    private static void dispatchSingleWorker(AttributionRig rig, Request req, Closure<Object> resultFactory) {
+        rig.stubHandler.responder = { r, s -> resultFactory.call(r) }
+        def done = new CountDownLatch(1)
+        rig.runOnNet {
+            rig.server.handleRequest(req, rig.socket)
+                    .whenComplete { ByteBuf buf, Exception ex -> done.countDown() }
+        }
+        assert done.await(5, TimeUnit.SECONDS)
+    }
+
+    private static Request waitRequest(String... args) {
+        new Request((['wait'.bytes] + args.collect { it.getBytes(StandardCharsets.UTF_8) }) as byte[][], false, false)
+    }
+
+    def 'test the table is cleared only when the wait reply is written'() {
+        given:
+        def rig = new AttributionRig()
+        short slot0 = 0
+        def seed = { rig.runOnNet { rig.userData().recordLastLsn(slot0, 10L) } }
+        def table = { rig.userData().getLastLsnBySlot() }
+
+        when: 'a wait with a bad arity answers ErrorReply.FORMAT on the multi-worker path'
+        seed()
+        rig.stubHandler.responder = { r, s -> ErrorReply.FORMAT }
+        def fmtDone = new CountDownLatch(1)
+        rig.runOnNet {
+            rig.server.getByteBufPromiseByOtherEventloop(waitRequest('1'), rig.socket, rig.stubHandler, rig.slotLoop)
+                    .whenComplete { ByteBuf buf, Exception ex -> fmtDone.countDown() }
+        }
+        assert fmtDone.await(5, TimeUnit.SECONDS)
+
+        then: 'the table is untouched — the command never waited'
+        table() == [(slot0): 10L]
+
+        when: 'a wait answers asynchronously on the multi-worker path'
+        dispatchCrossWorker(rig, waitRequest('1', '0'), []) { AsyncReply ar -> ar.complete(IntegerReply.REPLY_0) }
+
+        then: 'the net worker cleared the table when it wrote the reply'
+        table().isEmpty()
+
+        when: 'a wait answers synchronously on the multi-worker path'
+        seed()
+        rig.stubHandler.responder = { r, s -> IntegerReply.REPLY_0 }
+        def syncDone = new CountDownLatch(1)
+        rig.runOnNet {
+            rig.server.getByteBufPromiseByOtherEventloop(waitRequest('1', '0'), rig.socket, rig.stubHandler, rig.slotLoop)
+                    .whenComplete { ByteBuf buf, Exception ex -> syncDone.countDown() }
+        }
+        assert syncDone.await(5, TimeUnit.SECONDS)
+
+        then:
+        table().isEmpty()
+
+        when: 'a command other than wait answers'
+        seed()
+        rig.stubHandler.responder = { r, s -> NilReply.INSTANCE }
+        def otherDone = new CountDownLatch(1)
+        rig.runOnNet {
+            rig.server.getByteBufPromiseByOtherEventloop(new Request(['get'.bytes, 'k'.bytes] as byte[][], false, false),
+                    rig.socket, rig.stubHandler, rig.slotLoop)
+                    .whenComplete { ByteBuf buf, Exception ex -> otherDone.countDown() }
+        }
+        assert otherDone.await(5, TimeUnit.SECONDS)
+
+        then: 'only WAIT consumes the writes it waited for'
+        table() == [(slot0): 10L]
+
+        when: 'a wait fails with an exception'
+        dispatchCrossWorker(rig, waitRequest('1', '0'), []) { AsyncReply ar -> ar.completeExceptionally(new RuntimeException('boom')) }
+
+        then:
+        table() == [(slot0): 10L]
+
+        when: 'the single-worker path answers a wait synchronously, then asynchronously'
+        rig.server.isReuseNetWorkerEventloop = true
+        rig.server.requestHandlerArray = [rig.stubHandler] as RequestHandler[]
+        dispatchSingleWorker(rig, waitRequest('1', '0')) { r -> IntegerReply.REPLY_0 }
+        then:
+        table().isEmpty()
+
+        when: 'a wait answers asynchronously on the single-worker path'
+        seed()
+        def asyncWait = new AsyncReply()
+        rig.stubHandler.responder = { r, s -> asyncWait }
+        def asyncDone = new CountDownLatch(1)
+        rig.runOnNet {
+            rig.server.handleRequest(waitRequest('1', '0'), rig.socket)
+                    .whenComplete { ByteBuf buf, Exception ex -> asyncDone.countDown() }
+        }
+        asyncWait.complete(IntegerReply.REPLY_1)
+
+        then: 'the reply was serialised on the net worker, which cleared the table'
+        asyncDone.await(5, TimeUnit.SECONDS)
+        table().isEmpty()
+
+        when: 'a wait answers with an ErrorReply on the single-worker path'
+        seed()
+        dispatchSingleWorker(rig, waitRequest('1')) { r -> ErrorReply.FORMAT }
+        then:
+        table() == [(slot0): 10L]
+
+        when: 'the reply mode is OFF: the wait reply is suppressed, but WAIT still consumed the writes'
+        rig.runOnNet { rig.userData().setReplyMode(VeloUserDataInSocket.ReplyMode.off) }
+        dispatchSingleWorker(rig, waitRequest('1', '0')) { r -> IntegerReply.REPLY_0 }
+        def tableAfterSuppressedWait = table()
+        rig.runOnNet { rig.userData().setReplyMode(VeloUserDataInSocket.ReplyMode.on) }
+
+        then:
+        tableAfterSuppressedWait.isEmpty()
 
         cleanup:
         rig?.stop()
