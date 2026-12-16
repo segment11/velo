@@ -423,6 +423,76 @@ class SlotHubTest extends Specification {
         thrown(IllegalStateException)
     }
 
+    def 'test the hand off counter is monotonic under concurrent cross thread dispatch'() {
+        given: 'four dispatcher threads and a slot owned by a worker none of them runs on'
+        def noLoopSlot = (short) 0
+        def foreignSlot = (short) 1
+        def bound = localPersist.oneSlot(noLoopSlot).getSlotWorkerEventloop()
+        localPersist.oneSlot(noLoopSlot).setSlotWorkerEventloop(null)
+        def before = SlotHub.handoffCount()
+        def dispatcherCount = 4
+        def perDispatcher = 1000
+        def start = new CountDownLatch(1)
+        def done = new CountDownLatch(dispatcherCount)
+        def failures = new java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        def samples = new java.util.concurrent.CopyOnWriteArrayList<Long>()
+
+        when: 'every dispatcher fires 1000 cross-thread hand-offs while the counter is sampled'
+        def dispatchers = (0..<dispatcherCount).collect {
+            Thread.start {
+                try {
+                    start.await()
+                    for (int i = 0; i < perDispatcher; i++) {
+                        SlotHub.invokeFuture(foreignSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn)
+                    }
+                } catch (Throwable t) {
+                    failures.add(t)
+                } finally {
+                    done.countDown()
+                }
+            }
+        }
+        start.countDown()
+        def sampler = Thread.start {
+            for (int i = 0; i < 20; i++) {
+                samples.add(SlotHub.handoffCount())
+                Thread.sleep(1)
+            }
+        }
+        def finished = done.await(60, TimeUnit.SECONDS)
+        sampler.join(5000)
+        def after = SlotHub.handoffCount()
+
+        then: 'no dispatcher failed, and a read never went backwards'
+        finished
+        failures.isEmpty()
+        samples.size() == 20
+        samples.every { it >= before }
+        (0..<samples.size() - 1).every { i -> samples[i + 1] >= samples[i] }
+        and: 'every cross-thread hand-off is counted, so an exact-equality assertion can trust the read'
+        after >= before + dispatcherCount * perDispatcher
+
+        when: 'the three no-crossing branches run against the same counter'
+        def inlineOnOwner = harness.runOnWorker(workerOf(foreignSlot)) {
+            SlotHub.invokeFuture(foreignSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn).join()
+        }
+        def inlineNoLoop = harness.runOnForeignThread {
+            SlotHub.invokeFuture(noLoopSlot, ShardServices.unbound(), { ctx -> 1L } as ShardFn).join()
+        }
+        def rejectedOffReactor = harness.runOnForeignThread {
+            SlotHub.invokeAll([foreignSlot] as Collection<Short>, ShardServices.unbound(),
+                    { ctx -> 1L } as ShardFn)
+        }
+        then: 'none of them is a hand-off, so the counter does not move'
+        inlineOnOwner == 1L
+        inlineNoLoop == 1L
+        rejectedOffReactor.isException()
+        SlotHub.handoffCount() == after
+
+        cleanup:
+        localPersist.oneSlot(noLoopSlot).setSlotWorkerEventloop(bound)
+    }
+
     def 'test handoff count counts only the branches that cross a thread boundary'() {
         given: 'a bound owner-inline slot (foreignSlot) and a no-loop slot (noLoopSlot)'
         def noLoopSlot = (short) 0
