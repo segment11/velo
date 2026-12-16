@@ -1074,4 +1074,40 @@ class ManageCommandTest extends Specification {
         cleanup:
         harness.stop()
     }
+
+    def 'test migrate from sets the import flag through update migration and writes no nodes json'() {
+        given: 'a harness with bound slot event loops'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        def manage = new ManageCommand()
+        ConfForGlobal.clusterEnabled = true
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def multiShard = localPersist.multiShard
+        multiShard.mySelfShard().multiSlotRange.addSingle(0, 16383)
+        multiShard.syncSnapshotForTest()
+        def service = multiShard.getTopologyService()
+        def nodesFile = new File(Consts.persistDir, 'nodes.json')
+        def bytesBefore = nodesFile.bytes
+        def mtimeBefore = nodesFile.lastModified()
+
+        when: 'migrate_from imports slot 0 from a source node, on the slot owner'
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { manage.execute('manage slot 0 migrate_from localhost 7380') })
+
+        then: 'the import repl pair was set up'
+        reply == ClusterxCommand.OK
+
+        and: 'the import flag landed on the published snapshot, not only on the live shard'
+        MultiWorkerTestHarness.awaitTrue {
+            service.current().migration().shardMigration(0).importMigratingSlot() == 0
+        }
+
+        and: 'nodes.json was not written — the migration flag is transient'
+        nodesFile.bytes == bytesBefore
+        nodesFile.lastModified() == mtimeBefore
+
+        cleanup:
+        ConfForGlobal.clusterEnabled = false
+        harness.stop()
+    }
 }

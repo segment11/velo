@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Manages multiple shards in the cluster.
@@ -381,6 +382,21 @@ vars currentEpoch 0 lastVoteEpoch 0
         });
         syncFromWriter(committed);
         initSlotsAgainOnCallingThread();
+    }
+
+    /**
+     * Async twin of {@link #saveMeta()} for Groovy command callers: submits the same persisting mutation to
+     * the writer thread and returns immediately, so a slot worker never waits on the writer.
+     *
+     * @return a future of the committed topology
+     */
+    public @NotNull CompletableFuture<TopologyService.CommittedTopology> saveMetaAsync() {
+        var base = snapshotShards();
+        return topologyService.apply(builder -> {
+            builder.replaceShards(base);
+            builder.setBumpMyEpochOnPersist(true);
+            return builder;
+        });
     }
 
     /**

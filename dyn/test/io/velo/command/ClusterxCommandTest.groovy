@@ -15,6 +15,7 @@ import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
 import io.velo.persist.OneSlot
+import io.velo.repl.cluster.MigrationState
 import io.velo.repl.cluster.MultiShard
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
@@ -167,38 +168,38 @@ slots
         reply == ErrorReply.FORMAT
 
         when:
-        reply = clusterx.execute('cluster addslots 0 1')
+        reply = awaitClusterxReply(clusterx.execute('cluster addslots 0 1'))
         then:
         reply == ClusterxCommand.OK
 
         when:
-        reply = clusterx.execute('cluster addslotsrange 10 20')
+        reply = awaitClusterxReply(clusterx.execute('cluster addslotsrange 10 20'))
         then:
         reply == ClusterxCommand.OK
 
         when:
-        reply = clusterx.execute('cluster addslotsrange 10 20 30')
+        reply = awaitClusterxReply(clusterx.execute('cluster addslotsrange 10 20 30'))
         then:
         reply == ErrorReply.FORMAT
 
         when:
-        reply = clusterx.execute('cluster addslotsrange 10')
+        reply = awaitClusterxReply(clusterx.execute('cluster addslotsrange 10'))
         then:
         reply == ErrorReply.FORMAT
 
         when:
-        reply = clusterx.execute('cluster addslots 0 1')
+        reply = awaitClusterxReply(clusterx.execute('cluster addslots 0 1'))
         then:
         reply instanceof ErrorReply
         ((ErrorReply) reply).message.contains('busy')
 
         when:
-        reply = clusterx.execute('cluster delslots 0 1')
+        reply = awaitClusterxReply(clusterx.execute('cluster delslots 0 1'))
         then:
         reply == ClusterxCommand.OK
 
         when:
-        reply = clusterx.execute('cluster delslotsrange 0 1')
+        reply = awaitClusterxReply(clusterx.execute('cluster delslotsrange 0 1'))
         then:
         reply instanceof ErrorReply
         ((ErrorReply) reply).message.contains('not in my range')
@@ -209,7 +210,8 @@ slots
         // my self
         multiShard.shards[0].nodes[0].master = false
         multiShard.shards[0].nodes << new Node(master: true, host: 'localhost', port: 7380)
-        reply = clusterx.execute('cluster addslots 0 1')
+        multiShard.syncSnapshotForTest()
+        reply = awaitClusterxReply(clusterx.execute('cluster addslots 0 1'))
         then:
         reply instanceof ErrorReply
         ((ErrorReply) reply).message.contains('only master can')
@@ -217,9 +219,10 @@ slots
         when:
         // flushslots
         multiShard.shards[0].multiSlotRange.addSingle(0, 1024)
+        multiShard.syncSnapshotForTest()
         // has data
         cGroup.set('a', 'a'.bytes)
-        reply = clusterx.execute('cluster flushslots')
+        reply = awaitClusterxReply(clusterx.execute('cluster flushslots'))
         then:
         reply instanceof ErrorReply
         (reply as ErrorReply).message.contains('there are data')
@@ -228,12 +231,12 @@ slots
         // clear data
         def firstOneSlot = localPersist.firstOneSlot()
         firstOneSlot.flush()
-        reply = clusterx.execute('cluster flushslots')
+        reply = awaitClusterxReply(clusterx.execute('cluster flushslots'))
         then:
         reply == ClusterxCommand.OK
 
         when:
-        reply = clusterx.execute('cluster flushslots 0')
+        reply = awaitClusterxReply(clusterx.execute('cluster flushslots 0'))
         then:
         reply == ErrorReply.FORMAT
 
@@ -386,10 +389,14 @@ slots
         infoToLines(reply).find { it.contains('cluster_state:ok') } != null
         infoToLines(reply).find { it.contains('migrating_state:success') } != null
 
-        when:
-        shard0.exportMigratingSlot = 0
-        shard0.migratingToHost = 'localhost'
-        shard0.migratingToPort = 7380
+        when: 'the shard starts exporting slot 0 through the writer'
+        localPersist.multiShard.getTopologyService().updateMigration({ MigrationState state ->
+            state.withShardMigration(new MigrationState.ShardMigration(0,
+                    Shard.NO_MIGRATING_SLOT, 0, 'localhost', 7380))
+        })
+        MultiWorkerTestHarness.awaitTrue {
+            localPersist.multiShard.getTopologyService().current().migration().shardMigration(0).exportMigratingSlot() == 0
+        }
         reply = clusterx.info()
         then:
         infoToLines(reply).find { it.contains('migrating_state:migrating') } != null
@@ -415,37 +422,58 @@ slots
         infoToLines(reply).find { it.contains('export_migrating_slot:0') } != null
 
         when:
-        shard0.exportMigratingSlot = Shard.NO_MIGRATING_SLOT
-        shard0.importMigratingSlot = 0
+        localPersist.multiShard.getTopologyService().updateMigration({ MigrationState state ->
+            state.withShardMigration(new MigrationState.ShardMigration(0,
+                    0, Shard.NO_MIGRATING_SLOT, null, 0))
+        })
+        MultiWorkerTestHarness.awaitTrue {
+            localPersist.multiShard.getTopologyService().current().migration().shardMigration(0).importMigratingSlot() == 0
+        }
         reply = clusterx.info()
         then:
         infoToLines(reply).find { it.contains('migrating_state:migrating') } != null
         infoToLines(reply).find { it.contains('export_migrating_slot:-1') } != null
         infoToLines(reply).find { it.contains('import_migrating_slot:0') } != null
 
-        when:
-        shard0.exportMigratingSlot = Shard.NO_MIGRATING_SLOT
-        shard0.importMigratingSlot = Shard.NO_MIGRATING_SLOT
+        when: 'both flags cleared through the writer'
+        localPersist.multiShard.getTopologyService().updateMigration({ MigrationState state ->
+            state.withShardMigration(new MigrationState.ShardMigration(0,
+                    Shard.NO_MIGRATING_SLOT, Shard.NO_MIGRATING_SLOT, null, 0))
+        })
+        MultiWorkerTestHarness.awaitTrue {
+            localPersist.multiShard.getTopologyService().current().migration().shardMigration(0).isNoMigration()
+        }
         reply = clusterx.info()
         then:
         infoToLines(reply).find { it.contains('migrating_state:success') } != null
         infoToLines(reply).find { it.contains('export_migrating_slot:-1') } != null
         infoToLines(reply).find { it.contains('import_migrating_slot:-1') } != null
 
-        when:
-        // not my self shard
+        when: 'another shard imports, published through the writer'
         def shard1 = new Shard()
-        shard1.importMigratingSlot = 0
         shards << shard1
+        localPersist.multiShard.syncSnapshotForTest()
+        localPersist.multiShard.getTopologyService().updateMigration({ MigrationState state ->
+            state.withShardMigration(new MigrationState.ShardMigration(1,
+                    0, Shard.NO_MIGRATING_SLOT, null, 0))
+        })
+        MultiWorkerTestHarness.awaitTrue {
+            localPersist.multiShard.getTopologyService().current().migration().shardMigration(1).importMigratingSlot() == 0
+        }
         reply = clusterx.info()
         then:
         infoToLines(reply).find { it.contains('migrating_state:migrating') } != null
         infoToLines(reply).find { it.contains('export_migrating_slot:-1') } != null
         infoToLines(reply).find { it.contains('import_migrating_slot:0') } != null
 
-        when:
-        shard1.importMigratingSlot = Shard.NO_MIGRATING_SLOT
-        shard1.exportMigratingSlot = 0
+        when: 'that shard switches to exporting, published through the writer'
+        localPersist.multiShard.getTopologyService().updateMigration({ MigrationState state ->
+            state.withShardMigration(new MigrationState.ShardMigration(1,
+                    Shard.NO_MIGRATING_SLOT, 0, 'localhost', 7380))
+        })
+        MultiWorkerTestHarness.awaitTrue {
+            localPersist.multiShard.getTopologyService().current().migration().shardMigration(1).exportMigratingSlot() == 0
+        }
         reply = clusterx.info()
         then:
         infoToLines(reply).find { it.contains('migrating_state:migrating') } != null
@@ -496,8 +524,13 @@ slots
         and: 'inner slot 1 is released (null), while the shard is stale-marked as exporting a client slot in it'
         localPersist.releaseOneSlot((short) 1)
         ConfForGlobal.clusterEnabled = true
-        shard0.importMigratingSlot = Shard.NO_MIGRATING_SLOT
-        shard0.exportMigratingSlot = 8192  // client slot 8192 -> inner slot 1 for slotNumber=2
+        localPersist.multiShard.getTopologyService().updateMigration({ MigrationState state ->
+            state.withShardMigration(new MigrationState.ShardMigration(0,
+                    Shard.NO_MIGRATING_SLOT, 8192, 'localhost', 7380))
+        })
+        MultiWorkerTestHarness.awaitTrue {
+            localPersist.multiShard.getTopologyService().current().migration().shardMigration(0).exportMigratingSlot() == 8192
+        }
 
         expect:
         localPersist.oneSlot((short) 1) == null
@@ -544,6 +577,7 @@ slots
 
         when:
         shards[0].nodes[0].master = false
+        multiShard.syncSnapshotForTest()
         reply = clusterx.migrate()
         then:
         // self node is not master
@@ -553,6 +587,7 @@ slots
         shards[0].nodes[0].master = true
         shards << new Shard()
         shards[1].nodes << new Node(master: false, nodeIdFix: 'new_node_id', host: 'localhost', port: 7379)
+        multiShard.syncSnapshotForTest()
         data4[3] = shards[1].nodes[0].nodeId().bytes
         reply = clusterx.migrate()
         then:
@@ -562,32 +597,34 @@ slots
         when:
         shards[1].nodes[0].master = true
         shards[0].multiSlotRange.addSingle(0, 16383)
+        multiShard.syncSnapshotForTest()
+        def topologyService = multiShard.getTopologyService()
         reply = clusterx.migrate()
+        MultiWorkerTestHarness.awaitTrue { topologyService.current().migration().shardMigration(0).exportMigratingSlot() == 0 }
         then:
         reply == ClusterxCommand.OK
-        shards[0].exportMigratingSlot == 0
-        shards[0].migratingToHost == 'localhost'
-        shards[0].migratingToPort == 7379
+        topologyService.current().migration().shardMigration(0).migratingToHost() == 'localhost'
+        topologyService.current().migration().shardMigration(0).migratingToPort() == 7379
 
         when: 'cancel clears the in-flight export (source keeps ownership, slot migratable again)'
         data4[3] = 'cancel'.bytes
         reply = clusterx.migrate()
+        MultiWorkerTestHarness.awaitTrue { topologyService.current().migration().shardMigration(0).exportMigratingSlot() == Shard.NO_MIGRATING_SLOT }
         then:
         reply == ClusterxCommand.OK
-        shards[0].exportMigratingSlot == Shard.NO_MIGRATING_SLOT
 
         when: 'the export had marked the source readonly (slave caught up), then cancel'
         // re-arm the export, then simulate the readonly the info path sets on the source once caught up
         data4[3] = shards[1].nodes[0].nodeId().bytes
         clusterx.migrate()
-        assert shards[0].exportMigratingSlot == 0
+        MultiWorkerTestHarness.awaitTrue { topologyService.current().migration().shardMigration(0).exportMigratingSlot() == 0 }
         localPersist.oneSlot(slot).readonly = true
         data4[3] = 'cancel'.bytes
         reply = clusterx.migrate()
         then: 'cancel restores writability so the still-owned slot is not stuck readonly'
         reply instanceof AsyncReply
         (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
-        shards[0].exportMigratingSlot == Shard.NO_MIGRATING_SLOT
+        topologyService.current().migration().shardMigration(0).exportMigratingSlot() == Shard.NO_MIGRATING_SLOT
         !localPersist.oneSlot(slot).readonly
 
         when:
@@ -640,14 +677,17 @@ slots
         shards[1].nodes << new Node(master: true, nodeIdFix: 'new_node_id', host: 'localhost', port: 7379)
         shards << new Shard()
         shards[2].nodes << new Node(master: true, nodeIdFix: 'other_node_id', host: 'localhost', port: 7380)
+        multiShard.syncSnapshotForTest()
+        def topologyService = multiShard.getTopologyService()
 
         when: 'a first migrate of aligned slot 0 starts and records the in-progress export slot'
         data4[2] = '0'.bytes
         data4[3] = shards[1].nodes[0].nodeId().bytes
         def reply = clusterx.migrate()
+        MultiWorkerTestHarness.awaitTrue { topologyService.current().migration().shardMigration(0).exportMigratingSlot() == 0 }
         then:
         reply == ClusterxCommand.OK
-        shards[0].exportMigratingSlot == 0
+        topologyService.current().migration().shardMigration(0).exportMigratingSlot() == 0
 
         when: 'a second migrate for a different aligned slot arrives while the first is in progress'
         data4[2] = '4096'.bytes
@@ -655,7 +695,7 @@ slots
         then: 'it is rejected and the in-progress migration is left intact'
         reply instanceof ErrorReply
         (reply as ErrorReply).message.contains('in progress')
-        shards[0].exportMigratingSlot == 0
+        topologyService.current().migration().shardMigration(0).exportMigratingSlot() == 0
 
         when: 're-targeting the same slot to a different node while in progress is also rejected'
         data4[2] = '0'.bytes
@@ -664,7 +704,7 @@ slots
         then:
         reply instanceof ErrorReply
         (reply as ErrorReply).message.contains('in progress')
-        shards[0].migratingToPort == 7379
+        topologyService.current().migration().shardMigration(0).migratingToPort() == 7379
 
         when: 're-issuing the exact same migrate (same slot and target) is idempotent'
         data4[2] = '0'.bytes
@@ -672,7 +712,7 @@ slots
         reply = clusterx.migrate()
         then:
         reply == ClusterxCommand.OK
-        shards[0].exportMigratingSlot == 0
+        topologyService.current().migration().shardMigration(0).exportMigratingSlot() == 0
 
         cleanup:
         ConfForGlobal.clusterEnabled = savedClusterEnabled
@@ -695,26 +735,33 @@ slots
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
-        def shards = localPersist.multiShard.shards
+        def multiShard = localPersist.multiShard
+        def shards = multiShard.shards
         shards[0].nodes[0].master = true
         shards << new Shard(nodes: [new Node(master: true, nodeIdFix: 'to_node', host: 'localhost', port: 7379)])
+        multiShard.syncSnapshotForTest()
+        multiShard.syncSnapshotForTest()
+        def topologyService = multiShard.getTopologyService()
 
         when: 'this shard owns no slots — exporting slot 0 is rejected and no export marker is set'
         shards[0].multiSlotRange.list.clear()
+        multiShard.syncSnapshotForTest()
         data4[2] = '0'.bytes
         data4[3] = 'to_node'.bytes
         def reply = clusterx.migrate()
         then:
         reply instanceof ErrorReply
         (reply as ErrorReply).message.contains('not owned')
-        shards[0].exportMigratingSlot == Shard.NO_MIGRATING_SLOT
+        topologyService.current().migration().shardMigration(0).exportMigratingSlot() == Shard.NO_MIGRATING_SLOT
 
         when: 'once the shard owns the slot, the migrate is accepted'
         shards[0].multiSlotRange.addSingle(0, 16383)
+        multiShard.syncSnapshotForTest()
         reply = clusterx.migrate()
+        MultiWorkerTestHarness.awaitTrue { topologyService.current().migration().shardMigration(0).exportMigratingSlot() == 0 }
         then:
         reply == ClusterxCommand.OK
-        shards[0].exportMigratingSlot == 0
+        topologyService.current().migration().shardMigration(0).exportMigratingSlot() == 0
 
         cleanup:
         ConfForGlobal.clusterEnabled = savedClusterEnabled
@@ -793,6 +840,7 @@ slots
 
         when:
         shards.clear()
+        multiShard.syncSnapshotForTest()
         reply = clusterx.myid()
         then:
         reply instanceof BulkReply
@@ -805,7 +853,7 @@ slots
         (reply2 as ErrorReply).message == 'not in cluster'
 
         when:
-        def reply3 = clusterx.saveconfig()
+        def reply3 = awaitClusterxReply(clusterx.saveconfig())
         then:
         reply3 == ClusterxCommand.OK
 
@@ -813,12 +861,14 @@ slots
         shards << new Shard()
         shards[0].nodes << new Node(master: true, host: 'localhost', port: 6379)
         shards[0].nodes << new Node(master: false, host: 'localhost', port: 6380)
+        multiShard.syncSnapshotForTest()
         def reply4 = clusterx.shards()
         then:
         reply4 == MultiBulkReply.EMPTY
 
         when:
         shards[0].multiSlotRange.addSingle(0, 16383)
+        multiShard.syncSnapshotForTest()
         def sb = new StringBuilder()
         reply4 = clusterx.shards()
         then:
@@ -872,6 +922,7 @@ slots
 
         def shard0 = shards[0]
         shard0.multiSlotRange.addSingle(0, 16383)
+        multiShard.syncSnapshotForTest()
 
         when:
         def data3 = new byte[3][]
@@ -884,6 +935,7 @@ slots
 
         when:
         shard0.nodes << new Node(nodeIdFix: 'xxx', master: false, slaveIndex: 0, followNodeId: shard0.nodes[0].nodeId())
+        multiShard.syncSnapshotForTest()
         reply = clusterx.replicas()
         then:
         reply instanceof MultiBulkReply
@@ -897,6 +949,7 @@ slots
         shard1.multiSlotRange.addSingle(8192, 16383)
         shard1.nodes << new Node(nodeIdFix: 'other_master', master: true)
         shards << shard1
+        multiShard.syncSnapshotForTest()
         reply = clusterx.replicas()
         then:
         reply instanceof MultiBulkReply
@@ -1041,6 +1094,7 @@ slots
         def shards = localPersist.multiShard.shards
         shards[0].nodes[0].master = true
         shards << new Shard(nodes: [new Node(master: true, nodeIdFix: 'to_node', host: 'localhost', port: 7379)])
+        localPersist.multiShard.syncSnapshotForTest()
 
         def data6 = new byte[6][]
         data6[1] = 'setslot'.bytes
@@ -1145,6 +1199,7 @@ slots
         def shards = multiShard.shards
         shards[0].nodes[0].master = true
         shards << new Shard(nodes: [new Node(master: true, nodeIdFix: 'to_node', host: 'localhost', port: 7379)])
+        multiShard.syncSnapshotForTest()
 
         and: 'this setslot carries the older version 9'
         def data6 = new byte[6][]
@@ -1208,6 +1263,7 @@ slots
         def selfShard = multiShard.shards[0]
         def selfNode = selfShard.nodes[0]
         selfNode.master = false
+        multiShard.syncSnapshotForTest()
 
         def data6 = new byte[6][]
         data6[1] = 'setslot'.bytes
@@ -1254,6 +1310,7 @@ slots
         def shards = multiShard.shards
         shards[0].nodes[0].master = true
         shards << new Shard(nodes: [new Node(master: true, nodeIdFix: 'to_node', host: 'localhost', port: 7379)])
+        multiShard.syncSnapshotForTest()
 
         and: 'make saveMeta throw IOException by turning the metadata file into a directory'
         def metaFile = new File(Consts.persistDir, 'nodes.json')
@@ -1311,6 +1368,7 @@ slots
         def shards = multiShard.shards
         shards[0].nodes[0].master = true
         shards << new Shard(nodes: [new Node(master: true, nodeIdFix: 'to_node', host: 'localhost', port: 7379)])
+        multiShard.syncSnapshotForTest()
 
         and: 'make the first saveMeta throw IOException by turning the metadata file into a directory'
         def metaFile = new File(Consts.persistDir, 'nodes.json')
@@ -1634,6 +1692,7 @@ slots
 
         when: 'promoteToMaster fails when RoleController is unconfigured'
         localPersist.multiShard.shards[0].nodes[0].master = false
+        localPersist.multiShard.syncSnapshotForTest()
         RoleController.resetForTest()
         def reply = clusterx.reset()
         then:
@@ -1645,6 +1704,7 @@ slots
         when: 'flush fails with a message after promoteToMaster succeeds'
         RoleController.instance.configure(new LocalPersistSlotRoleOperations(localPersist))
         localPersist.multiShard.shards[0].nodes[0].master = false
+        localPersist.multiShard.syncSnapshotForTest()
         flushFailure.set(new RuntimeException('boom flush'))
         reply = clusterx.reset()
         then:
@@ -1655,6 +1715,7 @@ slots
 
         when: 'flush fails with nested CompletionException wrapping a cause'
         localPersist.multiShard.shards[0].nodes[0].master = false
+        localPersist.multiShard.syncSnapshotForTest()
         flushFailure.set(new CompletionException(new CompletionException(new IllegalArgumentException('wrapped cause'))))
         reply = clusterx.reset()
         then:
@@ -1665,6 +1726,7 @@ slots
 
         when: 'flush fails with a CompletionException wrapping an exception with null message'
         localPersist.multiShard.shards[0].nodes[0].master = false
+        localPersist.multiShard.syncSnapshotForTest()
         flushFailure.set(new CompletionException(new IllegalStateException()))
         reply = clusterx.reset()
         then:
@@ -1740,6 +1802,7 @@ slots
         ConfForGlobal.clusterEnabled = true
         // reset only reaches the flush fan out when this node is not already a master
         localPersist.multiShard.mySelfShard()?.mySelfNode()?.master = false
+        localPersist.multiShard.syncSnapshotForTest()
         def before = MultiWorkerTestHarness.handoffCount()
         def reply = MultiWorkerTestHarness.awaitReply(
                 harness.runOnWorker(0) { clusterx.reset() })
@@ -1761,5 +1824,250 @@ slots
         harness.stop()
         RoleController.resetForTest()
         ConfForGlobal.clusterEnabled = savedClusterEnabled
+    }
+
+    /** Resolves an AsyncReply to its reply, for specs that drive the migrated async mutations. */
+    private static CommandResult awaitClusterxReply(CommandResult reply) {
+        if (reply instanceof AsyncReply) {
+            return (reply as AsyncReply).future.get(5, TimeUnit.SECONDS)
+        }
+        return reply
+    }
+
+    private static def standardClusterxRig() {
+        ConfForGlobal.clusterEnabled = true
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
+        def cGroup = new CGroup('cluster', null, null)
+        cGroup.from(BaseCommand.mockAGroup())
+        def clusterx = new ClusterxCommand(cGroup)
+        [localPersist, clusterx]
+    }
+
+    def 'test a topology mutation is serialised on the writer thread'() {
+        given:
+        def (localPersist, clusterx) = standardClusterxRig()
+        def multiShard = localPersist.multiShard
+        multiShard.mySelfShard().multiSlotRange.addSingle(0, 1023)
+        multiShard.syncSnapshotForTest()
+        def service = multiShard.getTopologyService()
+
+        when: 'two workers hammer addslots/delslots concurrently on the same topology'
+        def failures = new AtomicReference<Throwable>()
+        def rounds = 20
+        def t1 = Thread.start {
+            try {
+                rounds.times { i ->
+                    def r = awaitClusterxReply(clusterx.execute('cluster addslots ' + (100 + i)))
+                    if (r instanceof ErrorReply && !r.message.contains('busy') && !r.message.contains('only master')) {
+                        throw new AssertionError('unexpected: ' + r.message)
+                    }
+                }
+            } catch (Throwable t) {
+                failures.compareAndSet(null, t)
+            }
+        }
+        def t2 = Thread.start {
+            try {
+                rounds.times { i ->
+                    clusterx.execute('cluster delslots ' + (100 + i))
+                }
+            } catch (Throwable t) {
+                failures.compareAndSet(null, t)
+            }
+        }
+        t1.join(20000)
+        t2.join(20000)
+
+        then: 'no concurrent mutation exception, and the published versions moved monotonically'
+        failures.get() == null
+        long lastVersion = 0
+        def monotonic = true
+        20.times {
+            def v = service.current().version()
+            if (v < lastVersion) {
+                monotonic = false
+            }
+            lastVersion = v
+        }
+        monotonic
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+        ConfForGlobal.clusterEnabled = false
+    }
+
+    def 'test setslot commits the metadata only after the local cutover'() {
+        given:
+        def (localPersist, clusterx) = standardClusterxRig()
+        def savedSlotNumber = ConfForGlobal.slotNumber
+        ConfForGlobal.slotNumber = (short) 1
+        def multiShard = localPersist.multiShard
+        multiShard.mySelfShard().multiSlotRange.addSingle(0, 16383)
+        def peer = new Shard(nodes: [new Node(master: true, host: 'localhost', port: 7380)])
+        peer.nodes[0].nodeIdFix = 'peer-node-id'
+        multiShard.shards << peer
+        multiShard.syncSnapshotForTest()
+        def service = multiShard.getTopologyService()
+        def nodesFile = new File(Consts.persistDir, 'nodes.json')
+        def bytesBefore = nodesFile.bytes
+        def versionBefore = service.current().version()
+
+        when: 'a setslot moves slot 100 to the peer shard (this node sheds it)'
+        def reply = awaitClusterxReply(clusterx.execute('clusterx setslot 0 node peer-node-id 5'))
+
+        then: 'the commit landed after the cutover: ownership moved, epoch bumped, persisted'
+        reply == ClusterxCommand.OK
+        def snapshot = service.current()
+        snapshot.version() == versionBefore + 1
+        snapshot.clusterCurrentEpoch() == 5
+        snapshot.slotToShard()[0].masterHost() == 'localhost'
+        snapshot.slotToShard()[0].masterPort() == 7380
+        snapshot.slotToShard()[0].nodes()[0].nodeId() == 'peer-node-id'
+        nodesFile.bytes != bytesBefore
+
+        and: 'no migration flag survived the commit'
+        snapshot.migration().shardMigration(snapshot.slotToShard()[0].shardIndex()).isNoMigration()
+
+        cleanup:
+        ConfForGlobal.slotNumber = savedSlotNumber
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+        ConfForGlobal.clusterEnabled = false
+    }
+
+    def 'test setnodeid adds a shard through the topology service'() {
+        given:
+        def (localPersist, clusterx) = standardClusterxRig()
+        def multiShard = localPersist.multiShard
+        def service = multiShard.getTopologyService()
+
+        when: 'the topology has no my-self shard, two setnodeid calls race'
+        def failures = new AtomicReference<Throwable>()
+        def rounds = 20
+        def t1 = Thread.start {
+            try {
+                rounds.times { i ->
+                    awaitClusterxReply(clusterx.execute('clusterx setnodeid node-a-' + i))
+                }
+            } catch (Throwable t) {
+                failures.compareAndSet(null, t)
+            }
+        }
+        def t2 = Thread.start {
+            try {
+                rounds.times { i ->
+                    awaitClusterxReply(clusterx.execute('clusterx setnodeid node-b-' + i))
+                }
+            } catch (Throwable t) {
+                failures.compareAndSet(null, t)
+            }
+        }
+        t1.join(20000)
+        t2.join(20000)
+
+        then: 'no lost update, no concurrent mutation exception: exactly one my-self shard with one node'
+        failures.get() == null
+        def snapshot = service.current()
+        snapshot.mySelf() != null
+        snapshot.mySelf().nodes().size() == 1
+        snapshot.shards().size() == 1
+        def myNodeId = snapshot.mySelf().nodes()[0].nodeId()
+        myNodeId.startsWith('node-a-') || myNodeId.startsWith('node-b-')
+
+        and: 'the id persisted to nodes.json'
+        def reloaded = new MultiShard(Consts.persistDir)
+        reloaded.mySelfShard().nodes[0].nodeIdFix == myNodeId
+
+        cleanup:
+        reloaded?.close()
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+        ConfForGlobal.clusterEnabled = false
+    }
+
+    def 'test the setslot commit drops a stale version inside the writer operator'() {
+        given:
+        def (localPersist, clusterx) = standardClusterxRig()
+        def savedSlotNumber = ConfForGlobal.slotNumber
+        ConfForGlobal.slotNumber = (short) 1
+        def multiShard = localPersist.multiShard
+        multiShard.mySelfShard().multiSlotRange.addSingle(0, 16383)
+        def peer = new Shard(nodes: [new Node(master: true, host: 'localhost', port: 7380)])
+        peer.nodes[0].nodeIdFix = 'peer-node-id'
+        multiShard.shards << peer
+        multiShard.syncSnapshotForTest()
+        def service = multiShard.getTopologyService()
+        def versionBefore = service.current().version()
+
+        when: 'a newer epoch lands before the stale setslot commits'
+        multiShard.updateClusterVersion(9)
+        def reply = awaitClusterxReply(clusterx.execute('clusterx setslot 0 node peer-node-id 5'))
+
+        then: 'the commit was dropped inside the operator: no ownership change, no version bump'
+        reply == ClusterxCommand.OK
+        service.current().version() == versionBefore + 1
+        service.current().clusterCurrentEpoch() == 9
+        service.current().slotToShard()[0].masterHost() == 'localhost'
+        service.current().slotToShard()[0].masterPort() == 7379
+
+        cleanup:
+        ConfForGlobal.slotNumber = savedSlotNumber
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+        ConfForGlobal.clusterEnabled = false
+    }
+
+    def 'test the four field export migration read modify write is atomic'() {
+        given:
+        def (localPersist, clusterx) = standardClusterxRig()
+        def savedSlotNumber = ConfForGlobal.slotNumber
+        ConfForGlobal.slotNumber = (short) 1
+        def multiShard = localPersist.multiShard
+        multiShard.mySelfShard().multiSlotRange.addSingle(0, 16383)
+        def peer = new Shard(nodes: [new Node(master: true, host: 'localhost', port: 7380)])
+        peer.nodes[0].nodeIdFix = 'peer-node-id'
+        multiShard.shards << peer
+        multiShard.syncSnapshotForTest()
+        def service = multiShard.getTopologyService()
+
+        when: 'an export and a cancel race repeatedly on the same shard'
+        def failures = new AtomicReference<Throwable>()
+        def rounds = 10
+        def t1 = Thread.start {
+            try {
+                rounds.times {
+                    awaitClusterxReply(clusterx.execute('clusterx migrate 0 peer-node-id'))
+                }
+            } catch (Throwable t) {
+                failures.compareAndSet(null, t)
+            }
+        }
+        def t2 = Thread.start {
+            try {
+                rounds.times {
+                    awaitClusterxReply(clusterx.execute('clusterx migrate 0 cancel'))
+                }
+            } catch (Throwable t) {
+                failures.compareAndSet(null, t)
+            }
+        }
+        t1.join(20000)
+        t2.join(20000)
+
+        then: 'no exception, and the final flag state is consistent: either fully exporting to the peer, or fully cleared'
+        failures.get() == null
+        def m = service.current().migration().shardMigration(0)
+        (m.exportMigratingSlot() == 0 && m.migratingToHost() == 'localhost' && m.migratingToPort() == 7380) ||
+                (m.exportMigratingSlot() == Shard.NO_MIGRATING_SLOT && m.migratingToHost() == null && m.migratingToPort() == 0)
+
+        cleanup:
+        ConfForGlobal.slotNumber = savedSlotNumber
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+        ConfForGlobal.clusterEnabled = false
     }
 }

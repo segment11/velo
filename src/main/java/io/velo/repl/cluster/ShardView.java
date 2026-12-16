@@ -92,6 +92,34 @@ public record ShardView(int shardIndex, @NotNull List<SlotRange> slotRanges, @No
         return null;
     }
 
+    /**
+     * Returns the CLUSTER NODES formatted slot range lines for all nodes in this shard, mirroring
+     * {@link Shard#clusterNodesSlotRangeList()} on the published view.
+     *
+     * @return the list of formatted node lines
+     */
+    public @NotNull List<String> clusterNodesSlotRangeList() {
+        List<String> list = new ArrayList<>();
+        if (slotRanges.isEmpty()) {
+            for (var node : nodes) {
+                list.add(node.nodeInfoPrefix() + " - ");
+            }
+        } else {
+            var allSlotRange = slotRanges.stream().map(SlotRange::toString).reduce((a, b) -> a + " " + b).orElse("");
+            for (var node : nodes) {
+                list.add(node.nodeInfoPrefix() + " - " + allSlotRange);
+            }
+        }
+        return list;
+    }
+
+    /**
+     * @return the view of this shard's first master node, or null when the shard has no master
+     */
+    public @Nullable NodeView masterNode() {
+        return firstMaster();
+    }
+
     private @Nullable NodeView firstMaster() {
         for (var node : nodes) {
             if (node.isMaster()) {

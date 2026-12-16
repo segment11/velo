@@ -22,6 +22,7 @@ import io.velo.persist.ChunkWalGroupRebuilder
 import io.velo.persist.LocalPersist
 import io.velo.persist.OneSlot
 import io.velo.persist.Wal
+import io.velo.repl.cluster.MigrationState
 import io.velo.repl.cluster.MultiShard
 import io.velo.repl.cluster.Shard
 import io.velo.repl.support.JedisPoolHolder
@@ -570,7 +571,7 @@ class ManageCommand extends BaseCommand {
      * Handles slot migrate_from, importing data into the local slot from a source node.
      */
     @VisibleForTesting
-    Reply migrateFrom() {
+    CommandResult migrateFrom() {
         // manage slot 0 migrate_from localhost 7379 force
         if (data.length != 6 && data.length != 7) {
             return ErrorReply.FORMAT
@@ -594,11 +595,14 @@ class ManageCommand extends BaseCommand {
         // Reject a new import while a different slot is already being imported into this shard. The shard
         // tracks a single importMigratingSlot; overwriting it would lose the in-flight import's migrating
         // state. The same slot is allowed (idempotent; a host re-point is handled by the repl-pair logic).
-        def importShard = localPersist.multiShard.mySelfShard()
-        if (importShard != null
-                && importShard.importMigratingSlot != Shard.NO_MIGRATING_SLOT
-                && importShard.importMigratingSlot != toClientSlot) {
-            return new ErrorReply('another import migrate is in progress, slot=' + importShard.importMigratingSlot)
+        // The flag lives on the published snapshot's migration state (transient, never persisted).
+        def snapshot = localPersist.multiShard.getTopologyService().current()
+        def importShard = snapshot.mySelf()
+        def importShardMigration = importShard != null ? snapshot.migration().shardMigration(importShard.shardIndex()) : null
+        if (importShardMigration != null
+                && importShardMigration.importMigratingSlot() != Shard.NO_MIGRATING_SLOT
+                && importShardMigration.importMigratingSlot() != toClientSlot) {
+            return new ErrorReply('another import migrate is in progress, slot=' + importShardMigration.importMigratingSlot())
         }
 
         def innerSlot = slotWithKeyHashListParsed.first.slot()
@@ -611,9 +615,16 @@ class ManageCommand extends BaseCommand {
             controlSlot = localPersist.ensureOneSlotInitialized(innerSlot as short)
         }
         def fallback = servicesSnapshot()
+        // the transient flag is published on the writer thread, never written on the slot worker's live bean
+        def topologyServiceForImport = localPersist.multiShard.getTopologyService()
+        def importShardIndex = importShard != null ? importShard.shardIndex() : 0
         SlotHub.invoke(controlSlot.slot(), fallback, { ShardContext ctx ->
-            def mySelfShard = LocalPersist.instance.multiShard.mySelfShard()
-            mySelfShard.importMigratingSlot = toClientSlot
+            topologyServiceForImport.updateMigration({ MigrationState state ->
+                state.withShardMigration(new MigrationState.ShardMigration(importShardIndex,
+                        toClientSlot, state.shardMigration(importShardIndex).exportMigratingSlot(),
+                        state.shardMigration(importShardIndex).migratingToHost(),
+                        state.shardMigration(importShardIndex).migratingToPort()))
+            })
             return null
         } as ShardFn).whenComplete((r, e) -> {
             if (e != null) {
@@ -679,14 +690,24 @@ class ManageCommand extends BaseCommand {
 
         def innerSlot = slotWithKeyHashListParsed.first.slot()
 
-        def importShard = localPersist.multiShard.mySelfShard()
-        if (importShard == null || importShard.importMigratingSlot != toClientSlot) {
+        def snapshot = localPersist.multiShard.getTopologyService().current()
+        def importShard = snapshot.mySelf()
+        def importShardIndex = importShard != null ? importShard.shardIndex() : -1
+        boolean hasInFlightImport = importShard != null
+                && snapshot.migration().shardMigration(importShardIndex).importMigratingSlot() == toClientSlot
+        if (!hasInFlightImport) {
             log.warn 'Manage migrate_from_abort, no in-flight import for slot={}, inner slot={}', toClientSlot, innerSlot
             return ClusterxCommand.OK
         }
 
+        def topologyServiceForAbort = localPersist.multiShard.getTopologyService()
         if (!localPersist.isOneSlotInitialized(innerSlot as short)) {
-            importShard.importMigratingSlot = Shard.NO_MIGRATING_SLOT
+            topologyServiceForAbort.updateMigration({ MigrationState state ->
+                state.withShardMigration(new MigrationState.ShardMigration(importShardIndex,
+                        Shard.NO_MIGRATING_SLOT, state.shardMigration(importShardIndex).exportMigratingSlot(),
+                        state.shardMigration(importShardIndex).migratingToHost(),
+                        state.shardMigration(importShardIndex).migratingToPort()))
+            })
             return ClusterxCommand.OK
         }
         def oneSlot = localPersist.oneSlot(innerSlot)
@@ -699,7 +720,12 @@ class ManageCommand extends BaseCommand {
             // the target reverts to not owning this slot (the source still owns it, untouched)
             slotOwner.closeReplicationForRelease()
             slotOwner.flush()
-            importShard.importMigratingSlot = Shard.NO_MIGRATING_SLOT
+            topologyServiceForAbort.updateMigration({ MigrationState state ->
+                state.withShardMigration(new MigrationState.ShardMigration(importShardIndex,
+                        Shard.NO_MIGRATING_SLOT, state.shardMigration(importShardIndex).exportMigratingSlot(),
+                        state.shardMigration(importShardIndex).migratingToHost(),
+                        state.shardMigration(importShardIndex).migratingToPort()))
+            })
             log.warn 'Manage migrate_from_abort done, slot={}, inner slot={}', toClientSlot, innerSlot
             return null
         } as ShardFn).whenComplete((r, e) -> {

@@ -1,6 +1,7 @@
 package io.velo.command
 
 import java.io.IOException
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 
 import groovy.transform.CompileStatic
@@ -14,10 +15,15 @@ import io.velo.ConfForGlobal
 import io.velo.HostAndPort
 import io.velo.persist.LocalPersist
 import io.velo.persist.Wal
+import io.velo.repl.cluster.MigrationState
 import io.velo.repl.cluster.MultiShard
+import io.velo.repl.cluster.TopologyBuilder
 import io.velo.repl.cluster.Node
+import io.velo.repl.cluster.NodeView
 import io.velo.repl.cluster.Shard
+import io.velo.repl.cluster.ShardView
 import io.velo.repl.cluster.SlotRange
+import io.velo.repl.cluster.TopologyService
 import io.velo.repl.v2.RoleController
 import io.velo.repl.v2.UpstreamSession
 import io.velo.reply.AsyncReply
@@ -209,7 +215,7 @@ migrating_state:ok
     static final ErrorReply CLUSTER_DISABLED = new ErrorReply('This instance has cluster support disable')
 
 
-    private Reply addslots(boolean isRange, boolean isDelete) {
+    private CommandResult addslots(boolean isRange, boolean isDelete) {
         if (!ConfForGlobal.clusterEnabled) {
             return CLUSTER_DISABLED
         }
@@ -258,43 +264,64 @@ migrating_state:ok
         }
 
         def multiShard = localPersist.multiShard
-
-        def mySelfShard = multiShard.mySelfShard()
+        def snapshot = multiShard.getTopologyService().current()
+        def mySelfShard = snapshot.mySelf()
+        if (mySelfShard == null) {
+            return new ErrorReply('not in cluster')
+        }
         def mySelfNode = mySelfShard.mySelfNode()
-        if (!mySelfNode.master) {
+        if (!mySelfNode.isMaster()) {
             return new ErrorReply('only master can add or delete slots')
         }
 
         if (isDelete) {
             for (slot in toClientSlots) {
-                if (!mySelfShard.multiSlotRange.contains(slot)) {
+                if (!mySelfShard.contains(slot)) {
                     return new ErrorReply("slot ${slot} is not in my range, node: ${mySelfNode.nodeId()}")
                 }
             }
-
-            TreeSet<Integer> addNone = []
-            mySelfShard.multiSlotRange.removeOrAddSet(toClientSlots, addNone)
-
-            log.warn 'Cluster delete slots success, slots={}, node={}', toClientSlots, mySelfNode.nodeId()
-            multiShard.saveMeta()
-            return OK
-        }
-
-        for (ss in multiShard.shards) {
-            for (slot in toClientSlots) {
-                if (ss.multiSlotRange.contains(slot)) {
-                    return new ErrorReply("slot ${slot} is already busy, node: ${ss.master().nodeId()}")
+        } else {
+            for (sv in snapshot.shards()) {
+                for (slot in toClientSlots) {
+                    if (sv.contains(slot)) {
+                        return new ErrorReply("slot ${slot} is already busy, node: ${sv.masterNode().nodeId()}")
+                    }
                 }
             }
         }
 
-        for (toClientSlot in toClientSlots) {
-            mySelfShard.multiSlotRange.addOneSlot(toClientSlot)
+        // the range mutation runs on the writer thread: the operator mutates the live shard beans
+        // captured from the current committed state, then the same apply persists them
+        def topologyService = multiShard.getTopologyService()
+        def asyncReply = new AsyncReply()
+        topologyService.apply({ TopologyBuilder builder ->
+            def mySelfLive = builder.shards().find { it.mySelfNode() != null }
+            if (mySelfLive == null) {
+                return null
+            }
+            if (isDelete) {
+                TreeSet<Integer> addNone = []
+                mySelfLive.multiSlotRange.removeOrAddSet(toClientSlots, addNone)
+                log.warn 'Cluster delete slots success, slots={}, node={}', toClientSlots, mySelfNode.nodeId()
+            } else {
+                for (toClientSlot in toClientSlots) {
+                    mySelfLive.multiSlotRange.addOneSlot(toClientSlot)
+                }
+                log.warn 'Cluster add slots success, slots={}, node={}', toClientSlots, mySelfNode.nodeId()
+            }
+            builder.setBumpMyEpochOnPersist(true)
+            builder
+        } as java.util.function.UnaryOperator<TopologyBuilder>).whenComplete { committed, e ->
+            if (e != null) {
+                log.error 'Cluster add/delete slots persist failed', e
+                asyncReply.complete(new ErrorReply('error when save cluster meta: ' + e.message))
+            } else if (committed == null) {
+                asyncReply.complete(new ErrorReply('not in cluster'))
+            } else {
+                asyncReply.complete(OK)
+            }
         }
-
-        log.warn 'Cluster add slots success, slots={}, node={}', toClientSlots, mySelfNode.nodeId()
-        multiShard.saveMeta()
-        OK
+        asyncReply
     }
 
     // need broadcast by gossip, prefer use a central controller to change all cluster nodes
@@ -314,8 +341,8 @@ migrating_state:ok
         def force = data.length == 3 && 'force'.equalsIgnoreCase(new String(data[2]))
 
         def multiShard = localPersist.multiShard
-        def mySelfShard = multiShard.mySelfShard()
-        if (!mySelfShard) {
+        def mySelfShard = multiShard.getTopologyService().current().mySelf()
+        if (mySelfShard == null) {
             return new ErrorReply('not in cluster')
         }
 
@@ -325,34 +352,45 @@ migrating_state:ok
             return OK
         }
 
-        // set follow node id for new slaves
-        myNode.master = true
-        myNode.followNodeId = null
-        for (node in mySelfShard.nodes) {
-            if (node != myNode) {
-                node.master = false
-                node.followNodeId = myNode.nodeId()
-            }
-        }
-
-        multiShard.saveMeta()
-
+        // the flag mutation runs on the writer thread, persisted by the same apply; the role promotion
+        // is chained after the topology mutation succeeds (today's order)
         def asyncReply = new AsyncReply()
-
-        def roleController = RoleController.instance
-        roleController.promoteToMaster(force, (e) -> {
-            if (e != null) {
-                log.error('Reset as master failed', e)
-                asyncReply.complete(new ErrorReply('error when reset as master: ' + e.message))
-            } else {
-                log.warn('Reset as master success')
-                asyncReply.complete(OK)
+        multiShard.getTopologyService().apply({ TopologyBuilder builder ->
+            def mySelfLive = builder.shards().find { it.mySelfNode() != null }
+            def mySelfNodeLive = mySelfLive.mySelfNode()
+            // set follow node id for new slaves
+            mySelfNodeLive.master = true
+            mySelfNodeLive.followNodeId = null
+            for (node in mySelfLive.nodes) {
+                if (node != mySelfNodeLive) {
+                    node.master = false
+                    node.followNodeId = mySelfNodeLive.nodeId()
+                }
             }
-        })
+            builder.setBumpMyEpochOnPersist(true)
+            builder
+        } as java.util.function.UnaryOperator<TopologyBuilder>).whenComplete { committed, e ->
+            if (e != null) {
+                log.error('Failover topology mutation failed', e)
+                asyncReply.complete(new ErrorReply('error when save cluster meta: ' + e.message))
+                return
+            }
+
+            def roleController = RoleController.instance
+            roleController.promoteToMaster(force, (er) -> {
+                if (er != null) {
+                    log.error('Reset as master failed', er)
+                    asyncReply.complete(new ErrorReply('error when reset as master: ' + er.message))
+                } else {
+                    log.warn('Reset as master success')
+                    asyncReply.complete(OK)
+                }
+            })
+        }
         return asyncReply
     }
 
-    private Reply flushslots() {
+    private CommandResult flushslots() {
         if (!ConfForGlobal.clusterEnabled) {
             return CLUSTER_DISABLED
         }
@@ -362,10 +400,13 @@ migrating_state:ok
         }
 
         def multiShard = localPersist.multiShard
-        def mySelfShard = multiShard.mySelfShard()
+        def mySelfShard = multiShard.getTopologyService().current().mySelf()
+        if (mySelfShard == null) {
+            return new ErrorReply('not in cluster')
+        }
 
         // check if has data
-        for (slotRange in mySelfShard.multiSlotRange.list) {
+        for (slotRange in mySelfShard.slotRanges()) {
             for (toClientSLot in slotRange.begin..slotRange.end) {
                 def innerSlot = MultiShard.asInnerSlotByToClientSlot(toClientSLot)
                 def oneSlot = localPersist.oneSlot(innerSlot)
@@ -379,12 +420,31 @@ migrating_state:ok
             }
         }
 
-        def allToClientSlots = mySelfShard.multiSlotRange.toTreeSet()
-        TreeSet<Integer> addNone = []
-        mySelfShard.multiSlotRange.removeOrAddSet(allToClientSlots, addNone)
+        def allToClientSlots = new TreeSet<Integer>()
+        for (slotRange in mySelfShard.slotRanges()) {
+            for (toClientSLot in slotRange.begin..slotRange.end) {
+                allToClientSlots << toClientSLot
+            }
+        }
 
-        multiShard.saveMeta()
-        OK
+        def asyncReply = new AsyncReply()
+        multiShard.getTopologyService().apply({ TopologyBuilder builder ->
+            def mySelfLive = builder.shards().find { it.mySelfNode() != null }
+            TreeSet<Integer> addNone = []
+            mySelfLive.multiSlotRange.removeOrAddSet(allToClientSlots, addNone)
+            builder.setBumpMyEpochOnPersist(true)
+            builder
+        } as java.util.function.UnaryOperator<TopologyBuilder>).whenComplete { committed, e ->
+            if (e != null) {
+                log.error('Flush slots persist failed', e)
+                asyncReply.complete(new ErrorReply('error when save cluster meta: ' + e.message))
+            } else if (committed == null) {
+                asyncReply.complete(new ErrorReply('not in cluster'))
+            } else {
+                asyncReply.complete(OK)
+            }
+        }
+        asyncReply
     }
 
     /**
@@ -504,43 +564,45 @@ migrating_state:ok
         }
 
         def multiShard = localPersist.multiShard
-        def shards = multiShard.shards
+        def snapshot = multiShard.getTopologyService().current()
+        def shards = snapshot.shards()
+        def migration = snapshot.migration()
 
         TreeSet<Integer> slotSet = []
         TreeSet<String> hostWithPortSet = []
-        shards.each { ss ->
-            ss.multiSlotRange.list.each { sr ->
+        shards.each { sv ->
+            sv.slotRanges().each { sr ->
                 for (i in sr.begin..sr.end) {
                     slotSet << i
                 }
             }
 
-            ss.nodes.each { node ->
-                hostWithPortSet << (node.host + ':' + node.port)
+            sv.nodes().each { nv ->
+                hostWithPortSet << (nv.host() + ':' + nv.port())
             }
         }
         def isAllToClientSlotSet = slotSet.size() == MultiShard.TO_CLIENT_SLOT_NUMBER
 
-        def isMigrateOk = shards.every { ss ->
-            ss.importMigratingSlot == Shard.NO_MIGRATING_SLOT && ss.exportMigratingSlot == Shard.NO_MIGRATING_SLOT
+        def isMigrateOk = shards.every { sv ->
+            migration.shardMigration(sv.shardIndex()).isNoMigration()
         }
-        def importMigratingSlotShard = shards.find { ss ->
-            ss.importMigratingSlot >= 0
-        }
-        def exportMigratingSlotShard = shards.find { ss ->
-            ss.exportMigratingSlot >= 0
-        }
+        def importMigratingSlotShardIndex = shards.find { sv ->
+            migration.shardMigration(sv.shardIndex()).importMigratingSlot() >= 0
+        }?.shardIndex()
+        def exportMigratingSlotShardIndex = shards.find { sv ->
+            migration.shardMigration(sv.shardIndex()).exportMigratingSlot() >= 0
+        }?.shardIndex()
 
         Map<String, Object> r = [:]
         r.cluster_state = isAllToClientSlotSet ? 'ok' : 'fail'
         r.cluster_known_nodes = hostWithPortSet.size()
-        r.cluster_current_epoch = multiShard.clusterCurrentEpoch
-        r.cluster_my_epoch = multiShard.clusterMyEpoch
+        r.cluster_current_epoch = snapshot.clusterCurrentEpoch()
+        r.cluster_my_epoch = snapshot.clusterMyEpoch()
 
-        def mySelfShard = multiShard.mySelfShard()
-        if (importMigratingSlotShard == mySelfShard) {
+        def mySelfShard = snapshot.mySelf()
+        if (mySelfShard != null && importMigratingSlotShardIndex == mySelfShard.shardIndex()) {
             r.migrating_state = 'migrating'
-            r.import_migrating_slot = importMigratingSlotShard.importMigratingSlot
+            r.import_migrating_slot = migration.shardMigration(importMigratingSlotShardIndex).importMigratingSlot()
             r.export_migrating_slot = Shard.NO_MIGRATING_SLOT
 
             def lines = r.collect { entry ->
@@ -550,10 +612,10 @@ migrating_state:ok
             return new BulkReply(lines.bytes)
         }
 
-        if (exportMigratingSlotShard != mySelfShard) {
+        if (mySelfShard == null || exportMigratingSlotShardIndex != mySelfShard.shardIndex()) {
             r.migrating_state = isMigrateOk ? 'success' : 'migrating'
-            r.import_migrating_slot = importMigratingSlotShard ? importMigratingSlotShard.importMigratingSlot : Shard.NO_MIGRATING_SLOT
-            r.export_migrating_slot = exportMigratingSlotShard ? exportMigratingSlotShard.exportMigratingSlot : Shard.NO_MIGRATING_SLOT
+            r.import_migrating_slot = importMigratingSlotShardIndex != null ? migration.shardMigration(importMigratingSlotShardIndex).importMigratingSlot() : Shard.NO_MIGRATING_SLOT
+            r.export_migrating_slot = exportMigratingSlotShardIndex != null ? migration.shardMigration(exportMigratingSlotShardIndex).exportMigratingSlot() : Shard.NO_MIGRATING_SLOT
 
             def lines = r.collect { entry ->
                 entry.key + ':' + entry.value
@@ -567,7 +629,10 @@ migrating_state:ok
         def asyncReply = new AsyncReply()
 
         // check if repl pair as master, slave is catch up
-        def exportMigratingSlot = exportMigratingSlotShard.exportMigratingSlot
+        def exportMigration = migration.shardMigration(mySelfShard.shardIndex())
+        def exportMigratingSlot = exportMigration.exportMigratingSlot()
+        def exportTargetHost = exportMigration.migratingToHost()
+        def exportTargetPort = exportMigration.migratingToPort()
         def innerSlot = MultiShard.asInnerSlotByToClientSlot(exportMigratingSlot)
         def oneSlot = localPersist.oneSlot(innerSlot)
 
@@ -592,13 +657,13 @@ migrating_state:ok
             if (registry == null) {
                 return 'migrating'
             }
-            def targetAddr = exportMigratingSlotShard.migratingToHost + ':' + exportMigratingSlotShard.migratingToPort
+            def targetAddr = exportTargetHost + ':' + exportTargetPort
             def downstream = registry.sessionsSnapshot().find {
                 it.announceAddr() == targetAddr
             }
             if (!downstream) {
                 log.debug 'Clusterx downstream session not found, wait slave connect to master, slave host={}, slave port={}',
-                        exportMigratingSlotShard.migratingToHost, exportMigratingSlotShard.migratingToPort
+                        exportTargetHost, exportTargetPort
                 return 'migrating'
             }
 
@@ -677,10 +742,15 @@ migrating_state:ok
         def toNodeId = new String(data[3])
 
         def multiShard = localPersist.multiShard
+        def snapshot = multiShard.getTopologyService().current()
+        def migration = snapshot.migration()
 
-        def mySelfShard = multiShard.mySelfShard()
+        def mySelfShard = snapshot.mySelf()
+        if (mySelfShard == null) {
+            return new ErrorReply('not in cluster')
+        }
         def mySelfNode = mySelfShard.mySelfNode()
-        if (!mySelfNode.master) {
+        if (!mySelfNode.isMaster()) {
             return new ErrorReply('only master can migrate slot')
         }
 
@@ -688,8 +758,13 @@ migrating_state:ok
         // untouched (it never flushed); just clear the export marker so the slot is migratable again. The
         // target reverts its partial import via `manage slot N migrate_from_abort`.
         if ('cancel'.equalsIgnoreCase(toNodeId)) {
-            if (mySelfShard.exportMigratingSlot == toClientSlot) {
-                mySelfShard.exportMigratingSlot = Shard.NO_MIGRATING_SLOT
+            def myMigration = migration.shardMigration(mySelfShard.shardIndex())
+            if (myMigration.exportMigratingSlot() == toClientSlot) {
+                multiShard.getTopologyService().updateMigration({ state ->
+                    state.withShardMigration(new MigrationState.ShardMigration(mySelfShard.shardIndex(),
+                            state.shardMigration(mySelfShard.shardIndex()).importMigratingSlot(),
+                            Shard.NO_MIGRATING_SLOT, null, 0))
+                })
                 log.warn 'Clusterx migrate cancel export migrating slot={}', toClientSlot
 
                 // The export path sets the source slot readonly once its migrating slave caught up (see
@@ -718,23 +793,23 @@ migrating_state:ok
             return OK
         }
 
-        def shards = multiShard.shards
-        def toShard = shards.find { ss ->
-            ss.nodes.find { nn ->
+        def shards = snapshot.shards()
+        def toShard = shards.find { sv ->
+            sv.nodes().find { nn ->
                 nn.nodeId() == toNodeId
             } != null
         }
 
-        if (!toShard) {
+        if (toShard == null) {
             return new ErrorReply('node id not found: ' + toNodeId)
         }
 
-        if (mySelfShard == toShard) {
+        if (mySelfShard.shardIndex() == toShard.shardIndex()) {
             return new ErrorReply('self shard and target shard are the same')
         }
 
-        def toShardMasterNode = toShard.master()
-        if (!toShardMasterNode) {
+        def toShardMasterNode = toShard.masterNode()
+        if (toShardMasterNode == null) {
             return new ErrorReply('to shard master node not found')
         }
 
@@ -745,23 +820,27 @@ migrating_state:ok
         // Reject exporting a slot this shard does not own. Otherwise a misrouted/stale migrate would mark this
         // shard as exporting a slot it holds no data for, and the clusterx info export path would dereference a
         // null (lazy-init / released) local slot.
-        if (!mySelfShard.multiSlotRange.contains(toClientSlot)) {
+        if (!mySelfShard.contains(toClientSlot)) {
             return new ErrorReply('slot ' + toClientSlot + ' is not owned by this shard')
         }
 
         // Reject a new migrate while one is already in progress on this shard, unless it is the exact
         // same request (idempotent retry). A single exportMigratingSlot can only track one migration;
         // overwriting it would abandon the in-flight migration and corrupt its completion detection.
-        if (mySelfShard.exportMigratingSlot != Shard.NO_MIGRATING_SLOT
-                && (mySelfShard.exportMigratingSlot != toClientSlot
-                || mySelfShard.migratingToHost != toShardMasterNode.host
-                || mySelfShard.migratingToPort != toShardMasterNode.port)) {
-            return new ErrorReply('another migrate is in progress, slot=' + mySelfShard.exportMigratingSlot)
+        // The four-field write is one atomic updateMigration on the writer thread.
+        def myMigration = migration.shardMigration(mySelfShard.shardIndex())
+        if (myMigration.exportMigratingSlot() != Shard.NO_MIGRATING_SLOT
+                && (myMigration.exportMigratingSlot() != toClientSlot
+                || myMigration.migratingToHost() != toShardMasterNode.host()
+                || myMigration.migratingToPort() != toShardMasterNode.port())) {
+            return new ErrorReply('another migrate is in progress, slot=' + myMigration.exportMigratingSlot())
         }
 
-        mySelfShard.migratingToHost = toShardMasterNode.host
-        mySelfShard.migratingToPort = toShardMasterNode.port
-        mySelfShard.exportMigratingSlot = toClientSlot
+        multiShard.getTopologyService().updateMigration({ state ->
+            state.withShardMigration(new MigrationState.ShardMigration(mySelfShard.shardIndex(),
+                    state.shardMigration(mySelfShard.shardIndex()).importMigratingSlot(),
+                    toClientSlot, toShardMasterNode.host(), toShardMasterNode.port()))
+        })
         log.warn 'Clusterx set my self shard export migrating slot {} to node id {}', toClientSlot, toNodeId
 
         OK
@@ -812,8 +891,8 @@ migrating_state:ok
 
         def multiShard = localPersist.multiShard
 
-        def mySelfShard = multiShard.mySelfShard()
-        if (!mySelfShard) {
+        def mySelfShard = multiShard.getTopologyService().current().mySelf()
+        if (mySelfShard == null) {
             def node = new Node()
             def hostAndPort = ConfForGlobal.announcedHostPort()
             node.host = hostAndPort.host
@@ -837,12 +916,12 @@ migrating_state:ok
 
         def multiShard = localPersist.multiShard
 
-        def mySelfShard = multiShard.mySelfShard()
-        if (!mySelfShard) {
+        def mySelfShard = multiShard.getTopologyService().current().mySelf()
+        if (mySelfShard == null) {
             return new ErrorReply('not in cluster')
         }
 
-        def shardIndex = multiShard.shards.indexOf(mySelfShard)
+        def shardIndex = mySelfShard.shardIndex()
         def shardId = DigestUtils.sha256Hex("shard_${shardIndex}")
         new BulkReply(shardId.bytes)
     }
@@ -857,11 +936,11 @@ migrating_state:ok
         }
 
         def multiShard = localPersist.multiShard
-        def shards = multiShard.shards
+        def shards = multiShard.getTopologyService().current().shards()
 
         List<String> list = []
-        shards.each { ss ->
-            list.addAll ss.clusterNodesSlotRangeList()
+        shards.each { sv ->
+            list.addAll sv.clusterNodesSlotRangeList()
         }
 
         def lines = list.join("\r\n") + "\r\n"
@@ -884,21 +963,21 @@ migrating_state:ok
         def nodeId = new String(data[2])
 
         def multiShard = localPersist.multiShard
-        def shards = multiShard.shards
+        def shards = multiShard.getTopologyService().current().shards()
 
-        def shard = shards.find { ss ->
-            ss.master().nodeId() == nodeId
+        def shard = shards.find { sv ->
+            sv.masterNode()?.nodeId() == nodeId
         }
-        if (!shard) {
+        if (shard == null) {
             return new ErrorReply('master node id not found: ' + nodeId)
         }
 
-        def replicaNodes = shard.nodes.findAll { !it.master }
+        def replicaNodes = shard.nodes().findAll { !it.isMaster() }
         if (!replicaNodes) {
             return MultiBulkReply.EMPTY
         }
 
-        def allSlotRange = shard.multiSlotRange.list.collect { it.toString() }.join(' ')
+        def allSlotRange = shard.slotRanges().collect { it.toString() }.join(' ')
 
         def replies = new Reply[replicaNodes.size()]
         for (int i = 0; i < replicaNodes.size(); i++) {
@@ -924,23 +1003,24 @@ migrating_state:ok
         def nodeId = new String(data[2])
 
         def multiShard = localPersist.multiShard
-        Shard toShard = null
-        Node toMasterNode = null
-        for (ss in multiShard.shards) {
-            def masterNode = ss.master()
-            if (masterNode.nodeId() == nodeId) {
-                toShard = ss
+        def snapshot = multiShard.getTopologyService().current()
+        ShardView toShard = null
+        NodeView toMasterNode = null
+        for (sv in snapshot.shards()) {
+            def masterNode = sv.masterNode()
+            if (masterNode?.nodeId() == nodeId) {
+                toShard = sv
                 toMasterNode = masterNode
             }
         }
 
-        if (!toMasterNode) {
+        if (toMasterNode == null) {
             return new ErrorReply('master node id not found: ' + nodeId)
         }
 
-        def mySelfShard = multiShard.mySelfShard()
+        def mySelfShard = snapshot.mySelf()
         // need meet first
-        if (!mySelfShard) {
+        if (mySelfShard == null) {
             return new ErrorReply('not in cluster')
         }
 
@@ -949,44 +1029,49 @@ migrating_state:ok
             return new ErrorReply('self node id is: ' + nodeId)
         }
 
-        if (mySelfShard == toShard) {
-            // like do failover
-            assert !mySelfNode.isMaster()
-        } else {
-            if (mySelfNode.isMaster()) {
-                return new ErrorReply('self node is master')
-            }
-
-            // remove from old shard
-            mySelfShard.nodes.remove(mySelfNode)
-
-            // assign smallest unused non-negative slave index in destination shard
-            def usedIndexes = toShard.nodes.findAll { !it.isMaster() }.collect { it.slaveIndex } as Set
-            int nextSlaveIndex = 0
-            while (usedIndexes.contains(nextSlaveIndex)) {
-                nextSlaveIndex++
-            }
-            mySelfNode.slaveIndex = nextSlaveIndex
-            toShard.nodes << mySelfNode
-        }
-
-        mySelfNode.master = false
-        mySelfNode.followNodeId = nodeId
-
-        multiShard.saveMeta()
-
+        // the shard-membership mutation runs on the writer thread, persisted by the same apply; the
+        // demotion is chained after it succeeds (today's order)
         def asyncReply = new AsyncReply()
+        multiShard.getTopologyService().apply({ TopologyBuilder builder ->
+            def mySelfLive = builder.shards().find { it.mySelfNode() != null }
+            def toShardLive = builder.shards()[toShard.shardIndex()]
+            def mySelfNodeLive = mySelfLive.mySelfNode()
+            if (mySelfLive != toShardLive) {
+                // remove from old shard
+                mySelfLive.nodes.remove(mySelfNodeLive)
 
-        def roleController = RoleController.instance
-        roleController.demoteToSlave(toMasterNode.host, toMasterNode.port, (e) -> {
-            if (e != null) {
-                log.error('Reset as slave failed', e)
-                asyncReply.complete(new ErrorReply('error when reset as slave: ' + e.message))
-            } else {
-                log.warn('Reset as slave success')
-                asyncReply.complete(OK)
+                // assign smallest unused non-negative slave index in destination shard
+                def usedIndexes = toShardLive.nodes.findAll { !it.isMaster() }.collect { it.slaveIndex } as Set
+                int nextSlaveIndex = 0
+                while (usedIndexes.contains(nextSlaveIndex)) {
+                    nextSlaveIndex++
+                }
+                mySelfNodeLive.slaveIndex = nextSlaveIndex
+                toShardLive.nodes << mySelfNodeLive
             }
-        })
+
+            mySelfNodeLive.master = false
+            mySelfNodeLive.followNodeId = nodeId
+            builder.setBumpMyEpochOnPersist(true)
+            builder
+        } as java.util.function.UnaryOperator<TopologyBuilder>).whenComplete { committed, e ->
+            if (e != null) {
+                log.error('Replicate topology mutation failed', e)
+                asyncReply.complete(new ErrorReply('error when save cluster meta: ' + e.message))
+                return
+            }
+
+            def roleController = RoleController.instance
+            roleController.demoteToSlave(toMasterNode.host(), toMasterNode.port(), (er) -> {
+                if (er != null) {
+                    log.error('Reset as slave failed', er)
+                    asyncReply.complete(new ErrorReply('error when reset as slave: ' + er.message))
+                } else {
+                    log.warn('Reset as slave success')
+                    asyncReply.complete(OK)
+                }
+            })
+        }
         return asyncReply
     }
 
@@ -1012,7 +1097,7 @@ migrating_state:ok
         def multiShard = localPersist.multiShard
 
         // do not be slave again
-        def mySelfShard = multiShard.mySelfShard()
+        def mySelfShard = multiShard.getTopologyService().current().mySelf()
         def mySelfNode = mySelfShard?.mySelfNode()
         if (!mySelfNode?.master) {
             multiShard.reset(isHard)
@@ -1060,22 +1145,29 @@ migrating_state:ok
      * Handles CLUSTER SAVECONFIG, persisting the current cluster nodes configuration to disk.
      */
     @VisibleForTesting
-    Reply saveconfig() {
+    CommandResult saveconfig() {
         if (!ConfForGlobal.clusterEnabled) {
             return CLUSTER_DISABLED
         }
 
         def multiShard = localPersist.multiShard
-        multiShard.saveMeta()
-
-        OK
+        def asyncReply = new AsyncReply()
+        multiShard.saveMetaAsync().whenComplete { committed, e ->
+            if (e != null) {
+                log.error('Cluster saveconfig persist failed', e)
+                asyncReply.complete(new ErrorReply('error when save cluster meta: ' + e.message))
+            } else {
+                asyncReply.complete(OK)
+            }
+        }
+        asyncReply
     }
 
     /**
      * Handles CLUSTER SETNODEID, setting this node's unique id.
      */
     @VisibleForTesting
-    Reply setnodeid() {
+    CommandResult setnodeid() {
         if (!ConfForGlobal.clusterEnabled) {
             return CLUSTER_DISABLED
         }
@@ -1086,26 +1178,41 @@ migrating_state:ok
 
         def nodeIdFix = new String(data[2])
         def multiShard = localPersist.multiShard
+        def topologyService = multiShard.getTopologyService()
+        def hasMySelfShard = topologyService.current().mySelf() != null
 
-        def mySelfShard = multiShard.mySelfShard()
-        if (!mySelfShard) {
-            def node = new Node()
-            def hostAndPort = ConfForGlobal.announcedHostPort()
-            node.host = hostAndPort.host
-            node.port = hostAndPort.port
-            node.master = true
-            node.mySelf = true
-            node.nodeIdFix = nodeIdFix
-            multiShard.shards << new Shard(nodes: [node])
-        } else {
-            def mySelfNode = mySelfShard.mySelfNode()
-            mySelfNode.nodeIdFix = nodeIdFix
+        // the shard add / node-flag mutation runs on the writer thread — the old code appended to the
+        // private shards list from the calling worker, racing every reader and writer
+        def asyncReply = new AsyncReply()
+        topologyService.apply({ TopologyBuilder builder ->
+            def mySelfLive = builder.shards().find { it.mySelfNode() != null }
+            if (mySelfLive == null && !hasMySelfShard) {
+                def node = new Node()
+                def hostAndPort = ConfForGlobal.announcedHostPort()
+                node.host = hostAndPort.host
+                node.port = hostAndPort.port
+                node.master = true
+                node.mySelf = true
+                node.nodeIdFix = nodeIdFix
+                builder.addShard(new Shard(nodes: [node]))
+            } else {
+                def mySelfNodeLive = mySelfLive.mySelfNode()
+                mySelfNodeLive.nodeIdFix = nodeIdFix
+            }
+            log.warn 'Clusterx set node id={} for my self', nodeIdFix
+            builder.setBumpMyEpochOnPersist(true)
+            builder
+        } as java.util.function.UnaryOperator<TopologyBuilder>).whenComplete { committed, e ->
+            if (e != null) {
+                log.error('Clusterx setnodeid persist failed', e)
+                asyncReply.complete(new ErrorReply('error when save cluster meta: ' + e.message))
+            } else if (committed == null) {
+                asyncReply.complete(new ErrorReply('not in cluster'))
+            } else {
+                asyncReply.complete(OK)
+            }
         }
-
-        log.warn 'Clusterx set node id={} for my self', nodeIdFix
-        multiShard.saveMeta()
-
-        OK
+        asyncReply
     }
 
     /**
@@ -1193,11 +1300,12 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         }
 
         def multiShard = localPersist.multiShard
+        def publishedEpoch = multiShard.getTopologyService().current().clusterCurrentEpoch()
 
         // Reject a stale (strictly older) topology broadcast before any repl role change, so a
         // reordered/delayed controller broadcast cannot roll this node's topology back.
-        if (clusterVersion < multiShard.clusterCurrentEpoch) {
-            log.warn 'clusterx setnodes ignore stale cluster version={}, current epoch={}', clusterVersion, multiShard.clusterCurrentEpoch
+        if (clusterVersion < publishedEpoch) {
+            log.warn 'clusterx setnodes ignore stale cluster version={}, current epoch={}', clusterVersion, publishedEpoch
             return OK
         }
 
@@ -1237,13 +1345,24 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                     log.error('Reset as master failed', e)
                     asyncReply.complete(new ErrorReply('error when reset as master: ' + e.message))
                 } else {
-                    try {
-                        multiShard.refreshAllShards(shards, clusterVersion)
-                        log.warn('Reset as master success')
-                        asyncReply.complete(OK)
-                    } catch (Exception ex) {
-                        log.error('Refresh clusterx meta after reset as master failed', ex)
-                        asyncReply.complete(new ErrorReply('error when refresh clusterx meta: ' + ex.message))
+                    // the topology apply runs on the writer thread; the stale-epoch re-check happens
+                    // inside the operator, so two concurrent broadcasts cannot both commit
+                    multiShard.getTopologyService().apply({ TopologyBuilder builder ->
+                        builder.replaceShards(shards)
+                        builder.setClusterCurrentEpoch(clusterVersion)
+                        builder.setBumpMyEpochOnPersist(true)
+                        builder
+                    } as java.util.function.UnaryOperator<TopologyBuilder>).whenComplete { committed2, ex2 ->
+                        if (ex2 != null) {
+                            log.error('Refresh clusterx meta after reset as master failed', ex2)
+                            asyncReply.complete(new ErrorReply('error when refresh clusterx meta: ' + ex2.message))
+                        } else if (committed2 == null) {
+                            log.warn 'clusterx setnodes ignored stale cluster version={}, current epoch={}', clusterVersion, builderEpoch(multiShard)
+                            asyncReply.complete(OK)
+                        } else {
+                            log.warn('Reset as master success')
+                            asyncReply.complete(OK)
+                        }
                     }
                 }
             })
@@ -1261,13 +1380,22 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                     log.error('Reset as slave failed', e)
                     asyncReply.complete(new ErrorReply('error when reset as slave: ' + e.message))
                 } else {
-                    try {
-                        multiShard.refreshAllShards(shards, clusterVersion)
-                        log.warn('Reset as slave success')
-                        asyncReply.complete(OK)
-                    } catch (Exception ex) {
-                        log.error('Refresh clusterx meta after reset as slave failed', ex)
-                        asyncReply.complete(new ErrorReply('error when refresh clusterx meta: ' + ex.message))
+                    multiShard.getTopologyService().apply({ TopologyBuilder builder ->
+                        builder.replaceShards(shards)
+                        builder.setClusterCurrentEpoch(clusterVersion)
+                        builder.setBumpMyEpochOnPersist(true)
+                        builder
+                    } as java.util.function.UnaryOperator<TopologyBuilder>).whenComplete { committed2, ex2 ->
+                        if (ex2 != null) {
+                            log.error('Refresh clusterx meta after reset as slave failed', ex2)
+                            asyncReply.complete(new ErrorReply('error when refresh clusterx meta: ' + ex2.message))
+                        } else if (committed2 == null) {
+                            log.warn 'clusterx setnodes ignored stale cluster version={}, current epoch={}', clusterVersion, builderEpoch(multiShard)
+                            asyncReply.complete(OK)
+                        } else {
+                            log.warn('Reset as slave success')
+                            asyncReply.complete(OK)
+                        }
                     }
                 }
             })
@@ -1275,6 +1403,16 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         }
 
         OK
+    }
+
+    private static int builderEpoch(MultiShard multiShard) {
+        return multiShard.getTopologyService().current().clusterCurrentEpoch()
+    }
+
+    private static void clearMigrationFlags(TopologyBuilder builder, int shardIndex) {
+        def current = builder.migration().shardMigration(shardIndex)
+        builder.setShardMigration(new MigrationState.ShardMigration(shardIndex,
+                current.importMigratingSlot(), Shard.NO_MIGRATING_SLOT, null, 0))
     }
 
     private void ensureLocalShardSlotsInitialized(Shard mySelfShard) throws IOException {
@@ -1314,19 +1452,20 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         // controller drives setslot to a node one at a time (serialized per node), so processed alone a stale
         // request is caught right here, before any async work. A zero version means "leave the epoch unchanged"
         // and is not treated as stale.
-        if (clusterVersion != 0 && clusterVersion < multiShard.clusterCurrentEpoch) {
-            log.warn 'clusterx setslot ignore stale cluster version={}, current epoch={}', clusterVersion, multiShard.clusterCurrentEpoch
+        def snapshot = multiShard.getTopologyService().current()
+        if (clusterVersion != 0 && clusterVersion < snapshot.clusterCurrentEpoch()) {
+            log.warn 'clusterx setslot ignore stale cluster version={}, current epoch={}', clusterVersion, snapshot.clusterCurrentEpoch()
             return OK
         }
 
-        def shards = multiShard.shards
-        def toShard = shards.find { ss ->
-            ss.nodes.find { nn ->
+        def shards = snapshot.shards()
+        def toShard = shards.find { sv ->
+            sv.nodes().find { nn ->
                 nn.nodeId() == nodeId
             }
         }
 
-        if (!toShard) {
+        if (toShard == null) {
             return new ErrorReply('node id not found: ' + nodeId)
         }
 
@@ -1347,13 +1486,13 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         // check local role before mutating metadata
         boolean isMySelfNodeChargeThisInnerSlot = false
         boolean isMySelfShardChargeThisInnerSlot = false
-        def mySelfShard = multiShard.mySelfShard()
-        if (mySelfShard) {
+        def mySelfShard = snapshot.mySelf()
+        if (mySelfShard != null) {
             def mySelfNode = mySelfShard.mySelfNode()
             isMySelfNodeChargeThisInnerSlot = mySelfNode.nodeId() == nodeId
-            isMySelfShardChargeThisInnerSlot = mySelfShard == toShard
+            isMySelfShardChargeThisInnerSlot = mySelfShard.shardIndex() == toShard.shardIndex()
         }
-        def toMasterNode = toShard.master()
+        def toMasterNode = toShard.masterNode()
 
         // initialize the local slot BEFORE persisting ownership when this node is in the target shard,
         // so a failed init does not leave cluster metadata advertising a slot this node cannot serve.
@@ -1382,39 +1521,43 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         // Returns the reply to send: OK on success (or when a newer setslot already won), an ErrorReply if
         // persisting the metadata fails — so callers surface a clean error instead of letting the checked
         // IOException escape the async callback.
-        Closure<Reply> mutateMetadata = {
-            // Defense-in-depth re-check at commit time. The primary guarantee is that the controller serializes
-            // setslot per node, so no concurrent setslot advances clusterCurrentEpoch during this one's async
-            // window and the arrival check (line ~1217) already rules out a stale request. This guard only bites
-            // if that invariant is violated (a manual clusterx setslot, a duplicate/out-of-order delivery
-            // processed concurrently, or more than one controller): committing an older request's ownership would
-            // roll routing back, since updateClusterVersion would ignore the stale epoch bump but the slot-range
-            // mutation below has no such guard. Drop it — the newer state already won.
-            if (clusterVersion != 0 && clusterVersion < multiShard.clusterCurrentEpoch) {
-                log.warn 'clusterx setslot ignore stale cluster version={} at commit, current epoch={}', clusterVersion, multiShard.clusterCurrentEpoch
-                return OK
-            }
-            // add
-            toShard.multiSlotRange.removeOrAddSet(removeNone, addSet)
-            toShard.importMigratingSlot = Shard.NO_MIGRATING_SLOT
-            toShard.exportMigratingSlot = Shard.NO_MIGRATING_SLOT
-            shards.each { ss ->
-                if (ss != toShard) {
-                    // remove
-                    ss.multiSlotRange.removeOrAddSet(addSet, removeNone)
-                    ss.importMigratingSlot = Shard.NO_MIGRATING_SLOT
-                    ss.exportMigratingSlot = Shard.NO_MIGRATING_SLOT
+        // Commits through the writer: the stale re-check reads the operator's canonical epoch, so two
+        // concurrent setslots cannot both pass it, and the range/flag mutation is serialized with every
+        // other topology mutation. Returns a future of the reply to send.
+        Closure<CompletableFuture<Reply>> mutateMetadata = {
+            def commitFuture = new CompletableFuture<Reply>()
+            multiShard.getTopologyService().apply({ TopologyBuilder builder ->
+                if (clusterVersion != 0 && clusterVersion < builder.clusterCurrentEpoch()) {
+                    log.warn 'clusterx setslot ignore stale cluster version={} at commit, current epoch={}', clusterVersion, builder.clusterCurrentEpoch()
+                    commitFuture.complete(OK)
+                    return null
+                }
+                def toShardLive = builder.shards()[toShard.shardIndex()]
+                // add
+                toShardLive.multiSlotRange.removeOrAddSet(removeNone, addSet)
+                clearMigrationFlags(builder, toShard.shardIndex())
+                builder.shards().eachWithIndex { ss, shardIdx ->
+                    if (shardIdx != toShard.shardIndex()) {
+                        // remove
+                        ss.multiSlotRange.removeOrAddSet(addSet, removeNone)
+                        clearMigrationFlags(builder, shardIdx)
+                    }
+                }
+                builder.setClusterCurrentEpoch(clusterVersion)
+                builder.setBumpMyEpochOnPersist(true)
+                builder
+            } as java.util.function.UnaryOperator<TopologyBuilder>).whenComplete { committed, e ->
+                if (e != null) {
+                    // persisting metadata failed after the local cutover already succeeded — return a clean error and
+                    // let the controller retry setslot, rather than throwing out of the async completion callback
+                    log.error 'clusterx setslot failed to persist cluster metadata, slot={}, inner slot={}', toClientSlot, innerSlot, e
+                    commitFuture.complete(new ErrorReply('error when set slot: ' + e.message))
+                } else {
+                    // committed, or a newer setslot already won and the operator published nothing — reply OK
+                    commitFuture.complete(OK)
                 }
             }
-            try {
-                multiShard.updateClusterVersion(clusterVersion)
-            } catch (IOException e) {
-                // persisting metadata failed after the local cutover already succeeded — return a clean error and
-                // let the controller retry setslot, rather than throwing out of the async completion callback
-                log.error 'clusterx setslot failed to persist cluster metadata, slot={}, inner slot={}', toClientSlot, innerSlot, e
-                return new ErrorReply('error when set slot: ' + e.message)
-            }
-            OK
+            commitFuture
         }
 
         // Performs the local cutover first, then commits the metadata only on success. Split into a closure so
@@ -1422,7 +1565,9 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         Closure<Object> applyCutover = {
             if (oneSlot == null) {
                 // not owned locally and not initialized — no local state to cut over, just apply the topology
-                asyncReply.complete(mutateMetadata())
+                mutateMetadata().whenComplete { reply, e ->
+                    asyncReply.complete(e != null ? new ErrorReply('error when set slot: ' + e.message) : reply)
+                }
                 return
             }
 
@@ -1490,7 +1635,9 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                     asyncReply.complete(new ErrorReply('error when set slot: ' + e.message))
                     return
                 }
-                asyncReply.complete(mutateMetadata())
+                mutateMetadata().whenComplete { reply, commitEx ->
+                    asyncReply.complete(commitEx != null ? new ErrorReply('error when set slot: ' + commitEx.message) : reply)
+                }
             }
         }
 
@@ -1503,7 +1650,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         // BEFORE mutating ownership metadata, and the source is broadcast last, so it flushes only after OK.
         // replicas = shard nodes other than the new owner (the charge node's own master flag may still be stale
         // mid-promotion, so key off the target nodeId rather than the master flag)
-        def shardHasReplica = mySelfShard != null && mySelfShard.nodes.any { it.nodeId() != nodeId }
+        def shardHasReplica = mySelfShard != null && mySelfShard.nodes().any { it.nodeId() != nodeId }
         if (isMySelfNodeChargeThisInnerSlot && oneSlot != null) {
             def fallbackGate = servicesSnapshot()
             SlotHub.invoke(oneSlot.slot(), fallbackGate, { ShardContext ctx ->
@@ -1540,7 +1687,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         }
 
         def multiShard = localPersist.multiShard
-        def shards = multiShard.shards.findAll { !it.multiSlotRange.list.isEmpty() }
+        def shards = multiShard.getTopologyService().current().shards().findAll { !it.slotRanges().isEmpty() }
         if (!shards) {
             return MultiBulkReply.EMPTY
         }
@@ -1554,29 +1701,29 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
             subReplies[0] = new BulkReply('slots'.bytes)
 
             def shard = shards.get(i)
-            def slotRangeSubReplies = new Reply[shard.multiSlotRange.list.size() * 2]
+            def slotRangeSubReplies = new Reply[shard.slotRanges().size() * 2]
             subReplies[1] = new MultiBulkReply(slotRangeSubReplies)
-            shard.multiSlotRange.list.eachWithIndex { sr, j ->
+            shard.slotRanges().eachWithIndex { sr, j ->
                 slotRangeSubReplies[j * 2] = new IntegerReply(sr.begin)
                 slotRangeSubReplies[j * 2 + 1] = new IntegerReply(sr.end)
             }
 
             subReplies[2] = new BulkReply('nodes'.bytes)
 
-            def nodeSubReplies = new Reply[shard.nodes.size()]
+            def nodeSubReplies = new Reply[shard.nodes().size()]
             subReplies[3] = new MultiBulkReply(nodeSubReplies)
-            shard.nodes.eachWithIndex { nn, j ->
+            shard.nodes().eachWithIndex { nn, j ->
                 def nodeDetailReplies = new Reply[14]
                 nodeDetailReplies[0] = new BulkReply('id'.bytes)
                 nodeDetailReplies[1] = new BulkReply(nn.nodeId().bytes)
                 nodeDetailReplies[2] = new BulkReply('port'.bytes)
-                nodeDetailReplies[3] = new IntegerReply(nn.getPort())
+                nodeDetailReplies[3] = new IntegerReply(nn.port())
                 nodeDetailReplies[4] = new BulkReply('ip'.bytes)
-                nodeDetailReplies[5] = new BulkReply(nn.host.bytes)
+                nodeDetailReplies[5] = new BulkReply(nn.host().bytes)
                 nodeDetailReplies[6] = new BulkReply('endpoint'.bytes)
-                nodeDetailReplies[7] = new BulkReply(nn.host.bytes)
+                nodeDetailReplies[7] = new BulkReply(nn.host().bytes)
                 nodeDetailReplies[8] = new BulkReply('role'.bytes)
-                nodeDetailReplies[9] = new BulkReply((nn.master ? 'master' : 'slave').bytes)
+                nodeDetailReplies[9] = new BulkReply((nn.isMaster() ? 'master' : 'slave').bytes)
                 nodeDetailReplies[10] = new BulkReply('replication-offset'.bytes)
                 // todo
                 nodeDetailReplies[11] = new IntegerReply(0)
@@ -1604,11 +1751,11 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         }
 
         def multiShard = localPersist.multiShard
-        def shards = multiShard.shards
+        def shards = multiShard.getTopologyService().current().shards()
 
         List<SlotRange> slotRangeList = []
-        shards.each { ss ->
-            ss.multiSlotRange.list.each { sr ->
+        shards.each { sv ->
+            sv.slotRanges().each { sr ->
                 slotRangeList << sr
             }
         }
@@ -1617,20 +1764,20 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         for (i in 0..<slotRangeList.size()) {
             def slotRange = slotRangeList.get(i)
 
-            def shardHasThisSlotRange = shards.find { ss ->
-                ss.multiSlotRange.list.find { sr -> sr == slotRange }
+            def shardHasThisSlotRange = shards.find { sv ->
+                sv.slotRanges().find { sr -> sr.begin == slotRange.begin && sr.end == slotRange.end }
             }
-            def subReplies = new Reply[2 + shardHasThisSlotRange.nodes.size()]
+            def subReplies = new Reply[2 + shardHasThisSlotRange.nodes().size()]
 
             subReplies[0] = new IntegerReply(slotRange.begin)
             subReplies[1] = new IntegerReply(slotRange.end)
 
-            shardHasThisSlotRange.nodes.eachWithIndex { node, j ->
+            shardHasThisSlotRange.nodes().eachWithIndex { node, j ->
                 def ss = new Reply[3]
                 subReplies[2 + j] = new MultiBulkReply(ss)
 
-                ss[0] = new BulkReply(node.host.bytes)
-                ss[1] = new IntegerReply(node.port)
+                ss[0] = new BulkReply(node.host().bytes)
+                ss[1] = new IntegerReply(node.port())
                 ss[2] = new BulkReply(node.nodeId().bytes)
             }
 

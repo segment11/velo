@@ -22,11 +22,15 @@ public final class TopologyBuilder {
     private int clusterMyEpoch;
     private int clusterCurrentEpoch;
     private boolean bumpMyEpochOnPersist;
+    @NotNull
+    private MigrationState migration;
 
-    TopologyBuilder(@NotNull Collection<Shard> shards, int clusterMyEpoch, int clusterCurrentEpoch) {
+    TopologyBuilder(@NotNull Collection<Shard> shards, int clusterMyEpoch, int clusterCurrentEpoch,
+                    @NotNull MigrationState migration) {
         this.shards = new ArrayList<>(shards);
         this.clusterMyEpoch = clusterMyEpoch;
         this.clusterCurrentEpoch = clusterCurrentEpoch;
+        this.migration = migration;
     }
 
     /**
@@ -97,6 +101,24 @@ public final class TopologyBuilder {
     }
 
     /**
+     * The transient migration state this mutation carries.
+     *
+     * @return the current migration state of the builder
+     */
+    public @NotNull MigrationState migration() {
+        return migration;
+    }
+
+    /**
+     * Replaces (or adds) one shard's transient migration state on this mutation.
+     *
+     * @param shardMigration the shard migration to set
+     */
+    public void setShardMigration(@NotNull MigrationState.ShardMigration shardMigration) {
+        this.migration = migration.withShardMigration(shardMigration);
+    }
+
+    /**
      * @return the marked my-epoch bump, resolved at persist time by {@link TopologyService}
      */
     public boolean bumpMyEpochOnPersist() {
@@ -111,11 +133,9 @@ public final class TopologyBuilder {
      * @param version             the monotonically increasing publish version
      * @param myEpochToPublish    the committed my epoch to publish
      * @param currentEpochToPublish the committed current epoch to publish
-     * @param migration           the current transient migration state to carry
-     * @return the snapshot to publish
+     * @return the snapshot to publish, carrying this builder's migration state
      */
-    @NotNull TopologySnapshot buildSnapshot(long version, int myEpochToPublish, int currentEpochToPublish,
-                                            @NotNull MigrationState migration) {
+    @NotNull TopologySnapshot buildSnapshot(long version, int myEpochToPublish, int currentEpochToPublish) {
         var shardViews = new ArrayList<ShardView>(shards.size());
         for (int i = 0; i < shards.size(); i++) {
             shardViews.add(new ShardView(i, shards.get(i)));

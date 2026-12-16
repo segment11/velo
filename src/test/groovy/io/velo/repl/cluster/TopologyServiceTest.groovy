@@ -215,6 +215,7 @@ class TopologyServiceTest extends Specification {
         def nodeView = shard0.nodes()[0]
         nodeView.host() == liveNode.host
         nodeView.port() == liveNode.port
+        nodeView.nodeId() == liveNode.nodeId()
         nodeView.isMaster() == liveNode.isMaster()
         nodeView.isMySelf() == liveNode.isMySelf()
         nodeView.followNodeId() == liveNode.getFollowNodeId()

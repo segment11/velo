@@ -122,13 +122,12 @@ public class TopologyService implements AutoCloseable {
      */
     public void seedCanonical(@NotNull List<Shard> shards, int clusterMyEpoch, int clusterCurrentEpoch) {
         runOnWriterAndWait(() -> {
-            var builder = new TopologyBuilder(shards, clusterMyEpoch, clusterCurrentEpoch);
+            var builder = new TopologyBuilder(shards, clusterMyEpoch, clusterCurrentEpoch, canonicalMigration);
             canonicalShards = builder.shards();
             canonicalMyEpoch = clusterMyEpoch;
             canonicalCurrentEpoch = clusterCurrentEpoch;
             canonicalVersion++;
-            snapshotRef.set(builder.buildSnapshot(canonicalVersion, clusterMyEpoch, clusterCurrentEpoch,
-                    canonicalMigration));
+            snapshotRef.set(builder.buildSnapshot(canonicalVersion, clusterMyEpoch, clusterCurrentEpoch));
             return null;
         });
     }
@@ -248,7 +247,8 @@ public class TopologyService implements AutoCloseable {
 
     private @Nullable CommittedTopology applyOnWriter(@NotNull UnaryOperator<TopologyBuilder> operator)
             throws IOException {
-        var builder = new TopologyBuilder(canonicalShards, canonicalMyEpoch, canonicalCurrentEpoch);
+        var builder = new TopologyBuilder(canonicalShards, canonicalMyEpoch, canonicalCurrentEpoch,
+                canonicalMigration);
         var next = operator.apply(builder);
         if (next == null) {
             return null;
@@ -260,9 +260,9 @@ public class TopologyService implements AutoCloseable {
         canonicalShards = next.shards();
         canonicalMyEpoch = persistedMyEpoch;
         canonicalCurrentEpoch = next.clusterCurrentEpoch();
+        canonicalMigration = next.migration();
         canonicalVersion++;
-        snapshotRef.set(next.buildSnapshot(canonicalVersion, canonicalMyEpoch, canonicalCurrentEpoch,
-                canonicalMigration));
+        snapshotRef.set(next.buildSnapshot(canonicalVersion, canonicalMyEpoch, canonicalCurrentEpoch));
 
         var committed = new CommittedTopology(List.copyOf(canonicalShards), canonicalMyEpoch, canonicalCurrentEpoch);
         var callback = onCommitted;
