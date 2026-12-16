@@ -120,6 +120,10 @@ public class SlotHubCaptureCheck {
     private static final Pattern R2_CALL = Pattern.compile(
             "\\b(asyncCall|asyncRun|asyncExecute|doSthInSlots)\\s*[({]");
 
+    private static final Pattern BLOCK_COMMENT = Pattern.compile("(?s)/\\*.*?\\*/");
+
+    private static final Pattern LINE_COMMENT = Pattern.compile("//[^\\n]*");
+
     /** R2: a declaration line, which must not be counted as a call site. */
     private static final Pattern R2_DECL = Pattern.compile(
             "^\\s*(public|protected|private)\\s+[^=;]*\\b(asyncCall|asyncRun|asyncExecute|doSthInSlots)\\s*\\(");
@@ -421,6 +425,27 @@ public class SlotHubCaptureCheck {
         return report;
     }
 
+    /**
+     * Scans one already-parsed method.
+     * <p>
+     * The fail-closed opcode specs need an opcode no class file can round-trip (ASM rejects a pseudo
+     * opcode on read), so they build the method with the tree API instead of writing a class file.
+     *
+     * @param cn                the owning class node
+     * @param mn                the method to scan
+     * @param extraHelperOwners additional internal class names that own a hand-off helper
+     * @return the report
+     */
+    @TestOnly
+    public static Report scanMethodForTest(ClassNode cn, MethodNode mn, List<String> extraHelperOwners) {
+        var report = new Report();
+        var tool = new SlotHubCaptureCheck(List.of(), extraHelperOwners);
+        LAST_NON_CONVERGED = tool.nonConverged;
+        LAST_POISONED = tool.poisonedMethods;
+        tool.scanMethod(cn, cn.name, cn.name.replace('/', '.'), mn, report);
+        return report;
+    }
+
     private void scanClass(Path classFile, String fqcn, Report report) throws IOException {
         var cn = new ClassNode();
         new ClassReader(Files.readAllBytes(classFile)).accept(cn, 0);
@@ -696,6 +721,11 @@ public class SlotHubCaptureCheck {
         }
 
         if (insn instanceof VarInsnNode v) {
+            if (op == Opcodes.RET) {
+                // RET is a VarInsnNode (not a JumpInsnNode) and is stack neutral: modelling it as a
+                // store would pop a slot the frame does not have and poison the method.
+                return;
+            }
             int size = (op == Opcodes.LLOAD || op == Opcodes.DLOAD
                     || op == Opcodes.LSTORE || op == Opcodes.DSTORE) ? 2 : 1;
             if (op >= Opcodes.ILOAD && op <= Opcodes.ALOAD) {
@@ -752,8 +782,9 @@ public class SlotHubCaptureCheck {
                     pop(f, Type.getType(fi.desc).getSize());
                     pop(f, 1);
                 }
-                default -> {
-                }
+                // GETSTATIC / PUTSTATIC / GETFIELD / PUTFIELD are the only FieldInsnNode opcodes, so the
+                // default is unreachable for well-formed bytecode — fail closed on anything else.
+                default -> poison(f);
             }
             return;
         }
@@ -777,8 +808,8 @@ public class SlotHubCaptureCheck {
                     pop(f, 1);
                     push(f, Val.EMPTY, 1);
                 }
-                default -> {
-                }
+                // NEW / CHECKCAST / ANEWARRAY / INSTANCEOF are the only TypeInsnNode opcodes.
+                default -> poison(f);
             }
             return;
         }
@@ -792,8 +823,8 @@ public class SlotHubCaptureCheck {
                     pop(f, 1);
                     push(f, Val.EMPTY, 1);
                 }
-                default -> {
-                }
+                // BIPUSH / SIPUSH / NEWARRAY are the only IntInsnNode opcodes.
+                default -> poison(f);
             }
             return;
         }
@@ -811,8 +842,11 @@ public class SlotHubCaptureCheck {
                 case Opcodes.IF_ICMPEQ, Opcodes.IF_ICMPNE, Opcodes.IF_ICMPLT,
                      Opcodes.IF_ICMPGE, Opcodes.IF_ICMPGT, Opcodes.IF_ICMPLE,
                      Opcodes.IF_ACMPEQ, Opcodes.IF_ACMPNE -> pop(f, 2);
-                default -> {
+                case Opcodes.GOTO -> {
+                    // stack neutral: a loop back-edge must not cost the model a slot
                 }
+                case Opcodes.JSR -> push(f, Val.EMPTY, 1);
+                default -> poison(f);
             }
             return;
         }
@@ -966,10 +1000,17 @@ public class SlotHubCaptureCheck {
                 case Opcodes.RETURN -> {
                 }
                 case Opcodes.MONITORENTER, Opcodes.MONITOREXIT -> pop(f, 1);
-                default -> {
-                }
+                // every zero-operand opcode the JVM defines is modelled above, so the default is only
+                // reachable for an opcode the model does not know — fail closed instead of reporting clean
+                default -> poison(f);
             }
         }
+    }
+
+    /** Stops tracking the method: every later value the model produces would be a guess. */
+    private static void poison(Frame f) {
+        f.poisoned = true;
+        f.stack.clear();
     }
 
     private static void push(Frame f, Val v, int size) {
@@ -1273,6 +1314,18 @@ public class SlotHubCaptureCheck {
      * @param cn the Groovy class node
      * @return true when the superclass chain reaches a hand-off owner, or cannot be decided
      */
+    /**
+     * Exposes the superclass-chain walk, whose cycle guard cannot be reached from a {@code .groovy} source
+     * fixture: the Groovy semantic phase rejects cyclic inheritance before the walk runs.
+     *
+     * @param cn the Groovy class node
+     * @return the same answer {@link #extendsHandOffOwner} gives
+     */
+    @TestOnly
+    public static boolean extendsHandOffOwnerForTest(org.codehaus.groovy.ast.ClassNode cn) {
+        return extendsHandOffOwner(cn);
+    }
+
     private static boolean extendsHandOffOwner(org.codehaus.groovy.ast.ClassNode cn) {
         var seen = new HashSet<String>();
         var cur = cn.getSuperClass();
@@ -1435,8 +1488,11 @@ public class SlotHubCaptureCheck {
 
                 @Override
                 public void visitForLoop(ForStatement fs) {
-                    if (fs.getCollectionExpression() instanceof VariableExpression ve) {
-                        locals.add(ve.getName());
+                    // Only the loop variable is a local. `for (x in enclosingField)` must NOT add
+                    // enclosingField to locals: that suppressed real R1 captures of the collection.
+                    var loopVariable = fs.getValueVariable();
+                    if (loopVariable != null) {
+                        locals.add(loopVariable.getName());
                     }
                     super.visitForLoop(fs);
                 }
@@ -1710,7 +1766,12 @@ public class SlotHubCaptureCheck {
                         continue;
                     }
                     int count = 0;
-                    for (var line : Files.readAllLines(f, StandardCharsets.UTF_8)) {
+                    // A commented-out hand-off must not count: strip block comments first (they may span
+                    // lines), then line comments, and only then match the call pattern.
+                    var stripped = BLOCK_COMMENT.matcher(Files.readString(f, StandardCharsets.UTF_8))
+                            .replaceAll(" ");
+                    stripped = LINE_COMMENT.matcher(stripped).replaceAll("");
+                    for (var line : stripped.split("\\R")) {
                         if (R2_DECL.matcher(line).find()) {
                             continue;
                         }
@@ -1808,7 +1869,9 @@ public class SlotHubCaptureCheck {
             out.println("  " + e.getKey() + ": " + e.getValue());
         }
         out.println("limits: a function value that passes through an array, a list or a field before "
-                + "reaching a helper is not tracked (value-based tracker, not points-to); none exists today.");
+                + "reaching a helper is not tracked (value-based tracker, not points-to); none exists today; "
+                + "an anonymous inner class implementing ShardFn is only seen through its captured arguments, "
+                + "never through members it declares itself.");
         out.println("poisoned methods: " + LAST_POISONED.size() + " " + LAST_POISONED);
         out.println("non-converged methods: " + LAST_NON_CONVERGED.size() + " " + LAST_NON_CONVERGED);
         out.println("groovy resolve fallbacks: " + LAST_GROOVY_RESOLVE_FALLBACKS.size()

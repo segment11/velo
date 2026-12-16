@@ -6,9 +6,20 @@ import java.nio.file.Paths
 
 import groovyjarjarasm.asm.ClassWriter
 import groovyjarjarasm.asm.Handle
+import groovyjarjarasm.asm.Label
 import groovyjarjarasm.asm.MethodVisitor
 import groovyjarjarasm.asm.Opcodes
 import groovyjarjarasm.asm.Type
+import groovyjarjarasm.asm.tree.ClassNode
+import groovyjarjarasm.asm.tree.FieldInsnNode
+import groovyjarjarasm.asm.tree.InsnNode
+import groovyjarjarasm.asm.tree.IntInsnNode
+import groovyjarjarasm.asm.tree.InvokeDynamicInsnNode
+import groovyjarjarasm.asm.tree.JumpInsnNode
+import groovyjarjarasm.asm.tree.LabelNode
+import groovyjarjarasm.asm.tree.MethodInsnNode
+import groovyjarjarasm.asm.tree.MethodNode
+import groovyjarjarasm.asm.tree.TypeInsnNode
 import io.velo.tools.SlotHubCaptureCheck
 import spock.lang.Specification
 
@@ -828,5 +839,224 @@ class FallbackB {
         then:
         r.r2() == 0
         !r.r2ByFile.keySet().any { it.contains('persist/index/') }
+    }
+
+    def 'test an unmodelled opcode poisons the method instead of reporting clean'() {
+        given: 'a hand-off method carrying one opcode the model deliberately leaves unhandled'
+        def cn = new ClassNode()
+        cn.name = ASM_FQCN.replace('.', '/')
+        cn.access = Opcodes.ACC_PUBLIC
+        cn.superName = 'java/lang/Object'
+        def mn = new MethodNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, 'unmodelledOpcode', '()V', null, null)
+        mn.maxStack = 8
+        mn.maxLocals = 16
+        mn.instructions.add(new InsnNode(Opcodes.ICONST_0))
+        mn.instructions.add(new InsnNode(Opcodes.ACONST_NULL))
+        mn.instructions.add(new InvokeDynamicInsnNode('get', '()Lio/velo/ShardFn;', lambdaBsm(),
+                Type.getMethodType('()V'), staticImpl(), Type.getMethodType('()V')))
+        unmodelled.call(mn)
+        mn.instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC, 'io/velo/SlotHub', 'invoke',
+                '(SLio/velo/ShardServices;Lio/velo/ShardFn;)Lio/activej/promise/Promise;', false))
+        mn.instructions.add(new InsnNode(Opcodes.POP))
+        mn.instructions.add(new InsnNode(Opcodes.RETURN))
+        cn.methods.add(mn)
+
+        when:
+        def r = SlotHubCaptureCheck.scanMethodForTest(cn, mn, [])
+
+        then: 'the model stopped tracking the method, so reporting it clean would be a lie'
+        SlotHubCaptureCheck.LAST_POISONED.contains(ASM_FQCN + '#unmodelledOpcode')
+        SlotHubCaptureCheck.exitCode(r, SlotHubCaptureCheck.LAST_POISONED,
+                SlotHubCaptureCheck.LAST_NON_CONVERGED) == 1
+
+        where: 'every node type whose default branch used to fall through silently'
+        nodeType    | unmodelled
+        'InsnNode'  | { MethodNode m -> m.instructions.add(new InsnNode(0xCA)) }
+        'TypeInsn'  | { MethodNode m -> m.instructions.add(new TypeInsnNode(0xCA, 'java/lang/String')) }
+        'FieldInsn' | { MethodNode m ->
+            m.instructions.add(new FieldInsnNode(0xCA, 'io/velo/BaseCommand', 'f', 'I'))
+        }
+        'IntInsn'   | { MethodNode m -> m.instructions.add(new IntInsnNode(0xCA, 1)) }
+        'JumpInsn'  | { MethodNode m ->
+            def label = new LabelNode()
+            m.instructions.add(new JumpInsnNode(0xCA, label))
+            m.instructions.add(label)
+        }
+    }
+
+    def 'test ret and jsr are modelled and do not poison the method'() {
+        given: 'a hand-off method that uses the two legacy subroutine opcodes'
+        def dir = writeAsmClass('retAndJsr', { MethodVisitor mv ->
+            def subroutine = new Label()
+            mv.visitInsn(Opcodes.ICONST_0)
+            mv.visitInsn(Opcodes.ACONST_NULL)
+            mv.visitInvokeDynamicInsn('get', '()Lio/velo/ShardFn;', lambdaBsm(),
+                    Type.getMethodType('()V'), staticImpl(), Type.getMethodType('()V'))
+            mv.visitJumpInsn(Opcodes.JSR, subroutine)
+            mv.visitVarInsn(Opcodes.ASTORE, 1)
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, 'io/velo/SlotHub', 'invoke',
+                    '(SLio/velo/ShardServices;Lio/velo/ShardFn;)Lio/activej/promise/Promise;', false)
+            mv.visitInsn(Opcodes.POP)
+            mv.visitLabel(subroutine)
+            mv.visitVarInsn(Opcodes.RET, 1)
+            mv.visitInsn(Opcodes.RETURN)
+        })
+
+        when:
+        SlotHubCaptureCheck.scanClasses([dir], [ASM_FQCN], [])
+
+        then: 'JSR pushes the return address and RET is stack neutral, so the frame stays in sync'
+        !SlotHubCaptureCheck.LAST_POISONED.contains(ASM_FQCN + '#retAndJsr')
+        !SlotHubCaptureCheck.LAST_NON_CONVERGED.contains(ASM_FQCN + '#retAndJsr')
+
+        cleanup:
+        dir.toFile().deleteDir()
+    }
+
+    def 'test a goto does not poison the method'() {
+        given: 'a hand-off method with a loop and a GOTO'
+        def dir = writeAsmClass('gotoHandOff', { MethodVisitor mv ->
+            def loop = new Label()
+            mv.visitInsn(Opcodes.ICONST_0)
+            mv.visitLabel(loop)
+            mv.visitInsn(Opcodes.ACONST_NULL)
+            mv.visitInvokeDynamicInsn('get', '()Lio/velo/ShardFn;', lambdaBsm(),
+                    Type.getMethodType('()V'), staticImpl(), Type.getMethodType('()V'))
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, 'io/velo/SlotHub', 'invoke',
+                    '(SLio/velo/ShardServices;Lio/velo/ShardFn;)Lio/activej/promise/Promise;', false)
+            mv.visitInsn(Opcodes.POP)
+            mv.visitJumpInsn(Opcodes.GOTO, loop)
+            mv.visitInsn(Opcodes.RETURN)
+        })
+
+        when:
+        SlotHubCaptureCheck.scanClasses([dir], [ASM_FQCN], [])
+
+        then: 'GOTO is stack neutral, so failing closed must not poison it'
+        !SlotHubCaptureCheck.LAST_POISONED.contains(ASM_FQCN + '#gotoHandOff')
+        !SlotHubCaptureCheck.LAST_NON_CONVERGED.contains(ASM_FQCN + '#gotoHandOff')
+
+        cleanup:
+        dir.toFile().deleteDir()
+    }
+
+    def 'test the limits line records anonymous shard fn inner classes'() {
+        given:
+        def emptyDir = Files.createTempDirectory('slothub-capture-limits')
+        def out = new ByteArrayOutputStream()
+
+        when:
+        SlotHubCaptureCheck.run([
+                '--no-color',
+                '--class-root', emptyDir.toString(),
+                '--groovy-src', emptyDir.toString(),
+                '--source-root', emptyDir.toString()
+        ] as String[], new PrintStream(out))
+        def limits = out.toString().readLines().find { it.startsWith('limits:') }
+
+        then: 'the printed blind spot names the anonymous inner class shape'
+        limits.contains('anonymous')
+        limits.contains('ShardFn')
+
+        cleanup:
+        emptyDir.toFile().deleteDir()
+    }
+
+    def 'test an undecidable or cyclic superclass chain is treated as a hand off owner'() {
+        given: 'a fabricated class file whose superclass is itself — a cycle no compiler emits'
+        def probeDir = Paths.get('build/classes/java/test/io/velo')
+        Files.createDirectories(probeDir)
+        def probeClass = probeDir.resolve('SlotHubCaptureCycleProbe.class')
+        def cw = new ClassWriter(0)
+        cw.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, 'io/velo/SlotHubCaptureCycleProbe', null,
+                'io/velo/SlotHubCaptureCycleProbe', null)
+        cw.visitEnd()
+        Files.write(probeClass, cw.toByteArray())
+
+        expect: 'the walk reaches the cycle guard instead of looping forever'
+        SlotHubCaptureCheck.extendsHandOffOwnerForTest(new org.codehaus.groovy.ast.ClassNode('pkg.Holder', 0,
+                new org.codehaus.groovy.ast.ClassNode('io.velo.SlotHubCaptureCycleProbe', 0, null)))
+        and: 'a superclass that is not on the classpath still falls back to the undecidable branch'
+        SlotHubCaptureCheck.extendsHandOffOwnerForTest(new org.codehaus.groovy.ast.ClassNode('pkg.Primary', 0,
+                new org.codehaus.groovy.ast.ClassNode('com.example.NotOnTheClasspath', 0, null)))
+
+        cleanup:
+        Files.deleteIfExists(probeClass)
+    }
+
+    def 'test a comment containing a helper call is not counted'() {
+        given: 'a source root whose only helper calls live inside comments'
+        def dir = Files.createTempDirectory('slothub-capture-r2-comment')
+        Files.writeString(dir.resolve('Commented.java'), """package io.velo;
+
+class Commented {
+    void m() {
+        // oneSlot.asyncCall(() -> {});
+        /* oneSlot.asyncRun(() -> {}); */
+        oneSlot.doSthInSlots(); // trailing oneSlot.asyncExecute(() -> {});
+    }
+}
+""")
+
+        when:
+        def r = SlotHubCaptureCheck.scanHelperCalls(dir)
+
+        then: 'only the real call is counted'
+        r.r2() == 1
+
+        cleanup:
+        dir.toFile().deleteDir()
+    }
+
+    def 'test a for loop records the loop variable and does not suppress enclosing field captures'() {
+        given: 'hand-off closures that live inside a for loop'
+        def dir = Files.createTempDirectory('slothub-capture-forloop')
+        Files.writeString(dir.resolve('ForLoop.groovy'), """
+package io.velo
+
+import io.velo.persist.OneSlot
+
+class ForLoopFixture extends BaseCommand {
+    ForLoopFixture() {
+        super(null, null, null)
+    }
+
+    @Override
+    ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
+        return new ArrayList<>()
+    }
+
+    @Override
+    CommandResult handle() {
+        return OKReply.INSTANCE
+    }
+
+    private final List<String> items = ['a', 'b']
+    private final List<String> enclosingField = ['c']
+
+    void loopVariableIsLocal(OneSlot oneSlot) {
+        for (x in items) {
+            SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), { ctx -> x } as ShardFn)
+        }
+    }
+
+    void enclosingFieldCaptureIsStillFlagged(OneSlot oneSlot) {
+        for (x in enclosingField) {
+            SlotHub.invoke(oneSlot.slot(), ShardServices.unbound(), { ctx -> enclosingField } as ShardFn)
+        }
+    }
+}
+""")
+
+        when:
+        def r = SlotHubCaptureCheck.scanGroovySources(dir, [], false)
+
+        then: 'the loop variable is a local, so referencing it is not a capture'
+        violationsOf(r, 'loopVariableIsLocal').isEmpty()
+        and: 'but the collection expression is an enclosing field, and capturing it is still R1'
+        violationsOf(r, 'enclosingFieldCaptureIsStillFlagged').contains('invoke@2')
+
+        cleanup:
+        dir.toFile().deleteDir()
     }
 }
