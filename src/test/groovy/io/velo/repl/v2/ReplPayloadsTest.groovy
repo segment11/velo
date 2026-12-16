@@ -742,7 +742,7 @@ class ReplPayloadsTest extends Specification {
                 { byte[] b -> BinlogPayloadCodec.UpdateSeqPayload.decode(b) }
         ]
         def samples = [walBytes, bigRefBytes, dictBytes, dynBytes, aclBytes, seqBytes]
-        decoders.eachWithIndex { Closure fn, int idx ->
+        decoders.eachWithIndex { Closure<Object> fn, int idx ->
             byte[] sample = samples[idx] as byte[]
             [null, new byte[0], Arrays.copyOf(sample, sample.length - 1), Arrays.copyOf(sample, sample.length + 1)].each { byte[] bad ->
                 try {

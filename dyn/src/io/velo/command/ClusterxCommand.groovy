@@ -1419,7 +1419,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
 
         // Performs the local cutover first, then commits the metadata only on success. Split into a closure so
         // the durability gate below can defer it (leaving no half-applied state) until the replica has caught up.
-        Closure applyCutover = {
+        Closure<Object> applyCutover = {
             if (oneSlot == null) {
                 // not owned locally and not initialized — no local state to cut over, just apply the topology
                 asyncReply.complete(mutateMetadata())

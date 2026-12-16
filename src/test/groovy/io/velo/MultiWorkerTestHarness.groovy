@@ -134,7 +134,7 @@ class MultiWorkerTestHarness {
      * @param c the closure to run
      * @return the closure's return value
      */
-    def runOnWorker(int i, Closure c) {
+    <T> T runOnWorker(int i, Closure<T> c) {
         def result = new AtomicReference<Object>()
         def error = new AtomicReference<Throwable>()
         def done = new CountDownLatch(1)
@@ -160,7 +160,7 @@ class MultiWorkerTestHarness {
      * @param c the closure to run
      * @return the closure's return value
      */
-    def runOnForeignThread(Closure c) {
+    <T> T runOnForeignThread(Closure<T> c) {
         def result = new AtomicReference<Object>()
         def error = new AtomicReference<Throwable>()
         def done = new CountDownLatch(1)
@@ -227,7 +227,7 @@ class MultiWorkerTestHarness {
      * @param c   the closure to run
      * @return the closure's return value
      */
-    def runOnKeyOwner(String key, Closure c) {
+    <T> T runOnKeyOwner(String key, Closure<T> c) {
         runOnWorker(workerOfKey(key), c)
     }
 

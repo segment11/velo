@@ -2309,7 +2309,7 @@ class MultiWorkerServerTest extends Specification {
         server.socketInspector = inspector
         def stubHandler = new StubResultRequestHandler()
 
-        def dispatchAsync = { Request req, boolean isResp3, Closure settler ->
+        def dispatchAsync = { Request req, boolean isResp3, Closure<Void> settler ->
             def userData = SocketInspector.createUserDataIfNotSet(socket)
             userData.isResp3 = isResp3
             userData.replyMode = VeloUserDataInSocket.ReplyMode.on
@@ -2432,7 +2432,7 @@ class MultiWorkerServerTest extends Specification {
         server.socketInspector = inspector
         def stubHandler = new StubResultRequestHandler()
 
-        def runCase = { Request req, Closure<CommandResult> responderFn, Closure postHandle ->
+        def runCase = { Request req, Closure<CommandResult> responderFn, Closure<Void> postHandle ->
             def handleDoneLatch = new CountDownLatch(1)
             stubHandler.responder = { Request r, ITcpSocket s ->
                 try {

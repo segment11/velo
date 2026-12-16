@@ -71,7 +71,7 @@ class SlotHubCaptureGroovyFixture extends BaseCommand {
 
     /** The closure is a local Closure variable referenced by name (the applyCutover shape). */
     void closureReferencingALocalClosureVariable(OneSlot oneSlot, short slot, Object fallback) {
-        Closure applyCutover = { ShardContext ctx -> this.helper() }
+        Closure<Long> applyCutover = { ShardContext ctx -> this.helper() }
         SlotHub.invoke(slot, fallback, applyCutover as ShardFn)
     }
 
@@ -95,7 +95,7 @@ class SlotHubCaptureGroovyFixture extends BaseCommand {
      * production {@code ClusterxCommand.applyCutover} shape.
      */
     void closureCallingALocalClosureThatTouchesAnInheritedMember(short slot, Object fallback) {
-        Closure applyCutover = { servicesSnapshot() }
+        Closure<ShardServices> applyCutover = { servicesSnapshot() }
         SlotHub.invoke(slot, fallback, { ShardContext ctx -> applyCutover(); return null } as ShardFn)
     }
 
