@@ -173,6 +173,45 @@ class DownstreamRegistryTest extends Specification {
         oneSlot.cleanUp()
     }
 
+    def 'test wait listener cancellation is owner thread confined'() {
+        given:
+        def oneSlot = createIsolatedSlot('wait_listener_owner_confined')
+        def binlog = createBinlog('wait_listener_owner_confined_binlog')
+        def serving = new AtomicBoolean(true)
+        def clock = new AtomicLong(1000L)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, (short) 4,
+                { serving.get() } as BooleanSupplier, { clock.get() } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+
+        when: 'two wait listeners are registered on the owner (test) thread'
+        def ownerCancelled = registry.registerAckListener({})
+        def foreignCancelled = registry.registerCloseListener({})
+
+        then:
+        registry.ackAndCloseListenerCount() == 2
+        registry.foreignThreadCancelCount() == 0
+
+        when: 'the first handle is cancelled on the owner thread'
+        ownerCancelled.cancel()
+
+        then: 'the owner-thread cancel is not counted as foreign'
+        registry.ackAndCloseListenerCount() == 1
+        registry.foreignThreadCancelCount() == 0
+
+        when: 'the second handle is cancelled from a foreign thread, as a broken waiter would'
+        def foreign = Thread.start { foreignCancelled.cancel() }
+        foreign.join(5000L)
+
+        then: 'the foreign-thread cancel is counted, so a race would be visible in tests'
+        registry.ackAndCloseListenerCount() == 0
+        registry.foreignThreadCancelCount() == 1
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
     def 'test HELLO full snapshot triggers and SNAPSHOT_NEXT streaming lifecycle'() {
         given:
         def oneSlot = createIsolatedSlot('hello_snapshot')

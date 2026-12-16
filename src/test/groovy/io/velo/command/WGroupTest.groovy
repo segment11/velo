@@ -4,6 +4,7 @@ import io.activej.eventloop.Eventloop
 import io.velo.BaseCommand
 import io.velo.ConfForSlot
 import io.velo.SocketInspector
+import io.velo.MultiWorkerTestHarness
 import io.velo.SocketInspectorTest
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.Consts
@@ -25,6 +26,7 @@ import spock.lang.Specification
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class WGroupTest extends Specification {
     final short slot = 0
@@ -455,5 +457,263 @@ class WGroupTest extends Specification {
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
+    }
+
+    /**
+     * Two slots on two bound slot workers, binlog on, one write and one replica per slot, and the client's
+     * WAIT table seeded with both writes. The replica announces the same address on both slots, so the
+     * intersection counts it once.
+     */
+    private static class TwoSlotWaitRig {
+        MultiWorkerTestHarness harness = new MultiWorkerTestHarness(2, (short) 4)
+        LocalPersist localPersist = LocalPersist.instance
+        def socket = SocketInspectorTest.mockTcpSocket()
+        WGroup wGroup = new WGroup(null, null, socket)
+        short slot0 = 0
+        short slot1 = 1
+        long lsn0
+        long lsn1
+        def noOpTimer = { long d, Runnable r -> ({ -> } as DownstreamRegistry.Cancellable) }
+
+        TwoSlotWaitRig() {
+            wGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+            def bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot
+            harness.runOnWorker(0) { localPersist.oneSlot(slot0).dynConfig.setBinlogOn(true) }
+            harness.runOnWorker(1) { localPersist.oneSlot(slot1).dynConfig.setBinlogOn(true) }
+            lsn0 = harness.runOnWorker(0) {
+                localPersist.oneSlot(slot0).seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(1L, 0L).toRecord())
+            }
+            lsn1 = harness.runOnWorker(1) {
+                localPersist.oneSlot(slot1).seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(2L, 0L).toRecord())
+            }
+            // one replica per slot, both behind the slot's write
+            hello(0, 0L)
+            hello(1, 0L)
+            def userData = SocketInspector.createUserDataIfNotSet(socket)
+            userData.recordLastLsn(slot0, lsn0)
+            userData.recordLastLsn(slot1, lsn1)
+        }
+
+
+        void hello(int worker, long savedLsn) {
+            def bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot
+            harness.runOnWorker(worker) {
+                def oneSlot = localPersist.oneSlot(worker == 0 ? slot0 : slot1)
+                oneSlot.downstreamRegistry.handleHello(1L,
+                        new ReplPayloads.HelloPayload((short) 4, bucketsPerSlot, '127.0.0.1:6380', oneSlot.seqBinlog.replId(), savedLsn))
+            }
+        }
+
+        /** The replica of the given slot acknowledges the slot's write, on that slot's own worker. */
+        void ack(int worker) {
+            harness.runOnWorker(worker) {
+                localPersist.oneSlot(worker == 0 ? slot0 : slot1).downstreamRegistry
+                        .handleFetch(1L, new ReplPayloads.FetchPayload(worker == 0 ? lsn0 : lsn1, 1024, 0), noOpTimer)
+            }
+        }
+
+        /** Reads on the slot's own worker; never nests a runOnWorker inside another one. */
+        int listeners(int worker) {
+            harness.runOnWorker(worker) {
+                localPersist.oneSlot(worker == 0 ? slot0 : slot1).downstreamRegistry.ackAndCloseListenerCount()
+            }
+        }
+
+        int foreignCancels(int worker) {
+            harness.runOnWorker(worker) {
+                localPersist.oneSlot(worker == 0 ? slot0 : slot1).downstreamRegistry.foreignThreadCancelCount()
+            }
+        }
+
+        void stop() {
+            harness.stop()
+        }
+    }
+
+    def 'test the multi slot intersection is evaluated on one coordinator thread'() {
+        given:
+        def rig = new TwoSlotWaitRig()
+
+        when: 'wait 1 2000 runs ON worker 0, so the reactor is current and worker 0 coordinates the wait'
+        def replyHolder = new AtomicReference<Reply>()
+        def executed = new CountDownLatch(1)
+        rig.harness.runOnWorker(0) {
+            replyHolder.set(rig.wGroup.execute('wait 1 2000'))
+            executed.countDown()
+        }
+        assert executed.await(5, TimeUnit.SECONDS)
+        def reply = replyHolder.get()
+
+        then: 'it is pending, with a listener pair registered on both slots'
+        reply instanceof AsyncReply
+        !(reply as AsyncReply).isDone()
+        rig.harness.awaitTrue { rig.listeners(0) == 2 && rig.listeners(1) == 2 }
+
+        when: 'the replica of slot 1 catches up, from worker 1'
+        rig.ack(1)
+
+        then: 'still pending — slot 0 is behind'
+        !(reply as AsyncReply).isDone()
+
+        when: 'the replica of slot 0 catches up, so the intersection is evaluated inline on worker 0'
+        def completionThread = new AtomicReference<Thread>()
+        (reply as AsyncReply).future.whenComplete { r, e -> completionThread.set(Thread.currentThread()) }
+        rig.ack(0)
+        rig.harness.awaitTrue { (reply as AsyncReply).isDone() }
+
+        then: 'the reply counts the replica caught up in both slots, produced on the coordinator — worker 0'
+        ((reply as AsyncReply).future.getNow(null) as IntegerReply).integer == 1L
+        completionThread.get() === rig.harness.loops[0].eventloopThread
+        and: 'every listener was cancelled — on its own worker, none from a foreign thread'
+        rig.listeners(0) == 0
+        rig.listeners(1) == 0
+        rig.foreignCancels(0) == 0
+        rig.foreignCancels(1) == 0
+
+        cleanup:
+        rig?.stop()
+    }
+
+    def 'test a per-slot listener is cancelled on its own worker'() {
+        given:
+        def rig = new TwoSlotWaitRig()
+
+        when: 'both replicas are already caught up, so the wait settles as soon as both slots registered'
+        rig.ack(0)
+        rig.ack(1)
+        def reply = rig.wGroup.execute('wait 1 2000')
+        rig.harness.awaitTrue { (reply as AsyncReply).isDone() }
+        // the cancellations of the second slot are posted to its worker, give them a tick to land
+        rig.harness.awaitTrue { rig.listeners(0) == 0 && rig.listeners(1) == 0 }
+
+        then:
+        ((reply as AsyncReply).future.getNow(null) as IntegerReply).integer == 1L
+        rig.foreignCancels(0) == 0
+        rig.foreignCancels(1) == 0
+
+        cleanup:
+        rig?.stop()
+    }
+
+    def 'test late remote registration after settle cancels immediately without leaking'() {
+        given: 'worker 1 is held busy, so the registration posted to it stays queued'
+        def rig = new TwoSlotWaitRig()
+        def held = new CountDownLatch(1)
+        def release = new CountDownLatch(1)
+        rig.harness.loops[1].execute {
+            held.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        assert held.await(5, TimeUnit.SECONDS)
+
+        when: 'both replicas are already caught up, so the wait settles on the first registration'
+        rig.ack(0)
+        rig.ack(1)
+        def reply = rig.wGroup.execute('wait 1 2000')
+        rig.harness.awaitTrue { (reply as AsyncReply).isDone() }
+
+        then: 'settled before slot 1 ever registered — nothing is registered on it yet'
+        ((reply as AsyncReply).future.getNow(null) as IntegerReply).integer == 1L
+        rig.listeners(1) == 0
+
+        when: 'worker 1 is released and runs the late registration'
+        def drained = new CountDownLatch(1)
+        rig.harness.loops[1].execute { drained.countDown() }
+        release.countDown()
+        assert drained.await(5, TimeUnit.SECONDS)
+
+        then: 'the late listener pair was cancelled on its own worker at once — nothing leaks'
+        rig.listeners(1) == 0
+        rig.listeners(0) == 0
+        rig.foreignCancels(0) == 0
+        rig.foreignCancels(1) == 0
+
+        cleanup:
+        release?.countDown()
+        rig?.stop()
+    }
+
+    def 'test a second close after the wait settled is a no-op'() {
+        given:
+        def rig = new TwoSlotWaitRig()
+
+        when: 'wait 1 5000 runs ON worker 0, so worker 0 coordinates the wait'
+        def replyHolder = new AtomicReference<Reply>()
+        def executed = new CountDownLatch(1)
+        rig.harness.runOnWorker(0) {
+            replyHolder.set(rig.wGroup.execute('wait 1 5000'))
+            executed.countDown()
+        }
+        assert executed.await(5, TimeUnit.SECONDS)
+        def reply = replyHolder.get()
+
+        then: 'it is pending'
+        reply instanceof AsyncReply
+        !(reply as AsyncReply).isDone()
+
+        when: 'worker 0 is held, so both close hops queue before either settle runs'
+        def held = new CountDownLatch(1)
+        def release = new CountDownLatch(1)
+        rig.harness.loops[0].execute {
+            held.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        assert held.await(5, TimeUnit.SECONDS)
+
+        and: 'every registry of the written slots is closed, each on its own worker, while worker 0 is held'
+        rig.harness.loops[0].execute { rig.localPersist.oneSlot(rig.slot0).downstreamRegistry.closeAll() }
+        rig.harness.loops[1].execute { rig.localPersist.oneSlot(rig.slot1).downstreamRegistry.closeAll() }
+
+        and: 'worker 0 is released: the first close hop settles the wait, the second one is a no-op'
+        release.countDown()
+        rig.harness.awaitTrue { (reply as AsyncReply).isDone() }
+        // the second close hop and the posted cancels need a tick to land on the coordinator
+        rig.harness.awaitTrue { rig.listeners(0) == 0 && rig.listeners(1) == 0 }
+
+        then: 'the first close settled the wait with the current count, the second close hop was a no-op'
+        ((reply as AsyncReply).future.getNow(null) as IntegerReply).integer == 0L
+        rig.foreignCancels(0) == 0
+        rig.foreignCancels(1) == 0
+
+        cleanup:
+        rig?.stop()
+    }
+
+    def 'test the wait timeout still fires when the coordinator has no reactor'() {
+        given: 'one written slot with a bound loop and a replica that stays behind'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        def socket = SocketInspectorTest.mockTcpSocket()
+        def wGroup = new WGroup(null, null, socket)
+        wGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+        short slot1 = 1
+        def bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot
+        harness.runOnWorker(1) { localPersist.oneSlot(slot1).dynConfig.setBinlogOn(true) }
+        def lsn1 = harness.runOnWorker(1) {
+            localPersist.oneSlot(slot1).seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(3L, 0L).toRecord())
+        }
+        harness.runOnWorker(1) {
+            def oneSlot = localPersist.oneSlot(slot1)
+            oneSlot.downstreamRegistry.handleHello(1L,
+                    new ReplPayloads.HelloPayload((short) 4, bucketsPerSlot, '127.0.0.1:6380', oneSlot.seqBinlog.replId(), 0L))
+        }
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn(slot1, lsn1)
+
+        when: 'wait 1 200 runs through execute, where the current reactor is null'
+        long begin = System.currentTimeMillis()
+        def reply = wGroup.execute('wait 1 200')
+        def resolved = awaitReply(reply, 5000L)
+
+        then: 'the timeout was armed on the first written slot loop and answers the current count'
+        resolved instanceof IntegerReply
+        (resolved as IntegerReply).integer == 0L
+        System.currentTimeMillis() - begin >= 150L
+        and: 'the listeners of the timed-out wait are gone'
+        harness.awaitTrue {
+            harness.runOnWorker(1) { localPersist.oneSlot(slot1).downstreamRegistry.ackAndCloseListenerCount() } == 0
+        }
+
+        cleanup:
+        harness?.stop()
     }
 }

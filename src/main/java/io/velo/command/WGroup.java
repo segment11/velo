@@ -5,16 +5,19 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import io.activej.eventloop.Eventloop;
 import io.activej.net.socket.tcp.ITcpSocket;
+import io.activej.reactor.Reactor;
 import io.activej.reactor.schedule.ScheduledRunnable;
 import org.jetbrains.annotations.NotNull;
 
 import io.velo.BaseCommand;
+import io.velo.ShardServices;
+import io.velo.SlotHub;
 import io.velo.SocketInspector;
 import io.velo.repl.v2.DownstreamRegistry;
 import io.velo.repl.v2.RoleController;
@@ -124,9 +127,30 @@ public class WGroup extends BaseCommand {
         }
 
         var asyncReply = new AsyncReply();
-        var settled = new AtomicBoolean(false);
-        var waiters = new CopyOnWriteArrayList<DownstreamRegistry.Cancellable>();
-        var timers = new CopyOnWriteArrayList<ScheduledRunnable>();
+
+        // One coordinator thread owns the intersection, the settled flag, the listener list, the timer list
+        // and the reply completion. It is the worker running this command when there is one; on a spec
+        // path without a reactor it falls back to the first written slot's loop, and when no written slot
+        // has a loop everything runs inline on the calling thread.
+        final Eventloop currentLoop = Reactor.getCurrentReactorOrNull();
+        final Eventloop coordinatorLoop = currentLoop != null ? currentLoop : firstWrittenSlotLoop(targets);
+
+        Consumer<Runnable> runOnCoordinator = task -> {
+            if (coordinatorLoop == null || coordinatorLoop.inReactorThread()) {
+                task.run();
+            } else {
+                coordinatorLoop.execute(task);
+            }
+        };
+
+        // coordinator-confined: plain fields, never touched from another thread
+        final boolean[] settled = {false};
+        final var waiters = new ArrayList<SlotWaiter>();
+        final var timers = new ArrayList<ScheduledRunnable>();
+
+        // a registry's listener maps belong to the slot's worker thread, so a handle is cancelled there
+        BiConsumer<Short, DownstreamRegistry.Cancellable> cancelOnSlot = (slot, handle) ->
+                SlotHub.post(slot, ShardServices.unbound(), ctx -> handle.cancel(), "WGroup.cancelWaitListener");
 
         // the replicas that are caught up in every written slot
         Supplier<Set<String>> caughtUpReplicas = () -> {
@@ -145,23 +169,28 @@ public class WGroup extends BaseCommand {
             return intersection == null ? Set.of() : intersection;
         };
 
+        // settle and evaluate run on the coordinator only — an ack or a close on a foreign slot worker hops
+        // back to it first
         Runnable settle = () -> {
-            if (!settled.compareAndSet(false, true)) {
+            if (settled[0]) {
                 return;
             }
+            settled[0] = true;
             for (var waiter : waiters) {
-                waiter.cancel();
+                cancelOnSlot.accept(waiter.slot(), waiter.handle());
             }
+            waiters.clear();
             for (var timer : timers) {
                 timer.cancel();
             }
+            timers.clear();
             // the writes of this session are answered by this reply; the net worker clears the table
             // when it serialises it, never the slot worker that settled the wait
             asyncReply.complete(new IntegerReply(caughtUpReplicas.get().size()));
         };
 
         Runnable evaluate = () -> {
-            if (settled.get()) {
+            if (settled[0]) {
                 return;
             }
             if (caughtUpReplicas.get().size() < requiredReplicas) {
@@ -170,16 +199,29 @@ public class WGroup extends BaseCommand {
             settle.run();
         };
 
-        // the registry of a slot is owned by its worker thread, so the waiter is registered there
+        // the registry of a slot is owned by its worker thread, so the listener pair is registered there;
+        // the handles are handed back to the coordinator, which is the only thread that cancels them
+        Runnable onAck = () -> runOnCoordinator.accept(evaluate);
+        Runnable onClose = () -> runOnCoordinator.accept(settle);
         for (var target : targets) {
-            var oneSlot = localPersist.oneSlot(target.slot());
+            final short slot = target.slot();
+            var oneSlot = localPersist.oneSlot(slot);
             var loop = oneSlot.getSlotWorkerEventloop();
             Runnable register = () -> {
-                waiters.add(target.registry().registerAckListener(evaluate));
-                // on demotion or failover the registry is closed, the reply must not block until the timeout
-                waiters.add(target.registry().registerCloseListener(settle));
-                // the count may already be satisfied
-                evaluate.run();
+                var ackHandle = target.registry().registerAckListener(onAck);
+                var closeHandle = target.registry().registerCloseListener(onClose);
+                runOnCoordinator.accept(() -> {
+                    if (settled[0]) {
+                        // settled before this slot registered: cancel at once on its owner, nothing leaks
+                        cancelOnSlot.accept(slot, ackHandle);
+                        cancelOnSlot.accept(slot, closeHandle);
+                        return;
+                    }
+                    waiters.add(new SlotWaiter(slot, ackHandle));
+                    waiters.add(new SlotWaiter(slot, closeHandle));
+                    // the count may already be satisfied
+                    evaluate.run();
+                });
             };
             if (oneSlot.isOwnedByCurrentThread() || loop == null) {
                 register.run();
@@ -188,23 +230,26 @@ public class WGroup extends BaseCommand {
             }
         }
 
-        if (timeoutMillis > 0) {
-            var loop = timeoutEventloop(targets);
-            if (loop != null) {
-                timers.add(loop.delay(timeoutMillis, settle));
-            }
+        if (timeoutMillis > 0 && coordinatorLoop != null) {
+            // armed on the coordinator itself: Eventloop.delay touches an unsynchronized queue
+            runOnCoordinator.accept(() -> {
+                if (!settled[0]) {
+                    timers.add(coordinatorLoop.delay(timeoutMillis, settle));
+                }
+            });
         }
 
         return asyncReply.isDone() ? asyncReply.getFuture().join() : asyncReply;
     }
 
     /**
-     * The event loop that runs the {@code WAIT} timeout, the loop of the first written slot that has one.
+     * The event loop of the first written slot that has one — the coordinator of the intersection when
+     * the command runs without a reactor.
      *
      * @param targets the written slots of this session
      * @return the event loop, or null when no written slot has one
      */
-    private Eventloop timeoutEventloop(@NotNull List<SlotTarget> targets) {
+    private Eventloop firstWrittenSlotLoop(@NotNull List<SlotTarget> targets) {
         for (var target : targets) {
             var oneSlot = localPersist.oneSlot(target.slot());
             var loop = oneSlot.getSlotWorkerEventloop();
@@ -223,6 +268,15 @@ public class WGroup extends BaseCommand {
      * @param lsn      the LSN the replicas have to reach
      */
     private record SlotTarget(short slot, DownstreamRegistry registry, long lsn) {
+    }
+
+    /**
+     * A listener handle registered on a slot, with the slot it belongs to so it can be cancelled there.
+     *
+     * @param slot   the slot whose registry holds the listener
+     * @param handle the handle to cancel on that slot's worker thread
+     */
+    private record SlotWaiter(short slot, DownstreamRegistry.Cancellable handle) {
     }
 
     /**

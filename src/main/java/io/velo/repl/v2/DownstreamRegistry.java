@@ -12,12 +12,14 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -258,6 +260,13 @@ public class DownstreamRegistry implements NeedCleanUp {
     private final LinkedHashMap<Long, WaitListener> waitListeners = new LinkedHashMap<>();
     private final LinkedHashMap<Long, Runnable> ackListeners = new LinkedHashMap<>();
     private final LinkedHashMap<Long, Runnable> closeListeners = new LinkedHashMap<>();
+
+    /**
+     * Listener cancellations seen from a thread other than the slot's owner. {@link #ackListeners} and
+     * {@link #closeListeners} are plain maps owned by the slot's worker thread, so a foreign-thread
+     * {@code cancel()} races the owner's iteration of them.
+     */
+    private final AtomicInteger foreignThreadCancelCount = new AtomicInteger();
     private long nextWaitListenerId = 1L;
 
     /**
@@ -598,34 +607,68 @@ public class DownstreamRegistry implements NeedCleanUp {
      * Registers a listener that is invoked on every acknowledgement of the slot, so a waiter can re-evaluate
      * its replica count whenever a replica makes progress.
      * <p>
-     * The listener runs on the slot's worker thread, the same thread that owns the registry.
+     * The listener runs on the slot's worker thread, the same thread that owns the registry, and so must its
+     * cancellation: the returned {@link Cancellable} is owner-thread-confined — invoke {@code cancel()} on the
+     * slot's worker thread (a waiter on another thread posts the cancellation to the owner), never from
+     * another thread.
      *
      * @param onAck the callback invoked on every ack
-     * @return a handle to cancel the listener
+     * @return a handle to cancel the listener, on the slot's worker thread
      */
     public @NotNull Cancellable registerAckListener(@NotNull Runnable onAck) {
         Objects.requireNonNull(onAck, "onAck must not be null");
 
         long id = nextWaitListenerId++;
         ackListeners.put(id, onAck);
-        return () -> ackListeners.remove(id);
+        return () -> {
+            countCancelIfForeignThread();
+            ackListeners.remove(id);
+        };
     }
 
     /**
      * Registers a listener that is invoked when the registry is closed, ie. on demotion or failover, so a waiter
      * can answer with the current replica count instead of blocking until its timeout.
      * <p>
-     * The listener runs on the slot's worker thread, the same thread that owns the registry.
+     * The listener runs on the slot's worker thread, the same thread that owns the registry, and so must its
+     * cancellation: the returned {@link Cancellable} is owner-thread-confined — invoke {@code cancel()} on the
+     * slot's worker thread, never from another thread.
      *
      * @param onClose the callback invoked when the registry is closed
-     * @return a handle to cancel the listener
+     * @return a handle to cancel the listener, on the slot's worker thread
      */
     public @NotNull Cancellable registerCloseListener(@NotNull Runnable onClose) {
         Objects.requireNonNull(onClose, "onClose must not be null");
 
         long id = nextWaitListenerId++;
         closeListeners.put(id, onClose);
-        return () -> closeListeners.remove(id);
+        return () -> {
+            countCancelIfForeignThread();
+            closeListeners.remove(id);
+        };
+    }
+
+    private void countCancelIfForeignThread() {
+        if (!oneSlot.isOwnedByCurrentThread()) {
+            foreignThreadCancelCount.incrementAndGet();
+        }
+    }
+
+    /**
+     * @return the number of registered ack and close listeners — the event-driven {@code WAIT} waiters this
+     * slot still carries
+     */
+    @TestOnly
+    public int ackAndCloseListenerCount() {
+        return ackListeners.size() + closeListeners.size();
+    }
+
+    /**
+     * @return how many listener cancellations were seen from a thread other than the slot's owner
+     */
+    @TestOnly
+    public int foreignThreadCancelCount() {
+        return foreignThreadCancelCount.get();
     }
 
     /**
