@@ -2871,4 +2871,252 @@ class MultiWorkerServerTest extends Specification {
         ConfForGlobal.PASSWORD = oldPassword
         MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector
     }
+
+    /**
+     * A net worker loop plus a slot worker loop, a client socket on the net worker, and a stub slot
+     * handler — the two reply paths of a multi-worker dispatch, without starting a server.
+     */
+    private static class AttributionRig {
+        Eventloop netLoop = Eventloop.builder().withThreadName('test-attribution-net').build()
+        Eventloop slotLoop = Eventloop.builder().withThreadName('test-attribution-slot').build()
+        Thread netThread
+        Thread slotThread
+        ITcpSocket socket
+        SocketInspector inspector = new SocketInspector()
+        MultiWorkerServer server = new MultiWorkerServer()
+        StubResultRequestHandler stubHandler = new StubResultRequestHandler()
+        def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
+        def oldPassword = ConfForGlobal.PASSWORD
+
+        AttributionRig() {
+            netLoop.keepAlive(true)
+            slotLoop.keepAlive(true)
+            netThread = new Thread({ netLoop.run() }, 'test-attribution-net')
+            slotThread = new Thread({ slotLoop.run() }, 'test-attribution-slot')
+            netThread.start()
+            slotThread.start()
+            socket = SocketInspectorTest.mockTcpSocket(netLoop)
+            inspector.initByNetWorkerEventloopArray([slotLoop] as Eventloop[], [netLoop] as Eventloop[])
+            MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = inspector
+            ConfForGlobal.PASSWORD = null
+            server.socketInspector = inspector
+        }
+
+        VeloUserDataInSocket userData() {
+            SocketInspector.createUserDataIfNotSet(socket)
+        }
+
+        void runOnNet(Closure c) {
+            def done = new CountDownLatch(1)
+            netLoop.execute {
+                try {
+                    c.call()
+                } finally {
+                    done.countDown()
+                }
+            }
+            assert done.await(5, TimeUnit.SECONDS)
+        }
+
+        void stop() {
+            ConfForGlobal.PASSWORD = oldPassword
+            MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector
+            netLoop.breakEventloop()
+            slotLoop.breakEventloop()
+            netThread.join(3000)
+            slotThread.join(3000)
+        }
+    }
+
+    /**
+     * Dispatches one request through the multi-worker path. The stub slot worker records
+     * {@code attributions} on the request and then settles the reply with {@code reply} — the order a
+     * real slot worker guarantees (the attribution precedes the reply's completion).
+     *
+     * @return the thread the net worker's reply callback ran on
+     */
+    private static Thread dispatchCrossWorker(AttributionRig rig, List<List> attributions, Closure<AsyncReply> settle) {
+        def req = new Request(['set'.bytes, 'k'.bytes, 'v'.bytes] as byte[][], false, false)
+        def asyncReply = new AsyncReply()
+        def handled = new CountDownLatch(1)
+        rig.stubHandler.responder = { r, s ->
+            attributions.each { r.recordWrite((short) it[0], (long) it[1]) }
+            handled.countDown()
+            return asyncReply
+        }
+        def done = new CountDownLatch(1)
+        def callbackThread = new AtomicReference<Thread>()
+        rig.netLoop.execute {
+            rig.server.getByteBufPromiseByOtherEventloop(req, rig.socket, rig.stubHandler, rig.slotLoop)
+                    .whenComplete { ByteBuf buf, Exception ex ->
+                        callbackThread.set(Thread.currentThread())
+                        done.countDown()
+                    }
+        }
+        assert handled.await(5, TimeUnit.SECONDS)
+        settle.call(asyncReply)
+        assert done.await(5, TimeUnit.SECONDS)
+        callbackThread.get()
+    }
+
+    def 'test a pipelined cross slot write is recorded by the net worker in completion order with max per slot'() {
+        given:
+        def rig = new AttributionRig()
+        short slot0 = 0
+        short slot1 = 1
+
+        when: 'a cross-slot write lands on two slots, then two earlier-pipelined writes on slot 0 complete after it'
+        def t1 = dispatchCrossWorker(rig, [[slot0, 30L], [slot1, 20L]]) { AsyncReply ar -> ar.complete(OKReply.INSTANCE) }
+        def afterCrossSlot = rig.userData().getLastLsnBySlot()
+        def t2 = dispatchCrossWorker(rig, [[slot0, 25L]]) { AsyncReply ar -> ar.complete(OKReply.INSTANCE) }
+        def afterLowerLsn = rig.userData().getLastLsnBySlot()
+        def t3 = dispatchCrossWorker(rig, [[slot0, 40L]]) { AsyncReply ar -> ar.complete(OKReply.INSTANCE) }
+        def afterHigherLsn = rig.userData().getLastLsnBySlot()
+
+        then: 'both slots are recorded, a later but lower LSN never wins, a higher one does'
+        afterCrossSlot == [(slot0): 30L, (slot1): 20L]
+        afterLowerLsn == [(slot0): 30L, (slot1): 20L]
+        afterHigherLsn == [(slot0): 40L, (slot1): 20L]
+        and: 'the reply callback that applied them ran on the net worker, not on the slot worker'
+        t1 === rig.netThread
+        t2 === rig.netThread
+        t3 === rig.netThread
+
+        when: 'a request without any write completes'
+        dispatchCrossWorker(rig, []) { AsyncReply ar -> ar.complete(NilReply.INSTANCE) }
+
+        then: 'the table is untouched by reads'
+        rig.userData().getLastLsnBySlot() == [(slot0): 40L, (slot1): 20L]
+
+        cleanup:
+        rig?.stop()
+    }
+
+    def 'test the single worker path records the attribution too'() {
+        given: 'the net worker loop reused as the slot worker loop'
+        def rig = new AttributionRig()
+        rig.server.isReuseNetWorkerEventloop = true
+        rig.server.requestHandlerArray = [rig.stubHandler] as RequestHandler[]
+        short slot0 = 0
+
+        when: 'a synchronous write reply is produced on the reused loop'
+        rig.stubHandler.responder = { r, s ->
+            r.recordWrite(slot0, 7L)
+            OKReply.INSTANCE
+        }
+        def syncDone = new CountDownLatch(1)
+        rig.runOnNet {
+            rig.server.handleRequest(new Request(['set'.bytes, 'k'.bytes, 'v'.bytes] as byte[][], false, false), rig.socket)
+                    .whenComplete { ByteBuf buf, Exception ex -> syncDone.countDown() }
+        }
+        assert syncDone.await(5, TimeUnit.SECONDS)
+
+        then:
+        rig.userData().getLastLsnBySlot() == [(slot0): 7L]
+
+        when: 'an asynchronous write reply is produced on the reused loop'
+        def asyncReply = new AsyncReply()
+        rig.stubHandler.responder = { r, s ->
+            r.recordWrite(slot0, 9L)
+            asyncReply
+        }
+        def asyncDone = new CountDownLatch(1)
+        rig.runOnNet {
+            rig.server.handleRequest(new Request(['set'.bytes, 'k'.bytes, 'v'.bytes] as byte[][], false, false), rig.socket)
+                    .whenComplete { ByteBuf buf, Exception ex -> asyncDone.countDown() }
+        }
+        asyncReply.complete(OKReply.INSTANCE)
+        assert asyncDone.await(5, TimeUnit.SECONDS)
+
+        then: 'both the synchronous and the asynchronous reply applied their attribution'
+        rig.userData().getLastLsnBySlot() == [(slot0): 9L]
+
+        cleanup:
+        rig?.stop()
+    }
+
+    def 'test an error reply records no attribution'() {
+        given:
+        def rig = new AttributionRig()
+        short slot0 = 0
+
+        when: 'the slot worker recorded a write, but the reply completes with an exception'
+        dispatchCrossWorker(rig, [[slot0, 10L]]) { AsyncReply ar -> ar.completeExceptionally(new RuntimeException('boom')) }
+
+        then: 'nothing reaches the table'
+        rig.userData().getLastLsnBySlot().isEmpty()
+
+        when: 'the slot worker recorded a write, but the reply is a Redis error returned as a normal Reply'
+        dispatchCrossWorker(rig, [[slot0, 11L]]) { AsyncReply ar -> ar.complete(ErrorReply.WRONG_TYPE) }
+        dispatchCrossWorker(rig, [[slot0, 12L]]) { AsyncReply ar -> ar.complete(ErrorReply.READONLY) }
+
+        then: 'an ErrorReply is not a successful write either'
+        rig.userData().getLastLsnBySlot().isEmpty()
+
+        when: 'a zero LSN is attributed (nothing was written to a binlog)'
+        dispatchCrossWorker(rig, [[slot0, 0L]]) { AsyncReply ar -> ar.complete(OKReply.INSTANCE) }
+
+        then:
+        rig.userData().getLastLsnBySlot().isEmpty()
+
+        when: 'the single-worker path answers an asynchronous write with an ErrorReply, then with an exception'
+        rig.server.isReuseNetWorkerEventloop = true
+        rig.server.requestHandlerArray = [rig.stubHandler] as RequestHandler[]
+        [ErrorReply.WRONG_TYPE, null].each { errorReply ->
+            def asyncReply = new AsyncReply()
+            rig.stubHandler.responder = { r, s ->
+                r.recordWrite(slot0, 13L)
+                asyncReply
+            }
+            def done = new CountDownLatch(1)
+            rig.runOnNet {
+                rig.server.handleRequest(new Request(['set'.bytes, 'k'.bytes, 'v'.bytes] as byte[][], false, false), rig.socket)
+                        .whenComplete { ByteBuf buf, Exception ex -> done.countDown() }
+            }
+            if (errorReply != null) {
+                asyncReply.complete(errorReply)
+            } else {
+                asyncReply.completeExceptionally(new RuntimeException('boom'))
+            }
+            assert done.await(5, TimeUnit.SECONDS)
+        }
+
+        then: 'the same guard holds on the reused-loop path'
+        rig.userData().getLastLsnBySlot().isEmpty()
+
+        cleanup:
+        rig?.stop()
+    }
+
+    def 'test client reply off still records write attribution for subsequent wait'() {
+        given:
+        def rig = new AttributionRig()
+        short slot0 = 0
+
+        when: 'a write completes while the reply mode is OFF'
+        rig.runOnNet { rig.userData().setReplyMode(VeloUserDataInSocket.ReplyMode.off) }
+        dispatchCrossWorker(rig, [[slot0, 10L]]) { AsyncReply ar -> ar.complete(OKReply.INSTANCE) }
+
+        then: 'the reply was suppressed but the write still counts for WAIT'
+        rig.userData().getLastLsnBySlot() == [(slot0): 10L]
+        rig.userData().getReplyMode() == VeloUserDataInSocket.ReplyMode.off
+
+        when: 'a write completes while the reply mode is SKIP'
+        rig.runOnNet { rig.userData().setReplyMode(VeloUserDataInSocket.ReplyMode.skip) }
+        dispatchCrossWorker(rig, [[slot0, 15L]]) { AsyncReply ar -> ar.complete(OKReply.INSTANCE) }
+
+        then:
+        rig.userData().getLastLsnBySlot() == [(slot0): 15L]
+
+        when: 'CLIENT REPLY ON runs — a suppressed-reply command itself, on the multi-worker path'
+        rig.runOnNet { rig.userData().setReplyMode(VeloUserDataInSocket.ReplyMode.on) }
+        def modeAfter = rig.userData().getReplyMode()
+
+        then:
+        modeAfter == VeloUserDataInSocket.ReplyMode.on
+        rig.userData().getLastLsnBySlot() == [(slot0): 15L]
+
+        cleanup:
+        rig?.stop()
+    }
 }

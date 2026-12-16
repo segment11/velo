@@ -78,28 +78,6 @@ public class SocketInspector implements TcpSocket.Inspector {
     }
 
     /**
-     * Updates the last binlog LSN written by a client socket for {@code WAIT}.
-     * <p>
-     * The write may happen on any slot worker and the writes complete in completion order, so the highest
-     * LSN of a slot wins.
-     *
-     * @param socket      the socket to update
-     * @param lastSetLsn  the binlog head LSN after the write
-     * @param lastSetSlot the slot index of the write
-     */
-    public static void updateLastSetLsn(ITcpSocket socket, long lastSetLsn, short lastSetSlot) {
-        if (socket == null) {
-            return;
-        }
-
-        var veloUserData = (VeloUserDataInSocket) ((TcpSocket) socket).getUserData();
-        if (veloUserData == null) {
-            return;
-        }
-        veloUserData.recordLastLsn(lastSetSlot, lastSetLsn);
-    }
-
-    /**
      * Applies one write attribution on the net worker that owns {@code socket}'s connection.
      * <p>
      * The {@code WAIT} write table is net-worker-owned: a slot worker that writes on behalf of a client

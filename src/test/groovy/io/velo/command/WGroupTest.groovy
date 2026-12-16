@@ -156,7 +156,7 @@ class WGroupTest extends Specification {
         oneSlot.downstreamRegistry.sessionCount() == 1
 
         when: 'client has a write on a replica slot: WAIT is rejected with explicit error'
-        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn(slot, targetLsn)
         oneSlot.setUpstreamSession(new UpstreamSession(
                 oneSlot, (short) 1, '127.0.0.1', 6379, '127.0.0.1:6380',
                 Stub(UpstreamTransport), Stub(UpstreamSession.CheckpointStore), noOpTimer))
@@ -177,7 +177,7 @@ class WGroupTest extends Specification {
         runOnLoop {
             oneSlot.downstreamRegistry.handleFetch(1L, new ReplPayloads.FetchPayload(targetLsn, 1024, 0), noOpTimer)
         }
-        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn(slot, targetLsn)
         reply = wGroup.execute('wait 2 100')
         resolved = awaitReply(reply)
         then:
@@ -190,7 +190,7 @@ class WGroupTest extends Specification {
             oneSlot.downstreamRegistry.handleHello(2L,
                     new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6381', replId, targetLsn))
         }
-        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn(slot, targetLsn)
         long beginMillis = System.currentTimeMillis()
         reply = wGroup.execute('wait 2 500')
         resolved = awaitReply(reply)
@@ -204,7 +204,7 @@ class WGroupTest extends Specification {
             oneSlot.downstreamRegistry.handleHello(3L,
                     new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6382', replId, 0L))
         }
-        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn(slot, targetLsn)
         long beginWake = System.currentTimeMillis()
         reply = wGroup.execute('wait 3 500')
         then:
@@ -226,7 +226,7 @@ class WGroupTest extends Specification {
             oneSlot.downstreamRegistry.handleHello(4L,
                     new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6383', replId, 0L))
         }
-        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn(slot, targetLsn)
         reply = wGroup.execute('wait 4 0')
         then:
         reply instanceof AsyncReply
@@ -243,7 +243,7 @@ class WGroupTest extends Specification {
         (resolved as IntegerReply).integer == 4L
 
         when: 'numreplicas <= 0 answers immediately with current ack count'
-        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn(slot, targetLsn)
         resolved = awaitReply(wGroup.execute('wait 0 0'))
         def resolvedNeg = awaitReply(wGroup.execute('wait -1 100'))
         then:
@@ -253,9 +253,9 @@ class WGroupTest extends Specification {
         when: 'inline slot-owned thread execution path (immediate + deferred)'
         localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         oneSlot.slotWorkerEventloop = null
-        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn(slot, targetLsn)
         def inlineImmediate = wGroup.execute('wait 4 100')
-        SocketInspector.updateLastSetLsn(socket, targetLsn, slot)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn(slot, targetLsn)
         def inlineDeferred = wGroup.execute('wait 5 0')
         oneSlot.downstreamRegistry.handleHello(5L,
                 new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6384', replId, 0L))
@@ -269,7 +269,7 @@ class WGroupTest extends Specification {
 
         when: 'WAIT N 0 wakes immediately with 0 when DownstreamRegistry.closeAll() runs (demotion/failover)'
         def newTargetLsn = oneSlot.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(2L, 0L).toRecord())
-        SocketInspector.updateLastSetLsn(socket, newTargetLsn, slot)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn(slot, newTargetLsn)
         def blockedWait = wGroup.execute('wait 1 0')
         then:
         blockedWait instanceof AsyncReply
@@ -348,8 +348,8 @@ class WGroupTest extends Specification {
         }
 
         when: 'the client waits, the last write of the session was on slot 0'
-        SocketInspector.updateLastSetLsn(socket, lsn1, (short) 1)
-        SocketInspector.updateLastSetLsn(socket, lsn0, (short) 0)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn((short) 1, lsn1)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn((short) 0, lsn0)
         def reply = wGroup.execute('wait 1 100')
         def resolved = awaitReply(reply)
         then: 'the replica is not caught up on slot 1, so it does not count'
@@ -360,8 +360,8 @@ class WGroupTest extends Specification {
         runOnLoop {
             oneSlot1.downstreamRegistry.handleFetch(2L, new ReplPayloads.FetchPayload(lsn1, 1024, 0), noOpTimer)
         }
-        SocketInspector.updateLastSetLsn(socket, lsn1, (short) 1)
-        SocketInspector.updateLastSetLsn(socket, lsn0, (short) 0)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn((short) 1, lsn1)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn((short) 0, lsn0)
         def reply2 = wGroup.execute('wait 1 500')
         def resolved2 = awaitReply(reply2)
         then: 'now the replica is caught up in both slots, so it counts'
@@ -371,7 +371,7 @@ class WGroupTest extends Specification {
         runOnLoop {
             localPersist.releaseOneSlot((short) 1)
         }
-        SocketInspector.updateLastSetLsn(socket, lsn1, (short) 1)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn((short) 1, lsn1)
         def releasedReply = awaitReply(wGroup.execute('wait 1 100'))
         then: 'the reply is 0, the released slot has no replicas to wait for'
         releasedReply == IntegerReply.REPLY_0

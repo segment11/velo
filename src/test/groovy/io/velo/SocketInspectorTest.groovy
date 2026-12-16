@@ -40,7 +40,7 @@ class SocketInspectorTest extends Specification {
         def socket = mockTcpSocket()
         SocketInspector.createUserDataIfNotSet(socket)
         SocketInspector.updateLastSendCommand(socket, "", 1)
-        SocketInspector.updateLastSetLsn(socket, 1L, (short) 0)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn((short) 0, 1L)
 
         expect:
         !SocketInspector.isResp3(null)
@@ -220,14 +220,14 @@ class SocketInspectorTest extends Specification {
         loopThread?.join(3000)
     }
 
-    def 'test updateLastSetLsn keeps the highest lsn of every slot'() {
+    def 'test recordLastLsn keeps the highest lsn of every slot'() {
         given:
         def socket = mockTcpSocket()
 
         when: 'the same slot is written twice and the second write has a lower lsn'
-        SocketInspector.updateLastSetLsn(socket, 100L, (short) 1)
-        SocketInspector.updateLastSetLsn(socket, 50L, (short) 1)
-        SocketInspector.updateLastSetLsn(socket, 200L, (short) 2)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn((short) 1, 100L)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn((short) 1, 50L)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn((short) 2, 200L)
 
         then: 'the per slot table holds the highest lsn of every slot'
         def table = SocketInspector.createUserDataIfNotSet(socket).getLastLsnBySlot()
@@ -242,7 +242,7 @@ class SocketInspectorTest extends Specification {
         SocketInspector.createUserDataIfNotSet(socket).getLastLsnBySlot() == [:]
 
         when: 'there is no socket to attribute the write to'
-        SocketInspector.updateLastSetLsn(null, 1L, (short) 0)
+        SocketInspector.applyWriteAttributionOnNetWorker(null, (short) 0, 1L)
 
         then: 'the write is ignored'
         noExceptionThrown()

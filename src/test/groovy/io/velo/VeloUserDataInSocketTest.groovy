@@ -35,7 +35,7 @@ class VeloUserDataInSocketTest extends Specification {
         one.lastSendCommandTimeMillis > 0L
         one.lastSendCommand == null
         one.sendCommandCount == 0L
-        one.lastLsnBySlot.isEmpty()
+        one.getLastLsnBySlot().isEmpty()
         one.getLastLsnBySlot() == [:]
         one.netInBytesLength == 0L
         one.netOutBytesLength == 0L

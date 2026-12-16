@@ -615,6 +615,10 @@ public class MultiWorkerServer extends Launcher {
                 return transferAsyncReply(request, asyncReply, socket);
             }
 
+            if (result instanceof Reply reply && !(reply instanceof ErrorReply)) {
+                applyAttributions(request, socket);
+            }
+
             if (veloUserData.replyMode != VeloUserDataInSocket.ReplyMode.on) {
                 // CLIENT REPLY OFF/SKIP: this command's reply is discarded, never written, so a
                 // pending CLIENT KILL self-close (Redis CLOSE_AFTER_REPLY) has nothing left to
@@ -698,6 +702,10 @@ public class MultiWorkerServer extends Launcher {
 
         return p.map((reply, e) -> {
             var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
+            if (e == null && reply != null && !(reply instanceof ErrorReply)) {
+                applyAttributions(request, socket);
+            }
+
             if (veloUserData.replyMode != VeloUserDataInSocket.ReplyMode.on) {
                 // CLIENT REPLY OFF/SKIP — see the note on the matching branch above
                 if (socketInspector != null && socket instanceof TcpSocket tcpSocket) {
@@ -717,6 +725,10 @@ public class MultiWorkerServer extends Launcher {
     private Promise<ByteBuf> transferAsyncReply(Request request, AsyncReply reply, ITcpSocket socket) {
         return reply.toPromiseOnCurrentReactor().map((r, e) -> {
             var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
+            if (e == null && r != null && !(r instanceof ErrorReply)) {
+                applyAttributions(request, socket);
+            }
+
             if (veloUserData.replyMode != VeloUserDataInSocket.ReplyMode.on) {
                 if (socketInspector != null && socket instanceof TcpSocket tcpSocket) {
                     socketInspector.closeIfReplySuppressed(tcpSocket);
@@ -729,6 +741,32 @@ public class MultiWorkerServer extends Launcher {
 
             return serializeReply(request, r, veloUserData.isResp3);
         });
+    }
+
+    /**
+     * Applies the request's write attributions to the client's {@code WAIT} table. The table is
+     * net-worker-owned: slot workers only record on the request, and this is the one place that transfers
+     * the record to the socket — on the net worker, before the reply is serialised, and only for a reply
+     * that is neither an exception nor an {@link ErrorReply} (a failed command wrote nothing that a
+     * {@code WAIT} should wait for).
+     * <p>
+     * Replies of pipelined commands complete in completion order, not pipeline order, so a slot keeps the
+     * highest LSN recorded for it.
+     *
+     * @param request the request whose writes are attributed
+     * @param socket  the client socket, may be null
+     */
+    private static void applyAttributions(Request request, ITcpSocket socket) {
+        var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
+        if (request.writeLsn() != 0L) {
+            veloUserData.recordLastLsn(request.writeSlot(), request.writeLsn());
+        }
+        var extraWrites = request.extraWrites();
+        if (extraWrites != null) {
+            for (var writeAttribution : extraWrites) {
+                veloUserData.recordLastLsn(writeAttribution.slot(), writeAttribution.lsn());
+            }
+        }
     }
 
     /**
