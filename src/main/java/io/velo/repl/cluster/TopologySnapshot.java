@@ -16,16 +16,18 @@ import java.util.List;
  * @param shards              the shard views, defensively copied at publish time
  * @param slotToShard         client-slot to shard-view lookup, sized {@code MultiShard.TO_CLIENT_SLOT_NUMBER}
  * @param mySelf              the shard view containing the local node, or null when none
+ * @param migration           the transient, never-persisted migration flags at publish time
  */
 public record TopologySnapshot(long version, int clusterMyEpoch, int clusterCurrentEpoch,
                                @NotNull List<ShardView> shards, @NotNull ShardView[] slotToShard,
-                               @Nullable ShardView mySelf) {
+                               @Nullable ShardView mySelf, @NotNull MigrationState migration) {
 
     /**
      * The snapshot published before any topology was loaded: version 0, no shards, no my-self view.
      */
     public static @NotNull TopologySnapshot empty() {
-        return new TopologySnapshot(0L, 0, 0, List.of(), new ShardView[MultiShard.TO_CLIENT_SLOT_NUMBER], null);
+        return new TopologySnapshot(0L, 0, 0, List.of(), new ShardView[MultiShard.TO_CLIENT_SLOT_NUMBER],
+                null, MigrationState.EMPTY);
     }
 
     /**

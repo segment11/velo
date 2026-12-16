@@ -414,9 +414,9 @@ class TopologyServiceTest extends Specification {
         def midView = new ShardView(1, mid)
         def highView = new ShardView(2, high)
         def ordered = new TopologySnapshot(1L, 1, 1, [lowView, midView, highView],
-                new ShardView[MultiShard.TO_CLIENT_SLOT_NUMBER], null)
+                new ShardView[MultiShard.TO_CLIENT_SLOT_NUMBER], null, MigrationState.EMPTY)
         def reversed = new TopologySnapshot(2L, 1, 1, [highView, midView, lowView],
-                new ShardView[MultiShard.TO_CLIENT_SLOT_NUMBER], null)
+                new ShardView[MultiShard.TO_CLIENT_SLOT_NUMBER], null, MigrationState.EMPTY)
 
         expect: 'the min/max helpers agree regardless of the published order'
         ordered.firstToClientSlot() == 0
@@ -435,5 +435,100 @@ class TopologyServiceTest extends Specification {
         reversed.nextToClientSlot(100) == 150
         reversed.nextToClientSlot(199) == 200
         reversed.nextToClientSlot(299) == null
+    }
+
+    def 'test update migration publishes without writing nodes json'() {
+        given:
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def tmpDir = Files.createTempDirectory('topology-svc-migration-').toFile()
+        def multiShard = new MultiShard(tmpDir)
+        multiShard.refreshAllShards(twoShards(), 1)
+        def service = multiShard.getTopologyService()
+        def nodesFile = new File(tmpDir, MultiShard.metaFileName)
+        def bytesBefore = nodesFile.bytes
+        def mtimeBefore = nodesFile.lastModified()
+        def versionBefore = service.current().version()
+
+        when: 'the transient migration state changes on the writer thread'
+        def snapshot = service.updateMigration({ state ->
+            state.withShardMigration(new MigrationState.ShardMigration(0,
+                    Shard.NO_MIGRATING_SLOT, 0, 'localhost', 7380))
+        }).get(5, TimeUnit.SECONDS)
+
+        then: 'the new snapshot carries it, with a new version'
+        snapshot.version() == versionBefore + 1
+        snapshot.migration().shardMigration(0).exportMigratingSlot() == 0
+        snapshot.migration().shardMigration(0).migratingToHost() == 'localhost'
+        snapshot.migration().shardMigration(0).migratingToPort() == 7380
+        snapshot.migration().shardMigration(1) == MigrationState.ShardMigration.defaultValue(1)
+        service.current().migration().shardMigration(0).migratingToPort() == 7380
+
+        and: 'a shard that never carried migration answers the default, which reports no migration'
+        snapshot.migration().shardMigration(1).isNoMigration()
+
+        when: 'another shard gets its own migration state'
+        def snapshot2 = service.updateMigration({ state ->
+            state.withShardMigration(new MigrationState.ShardMigration(1,
+                    5, Shard.NO_MIGRATING_SLOT, null, 0))
+        }).get(5, TimeUnit.SECONDS)
+
+        then: 'both shards are carried, sorted by index, each keeping its own flags'
+        snapshot2.migration().shards().size() == 2
+        snapshot2.migration().shardMigration(0).migratingToHost() == 'localhost'
+        snapshot2.migration().shardMigration(1).importMigratingSlot() == 5
+        snapshot2.migration().shardMigration(1).isNoMigration() == false
+
+        and: 'nodes.json is untouched — same bytes, same mtime'
+        nodesFile.bytes == bytesBefore
+        nodesFile.lastModified() == mtimeBefore
+
+        when: 'a normal apply runs — still the only persisting path'
+        multiShard.updateClusterVersion(2)
+
+        then: 'nodes.json changed and the migration state carried into the new snapshot'
+        nodesFile.bytes != bytesBefore
+        service.current().clusterCurrentEpoch() == 2
+        service.current().migration().shardMigration(0).migratingToPort() == 7380
+
+        cleanup:
+        multiShard?.close()
+        tmpDir?.deleteDir()
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test update migration reproduces the four field read modify write atomically'() {
+        given:
+        def service = new TopologyService({ shards, myEpoch, currentEpoch -> })
+        service.seedCanonical(twoShards(), 1, 1)
+
+        when: 'two concurrent four-field read-modify-writes race on the same shard'
+        def f1 = service.updateMigration({ state ->
+            state.withShardMigration(new MigrationState.ShardMigration(0,
+                    Shard.NO_MIGRATING_SLOT, 0, 'host-one', 7380))
+        })
+        def f2 = service.updateMigration({ state ->
+            // the :755-764 idempotent-retry shape: skip when the target already matches
+            def current = state.shardMigration(0)
+            if (current.migratingToHost() == 'host-two' && current.migratingToPort() == 7381) {
+                return state
+            }
+            state.withShardMigration(new MigrationState.ShardMigration(0,
+                    Shard.NO_MIGRATING_SLOT, 0, 'host-two', 7381))
+        })
+        f1.get(5, TimeUnit.SECONDS)
+        f2.get(5, TimeUnit.SECONDS)
+
+        then: 'the final state is exactly one operator\'s full write, never a mix of the two'
+        def m = service.current().migration().shardMigration(0)
+        m.importMigratingSlot() == Shard.NO_MIGRATING_SLOT
+        m.exportMigratingSlot() == 0
+        (m.migratingToHost() == 'host-one' && m.migratingToPort() == 7380) ||
+                (m.migratingToHost() == 'host-two' && m.migratingToPort() == 7381)
+
+        cleanup:
+        service?.close()
     }
 }

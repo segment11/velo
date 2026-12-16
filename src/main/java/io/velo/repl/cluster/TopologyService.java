@@ -72,6 +72,7 @@ public class TopologyService implements AutoCloseable {
     private int canonicalMyEpoch;
     private int canonicalCurrentEpoch;
     private long canonicalVersion;
+    private MigrationState canonicalMigration = MigrationState.EMPTY;
 
     private Consumer<CommittedTopology> onCommitted;
 
@@ -126,7 +127,8 @@ public class TopologyService implements AutoCloseable {
             canonicalMyEpoch = clusterMyEpoch;
             canonicalCurrentEpoch = clusterCurrentEpoch;
             canonicalVersion++;
-            snapshotRef.set(builder.buildSnapshot(canonicalVersion, clusterMyEpoch, clusterCurrentEpoch));
+            snapshotRef.set(builder.buildSnapshot(canonicalVersion, clusterMyEpoch, clusterCurrentEpoch,
+                    canonicalMigration));
             return null;
         });
     }
@@ -184,6 +186,35 @@ public class TopologyService implements AutoCloseable {
     }
 
     /**
+     * Updates the transient migration state on the writer thread and publishes a fresh snapshot — without
+     * persisting anything: the migration flags are transient, {@code nodes.json} never carries them. The
+     * operator reads the current state and returns the new one, which makes the four-field
+     * read-modify-write of a migration hand-off atomic.
+     *
+     * @param operator the migration mutation to apply
+     * @return a future of the snapshot carrying the updated migration state
+     */
+    public @NotNull CompletableFuture<TopologySnapshot> updateMigration(
+            @NotNull UnaryOperator<MigrationState> operator) {
+        var future = new CompletableFuture<TopologySnapshot>();
+        writerExecutor.submit(() -> {
+            try {
+                canonicalMigration = operator.apply(canonicalMigration);
+                canonicalVersion++;
+                var previous = snapshotRef.get();
+                var updated = new TopologySnapshot(canonicalVersion, previous.clusterMyEpoch(),
+                        previous.clusterCurrentEpoch(), previous.shards(), previous.slotToShard(),
+                        previous.mySelf(), canonicalMigration);
+                snapshotRef.set(updated);
+                future.complete(updated);
+            } catch (Throwable t) {
+                future.completeExceptionally(t);
+            }
+        });
+        return future;
+    }
+
+    /**
      * Shuts the writer thread down cleanly, waiting for an in-flight mutation to finish.
      */
     @Override
@@ -230,7 +261,8 @@ public class TopologyService implements AutoCloseable {
         canonicalMyEpoch = persistedMyEpoch;
         canonicalCurrentEpoch = next.clusterCurrentEpoch();
         canonicalVersion++;
-        snapshotRef.set(next.buildSnapshot(canonicalVersion, canonicalMyEpoch, canonicalCurrentEpoch));
+        snapshotRef.set(next.buildSnapshot(canonicalVersion, canonicalMyEpoch, canonicalCurrentEpoch,
+                canonicalMigration));
 
         var committed = new CommittedTopology(List.copyOf(canonicalShards), canonicalMyEpoch, canonicalCurrentEpoch);
         var callback = onCommitted;

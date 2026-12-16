@@ -105,14 +105,17 @@ public final class TopologyBuilder {
 
     /**
      * Builds the immutable snapshot of this mutation — only called by {@link TopologyService} after the
-     * mutated state was persisted, with the committed (post-bump) epochs.
+     * mutated state was persisted, with the committed (post-bump) epochs and the current transient
+     * migration state.
      *
      * @param version             the monotonically increasing publish version
      * @param myEpochToPublish    the committed my epoch to publish
      * @param currentEpochToPublish the committed current epoch to publish
+     * @param migration           the current transient migration state to carry
      * @return the snapshot to publish
      */
-    @NotNull TopologySnapshot buildSnapshot(long version, int myEpochToPublish, int currentEpochToPublish) {
+    @NotNull TopologySnapshot buildSnapshot(long version, int myEpochToPublish, int currentEpochToPublish,
+                                            @NotNull MigrationState migration) {
         var shardViews = new ArrayList<ShardView>(shards.size());
         for (int i = 0; i < shards.size(); i++) {
             shardViews.add(new ShardView(i, shards.get(i)));
@@ -130,6 +133,6 @@ public final class TopologyBuilder {
             }
         }
         return new TopologySnapshot(version, myEpochToPublish, currentEpochToPublish,
-                List.copyOf(shardViews), slotToShard, mySelf);
+                List.copyOf(shardViews), slotToShard, mySelf, migration);
     }
 }
