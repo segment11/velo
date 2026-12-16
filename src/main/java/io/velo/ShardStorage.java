@@ -3,6 +3,8 @@ package io.velo;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
 import io.velo.persist.BigStringFileMissingException;
 import io.velo.persist.CannotReadException;
@@ -14,6 +16,7 @@ import io.velo.persist.Wal;
 import io.velo.BaseCommand.SlotWithKeyHash;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
 
 /**
  * The storage bodies, as functions of a {@link ShardContext} plus an immutable {@link ShardOpts}.
@@ -42,6 +45,64 @@ public final class ShardStorage {
         var o = ctx.owner();
         if (o != null) {
             o.check("ShardStorage." + what);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // slot-match recorder (observation only — no behaviour change, no signature change)
+    // ------------------------------------------------------------------
+
+    private static final AtomicLong SLOT_MISMATCH_COUNT = new AtomicLong();
+
+    private static final List<String> SLOT_MISMATCH_SITES = new CopyOnWriteArrayList<>();
+
+    private static final int SLOT_MISMATCH_SITES_MAX = 64;
+
+    private static volatile boolean slotMismatchRecording = true;
+
+    /**
+     * @return how many entry-point calls resolved a slot other than the one their {@link ShardContext} was built for
+     */
+    @TestOnly
+    public static long slotMismatchCount() {
+        return SLOT_MISMATCH_COUNT.get();
+    }
+
+    @TestOnly
+    public static void resetSlotMismatchCountForTest() {
+        SLOT_MISMATCH_COUNT.set(0);
+        SLOT_MISMATCH_SITES.clear();
+    }
+
+    /**
+     * @return the recorded {@code <entryPoint>@slot<ctxSlot>->slot<slot>} sites, in record order, capped at 64
+     */
+    @TestOnly
+    public static List<String> slotMismatchSitesForTest() {
+        return List.copyOf(SLOT_MISMATCH_SITES);
+    }
+
+    @TestOnly
+    public static void setSlotMismatchRecordingForTest(boolean enabled) {
+        slotMismatchRecording = enabled;
+    }
+
+    /**
+     * Records a context / key slot mismatch. Every public entry point calls this exactly once per external
+     * invocation; internal recursive calls go through the {@code *Internal} helpers and never record again.
+     *
+     * @param ctx        the target worker's context
+     * @param slot       the slot the entry point resolves
+     * @param entryPoint the entry point name, for the recorded site
+     */
+    private static void recordSlotMatch(ShardContext ctx, short slot, String entryPoint) {
+        var ctxSlot = ctx.slot();
+        if (ctxSlot == null || ctxSlot.slot() == slot || !slotMismatchRecording) {
+            return;
+        }
+        SLOT_MISMATCH_COUNT.incrementAndGet();
+        if (SLOT_MISMATCH_SITES.size() < SLOT_MISMATCH_SITES_MAX) {
+            SLOT_MISMATCH_SITES.add(entryPoint + "@slot" + ctxSlot.slot() + "->slot" + slot);
         }
     }
 
@@ -96,6 +157,12 @@ public final class ShardStorage {
     public static CompressedValue getCv(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s,
                                         boolean loadBigString) {
         guard(ctx, "getCv");
+        recordSlotMatch(ctx, s.slot(), "getCv");
+        return getCvInternal(ctx, opts, s, loadBigString);
+    }
+
+    private static CompressedValue getCvInternal(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s,
+                                                 boolean loadBigString) {
         var key = s.rawKey();
         var slot = s.slot();
 
@@ -121,7 +188,7 @@ public final class ShardStorage {
         }
 
         if (loadBigString) {
-            loadBigStringBody(ctx, opts, cv, s);
+            loadBigStringBodyInternal(ctx, opts, cv, s);
         }
 
         return cv;
@@ -141,6 +208,17 @@ public final class ShardStorage {
             return;
         }
         guard(ctx, "loadBigStringBody");
+        if (s != null) {
+            recordSlotMatch(ctx, s.slot(), "loadBigStringBody");
+        }
+        loadBigStringBodyInternal(ctx, opts, cv, s);
+    }
+
+    private static void loadBigStringBodyInternal(ShardContext ctx, ShardOpts opts, CompressedValue cv,
+                                                  SlotWithKeyHash s) {
+        if (!cv.isBigString()) {
+            return;
+        }
 
         var oneSlot = localPersist.oneSlot(s.slot());
 
@@ -169,8 +247,16 @@ public final class ShardStorage {
     public static byte[] getValueBytesByCv(ShardContext ctx, ShardOpts opts, CompressedValue cv,
                                            @Nullable SlotWithKeyHash s) {
         guard(ctx, "getValueBytesByCv");
+        if (s != null) {
+            recordSlotMatch(ctx, s.slot(), "getValueBytesByCv");
+        }
+        return getValueBytesByCvInternal(ctx, opts, cv, s);
+    }
+
+    private static byte[] getValueBytesByCvInternal(ShardContext ctx, ShardOpts opts, CompressedValue cv,
+                                                    @Nullable SlotWithKeyHash s) {
         if (cv.isBigString()) {
-            loadBigStringBody(ctx, opts, cv, s);
+            loadBigStringBodyInternal(ctx, opts, cv, s);
         }
         if (cv.isTypeNumber()) {
             return String.valueOf(cv.numberValue()).getBytes();
@@ -234,7 +320,8 @@ public final class ShardStorage {
     public static byte[] get(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s,
                              boolean expectTypeString, Integer[] expectSpTypeArray) {
         guard(ctx, "get");
-        var cv = getCv(ctx, opts, s, true);
+        recordSlotMatch(ctx, s.slot(), "get");
+        var cv = getCvInternal(ctx, opts, s, true);
         if (cv == null) {
             return null;
         }
@@ -244,7 +331,7 @@ public final class ShardStorage {
         if (expectSpTypeArray.length > 0 && !contain(expectSpTypeArray, cv.getDictSeqOrSpType())) {
             throw new TypeMismatchException("Expect sp type array=" + Arrays.toString(expectSpTypeArray) + ", but got sp type=" + cv.getDictSeqOrSpType());
         }
-        return getValueBytesByCv(ctx, opts, cv, s);
+        return getValueBytesByCvInternal(ctx, opts, cv, s);
     }
 
     /**
@@ -257,6 +344,7 @@ public final class ShardStorage {
      */
     public static boolean exists(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s) {
         guard(ctx, "exists");
+        recordSlotMatch(ctx, s.slot(), "exists");
         if (opts.bypass() != null) {
             var bufOrCompressedValue = opts.bypass().getBuf(s.slot(), s.rawKey(),
                     s.bucketIndex(), s.keyHash());
@@ -285,8 +373,9 @@ public final class ShardStorage {
     public static void setCv(ShardContext ctx, ShardOpts opts, CompressedValue cv,
                              @NotNull SlotWithKeyHash s) {
         guard(ctx, "setCv");
+        recordSlotMatch(ctx, s.slot(), "setCv");
         if (cv.isTypeNumber()) {
-            setNumber(ctx, opts, cv.numberValue(), s, cv.getExpireAt());
+            setNumberInternal(ctx, opts, cv.numberValue(), s, cv.getExpireAt());
         } else {
             // update to new seq
             cv.setSeq(snowFlake(ctx).nextId());
@@ -297,7 +386,7 @@ public final class ShardStorage {
                 // set cv directly if the value is already compressed
                 var slot = s.slot();
 
-                putToOneSlot(ctx, opts, slot, s, cv, false);
+                putToOneSlotInternal(ctx, opts, slot, s, cv, false);
 
                 var indexHandlerPool = localPersist.getIndexHandlerPool();
                 if (indexHandlerPool != null) {
@@ -308,7 +397,7 @@ public final class ShardStorage {
                 }
             } else {
                 // check if the value needs do compression
-                set(ctx, opts, cv.getCompressedData(), s, 0, cv.getExpireAt(), false);
+                setInternal(ctx, opts, cv.getCompressedData(), s, 0, cv.getExpireAt(), false);
             }
         }
     }
@@ -325,61 +414,67 @@ public final class ShardStorage {
     public static void setNumber(ShardContext ctx, ShardOpts opts, Number value, SlotWithKeyHash s,
                                  long expireAt) {
         guard(ctx, "setNumber");
+        recordSlotMatch(ctx, s.slot(), "setNumber");
+        setNumberInternal(ctx, opts, value, s, expireAt);
+    }
+
+    private static void setNumberInternal(ShardContext ctx, ShardOpts opts, Number value, SlotWithKeyHash s,
+                                          long expireAt) {
         if (value instanceof Byte) {
             byte byteValue = value.byteValue();
             var newValueBytes = new byte[1];
             newValueBytes[0] = byteValue;
-            set(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_BYTE, expireAt, false);
+            setInternal(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_BYTE, expireAt, false);
         } else if (value instanceof Short) {
             short shortValue = value.shortValue();
             if (shortValue <= Byte.MAX_VALUE && shortValue >= Byte.MIN_VALUE) {
                 var newValueBytes = new byte[1];
                 newValueBytes[0] = (byte) shortValue;
-                set(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_BYTE, expireAt, false);
+                setInternal(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_BYTE, expireAt, false);
             } else {
                 var newValueBytes = new byte[2];
                 ByteBuffer.wrap(newValueBytes).putShort(shortValue);
-                set(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_SHORT, expireAt, false);
+                setInternal(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_SHORT, expireAt, false);
             }
         } else if (value instanceof Integer) {
             int intValue = value.intValue();
             if (intValue <= Byte.MAX_VALUE && intValue >= Byte.MIN_VALUE) {
                 var newValueBytes = new byte[1];
                 newValueBytes[0] = (byte) intValue;
-                set(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_BYTE, expireAt, false);
+                setInternal(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_BYTE, expireAt, false);
             } else if (intValue <= Short.MAX_VALUE && intValue >= Short.MIN_VALUE) {
                 var newValueBytes = new byte[2];
                 ByteBuffer.wrap(newValueBytes).putShort((short) intValue);
-                set(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_SHORT, expireAt, false);
+                setInternal(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_SHORT, expireAt, false);
             } else {
                 var newValueBytes = new byte[4];
                 ByteBuffer.wrap(newValueBytes).putInt(intValue);
-                set(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_INT, expireAt, false);
+                setInternal(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_INT, expireAt, false);
             }
         } else if (value instanceof Long) {
             long longValue = value.longValue();
             if (longValue <= Byte.MAX_VALUE && longValue >= Byte.MIN_VALUE) {
                 var newValueBytes = new byte[1];
                 newValueBytes[0] = (byte) longValue;
-                set(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_BYTE, expireAt, false);
+                setInternal(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_BYTE, expireAt, false);
             } else if (longValue <= Short.MAX_VALUE && longValue >= Short.MIN_VALUE) {
                 var newValueBytes = new byte[2];
                 ByteBuffer.wrap(newValueBytes).putShort((short) longValue);
-                set(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_SHORT, expireAt, false);
+                setInternal(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_SHORT, expireAt, false);
             } else if (longValue <= Integer.MAX_VALUE && longValue >= Integer.MIN_VALUE) {
                 var newValueBytes = new byte[4];
                 ByteBuffer.wrap(newValueBytes).putInt((int) longValue);
-                set(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_INT, expireAt, false);
+                setInternal(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_INT, expireAt, false);
             } else {
                 var newValueBytes = new byte[8];
                 ByteBuffer.wrap(newValueBytes).putLong(longValue);
-                set(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_LONG, expireAt, false);
+                setInternal(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_LONG, expireAt, false);
             }
         } else if (value instanceof Double) {
             double doubleValue = value.doubleValue();
             var newValueBytes = new byte[8];
             ByteBuffer.wrap(newValueBytes).putDouble(doubleValue);
-            set(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_DOUBLE, expireAt, false);
+            setInternal(ctx, opts, newValueBytes, s, CompressedValue.SP_TYPE_NUM_DOUBLE, expireAt, false);
         } else {
             throw new IllegalArgumentException("Not support number type=" + value.getClass());
         }
@@ -403,6 +498,12 @@ public final class ShardStorage {
     public static void set(ShardContext ctx, ShardOpts opts, byte[] valueBytes,
                            @NotNull SlotWithKeyHash s, int spType, long expireAt, boolean ignoreReadonly) {
         guard(ctx, "set");
+        recordSlotMatch(ctx, s.slot(), "set");
+        setInternal(ctx, opts, valueBytes, s, spType, expireAt, ignoreReadonly);
+    }
+
+    private static void setInternal(ShardContext ctx, ShardOpts opts, byte[] valueBytes,
+                                    @NotNull SlotWithKeyHash s, int spType, long expireAt, boolean ignoreReadonly) {
         var key = s.rawKey();
         var slot = s.slot();
         var activeSnowFlake = snowFlake(ctx);
@@ -472,7 +573,7 @@ public final class ShardStorage {
             long longValue;
             try {
                 longValue = Long.parseLong(value);
-                setNumber(ctx, opts, longValue, s, expireAt);
+                setNumberInternal(ctx, opts, longValue, s, expireAt);
                 return;
             } catch (NumberFormatException ignore) {
             }
@@ -480,7 +581,7 @@ public final class ShardStorage {
             double doubleValue;
             try {
                 doubleValue = Double.parseDouble(value);
-                setNumber(ctx, opts, doubleValue, s, expireAt);
+                setNumberInternal(ctx, opts, doubleValue, s, expireAt);
                 return;
             } catch (NumberFormatException ignore) {
             }
@@ -518,7 +619,7 @@ public final class ShardStorage {
             cv.setDictSeqOrSpType(cr.isCompressed() ? dict.getSeq() : CompressedValue.NULL_DICT_SEQ);
             cv.setCompressedData(cr.data());
 
-            putToOneSlot(ctx, opts, slot, s, cv, ignoreReadonly);
+            putToOneSlotInternal(ctx, opts, slot, s, cv, ignoreReadonly);
 
             // stats
             activeCompressStats.incCompressedCount();
@@ -548,7 +649,7 @@ public final class ShardStorage {
             cvRaw.setDictSeqOrSpType(spType);
             cvRaw.setCompressedData(valueBytes);
 
-            putToOneSlot(ctx, opts, slot, s, cvRaw, ignoreReadonly);
+            putToOneSlotInternal(ctx, opts, slot, s, cvRaw, ignoreReadonly);
 
             if (ConfForGlobal.isValueSetUseCompression && ConfForGlobal.isOnDynTrainDictForCompression) {
                 var activeTrainSampleJob = trainSampleJob(ctx);
@@ -625,6 +726,12 @@ public final class ShardStorage {
     public static void putToOneSlot(ShardContext ctx, ShardOpts opts, short slot,
                                     @NotNull SlotWithKeyHash s, CompressedValue cv, boolean ignoreReadonly) {
         guard(ctx, "putToOneSlot");
+        recordSlotMatch(ctx, slot, "putToOneSlot");
+        putToOneSlotInternal(ctx, opts, slot, s, cv, ignoreReadonly);
+    }
+
+    private static void putToOneSlotInternal(ShardContext ctx, ShardOpts opts, short slot,
+                                             @NotNull SlotWithKeyHash s, CompressedValue cv, boolean ignoreReadonly) {
         if (opts.bypass() != null) {
             opts.bypass().put(slot, s.rawKey(), s.bucketIndex(), cv);
         } else {
@@ -647,6 +754,7 @@ public final class ShardStorage {
      */
     public static boolean remove(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s) {
         guard(ctx, "remove");
+        recordSlotMatch(ctx, s.slot(), "remove");
         if (opts.bypass() != null) {
             return opts.bypass().remove(s.slot(), s.rawKey());
         }
@@ -671,6 +779,7 @@ public final class ShardStorage {
      */
     public static void removeDelay(ShardContext ctx, ShardOpts opts, SlotWithKeyHash s) {
         guard(ctx, "removeDelay");
+        recordSlotMatch(ctx, s.slot(), "removeDelay");
         if (opts.bypass() != null) {
             opts.bypass().remove(s.slot(), s.rawKey());
             return;

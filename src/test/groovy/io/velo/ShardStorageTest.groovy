@@ -2,6 +2,12 @@ package io.velo
 
 import java.util.concurrent.TimeUnit
 
+import com.moilioncircle.redis.replicator.rdb.datatype.TTLValue
+import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueHash
+import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueTTLHash
+import com.moilioncircle.redis.replicator.util.TTLByteArrayMap
+import io.velo.command.LGroup
+import io.velo.command.MyRDBVisitorEventListener
 import io.velo.command.SGroup
 import io.velo.type.RedisHashKeys
 import io.velo.tools.SlotHubCaptureCheck
@@ -20,6 +26,10 @@ import spock.lang.Specification
  * takes the origin's bypass / isXGroup / big / socket from an immutable {@link ShardOpts}.
  */
 class ShardStorageTest extends Specification {
+
+    /** Pinned by Task 3 Step 4 — the split-hash dispatch mismatches of MyRDBVisitorEventListener. */
+    private static final int PINNED_LOAD_RDB_MISMATCH_COUNT = 0
+    private static final List<String> PINNED_LOAD_RDB_MISMATCH_SITES = []
 
     MultiWorkerTestHarness harness
     LocalPersist localPersist = LocalPersist.instance
@@ -51,6 +61,24 @@ class ShardStorageTest extends Specification {
         def h = harness.handlers[worker]
         new ShardServices(h.snowFlake, h.compressStats, h.trainSampleJob,
                 h.sampleToTrainList, h.trainSampleListMaxSize)
+    }
+
+    private static String keyForSlot(String prefix, short slot) {
+        (0..<2000).collect { "${prefix}${it}" }.find { BaseCommand.slot(it, 4 as short).slot() == slot }
+    }
+
+    private static CompressedValue plainCv() {
+        def cv = new CompressedValue()
+        cv.setDictSeqOrSpType(CompressedValue.NULL_DICT_SEQ)
+        cv.setCompressedData('task3'.bytes)
+        cv
+    }
+
+    private static CompressedValue bigStringCv() {
+        def cv = new CompressedValue()
+        cv.setDictSeqOrSpType(CompressedValue.SP_TYPE_BIG_STRING)
+        cv.setCompressedDataAsBigString(1L, CompressedValue.NULL_DICT_SEQ)
+        cv
     }
 
     def 'test set writes on the owner thread'() {
@@ -148,6 +176,128 @@ class ShardStorageTest extends Specification {
         cleanup:
         ConfForGlobal.isValueSetUseCompression = savedValueSetUseCompression
         ConfForGlobal.isOnDynTrainDictForCompression = savedOnDynTrain
+    }
+
+    def 'test a context for another slot is recorded as a mismatch'() {
+        given: 'a context for slot 0 and a key in slot 2 — both owned by worker 0'
+        def sA = BaseCommand.slot(keyForSlot('task3-a-', (short) 0), 4 as short)
+        def sB = BaseCommand.slot(keyForSlot('task3-b-', (short) 2), 4 as short)
+        def ctxA = ShardContext.of(localPersist.oneSlot(sA.slot()), servicesOf(workerOf(sA.slot())))
+        ShardStorage.resetSlotMismatchCountForTest()
+
+        when:
+        harness.runOnWorker(workerOf(sA.slot())) {
+            ShardStorage.get(ctxA, ShardOpts.empty(), sB, true, new Integer[0])
+        }
+        then:
+        ShardStorage.slotMismatchCount() == 1
+        ShardStorage.slotMismatchSitesForTest() == ['get@slot0->slot2']
+    }
+
+    def 'test every shard storage entry point records a mismatch'() {
+        given: 'a context for slot 0 and a key in slot 2 — both owned by worker 0'
+        def sA = BaseCommand.slot(keyForSlot('task3-a-', (short) 0), 4 as short)
+        def sB = BaseCommand.slot(keyForSlot('task3-b-', (short) 2), 4 as short)
+        def ctxA = ShardContext.of(localPersist.oneSlot(sA.slot()), servicesOf(workerOf(sA.slot())))
+        def bigCv = bigStringCv()
+        ShardStorage.resetSlotMismatchCountForTest()
+
+        when: 'each of the eleven entry points runs with the slot A context and a slot B key'
+        def perEntry = harness.runOnWorker(workerOf(sA.slot())) {
+            def calls = [
+                    getCv             : { ShardStorage.getCv(ctxA, ShardOpts.empty(), sB, true) },
+                    loadBigStringBody : { ShardStorage.loadBigStringBody(ctxA, ShardOpts.empty(), bigCv, sB) },
+                    getValueBytesByCv : { ShardStorage.getValueBytesByCv(ctxA, ShardOpts.empty(), plainCv(), sB) },
+                    get               : { ShardStorage.get(ctxA, ShardOpts.empty(), sB, true, new Integer[0]) },
+                    exists            : { ShardStorage.exists(ctxA, ShardOpts.empty(), sB) },
+                    setCv             : { ShardStorage.setCv(ctxA, ShardOpts.empty(), plainCv(), sB) },
+                    setNumber         : { ShardStorage.setNumber(ctxA, ShardOpts.empty(), 1L, sB, 0L) },
+                    set               : { ShardStorage.set(ctxA, ShardOpts.empty(), 'task3'.bytes, sB, 0, 0L, false) },
+                    putToOneSlot      : {
+                        ShardStorage.putToOneSlot(ctxA, ShardOpts.empty(), sB.slot(), sB, plainCv(), false)
+                    },
+                    remove            : { ShardStorage.remove(ctxA, ShardOpts.empty(), sB) },
+                    removeDelay       : { ShardStorage.removeDelay(ctxA, ShardOpts.empty(), sB) },
+            ]
+            def increments = [:]
+            calls.each { name, call ->
+                def before = ShardStorage.slotMismatchCount()
+                try {
+                    call.call()
+                } catch (Throwable ignored) {
+                    // only the recorder is under test here; a body failure (e.g. the missing big string
+                    // file) must not hide an uninstrumented entry point
+                }
+                increments[name] = ShardStorage.slotMismatchCount() - before
+            }
+            increments
+        }
+
+        then: 'no entry point is uninstrumented and no internal recursive call double counts'
+        perEntry.size() == 11
+        perEntry.every { it.value == 1 }
+        ShardStorage.slotMismatchCount() == 11
+
+        when: 'a null SlotWithKeyHash reaches getValueBytesByCv'
+        def beforeNull = ShardStorage.slotMismatchCount()
+        harness.runOnWorker(workerOf(sA.slot())) {
+            ShardStorage.getValueBytesByCv(ctxA, ShardOpts.empty(), plainCv(), null)
+        }
+        then: 'no NullPointerException and nothing recorded'
+        noExceptionThrown()
+        ShardStorage.slotMismatchCount() == beforeNull
+    }
+
+    def 'test the load rdb listener records exactly the known split hash mismatches'() {
+        given: 'two non member-together hash events, each carrying one field'
+        LGroup lGroup = new LGroup(null, null, null)
+        lGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 4))
+        MyRDBVisitorEventListener listener = new MyRDBVisitorEventListener(lGroup)
+        def parentKey = keyForSlot('h_not_hh_task3-', (short) 0)
+        def parentSlot = BaseCommand.slot(parentKey, 4 as short).slot()
+        def field = 'f1'
+
+        def hashEvent = new BatchedKeyStringValueHash()
+        hashEvent.key = parentKey.bytes
+        hashEvent.value = [(field.bytes): 'v1'.bytes]
+        hashEvent.batch = 0
+        hashEvent.last = true
+
+        def ttlHashEvent = new BatchedKeyStringValueTTLHash()
+        ttlHashEvent.key = parentKey.bytes
+        def ttlValue = new TTLByteArrayMap()
+        ttlValue.put(field.bytes, new TTLValue(System.currentTimeMillis() + 600_000L, 'v1'.bytes))
+        ttlHashEvent.value = ttlValue
+        ttlHashEvent.batch = 0
+        ttlHashEvent.last = true
+
+        ShardStorage.resetSlotMismatchCountForTest()
+        ShardStorage.setSlotMismatchRecordingForTest(false)
+
+        when: 'the listener is driven exactly as load-rdb drives it, on the parent slot owner, recording off'
+        harness.runOnWorker(workerOf(parentSlot)) {
+            listener.onEvent(null, hashEvent)
+            listener.onEvent(null, ttlHashEvent)
+        }
+
+        then: 'the load completes exactly as today and nothing is recorded while recording is off'
+        listener.promises.size() == 4
+        listener.promises.every { it.isComplete() && it.isResult() }
+        ShardStorage.slotMismatchCount() == 0
+
+        when: 'the same load runs again with the recorder on'
+        MyRDBVisitorEventListener secondListener = new MyRDBVisitorEventListener(lGroup)
+        ShardStorage.setSlotMismatchRecordingForTest(true)
+        ShardStorage.resetSlotMismatchCountForTest()
+        harness.runOnWorker(workerOf(parentSlot)) {
+            secondListener.onEvent(null, hashEvent)
+            secondListener.onEvent(null, ttlHashEvent)
+        }
+
+        then: 'every split-hash hand-off completes and the recorded sites are the pinned ones'
+        secondListener.promises.every { it.isComplete() && it.isResult() }
+        ShardStorage.slotMismatchCount() == PINNED_LOAD_RDB_MISMATCH_COUNT
+        ShardStorage.slotMismatchSitesForTest() == PINNED_LOAD_RDB_MISMATCH_SITES
     }
 
     def 'test set with a null owner is unchecked'() {
