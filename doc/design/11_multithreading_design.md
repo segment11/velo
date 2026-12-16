@@ -199,6 +199,12 @@ When adding new shared state, prefer one of these explicit patterns:
 - use concurrent collections/atomic counters for true shared accounting;
 - avoid exposing mutable live collections across worker boundaries.
 
+Two instances of these patterns introduced by the thread-ownership work: the control plane publishes an
+immutable `TopologySnapshot` through a single `topology-writer` thread (`TopologyService`, pattern 2 —
+persisted before publication, readable without locks), and the per-client `WAIT` write table
+(`VeloUserDataInSocket.lastLsnBySlot`) is owned by the net worker (pattern 1 — slot workers apply write
+attributions through `SocketInspector.applyWriteAttributionOnNetWorker`).
+
 ## ACL Snapshot Design
 
 ACL users intentionally use one global copy-on-write snapshot instead of per-slot copies. Readers on net workers, slot
@@ -260,9 +266,12 @@ Velo intentionally trades cross-slot linearizability for lock-free throughput:
 
 One decode produces a pipeline of `Request` objects, and `handlePipelineSegmented`
 (`MultiWorkerServer.java:800-853`) splits it at connection-state commands — `auth`, `hello`, `readonly`, `readwrite`,
-and `wait` (a barrier since the per-slot `WAIT` table has to be snapshotted after the writes of the preceding pipelined
-commands) (`isConnectionStateCommand`, `MultiWorkerServer.java:751-759`). The barrier's reply is awaited before later
-requests in the pipeline run, so a connection-state change is visible to everything after it.
+and `wait` (a barrier since the per-slot `WAIT` table has to be fully applied by the net worker before `wait`
+runs, after the writes of the preceding pipelined commands) (`isConnectionStateCommand`,
+`MultiWorkerServer.java:751-759`). The barrier's reply is awaited before later
+requests in the pipeline run, so a connection-state change is visible to everything after it. The `WAIT`
+table is written and cleared only by the net worker (`MultiWorkerServer.clearWaitTableIfWait`); `WGroup` reads
+it but never clears it, and the multi-slot intersection is evaluated on one coordinator thread.
 
 This is a narrow guarantee, not a general atomicity one. Protocol mode and reply mode remain socket-level state
 outside those barriers, so a pipeline is **not** an atomic snapshot of those fields, and replies already in flight may
@@ -326,6 +335,12 @@ During bootstrap:
 - Do not close slot-owned resources from a non-owner thread; submit cleanup to the owner eventloop and wait for it.
 - Do not use global flags to change durability behavior for slot-owned WALs.
 - Do not publish mutable shared collections to net/slot workers.
+- Control-plane mutations run on a single `topology-writer` thread (`TopologyService`) and are persisted to
+  `nodes.json` before the new `TopologySnapshot` is published; the transient migration flags ride the same
+  writer but are never persisted.
+- The multi-slot `WAIT` intersection is evaluated on one coordinator thread (the worker running the command,
+  or the first written slot's loop on the execute path), and every per-slot listener handle is cancelled on
+  its owning slot worker.
 - Do not assume socket protocol metadata is stable for an entire pipeline unless the code explicitly snapshots it.
 - Do not move slot parsing onto the slot worker, or command execution onto the net worker, without re-checking the
   thread-affinity assumptions on both sides of the handoff.

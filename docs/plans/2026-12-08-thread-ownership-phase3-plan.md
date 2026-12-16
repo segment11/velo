@@ -3853,3 +3853,36 @@ What remains is the ownership enforcement itself — the two `ShardOwner.check` 
 - Green: `LocalPersistTest` (+ 3 specs), `TopologyServiceTest`, `MultiShardTest`, `ClusterxCommandTest`, `FGroupTest`, `MultiWorkerServerTest`, `OneSlotTest`, `SlotHubTest` — `BUILD SUCCESSFUL`; `Field issues: 0` / `Method issues: 0`; `R1: 0` / `R2: 0`.
 - Implementation per D20 / R4-N2 / R4-N13: `initSlotsAgainAfterMultiShardLoadedOrChangedAsync()` resolves `firstOneSlot()` **once, lock-free from the published snapshot, on the calling thread** before fanning out via `SlotHub.invokeAllFuture(slots, ShardServices.unbound(), ...)` — each owner clears its own metrics and, when it owns `firstSlot`, applies the first-slot dyn config (`ShardFn.apply` declares `throws Exception`, so `DynConfig.update`'s `IOException` propagates as a failed future). Empty `initializedSlotNumbers()` short-circuits to `completedFuture(null)` (first provably null); a null first with non-empty slots uses the `NO_FIRST_SLOT` sentinel, preserving the old skip behaviour (D23 / Q6(a)). `applyFirstSlotDynConfig(@Nullable OneSlot)` is package-private, null-tolerant, and keeps `throws IOException`; the synchronous init-time path (`LocalPersist.initSlots`, no bound loops) keeps `throws IOException` and delegates to the same helper. `TopologyService.applyOnWriter` chains `initSlotsAgainAfterMultiShardLoadedOrChangedAsync()` right after snapshot publication; `MultiShard`'s four mutation methods dropped their direct fan-out (the `initSlotsAgainOnCallingThread` helper is deleted); `ClusterxCommand.ensureLocalShardSlotsInitialized` uses the async path.
 - JaCoCo (`LocalPersist 536-590`): **23/23 covered** — the fan-out body, the empty-slots short-circuit, the `NO_FIRST_SLOT` skip, and `applyFirstSlotDynConfig`'s dyn-config loop (covered by writing a real `type_zset_max_size` item through the fan-out and reading it back on the first slot). The rg gate shows `firstOneSlot()` only on the init-time path and once before the fan-out — never inside a `SlotHub` lambda.
+
+## Validation status (final, 2026-12-16)
+
+### Task 20 — final regression, static checks, doc sync
+
+- **Regression set:** all 53 enumerated test classes green — `BUILD SUCCESSFUL in 4m 23s`, 0 failures, 0 errors.
+- **Static checks:** `Field issues: 0` / `Method issues: 0` (exit 0); `R1: 0` / `R2: 0` / `poisoned methods: 0` / `non-converged methods: 0` (exit 0). Gate rg 1: `updateLastSetLsn` **gone**; `clearLastLsnBySlot` reachable only from the net-worker side (`MultiWorkerServer.clearWaitTableIfWait` → `VeloUserDataInSocket`); `getLastLsnBySlot` still read by `WGroup.java:100` (D21 — the plan cited `:96`, shifted by Task 12's javadoc edits); `applyWriteAttributionOnNetWorker` present (`SocketInspector`, called from `BGroup`/`BlockingList`/`MGroup`). Gate rg 2: `\.lastLsnBySlot` returns **zero hits** — the two reflection assertions the plan expected to see (`VeloUserDataInSocketTest`, `DownstreamRegistryTest`) name the field as a string literal (`getDeclaredField('lastLsnBySlot')`), which the dotted pattern never matched; zero is the clean result, same finding as Task 11. Gate rg 3: `ShardStorage.(set|setCv|setNumber|putToOneSlot|remove|removeDelay)(` = **39** (35 + the 4 `setCv`/`setNumber` sites), exactly as expected.
+- **Doc sync** (`doc/design/11_multithreading_design.md`, 338 → 353 lines): the two pattern bullets added after the `:195-200` list (naming `TopologyService`/`TopologySnapshot` as pattern 2 and the net-worker-owned `WAIT` table as pattern 1); `:263-264` amended to "has to be fully applied by the net worker before `wait` runs" with the net-worker-ownership sentence appended to `### Pipeline Barriers`; the two new invariants added to `## Invariants For New Multithreaded Code` (persist-before-publish on one `topology-writer`; one coordinator thread for the multi-slot `WAIT` intersection with owner-thread listener cancellation). Verification gate: all three rg checks return hits (`topology-writer|TopologySnapshot|TopologyService` at `:203, :338-339`; net-worker ownership at `:273-274`; coordinator thread at `:274, :341`) and `wc -l` = 353 > 338.
+
+### Per-task commit hashes
+
+| Task | Commit | Task | Commit |
+|---|---|---|---|
+| 1 `449e30ff` | guard the two unguarded shard storage entry points | 10 `c86716c7` | return the binlog lsn from shard storage |
+| 2 `1dfcbd8c` | require the training services only where used | 11 `0e24a4ed` | apply the write attributions on the net worker |
+| 3 `d7d73e8a` | record shard storage slot mismatches | 12 `e6d3efc4` | hand the wait write table clear to the net worker |
+| 4 `3a3cf69a` | drop the dead base command storage leftovers | 13 `7d0cca43` | evaluate the multi slot wait intersection on one coordinator thread |
+| 4b `f1bb00ec` | drop the duplicate import / orphaned javadoc / double services snapshot | 14 `a694dd51` | add the topology service and its immutable snapshot |
+| 5 `d6463e6c` | fail the capture check closed on an unmodelled opcode | 15 `12fc1d74` | read the cluster topology from the snapshot on the request path |
+| 6 `2abcd823` | report unresolved method call receivers | 16 `b964e41d` | add the transient migration state to the topology snapshot |
+| 7 `1f540842` | pin the slot hub hand off counter monotonicity | 17 `ed3ecc80` | route the groovy topology mutations through the topology service |
+| 8 `e190d864` | record the single slot set/get measurement + budget ruling | 18 `87dfa2ee` | run the slot reinitialisation on each slot owner |
+| 9 | **deleted** (D14) | 20 | this commit (doc sync + plan + final validation) |
+
+Side commits: `3bc0e874` (OneSlot test-only removal), `5c857551` (OneSlotTest coverage), `7fea64ca` (Closure typing).
+
+### Rulings and deviations (summary; details in the per-task entries above)
+
+- **D1** — Phase 2b is a separate plan (recorded at plan review). **D11 / D12** — recorded in the Task 5 / Task 6 entries of the earlier validation sections. **D14** — the `get` p50 deviation (+6.25%, 84/85/85 ns vs 80 ns baseline) is accepted; Task 9 deleted; measurement recorded at `e190d864`.
+- **D16 (design deviation, required):** `ShardStorage.remove` returns `RemoveResult`, not design `:479`'s primitive `long` — the caller needs both the removed flag and the LSN, and `Object` boxing would allocate on the write path.
+- **D21 (design deviation, required):** `WGroup` **reads the live `lastLsnBySlot` table** (design `:186`'s request-attached snapshot is not implemented) — the net worker owns writes and clears; the slot worker that settles a `WAIT` only reads. The doc's Pipeline Barriers paragraph was amended accordingly.
+- **D23 / Q6(a) (provisional ruling, implemented):** when `firstOneSlot()` is null the first-slot dyn config is skipped (no target slot named); `applyFirstSlotDynConfig(null)` is a safe no-op.
+- D17 / D18 / D19 / D20 / D22 / D24 / D25 / D26 are implemented as written in the Revision 4 plan text and recorded in their per-task entries (request-carried write table, net-worker attribution helper, snapshot `mySelf` component, invokeAllFuture fan-out shape, slot-owner-confined clears, synchronous deadlock-free delegation, `setnodes` role ordering, auto-closeable lifecycle).
