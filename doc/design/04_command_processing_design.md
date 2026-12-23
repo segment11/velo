@@ -248,10 +248,17 @@ else if ("2".equals(ver)) { SocketInspector.setResp3(socket, false); isResp3 = f
 Cross-slot operations are supported in selected commands. The typical implementation:
 
 - group input keys by `slotWithKeyHash.slot()`
-- submit work to the owning slot worker via `OneSlot.asyncCall(...)` / `asyncRun(...)` / `asyncExecute(...)`
-- inside the target slot worker closure, storage helpers (`set`, `setCv`, `getValueBytesByCv`, `handleTrainSampleResult`)
-  resolve `SnowFlake`, `CompressStats`, `TrainSampleJob`, and `sampleToTrainList` from `targetOneSlot.getRequestHandler()`,
-  keeping worker-owned services strictly thread-confined and lock-free
+- hand each group to the owning slot worker through `SlotHub`: `invoke` / `invokeAll` return an ActiveJ `Promise` confined
+  to the caller's reactor, `invokeFuture` / `invokeAllFuture` return a `CompletableFuture` for callers that are not on a
+  reactor, and `post` is the fire-and-forget hop that carries a mandatory label
+- the hand-off function receives the target worker's `ShardContext` (`slot` / `owner` / `services`) as a parameter and
+  must not capture a `BaseCommand` or a `RequestHandler`; the origin's `bypass` / `isXGroup` / `big` / `socket` travel as
+  an immutable `ShardOpts` built by `shardOpts()`, and the storage helpers are the `ShardStorage` functions of
+  `(ShardContext, ShardOpts, ...)`, which keep the worker-owned services thread-confined and lock-free
+  (`scripts/slot_hub_capture_check.sh` rejects a capturing hand-off)
+- a write's binlog LSN comes back from `ShardStorage` and is recorded on the `Request` with `recordWrite(slot, lsn)`
+  before the reply completes — the completion is the edge through which the net worker reads it for the client's
+  `WAIT` table
 - aggregate replies into one `Reply`, returning an `AsyncReply` (`CommandResult`) that settles when the sub-results complete
 
 ### Atomicity Contract: Strict Single-Slot, Best-Effort Cross-Slot

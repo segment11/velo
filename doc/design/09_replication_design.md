@@ -202,7 +202,16 @@ Transient network errors, request timeouts, or I/O failures schedule reconnect w
   3. **Fast path (`SyncResult`):** When `fromLsn < binlog.headLsn()`, reads complete records from `SeqBinlog`, expands any `BIG_STRING_REF` records inline into `WireBigChunkItem` + `WireRecordItem`, and returns synchronously with zero `CompletableFuture` / `AsyncReply` allocation.
   4. **Long-poll path (`DeferredResult`):** When `fromLsn == binlog.headLsn()` and `waitMs > 0`, parks a `PendingFetch` waiter on `SeqBinlog` with a slot-eventloop timer. `SeqBinlog.append(...)` wakes it immediately; timer expiry returns an empty `FETCH_BATCH` heartbeat; `SeqBinlog.rebase(...)` completes it with `ERROR(REPLID_MISMATCH)`.
 - **Immediate teardown:** `BYE` or socket disconnect (`onDisconnect(sessionId)`) immediately cancels any parked `PendingFetch`, drops any `SnapshotReader`, and removes `sessionId` from the registry — no 60-second reaper delay.
-- **Event-driven `WAIT` ([`WGroup`](../../src/main/java/io/velo/command/WGroup.java)):** Client writes record `(lastSetSlot, lastSetLsn)` in `VeloUserDataInSocket`. `WAIT numreplicas timeout` checks `registry.countReplicasAtOrAbove(lastSetLsn)` on the slot worker; if not yet satisfied, it registers a one-shot callback via `registry.registerWaiter(targetLsn, requiredReplicas, callback)` paired with an ActiveJ eventloop timeout timer, completing the `AsyncReply` immediately when replicas acknowledge `targetLsn` or when `timeout` expires.
+- **Event-driven `WAIT` ([`WGroup`](../../src/main/java/io/velo/command/WGroup.java)):** The net worker keeps a
+  per-slot write table in `VeloUserDataInSocket.lastLsnBySlot`. Each write's slot and binlog LSN arrive on the `Request`
+  and are applied by the net worker when the reply reaches it, merged with `max` per slot; `wait` is a pipeline barrier,
+  so the table is complete before the command runs. `WAIT numreplicas timeout` reads it and answers with the number of
+  **distinct replicas** that are at or above the target LSN in **every** written slot (`registry.replicasAtOrAbove(lsn)`,
+  the size of the intersection) — immediately when the session has no recorded writes or the count is already
+  satisfied. Otherwise it registers a per-ack listener and a close listener on each written slot's registry
+  (`registerAckListener` / `registerCloseListener`), evaluates the intersection on one coordinator thread, arms the
+  timeout on that thread's loop, and cancels every listener on its owning slot worker once the reply settles. The net
+  worker clears the table when it writes the `WAIT` reply; the slot worker only reads it.
 
 ---
 

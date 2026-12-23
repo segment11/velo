@@ -300,9 +300,11 @@ Batch entry points used by the write path:
 
 ## Thread Affinity
 
-`OneSlot` guards all of the above with `threadIdProtectedForSafe`, checked by `checkCurrentThreadId()`
-(`OneSlot.java:1600`). Direct calls must happen on the owning slot worker. Cross-slot command paths must schedule
-through `OneSlot.asyncCall(...)` / `asyncRun(...)` / `asyncExecute(...)`.
+`OneSlot` guards all of the above with its `ShardOwner` (`OneSlot.owner()`): every owner-checked method starts with
+`owner.check(...)`, which throws `OwnershipViolationException` on any thread other than the slot's owning slot worker.
+Direct calls must happen on the owning slot worker. Cross-slot command paths hand the work over through `SlotHub`
+(`invoke` / `invokeAll` / `post`), which runs the function on the owner with the owner's `ShardContext` as a parameter;
+the former `OneSlot.asyncCall(...)` / `asyncRun(...)` / `asyncExecute(...)` helpers were deleted.
 
 ## Metrics
 
