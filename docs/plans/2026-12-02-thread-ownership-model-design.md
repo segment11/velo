@@ -1,6 +1,6 @@
 # Thread-Ownership Model Hardening Design (Sharded Services, Message-Only Hand-off, Control-Plane Snapshots, Net-Worker-Owned WAIT Write Table)
 Date: 2026-12-02
-Status: Approved design — re-review verdict "Approved (with 4 small spec corrections)"; Revision 2 folds them in. Ready for Phase 1 task-level planning.
+Status: Approved design — re-review verdict "Approved (with 4 small spec corrections)"; Revision 2 folds them in. Ready for Phase 1 task-level planning. Phases 1–3 executed (`2026-12-03-thread-ownership-phase1-plan.md`, `2026-12-04-thread-ownership-phase2-plan.md`, `2026-12-08-thread-ownership-phase3-plan.md`); Phase 4 closed by the Revision 4 ruling (2026-12-22).
 Related: doc/design/11_multithreading_design.md, doc/design/01_overall_architecture.md, doc/design/04_command_processing_design.md, doc/design/20_slot_migration_replication_model.md, docs/plans/2026-12-02-base-command-isolation-design.md, doc/bug_reviews/bug_36_multithreading_review_round_4.md, doc/bug_reviews/bug_52_activej_usage_review_round_1.md, doc/bug_reviews/bug_96_base_command_reuse_data_race_review_round_1.md, doc/bug_reviews/bug_97_cross_thread_data_race_review_round_1.md
 Reviewed commit: `3b3f7466` (code; `70ea8b35` only touched `.opencode/agents/`)
 
@@ -245,7 +245,7 @@ Intent only — task-level tests live in the plan.
 | 1 — Enforcement + point fixes **[Rev 1: row superseded — see Revision 1 item 11]** | `ShardOwner` (introduced, used by `OneSlot`/`IndexHandler`/`BlockingList` only), `ConfinementAgent`, `MultiWorkerTestHarness`; Bug 97.1/97.5/97.6/97.7 as separate TDD commits | Bug 97 point findings; Gap 6 | ~~Every existing multi-worker-reachable bug class throws under the agent; zero production-path behaviour change~~ |
 | 2 — Message-only hand-off | `SlotHub`, `ShardContext`, `ShardStorage`; migrate the 87 hand-off sites per command group; ArchUnit rule; deprecate then delete the old helpers | Gaps 2 and 1 (services) | No `asyncCall/asyncRun/asyncExecute/doSthInSlots` left in `src/` or `dyn/`; ArchUnit rule green |
 | 3 — Control plane + attribution | `TopologyService`, `RuntimeFlags`, `WriteAttribution`, per-slot `WAIT` | Gaps 3 and 4 (Bug 97.2/97.3/97.4 structurally) | No lock on `checkClusterSlot`; `WAIT` multi-slot test green; `Debug`/type-limit statics removed |
-| 4 — Evaluation only | Spike: per-slot single-carrier virtual-thread scheduler (requires the custom scheduler API; not in JDK 21 GA) vs. status quo; write-up with numbers | Gap 5 (decision) | A decision doc, not code |
+| 4 — Evaluation only | Spike: per-slot single-carrier virtual-thread scheduler (requires the custom scheduler API; not in JDK 21 GA) vs. status quo; write-up with numbers | Gap 5 (decision) | A decision doc, not code **[Rev 4 — closed by human ruling 2026-12-22: the promise-based model stays, no spike]** |
 
 Each phase gets its own task-level plan doc (`templates/plan.md`) after this design is approved; Phase 2
 is split into one plan per command-group batch so each plan stays reviewable.
@@ -455,7 +455,7 @@ public record TopologySnapshot(long epoch, List<ShardView> shards,
 | 1 — `ShardOwner` + harness + Bug 97 point fixes | `ShardOwner` (bound on worker threads, `current()`), explicit `check()` on `SnowFlake`/`TrainSampleJob`/encapsulated `CompressStats`/`BlockingList.Inner`/`BlockingZSet.Inner`; `MultiWorkerTestHarness`; Bug 97.1/97.5/97.6/97.7 as separate TDD commits from the Stage-2 verdicts | ~~Bug 97.1, 97.5, 97.6, 97.7; Gap 6~~ Gap 6, structural half (explicit checks + harness that makes a foreign-thread access reachable and assertable); Bug 97.1/97.5/97.6/97.7 landed from the bug-review fix stage, not from this plan **[Rev 3 — D1 ruling, explicit extra beyond item (a)]** | ~~Harness runs the cross-slot suites on 2–4 workers~~ MultiWorkerTestHarness binds real worker event loops with bound RequestHandler/OneSlot/ShardOwner; every historical bug class throws OwnershipViolationException in a harness test; a cross-slot smoke command set runs on 2–4 workers **[Rev 3 — D1 ruling]** |
 | 2 — Message-only hand-off | `SlotHub` (Promise-confined), `ShardContext`, `ShardStorage`; migrate the 87 hand-off sites per command group; capture checks (ASM for Java, AST for Groovy); deprecate then delete the old helpers; remove the worker-owned service fields from `BaseCommand`/`RequestHandler` | Gaps 1 and 2 | No `asyncCall/asyncRun/asyncExecute/doSthInSlots` left in `src/` or `dyn/`; capture checks reject the fixture and pass on migrated groups; each migrated command group's existing suites run on >=2 bound workers through MultiWorkerTestHarness **[Rev 3 — D1 ruling]** |
 | 3 — Control plane + `WAIT` table | `TopologyService` (persist-before-publish), `MigrationState`, `WriteAttribution` on `Request`, `wait` pipeline barrier, per-slot `WAIT` with replica intersection, removal of `lastSetSeq/lastSetLsn/lastSetSlot` | Gaps 3 and 4 (Bug 97.2/97.3/97.4 structurally) | No monitor on `checkClusterSlot`; multi-slot `WAIT` test green; old socket write fields removed |
-| 4 — Evaluation only | Per-slot single-carrier virtual-thread scheduler spike / decision doc | Gap 5 (decision) | A decision doc, not code |
+| 4 — Evaluation only | Per-slot single-carrier virtual-thread scheduler spike / decision doc | Gap 5 (decision) | A decision doc, not code **[Rev 4 — closed by human ruling 2026-12-22: the promise-based model stays, no spike]** |
 
 ### 12. Open design decisions after this revision
 The reviewer's positions 1–5 are adopted: dedicated daemon `topology-writer` with persist-before-publish; bundled `ShardContext` including `trainSampleListMaxSize`; `post` only for cleanup, never for client-visible writes; Phase 4 evaluation only; no agent in Phase 1. One modification: `sampleToTrainList` stays a `CopyOnWriteArrayList`, because the Prometheus raw getter reads `.size()` off-thread (`RequestHandler.java:685`); a plain `ArrayList` requires that getter to become owner-confined first and is out of scope.
@@ -511,3 +511,37 @@ Task 10-alt (the optional conversion of six existing cross-slot specs) is not ad
 converted to the harness in Phase 1.
 
 This amendment closes D1. The Phase 1 exit criterion is now exactly the Phase 1 row's exit-criterion cell above.
+
+---
+
+## Revision 4 — Phase 4 Outcome (human ruling, 2026-12-22)
+
+Decision (quoted from the human): "I think currently 'promise' based cross thread is ok, no need to change"
+
+Phase 4 ("evaluation only", `:248`, `:458`) is closed by this ruling without the spike. Gap 5 stays with the
+promise-based continuation model — `AsyncReply`, `SlotHub.invoke` / `invokeAll` / `post`, the per-request
+`BaseCommand` and the hand-written snapshots — and request-on-stack is **not** pursued. No production code changes.
+
+What Stage 0 of the withdrawn evaluation plan established (`docs/plans/2026-12-22-thread-ownership-phase4-plan.md`,
+read at `bf916ca2`; the probes were throwaway runs outside the repo):
+
+- **JDK 21.0.9 offers no per-virtual-thread scheduler.** `Thread.Builder.OfVirtual` declares only `name`,
+  `inheritInheritableThreadLocals` and `uncaughtExceptionHandler` (`java.base/java/lang/Thread.java:1063-1075`), and
+  OpenJDK `master` as fetched on 2026-12-22 is the same. The "re-evaluate when moving past JDK 21" recommendation
+  (`:270`) therefore has no API to wait for yet.
+- **Both request-on-stack routes on JDK 21 need a JDK-internal flag.** A raw `jdk.internal.vm.Continuation`
+  (`--add-exports`) keeps `Thread.currentThread()` and the thread-locals of the carrier, so `ShardOwner` and the
+  ActiveJ current reactor would work unchanged. A virtual thread with an injected scheduler (`--add-opens` on the
+  package-private `java.lang.VirtualThread` constructor) resumes on its home loop but its `Thread.currentThread()`
+  is the virtual thread, so `ShardOwner.isOwnerThread()` fails even for the home slot.
+- **The suspension surface the ruling keeps** (lexical counts): 88 `SlotHub` hand-off sites in 25 files, 69
+  `new AsyncReply(` sites outside `AsyncReply.java` in seven shapes, 142 `asyncReply.complete*` completion sites,
+  7 `reactor.delay` continuations in the command groups, 5 `= this.socket;` hoists. No checker covers continuations
+  attached inside a command: `SlotHubCaptureCheck` R1 / R2 inspect `SlotHub` hand-off lambdas only.
+
+Re-evaluation triggers (any one): the JDK baseline moves to a release whose `Thread.Builder.OfVirtual` offers a
+scheduler hook; a production dependency on a JDK-internal flag becomes acceptable; or thread-placement bugs
+reappear in promise-based commands.
+
+Follow-up candidate (not scheduled): a third capture rule for `SlotHubCaptureCheck` covering continuations attached
+inside a command (`whenComplete` / `then` / `reactor.delay`).
