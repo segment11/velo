@@ -58,10 +58,13 @@ exception on the parse thread is reported, not swallowed. Every written slot is 
 reply completes, so a `WAIT` of the same client covers the loaded keys.
 
 A key larger than the replicator's batch size (10 000 entries) arrives as several consecutive batched events. The
-listener accumulates the batches of one list or split hash key and writes once on the last batch, so the key is
-written whole and counted once. A split hash stores every field value under its `h_f_` key, then the field index
-`h_k_` once with the fields of all batches and their cached per-field TTLs; the key-level expiry of the RDB entry is
-written on every container — the member-together hash, the split hash index, the set and the zset.
+listener accumulates the batches of one key on the parse thread — for every container type, list, member-together
+hash, split hash, set and zset — and writes once on the last batch, so the key is written whole and counted once.
+A split hash stores every field value under its `h_f_` key, then the field index `h_k_` once with the fields of all
+batches and their cached per-field TTLs; the key-level expiry of the RDB entry is written on every container — the
+member-together hash, the split hash index, the set and the zset — and bounds every field value of a split hash,
+because the direct field reads (`HGET`, `HMGET`, `HEXISTS`) bypass the index. A field without a TTL arrives with a
+null expire and is stored without one.
 
 ## Related Documents
 
