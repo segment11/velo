@@ -9,6 +9,7 @@ import io.velo.ConfForGlobal
 import io.velo.HostAndPort
 import io.velo.MultiWorkerServer
 import io.velo.monitor.RuntimeCpuCollector
+import io.velo.persist.OneSlot
 import io.velo.repl.v2.DownstreamSession
 import io.velo.repl.v2.RoleController
 import io.velo.repl.v2.UpstreamSession
@@ -169,8 +170,14 @@ class InfoCommand extends BaseCommand {
         list << new Tuple2<>('uptime_in_seconds', upSeconds.toString())
         list << new Tuple2<>('uptime_in_days', upDays.toString())
 
-        def firstOneSlot = localPersist.firstOneSlot()
-        list << new Tuple2<>('run_id', firstOneSlot.masterUuid.toString().padLeft(40, '0'))
+        // the run id is the master uuid of the first slot; a cluster node that does not own the first to-client
+        // slot has no first slot, so fall back to the first initialized slot
+        OneSlot firstOneSlot = localPersist.firstOneSlot()
+        if (firstOneSlot == null) {
+            def initializedSlots = localPersist.initializedOneSlots()
+            firstOneSlot = initializedSlots.isEmpty() ? null : initializedSlots.get(0)
+        }
+        list << new Tuple2<>('run_id', firstOneSlot == null ? '0' * 40 : firstOneSlot.masterUuid.toString().padLeft(40, '0'))
 
         def sb = new StringBuilder()
         sb << "# Server\r\n"

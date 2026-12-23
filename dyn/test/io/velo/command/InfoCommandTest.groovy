@@ -115,7 +115,28 @@ class InfoCommandTest extends Specification {
         reply instanceof BulkReply
         (reply as BulkReply).asString().contains('uptime_in_seconds:10')
 
+        when: 'in the cluster this node does not own the first to-client slot, so it has no first slot'
+        def savedClusterEnabled = ConfForGlobal.clusterEnabled
+        ConfForGlobal.clusterEnabled = true
+        localPersist.multiShard.mySelfShard().multiSlotRange.list.clear()
+        localPersist.multiShard.syncSnapshotForTest()
+        def clusterReply = infoCommand.execute('info server')
+
+        then: 'info server still answers, with the run id of the first initialized slot'
+        localPersist.firstOneSlot() == null
+        clusterReply instanceof BulkReply
+        (clusterReply as BulkReply).asString().contains('run_id:' + localPersist.oneSlot(slot).masterUuid.toString().padLeft(40, '0'))
+
+        when: 'no slot is initialized at all'
+        localPersist.clearOneSlotsForTest()
+        def noSlotReply = infoCommand.execute('info server')
+
+        then: 'info server still answers, with a run id of zeros'
+        noSlotReply instanceof BulkReply
+        (noSlotReply as BulkReply).asString().contains('run_id:' + '0' * 40)
+
         cleanup:
+        ConfForGlobal.clusterEnabled = savedClusterEnabled
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
