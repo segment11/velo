@@ -1443,13 +1443,29 @@ class LGroupTest extends Specification {
         SlotHub.handoffCount() - handoffsBefore == window
         (windowReply as AsyncReply).future.isDone() == false
 
+        when: 'a second load is started while the first one still waits for its window'
+        def queuedKeys = (0..(window * 8)).collect { "load-rdb-queued-${it}" }
+                .findAll { BaseCommand.slot(it, 2).slot() == (short) 1 }.take(window)
+        assert queuedKeys.size() == window
+        def queuedRdb = File.createTempFile('velo-load-rdb-queued-', '.rdb')
+        queuedRdb.bytes = buildStringRdb(queuedKeys)
+        def queuedReply = handOffLGroup.execute('load-rdb ' + queuedRdb.absolutePath)
+        Thread.sleep(300)
+
+        then: 'the loads run one after another, so the second one has not handed off anything yet'
+        SlotHub.handoffCount() - handoffsBefore == window
+        (queuedReply as AsyncReply).future.isDone() == false
+
         when: 'the owner is free again'
         windowGate.countDown()
         def windowDone = resolveLoadRdb(windowReply, callerLoop)
+        def queuedDone = resolveLoadRdb(queuedReply, callerLoop)
 
-        then: 'every key is loaded and counted'
+        then: 'every key is loaded and counted, by each load'
         (windowDone as IntegerReply).integer == window * 3
+        (queuedDone as IntegerReply).integer == window
         windowRdb.delete()
+        queuedRdb.delete()
 
         when: 'the rdb is corrupt while slot workers are bound, so the parse runs on its own thread'
         def threadedCorruptRdb = File.createTempFile('velo-corrupt-threaded-', '.rdb')

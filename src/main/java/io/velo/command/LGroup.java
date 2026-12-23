@@ -1257,10 +1257,13 @@ public class LGroup extends BaseCommand {
     private static final AtomicInteger LOAD_RDB_THREAD_SEQ = new AtomicInteger();
 
     /**
-     * One thread per load: the rdb parse waits for the writes it hands off, window by window, so it must never
-     * run on a slot worker. Daemon threads, so a load still running at shutdown does not hold the JVM.
+     * One thread for every load, so rdb loads run one after another: their writes are bounded by the slot owners'
+     * throughput anyway, and parallel loads would only multiply the writes in flight and let two files race on
+     * the same keys. A load submitted while another one runs waits here and replies once it ran. The parse waits
+     * for the writes it hands off, window by window, so it must never run on a slot worker. Daemon thread, so a
+     * load still running at shutdown does not hold the JVM.
      */
-    private static final ExecutorService LOAD_RDB_EXECUTOR = Executors.newThreadPerTaskExecutor(r -> {
+    private static final ExecutorService LOAD_RDB_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
         var thread = new Thread(r, "load-rdb-" + LOAD_RDB_THREAD_SEQ.incrementAndGet());
         thread.setDaemon(true);
         return thread;
