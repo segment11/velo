@@ -265,10 +265,10 @@ Velo intentionally trades cross-slot linearizability for lock-free throughput:
 ### Pipeline Barriers
 
 One decode produces a pipeline of `Request` objects, and `handlePipelineSegmented`
-(`MultiWorkerServer.java:800-853`) splits it at connection-state commands — `auth`, `hello`, `readonly`, `readwrite`,
+(`MultiWorkerServer.java:859-912`) splits it at connection-state commands — `auth`, `hello`, `readonly`, `readwrite`,
 and `wait` (a barrier since the per-slot `WAIT` table has to be fully applied by the net worker before `wait`
 runs, after the writes of the preceding pipelined commands) (`isConnectionStateCommand`,
-`MultiWorkerServer.java:751-759`). The barrier's reply is awaited before later
+`MultiWorkerServer.java:810-818`). The barrier's reply is awaited before later
 requests in the pipeline run, so a connection-state change is visible to everything after it. The `WAIT`
 table is written and cleared only by the net worker (`MultiWorkerServer.clearWaitTableIfWait`); `WGroup` reads
 it but never clears it, and the multi-slot intersection is evaluated on one coordinator thread.
@@ -276,6 +276,28 @@ it but never clears it, and the multi-slot intersection is evaluated on one coor
 This is a narrow guarantee, not a general atomicity one. Protocol mode and reply mode remain socket-level state
 outside those barriers, so a pipeline is **not** an atomic snapshot of those fields, and replies already in flight may
 use the older value.
+
+### Request Suspension
+
+A request that has to wait — a cross-slot fan-out, a blocking pop, `WAIT`, a replication long-poll — is a chain of
+promise continuations: it returns an `AsyncReply` and the next step runs where the previous promise completes. This is
+the permanent model. Request-on-stack (suspending the request's own stack and resuming it on its slot worker) was
+evaluated and declined (`docs/plans/2026-12-02-thread-ownership-model-design.md`, Revision 4): on JDK 21 every route
+to it depends on a JDK-internal flag.
+
+Two rules keep a continuation chain correct. Both are conventions: nothing checks them statically.
+
+- **Write each continuation for the thread it will run on.** A callback attached with `whenComplete` / `then`, or a
+  timer armed with `delay`, runs on the loop that completed the previous step: the caller's own reactor after
+  `SlotHub.invoke` / `invokeAll`, whose promise is confined to it, but the **target** worker inside a `SlotHub.post`
+  body. A continuation may only touch the slots that thread owns; anything else takes another `SlotHub` hop. The
+  `ShardOwner` check turns a foreign-thread access into an `OwnershipViolationException`, but an operation that is
+  valid on the *wrong* owner — registering a blocking waiter on the destination worker's registry instead of the
+  source one — is caught only by a spec.
+- **Complete every `AsyncReply` exactly once on every path.** An exception thrown inside a continuation is not seen
+  by `RequestHandler.handle`, whose `catch` covers only the synchronous part of the command, so an unsettled reply
+  hangs the client. Record write attributions with `recordWrite` before completing the reply: the completion is the
+  happens-before edge through which the net worker reads them.
 
 ## Bulk Load And WAL Durability
 
@@ -341,6 +363,11 @@ During bootstrap:
 - The multi-slot `WAIT` intersection is evaluated on one coordinator thread (the worker running the command,
   or the first written slot's loop on the execute path), and every per-slot listener handle is cancelled on
   its owning slot worker.
+- A continuation runs on the loop that completed the previous step (`SlotHub.invoke` / `invokeAll`: the caller's
+  reactor; inside a `SlotHub.post` body: the target worker); write it for that thread and never let it touch a slot
+  that thread does not own.
+- Complete every `AsyncReply` exactly once on every path; an exception thrown inside a continuation is not caught by
+  `RequestHandler.handle` and leaves the client hanging.
 - Do not assume socket protocol metadata is stable for an entire pipeline unless the code explicitly snapshots it.
 - Do not move slot parsing onto the slot worker, or command execution onto the net worker, without re-checking the
   thread-affinity assumptions on both sides of the handoff.

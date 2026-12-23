@@ -543,5 +543,8 @@ Re-evaluation triggers (any one): the JDK baseline moves to a release whose `Thr
 scheduler hook; a production dependency on a JDK-internal flag becomes acceptable; or thread-placement bugs
 reappear in promise-based commands.
 
-Follow-up candidate (not scheduled): a third capture rule for `SlotHubCaptureCheck` covering continuations attached
-inside a command (`whenComplete` / `then` / `reactor.delay`).
+Follow-up, closed the same day: a static capture rule for continuations was considered and not pursued. With
+per-request command instances the two remaining hazards — which thread a continuation runs on, and exactly-once
+completion — are not lambda-capture properties, and a foreign-thread slot access already fails at runtime through the
+owner checks. The two rules are written into `doc/design/11_multithreading_design.md` (`### Request Suspension` and
+its two invariants) instead.
