@@ -88,6 +88,12 @@ public class MyRDBVisitorEventListener implements EventListener {
             var keyBytes = (byte[]) kv.getKey();
             var key = Wal.keyString(keyBytes);
             var slotWithKeyHash = BaseCommand.slot(key, slotNumber);
+            if (!localPersist.isOneSlotInitialized(slotWithKeyHash.slot())) {
+                // thrown on the parse thread: the replicator hands it to its exception listeners and keeps parsing,
+                // so LGroup.loadRdb reports it instead of replying a count that silently lacks this key
+                throw new IllegalStateException(
+                        "load-rdb: slot=" + slotWithKeyHash.slot() + " is not initialized, key=" + key);
+            }
             var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
             final ShardOpts optsLocal = this.opts;
 

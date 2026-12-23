@@ -1417,6 +1417,18 @@ class LGroupTest extends Specification {
         (LGroup.writeFailedReply(new RuntimeException('boom')) as ErrorReply).message.contains('boom')
         (LGroup.writeFailedReply(new NullPointerException()) as ErrorReply).message.contains('NullPointerException')
 
+        when: 'a key of the rdb hashes to a slot that is not initialized, so the listener fails on the parse thread'
+        handOffLocalPersist.clearOneSlotsForTest()
+        handOffLocalPersist.addOneSlotForTest2((short) 0)
+        String uninitListKey = (0..100).collect { "load-rdb-uninit-${it}" }.find { BaseCommand.slot(it, 2).slot() == (short) 1 }
+        def uninitRdb = File.createTempFile('velo-load-rdb-uninit-', '.rdb')
+        uninitRdb.bytes = buildListRdb(uninitListKey, ['u1'], 0L)
+        def uninitReply = resolveLoadRdb(handOffLGroup.execute('load-rdb ' + uninitRdb.absolutePath), callerLoop)
+        then: 'the parse failure is reported instead of a short count'
+        uninitReply instanceof ErrorReply
+        (uninitReply as ErrorReply).message.contains('slot=1')
+        uninitRdb.delete()
+
         when: 'a dump from a real redis-server is bulk loaded into a fresh single slot instance'
         foreignSlotLoop.execute { foreignSlotLoop.breakEventloop() }
         foreignSlotThread.join(5000)

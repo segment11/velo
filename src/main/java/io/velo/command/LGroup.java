@@ -42,6 +42,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Handles Redis commands starting with letter 'L'.
@@ -1270,6 +1271,10 @@ public class LGroup extends BaseCommand {
 
         var r = new RedisRdbReplicator(file, Configuration.defaultSetting());
         MyRDBVisitorEventListener eventListener;
+        // A listener exception does not abort r.open(): the replicator hands it to its exception listeners and
+        // keeps parsing, so the first one is recorded here and reported instead of a count that is too small.
+        final var parseFailure = new AtomicReference<Throwable>();
+        r.addExceptionListener((replicator, e, event) -> parseFailure.compareAndSet(null, e));
         try {
             r.setRdbVisitor(new ValueIterableRdbVisitor(r));
 
@@ -1286,6 +1291,13 @@ public class LGroup extends BaseCommand {
         var asyncReply = new AsyncReply();
         final int updateKeyCount = eventListener.updateKeyCount;
         Promises.all(eventListener.getPromises()).whenComplete((result, e) -> {
+            // still after every submitted write completed, so the error reply never overtakes a pending write
+            var failure = parseFailure.get();
+            if (failure != null) {
+                log.error("Load rdb {} parse failed", filePath, failure);
+                asyncReply.complete(writeFailedReply(failure));
+                return;
+            }
             if (e != null) {
                 log.error("Load rdb {} write failed", filePath, e);
                 asyncReply.complete(writeFailedReply(e));
@@ -1307,8 +1319,8 @@ public class LGroup extends BaseCommand {
     }
 
     /**
-     * Maps a failed write on a slot owner to the load-rdb error reply. A readonly owner replies the standard
-     * READONLY error, anything else is reported instead of swallowed.
+     * Maps a failed write on a slot owner, or a failure of the rdb parse thread, to the load-rdb error reply. A
+     * readonly owner replies the standard READONLY error, anything else is reported instead of swallowed.
      *
      * @param e the exception of the failed write promise
      * @return the error reply
