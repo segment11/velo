@@ -1832,6 +1832,7 @@ port ${tmpPort}
         then: 'the split hash index cv and every other container cv carry the key expiry'
         (keyTtlReply as IntegerReply).integer == 4
         Math.abs(inMemoryGetSet.getBuf(slot, RedisHashKeys.keysKey(splitKeyTtlHashKey), 0, 0L).cv().expireAt - keyExpireAt) <= 1000L
+        Math.abs(inMemoryGetSet.getBuf(slot, RedisHashKeys.fieldKey(splitKeyTtlHashKey, 'f1'), 0, 0L).cv().expireAt - keyExpireAt) <= 1000L
         ((splitTGroup.execute('ttl hash_load-rdb-key-ttl') as IntegerReply).integer in 590L..600L)
         ((splitTGroup.execute('ttl set_load-rdb-key-ttl') as IntegerReply).integer in 590L..600L)
         ((splitTGroup.execute('ttl zset_load-rdb-key-ttl') as IntegerReply).integer in 590L..600L)
@@ -1854,12 +1855,64 @@ port ${tmpPort}
         Math.abs(inMemoryGetSet.getBuf(slot, 'hash_load-rdb-field-ttl', 0, 0L).cv().expireAt - keyExpireAt) <= 1000L
         RedisHH.decode(inMemoryGetSet.getBuf(slot, 'hash_load-rdb-field-ttl', 0, 0L).cv().compressedData).getExpireAt('f_live') > System.currentTimeMillis()
 
+        when: 'a split hash with per field ttls carries a key expiry too: one field without a ttl, one expiring before the key, one after it'
+        String boundedHashKey = 'h_not_hh_load-rdb-bounded'
+        def boundedListener = new MyRDBVisitorEventListener(lGroup)
+        def boundedEvent = new BatchedKeyStringValueTTLHash()
+        boundedEvent.key = boundedHashKey.bytes
+        long ownEarlier = System.currentTimeMillis() + 300_000L
+        long ownLater = System.currentTimeMillis() + 900_000L
+        def boundedValue = new TTLByteArrayMap()
+        // a field without a ttl arrives with a null expire, the replicator builds every such field of a 7.4+ rdb this way
+        boundedValue.put('f_none'.bytes, new TTLValue((Long) null, 'a'.bytes))
+        boundedValue.put('f_earlier'.bytes, new TTLValue(ownEarlier, 'b'.bytes))
+        boundedValue.put('f_later'.bytes, new TTLValue(ownLater, 'c'.bytes))
+        boundedEvent.value = boundedValue
+        boundedEvent.expiredType = ExpiredType.MS
+        boundedEvent.expiredValue = (Long) keyExpireAt
+        boundedEvent.batch = 0
+        boundedEvent.last = true
+        boundedListener.onEvent(null, boundedEvent)
+        then: 'no field outlives the key, a field keeps an earlier own ttl, the index cache keeps the own ttls'
+        boundedListener.awaitPendingWrites() == null
+        Math.abs(inMemoryGetSet.getBuf(slot, RedisHashKeys.fieldKey(boundedHashKey, 'f_none'), 0, 0L).cv().expireAt - keyExpireAt) <= 1000L
+        inMemoryGetSet.getBuf(slot, RedisHashKeys.fieldKey(boundedHashKey, 'f_earlier'), 0, 0L).cv().expireAt == ownEarlier
+        Math.abs(inMemoryGetSet.getBuf(slot, RedisHashKeys.fieldKey(boundedHashKey, 'f_later'), 0, 0L).cv().expireAt - keyExpireAt) <= 1000L
+        def boundedIndex = RedisHashKeys.decode(inMemoryGetSet.getBuf(slot, RedisHashKeys.keysKey(boundedHashKey), 0, 0L).cv().compressedData)
+        boundedIndex.getCachedExpireAt('f_none') == CompressedValue.NO_EXPIRE
+        boundedIndex.getCachedExpireAt('f_earlier') == ownEarlier
+        boundedIndex.getCachedExpireAt('f_later') == ownLater
+        // the index is sorted by field name
+        replyText(hGroup.execute("hgetall $boundedHashKey")) == '[f_earlier b f_later c f_none a]'
+
+        when: 'the key expiry of an rdb entry is already past, loaded into the slot store itself'
+        // the in memory bypass answers exists() for an expired value, so the direct reads after an expiry need the real store
+        def slotLGroup = new LGroup(null, null, null)
+        slotLGroup.from(BaseCommand.mockAGroup())
+        def slotHGroup = new HGroup(null, null, null)
+        slotHGroup.from(BaseCommand.mockAGroup())
+        def slotTGroup = new TGroup(null, null, null)
+        slotTGroup.from(BaseCommand.mockAGroup())
+        String pastTtlHashKey = 'h_not_hh_load-rdb-past-ttl'
+        def pastTtlRdb = File.createTempFile('velo-load-rdb-past-ttl-', '.rdb')
+        pastTtlRdb.bytes = buildRdb([[key: pastTtlHashKey, type: 'hash', fields: [f1: 'v1'], expireAt: System.currentTimeMillis() - 60_000L]])
+        resolveLoadRdb(slotLGroup.execute('load-rdb ' + pastTtlRdb.absolutePath), callerLoop)
+        then: 'nothing of the expired hash is readable and hsetnx creates the field again'
+        replyText(slotHGroup.execute("hget $pastTtlHashKey f1")) == 'nil'
+        replyText(slotHGroup.execute("hmget $pastTtlHashKey f1")) == '[nil]'
+        replyText(slotHGroup.execute("hexists $pastTtlHashKey f1")) == '0'
+        replyText(slotHGroup.execute("hgetall $pastTtlHashKey")) == '(empty array)'
+        replyText(slotTGroup.execute("type $pastTtlHashKey")) == 'none'
+        replyText(slotHGroup.execute("hsetnx $pastTtlHashKey f1 new")) == '1'
+        replyText(slotHGroup.execute("hget $pastTtlHashKey f1")) == 'new'
+
         cleanup:
         windowGate?.countDown()
         corruptRdb?.delete()
         splitHashRdb?.delete()
         bigSplitHashRdb?.delete()
         keyTtlRdb?.delete()
+        pastTtlRdb?.delete()
         listRdb?.delete()
         ttlRdb?.delete()
         bigListRdb?.delete()

@@ -16,6 +16,7 @@ import io.velo.ShardOpts;
 import io.velo.ShardServices;
 import io.velo.ShardStorage;
 import io.velo.SlotHub;
+import io.velo.CompressedValue;
 import io.velo.DictMap;
 import io.velo.WriteAttribution;
 import io.velo.persist.LocalPersist;
@@ -76,6 +77,24 @@ public class MyRDBVisitorEventListener implements EventListener {
     private final HashMap<Short, Long> maxLsnBySlot = new HashMap<>();
     private int submittedWriteCount;
     private Throwable firstFailure;
+
+    /**
+     * A field never outlives its key: the direct field reads bypass the index, so the field cv must carry the
+     * key expiry as well whenever the field has no earlier own ttl.
+     *
+     * @param ownExpireAt the field's own expire time, {@link CompressedValue#NO_EXPIRE} for none
+     * @param keyExpireAt the key's expire time, {@link CompressedValue#NO_EXPIRE} for none
+     * @return the earlier one of the two that is set
+     */
+    private static long boundedExpireAt(long ownExpireAt, long keyExpireAt) {
+        if (ownExpireAt == CompressedValue.NO_EXPIRE) {
+            return keyExpireAt;
+        }
+        if (keyExpireAt == CompressedValue.NO_EXPIRE) {
+            return ownExpireAt;
+        }
+        return Math.min(ownExpireAt, keyExpireAt);
+    }
 
     /**
      * Tracks one handed-off write; a full window makes the calling thread wait for it.
@@ -226,7 +245,7 @@ public class MyRDBVisitorEventListener implements EventListener {
                         var slotWithKeyHashThisField = BaseCommand.slot(fieldKey, slotNumber);
                         track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
                                 slotWithKeyHashThisField.slot(),
-                                ShardStorage.set(ctx, optsLocal, entry.getValue(), slotWithKeyHashThisField, 0, 0L, false))));
+                                ShardStorage.set(ctx, optsLocal, entry.getValue(), slotWithKeyHashThisField, 0, ttl, false))));
                     }
                     isPendingBatch = !h.isLast();
                     if (!isPendingBatch) {
@@ -259,17 +278,21 @@ public class MyRDBVisitorEventListener implements EventListener {
                     for (var entry : h.getValue().entrySet()) {
                         var field = Wal.keyString(entry.getKey());
                         rhk.add(field);
+                        final var ttlValue = entry.getValue();
+                        // a field without a ttl arrives with a null expire
+                        final var expires = ttlValue.getExpires();
+                        final long ownExpireAt = expires == null ? CompressedValue.NO_EXPIRE : expires;
                         // the aggregate reads filter the fields by the ttl cached in the index, not by the field cv
-                        rhk.putCachedExpireAt(field, entry.getValue().getExpires());
+                        rhk.putCachedExpireAt(field, ownExpireAt);
+                        // the direct field reads bypass the index, so the key expiry must bound the field cv too
+                        final long fieldExpireAt = boundedExpireAt(ownExpireAt, ttl);
                         var fieldKey = RedisHashKeys.fieldKey(key, field);
 
                         var slotWithKeyHashThisField = BaseCommand.slot(fieldKey, slotNumber);
-                        track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> {
-                            var ttlValue = entry.getValue();
-                            return new WriteAttribution(slotWithKeyHashThisField.slot(),
-                                    ShardStorage.set(ctx, optsLocal, ttlValue.getValue(), slotWithKeyHashThisField, 0,
-                                            ttlValue.getExpires(), false));
-                        }));
+                        track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
+                                slotWithKeyHashThisField.slot(),
+                                ShardStorage.set(ctx, optsLocal, ttlValue.getValue(), slotWithKeyHashThisField, 0,
+                                        fieldExpireAt, false))));
                     }
                     isPendingBatch = !h.isLast();
                     if (!isPendingBatch) {
