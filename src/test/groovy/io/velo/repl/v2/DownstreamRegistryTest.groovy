@@ -341,8 +341,8 @@ class DownstreamRegistryTest extends Specification {
         long lsn1 = binlog.append(makeWalPut('k1', 1L, 'v1').toRecord())
         long lsn2 = binlog.append(makeWalPut('k2', 2L, 'v2').toRecord())
 
-        def waitFired = new AtomicInteger(0)
-        registry.registerWaiter(lsn1, 1, { waitFired.incrementAndGet() })
+        def ackFired = new AtomicInteger(0)
+        registry.registerAckListener({ ackFired.incrementAndGet() })
 
         when: 'slave reconnects incrementally with savedReplId == replId and earliestLsn <= savedLsn <= headLsn'
         def hi1 = registry.handleHello(101L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7380', 8888L, lsn1))
@@ -356,7 +356,7 @@ class DownstreamRegistryTest extends Specification {
         p1.headLsn() == lsn2
         !registry.getSession(101L).isInSnapshot()
         registry.getSession(101L).ackedLsn() == lsn1
-        waitFired.get() == 1
+        ackFired.get() == 1
 
         when: 'a second session from the EXACT SAME announceAddr connects with a different sessionId'
         def hi2 = registry.handleHello(102L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7380', 8888L, lsn2))
@@ -689,7 +689,7 @@ class DownstreamRegistryTest extends Specification {
         oneSlot.cleanUp()
     }
 
-    def 'test WAIT wakeup counting immediate satisfaction and cancellation'() {
+    def 'test WAIT wakeup counts replicas at or above and notifies the ack listeners on every acknowledgement'() {
         given:
         def oneSlot = createIsolatedSlot('wait_wakeup')
         def binlog = createBinlog('wait_wakeup_binlog', 1024 * 1024L, 4, 3333L)
@@ -706,51 +706,36 @@ class DownstreamRegistryTest extends Specification {
         registry.handleHello(2L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.2:7380', 3333L, 0L))
         registry.handleHello(3L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.3:7380', 0L, 0L))
 
-        expect: 'session in snapshot is NOT counted even at targetLsn == 0'
-        registry.countReplicasAtOrAbove(0L) == 2
-        registry.countReplicasAtOrAbove(targetLsn) == 0
+        expect: 'a session in snapshot is NOT counted even at targetLsn == 0'
+        registry.replicasAtOrAbove(0L) == ['10.0.0.1:7380', '10.0.0.2:7380'] as Set
+        registry.replicasAtOrAbove(targetLsn).isEmpty()
 
-        when: 'registerWaiter for 2 replicas and another cancelled waiter'
+        when: 'an ack listener, and another one that is cancelled right away'
         def firedMain = new AtomicInteger(0)
         def firedCancelled = new AtomicInteger(0)
-        def firedZero = new AtomicInteger(0)
+        registry.registerAckListener({ firedMain.incrementAndGet() })
+        def cancelHandle = registry.registerAckListener({ firedCancelled.incrementAndGet() })
 
-        registry.registerWaiter(targetLsn, 2, { firedMain.incrementAndGet() })
-        def cancelHandle = registry.registerWaiter(targetLsn, 2, { firedCancelled.incrementAndGet() })
-        registry.registerWaiter(targetLsn, 0, { firedZero.incrementAndGet() })
+        then: 'both are registered'
+        registry.ackAndCloseListenerCount() == 2
 
-        then: 'numReplicas == 0 fires immediately; others wait'
-        firedZero.get() == 1
-        firedMain.get() == 0
-        firedCancelled.get() == 0
-        registry.waitListenerCount() == 2
-
-        when: 'cancel the second waiter and advance replica 1 to targetLsn'
+        when: 'cancel the second listener and advance replica 1 to targetLsn'
         cancelHandle.cancel()
         registry.handleFetch(1L, new FetchPayload(targetLsn, 4096, 0), scheduler)
 
-        then: 'still only 1 replica at targetLsn so waiter has not fired'
-        registry.countReplicasAtOrAbove(targetLsn) == 1
-        firedMain.get() == 0
+        then: 'one replica at targetLsn; the live listener heard that acknowledgement, the cancelled one never fires'
+        registry.replicasAtOrAbove(targetLsn) == ['10.0.0.1:7380'] as Set
+        firedMain.get() == 1
         firedCancelled.get() == 0
-        registry.waitListenerCount() == 1
+        registry.ackAndCloseListenerCount() == 1
 
         when: 'replica 2 sends FETCH with fromLsn == targetLsn'
         registry.handleFetch(2L, new FetchPayload(targetLsn, 4096, 0), scheduler)
 
-        then: 'main WAIT callback fires once; cancelled waiter does not fire'
-        registry.countReplicasAtOrAbove(targetLsn) == 2
-        firedMain.get() == 1
+        then: 'both replicas are at targetLsn and the listener was notified again'
+        registry.replicasAtOrAbove(targetLsn) == ['10.0.0.1:7380', '10.0.0.2:7380'] as Set
+        firedMain.get() == 2
         firedCancelled.get() == 0
-        registry.waitListenerCount() == 0
-
-        when: 'registerWaiter is called when already satisfied'
-        def firedImmediate = new AtomicInteger(0)
-        registry.registerWaiter(targetLsn, 2, { firedImmediate.incrementAndGet() })
-
-        then:
-        firedImmediate.get() == 1
-        registry.waitListenerCount() == 0
 
         cleanup:
         registry.cleanUp()
@@ -842,14 +827,17 @@ class DownstreamRegistryTest extends Specification {
         def wokeCount = new AtomicInteger(0)
         def cancelledCount = new AtomicInteger(0)
         def observedReplicasOnWake = new AtomicInteger(-1)
-        def cancelledHandle = registry.registerWaiter(100L, 1, { cancelledCount.incrementAndGet() })
+        def cancelledHandle = registry.registerCloseListener({ cancelledCount.incrementAndGet() })
         cancelledHandle.cancel()
-        registry.registerWaiter(100L, 1, {
+        registry.registerAckListener({
             throw new RuntimeException('boom in wait listener')
         })
-        registry.registerWaiter(100L, 1, {
+        registry.registerCloseListener({
+            throw new RuntimeException('boom in close listener')
+        })
+        registry.registerCloseListener({
             wokeCount.incrementAndGet()
-            observedReplicasOnWake.set(registry.countReplicasAtOrAbove(100L))
+            observedReplicasOnWake.set(registry.replicasAtOrAbove(100L).size())
         })
         registry.closeAll()
 
@@ -859,7 +847,7 @@ class DownstreamRegistryTest extends Specification {
         f4Final.get().type() == ReplMessageType.ERROR
         registry.sessionCount() == 0
         registry.pendingFetchCount() == 0
-        registry.waitListenerCount() == 0
+        registry.ackAndCloseListenerCount() == 0
         binlog.parkedWaiterCount() == 0
         cancelledCount.get() == 0
         wokeCount.get() == 1
@@ -907,16 +895,6 @@ class DownstreamRegistryTest extends Specification {
         thrown(IllegalArgumentException)
 
         when:
-        registry.registerWaiter(-1L, 1, {})
-        then:
-        thrown(IllegalArgumentException)
-
-        when:
-        registry.registerWaiter(0L, -1, {})
-        then:
-        thrown(IllegalArgumentException)
-
-        when:
         new DownstreamRegistry.WireReply(null, ByeAckPayload.INSTANCE)
         then:
         thrown(IllegalArgumentException)
@@ -936,9 +914,7 @@ class DownstreamRegistryTest extends Specification {
         then:
         thrown(IllegalArgumentException)
 
-        when: 'no-op cancellable and unknown disconnect are idempotent'
-        def noop = registry.registerWaiter(0L, 0, {})
-        noop.cancel()
+        when: 'an unknown disconnect is a no-op'
         registry.onDisconnect(99999L)
 
         then:
@@ -998,16 +974,16 @@ class DownstreamRegistryTest extends Specification {
         deferred.future().get().type() == ReplMessageType.FETCH_BATCH
         (deferred.future().get().payload() as FetchBatchPayload).nextLsn() == lsn2
 
-        when: 'WAIT callback throws RuntimeException, second WAIT callback still fires'
+        when: 'an ack listener throws RuntimeException, the second ack listener still fires'
         def secondFired = new AtomicInteger(0)
         long targetLsn = binlog.append(makeWalPut('k3', 3L, 'val3').toRecord())
-        registry.registerWaiter(targetLsn, 1, { throw new RuntimeException('boom') })
-        registry.registerWaiter(targetLsn, 1, { secondFired.incrementAndGet() })
+        registry.registerAckListener({ throw new RuntimeException('boom') })
+        registry.registerAckListener({ secondFired.incrementAndGet() })
         registry.handleFetch(1L, new FetchPayload(targetLsn, 4096, 0), scheduler)
 
         then:
         secondFired.get() == 1
-        registry.waitListenerCount() == 0
+        registry.ackAndCloseListenerCount() == 2
 
         when: 'binlog is closed before synchronous FETCH and parked FETCH'
         binlog.cleanUp()
@@ -1069,7 +1045,7 @@ class DownstreamRegistryTest extends Specification {
         registry.handleHello(2L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7392', 7070L, binlog.earliestLsn()))
         long currentHead = binlog.headLsn()
         def appendedLsn = new AtomicLong(0L)
-        registry.registerWaiter(currentHead, 1, {
+        def appending = registry.registerAckListener({
             appendedLsn.set(binlog.append(makeWalPut('reentrant:append', 10L, 'v10').toRecord()))
         })
         def reentrantAppendRes = registry.handleFetch(2L, new FetchPayload(currentHead, 4096, 1000), scheduler)
@@ -1088,8 +1064,9 @@ class DownstreamRegistryTest extends Specification {
         registry.pendingFetchCount() == 0
 
         when: 'WAIT callback synchronously calls onDisconnect(sessionId) during handleFetch'
+        appending.cancel()
         long headBeforeDisconnect = binlog.headLsn()
-        registry.registerWaiter(headBeforeDisconnect, 1, {
+        def disconnecting = registry.registerAckListener({
             registry.onDisconnect(2L)
         })
         def disconnectRes = registry.handleFetch(2L, new FetchPayload(headBeforeDisconnect, 4096, 1000), scheduler)
@@ -1104,9 +1081,10 @@ class DownstreamRegistryTest extends Specification {
         registry.pendingFetchCount() == 0
 
         when: 'WAIT callback flips serveSlot to false during handleFetch'
+        disconnecting.cancel()
         registry.handleHello(3L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7393', 7070L, binlog.earliestLsn()))
         long headBeforeStop = binlog.headLsn()
-        registry.registerWaiter(headBeforeStop, 1, {
+        registry.registerAckListener({
             serving.set(false)
         })
         def stopServingRes = registry.handleFetch(3L, new FetchPayload(headBeforeStop, 4096, 1000), scheduler)

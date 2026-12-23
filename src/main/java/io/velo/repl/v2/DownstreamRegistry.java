@@ -51,8 +51,6 @@ import io.velo.repl.v2.ReplPayloads.SnapshotNextPayload;
  */
 public class DownstreamRegistry implements NeedCleanUp {
     private static final Logger log = LoggerFactory.getLogger(DownstreamRegistry.class);
-    private static final Cancellable NO_OP_CANCELLABLE = () -> {
-    };
 
     /**
      * Handle for cancelling a scheduled timer or registered {@code WAIT} listener.
@@ -230,21 +228,6 @@ public class DownstreamRegistry implements NeedCleanUp {
         }
     }
 
-    private static final class WaitListener {
-        final long id;
-        final long targetLsn;
-        final int numReplicas;
-        final Runnable onSatisfied;
-        boolean done;
-
-        WaitListener(long id, long targetLsn, int numReplicas, Runnable onSatisfied) {
-            this.id = id;
-            this.targetLsn = targetLsn;
-            this.numReplicas = numReplicas;
-            this.onSatisfied = onSatisfied;
-        }
-    }
-
     private final OneSlot oneSlot;
     private final SeqBinlog binlog;
     private final short slotNumber;
@@ -257,7 +240,6 @@ public class DownstreamRegistry implements NeedCleanUp {
     private final LinkedHashMap<Long, DownstreamSession> sessions = new LinkedHashMap<>();
     private volatile List<DownstreamSession> sessionsSnapshotCache = List.of();
     private final HashMap<Long, PendingFetch> pendingFetches = new HashMap<>();
-    private final LinkedHashMap<Long, WaitListener> waitListeners = new LinkedHashMap<>();
     private final LinkedHashMap<Long, Runnable> ackListeners = new LinkedHashMap<>();
     private final LinkedHashMap<Long, Runnable> closeListeners = new LinkedHashMap<>();
 
@@ -557,22 +539,6 @@ public class DownstreamRegistry implements NeedCleanUp {
     }
 
     /**
-     * Counts connected replicas that have finished any initial snapshot and acknowledged at least {@code targetLsn}.
-     *
-     * @param targetLsn minimum acknowledged LSN required
-     * @return count of replicas satisfying {@code !inSnapshot && ackedLsn >= targetLsn}
-     */
-    public int countReplicasAtOrAbove(long targetLsn) {
-        int count = 0;
-        for (var session : sessions.values()) {
-            if (!session.isInSnapshot() && session.ackedLsn() >= targetLsn) {
-                count++;
-            }
-        }
-        return count;
-    }
-
-    /**
      * Returns the identities of the connected replicas that have acknowledged at least {@code targetLsn}.
      * <p>
      * The identity is the announced {@code host:port}, so a replica with more than one session counts once.
@@ -672,42 +638,6 @@ public class DownstreamRegistry implements NeedCleanUp {
     }
 
     /**
-     * Registers a one-shot {@code WAIT} callback triggered once at least {@code numReplicas} connected
-     * replicas have acknowledged {@code targetLsn}.
-     *
-     * <p>If already satisfied (or {@code numReplicas == 0}), invokes {@code onSatisfied} synchronously
-     * and returns a no-op {@link Cancellable}.
-     *
-     * @param targetLsn   target binlog LSN to wait for (must be {@code >= 0})
-     * @param numReplicas required replica count (must be {@code >= 0})
-     * @param onSatisfied callback invoked once when satisfied
-     * @return handle to cancel the listener (for example, on {@code WAIT} command timeout)
-     * @throws IllegalArgumentException if {@code targetLsn < 0} or {@code numReplicas < 0}
-     */
-    public Cancellable registerWaiter(long targetLsn, int numReplicas, @NotNull Runnable onSatisfied) {
-        if (targetLsn < 0) {
-            throw new IllegalArgumentException("targetLsn must be >= 0, got " + targetLsn);
-        }
-        if (numReplicas < 0) {
-            throw new IllegalArgumentException("numReplicas must be >= 0, got " + numReplicas);
-        }
-        Objects.requireNonNull(onSatisfied, "onSatisfied must not be null");
-
-        if (numReplicas == 0 || countReplicasAtOrAbove(targetLsn) >= numReplicas) {
-            onSatisfied.run();
-            return NO_OP_CANCELLABLE;
-        }
-
-        long id = nextWaitListenerId++;
-        var listener = new WaitListener(id, targetLsn, numReplicas, onSatisfied);
-        waitListeners.put(id, listener);
-        return () -> {
-            listener.done = true;
-            waitListeners.remove(id);
-        };
-    }
-
-    /**
      * Returns the owning slot index.
      *
      * @return slot index
@@ -732,15 +662,6 @@ public class DownstreamRegistry implements NeedCleanUp {
      */
     public int pendingFetchCount() {
         return pendingFetches.size();
-    }
-
-    /**
-     * Returns the number of currently registered {@code WAIT} listeners.
-     *
-     * @return active {@code WAIT} listener count
-     */
-    public int waitListenerCount() {
-        return waitListeners.size();
     }
 
     /**
@@ -805,20 +726,6 @@ public class DownstreamRegistry implements NeedCleanUp {
         }
         sessions.clear();
         refreshSessionsSnapshot();
-        var pendingWaiters = new ArrayList<>(waitListeners.values());
-        waitListeners.clear();
-        for (var listener : pendingWaiters) {
-            if (listener.done) {
-                continue;
-            }
-            listener.done = true;
-            try {
-                listener.onSatisfied.run();
-            } catch (RuntimeException e) {
-                log.warn("WAIT listener callback failed on closeAll for slot {}, targetLsn={}",
-                        oneSlot.slot(), listener.targetLsn, e);
-            }
-        }
         var pendingAckListeners = new ArrayList<>(ackListeners.values());
         ackListeners.clear();
         for (var listener : pendingAckListeners) {
@@ -922,25 +829,6 @@ public class DownstreamRegistry implements NeedCleanUp {
     }
 
     private void notifyWaitListeners() {
-        if (!waitListeners.isEmpty()) {
-            var snapshot = new ArrayList<>(waitListeners.values());
-            for (var listener : snapshot) {
-                if (listener.done) {
-                    continue;
-                }
-                if (countReplicasAtOrAbove(listener.targetLsn) >= listener.numReplicas) {
-                    listener.done = true;
-                    waitListeners.remove(listener.id);
-                    try {
-                        listener.onSatisfied.run();
-                    } catch (RuntimeException e) {
-                        log.warn("WAIT listener callback failed for slot {}, targetLsn={}",
-                                oneSlot.slot(), listener.targetLsn, e);
-                    }
-                }
-            }
-        }
-
         if (!ackListeners.isEmpty()) {
             var ackSnapshot = new ArrayList<>(ackListeners.values());
             for (var listener : ackSnapshot) {
