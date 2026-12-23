@@ -1298,7 +1298,8 @@ class LGroupTest extends Specification {
         def slot1Tid = new CompletableFuture<Long>()
         def windowGate = new CountDownLatch(1)
         foreignSlotLoop.execute { slot1Tid.complete(Thread.currentThread().threadId()) }
-        handOffLocalPersist.initSlotRuntimeBindings([null, foreignSlotLoop] as Eventloop[], null,
+        // as in production every slot has its worker's loop: slot 0's is this thread's loop, pumped by the test
+        handOffLocalPersist.initSlotRuntimeBindings([callerLoop, foreignSlotLoop] as Eventloop[], null,
                 [ShardOwner.forTestThreadId(0, Thread.currentThread().threadId()),
                  ShardOwner.forTestThreadId(1, slot1Tid.get(5, TimeUnit.SECONDS))] as ShardOwner[])
 
@@ -1471,6 +1472,39 @@ class LGroupTest extends Specification {
         threadedCorruptReply instanceof ErrorReply
         leakedThreadedFds == 0
         threadedCorruptRdb.delete()
+
+        when: 'the load runs for a client request with the binlog on, so a later WAIT of that client covers both slots'
+        def binlogOnSlot1 = new CompletableFuture<Void>()
+        foreignSlotLoop.execute {
+            handOffLocalPersist.oneSlot((short) 1).dynConfig.setBinlogOn(true)
+            binlogOnSlot1.complete(null)
+        }
+        binlogOnSlot1.get(5, TimeUnit.SECONDS)
+        handOffLocalPersist.oneSlot((short) 0).dynConfig.setBinlogOn(true)
+        def lsnKeys = [(0..100).collect { "load-rdb-lsn0-${it}" }.find { BaseCommand.slot(it, 2).slot() == (short) 0 },
+                       (0..100).collect { "load-rdb-lsn1-${it}" }.find { BaseCommand.slot(it, 2).slot() == (short) 1 }]
+        def lsnRdb = File.createTempFile('velo-load-rdb-lsn-', '.rdb')
+        lsnRdb.bytes = buildStringRdb(lsnKeys)
+        // the request rides on the command the way RequestHandler.attach(es) it; execute(String) has no request
+        def lsnRequest = new Request(['load-rdb'.bytes, lsnRdb.absolutePath.bytes] as byte[][], false, false)
+        handOffLGroup.resetContext('load-rdb', lsnRequest.data, null, lsnRequest)
+        def lsnReply = resolveLoadRdb(handOffLGroup.handle(), callerLoop)
+        def headLsn1 = new CompletableFuture<Long>()
+        foreignSlotLoop.execute { headLsn1.complete(handOffLocalPersist.oneSlot((short) 1).seqBinlog.headLsn()) }
+
+        then: 'both loaded slots are attributed on the request, the carrier the net worker reads for WAIT'
+        (lsnReply as IntegerReply).integer == 2
+        def attributed = [:]
+        if (lsnRequest.writeLsn() > 0L) {
+            attributed[lsnRequest.writeSlot()] = lsnRequest.writeLsn()
+        }
+        lsnRequest.extraWrites()?.each { attributed[it.slot()] = it.lsn() }
+        attributed.keySet() == [0, 1] as Set
+        attributed[(short) 0] == handOffLocalPersist.oneSlot((short) 0).seqBinlog.headLsn()
+        attributed[(short) 1] == headLsn1.get(5, TimeUnit.SECONDS)
+        attributed.values().every { it > 0L }
+        handOffLGroup.attachRequestForTest(null)
+        lsnRdb.delete()
 
         when: 'a key of the rdb hashes to a slot that is not initialized, so the listener fails on the parse thread'
         handOffLocalPersist.clearOneSlotsForTest()
