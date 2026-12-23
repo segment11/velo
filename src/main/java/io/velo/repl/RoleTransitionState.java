@@ -139,7 +139,6 @@ public record RoleTransitionState(long epoch,
         @Nullable
         private Phase failSavePhaseForTest;
         private boolean failLoadForTest;
-        private boolean failClearForTest;
 
         /**
          * @param persistDir node persistence directory
@@ -167,16 +166,6 @@ public record RoleTransitionState(long epoch,
         @TestOnly
         public void setFailLoadForTest(boolean fail) {
             failLoadForTest = fail;
-        }
-
-        /**
-         * Injects a one-shot clear failure.
-         *
-         * @param fail true to fail the next clear operation
-         */
-        @TestOnly
-        public void setFailClearForTest(boolean fail) {
-            failClearForTest = fail;
         }
 
         /**
@@ -214,10 +203,6 @@ public record RoleTransitionState(long epoch,
          * @throws IOException if a state file cannot be removed
          */
         public void clear() throws IOException {
-            if (failClearForTest) {
-                failClearForTest = false;
-                throw new IOException("Role transition clear forced failure");
-            }
             Files.deleteIfExists(tempFile.toPath());
             Files.deleteIfExists(stateFile.toPath());
         }
