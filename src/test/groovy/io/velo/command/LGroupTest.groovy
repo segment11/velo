@@ -1,11 +1,11 @@
 package io.velo.command
 
 import io.velo.ShardOwner
+import io.velo.SlotHub
 import com.moilioncircle.redis.replicator.rdb.datatype.TTLValue
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueTTLHash
 import com.moilioncircle.redis.replicator.util.TTLByteArrayMap
 import io.activej.eventloop.Eventloop
-import io.activej.promise.Promises
 import io.activej.reactor.Reactor
 import io.velo.BaseCommand
 import io.velo.CompressedValue
@@ -28,6 +28,7 @@ import spock.lang.Specification
 
 import java.nio.file.Files
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -1295,6 +1296,7 @@ class LGroupTest extends Specification {
         foreignSlotThread.start()
         // the loading worker is the current thread and owns slot 0; the eventloop thread owns slot 1
         def slot1Tid = new CompletableFuture<Long>()
+        def windowGate = new CountDownLatch(1)
         foreignSlotLoop.execute { slot1Tid.complete(Thread.currentThread().threadId()) }
         handOffLocalPersist.initSlotRuntimeBindings([null, foreignSlotLoop] as Eventloop[], null,
                 [ShardOwner.forTestThreadId(0, Thread.currentThread().threadId()),
@@ -1386,12 +1388,10 @@ class LGroupTest extends Specification {
             ttlHash.last = true
             ttlHash
         }
-        def ttlHashFailure = new CompletableFuture<Throwable>()
         ttlHashEvents.each { event -> ttlHashListener.onEvent(null, event) }
-        Promises.all(ttlHashListener.promises).whenComplete((result, e) -> ttlHashFailure.complete(e))
         then: 'the member together hash is one handed-off write, the split hash is one per field plus the hash keys'
-        ttlHashFailure.get(5, TimeUnit.SECONDS) == null
-        ttlHashListener.promises.size() == 3
+        ttlHashListener.awaitPendingWrites() == null
+        ttlHashListener.submittedWriteCount() == 3
         ttlHashListener.updateKeyCount == 2
         (ttlHashHGroup.execute('hget ' + ttlHashKey + ' f1') as BulkReply).asString() == 'v1'
         (ttlHashHGroup.execute('hget ' + splitTtlHashKey + ' f1') as BulkReply).asString() == 'v1'
@@ -1404,7 +1404,9 @@ class LGroupTest extends Specification {
         }
         readonlyDone.get(5, TimeUnit.SECONDS)
         def readonlyRdb = File.createTempFile('velo-load-rdb-readonly-', '.rdb')
-        readonlyRdb.bytes = buildListRdb(foreignListKey, ['p', 'q'], 0L)
+        // two keys, so two writes of one window fail: the first failure is the one reported
+        def readonlyKeys = (0..100).collect { "load-rdb-readonly-${it}" }.findAll { BaseCommand.slot(it, 2).slot() == (short) 1 }.take(2)
+        readonlyRdb.bytes = buildStringRdb(readonlyKeys)
         def readonlyReply = handOffLGroup.execute('load-rdb ' + readonlyRdb.absolutePath)
         then: 'the write failure on the owner is reported instead of swallowed'
         readonlyReply instanceof AsyncReply
@@ -1416,6 +1418,59 @@ class LGroupTest extends Specification {
         LGroup.writeFailedReply(new RuntimeException(new ReadonlyException())) == ErrorReply.READONLY
         (LGroup.writeFailedReply(new RuntimeException('boom')) as ErrorReply).message.contains('boom')
         (LGroup.writeFailedReply(new NullPointerException()) as ErrorReply).message.contains('NullPointerException')
+
+        when: 'the rdb holds three windows of keys for a slot whose owner is busy'
+        def writableAgain = new CompletableFuture<Void>()
+        foreignSlotLoop.execute {
+            handOffLocalPersist.oneSlot((short) 1).setReadonly(false)
+            writableAgain.complete(null)
+        }
+        writableAgain.get(5, TimeUnit.SECONDS)
+        int window = 1_000
+        def windowKeys = (0..(window * 8)).collect { "load-rdb-window-${it}" }
+                .findAll { BaseCommand.slot(it, 2).slot() == (short) 1 }.take(window * 3)
+        assert windowKeys.size() == window * 3
+        def windowRdb = File.createTempFile('velo-load-rdb-window-', '.rdb')
+        windowRdb.bytes = buildStringRdb(windowKeys)
+        // the owner of slot 1 cannot run any write until the gate opens
+        foreignSlotLoop.execute { windowGate.await() }
+        long handoffsBefore = SlotHub.handoffCount()
+        def windowReply = handOffLGroup.execute('load-rdb ' + windowRdb.absolutePath)
+        MultiWorkerTestHarness.awaitTrue({ SlotHub.handoffCount() - handoffsBefore >= window }, 10)
+
+        then: 'the parse waits once one window of writes is in flight, instead of queueing the whole file'
+        SlotHub.handoffCount() - handoffsBefore == window
+        (windowReply as AsyncReply).future.isDone() == false
+
+        when: 'the owner is free again'
+        windowGate.countDown()
+        def windowDone = resolveLoadRdb(windowReply, callerLoop)
+
+        then: 'every key is loaded and counted'
+        (windowDone as IntegerReply).integer == window * 3
+        windowRdb.delete()
+
+        when: 'the rdb is corrupt while slot workers are bound, so the parse runs on its own thread'
+        def threadedCorruptRdb = File.createTempFile('velo-corrupt-threaded-', '.rdb')
+        threadedCorruptRdb.bytes = 'NOT_A_VALID_RDB_FILE'.bytes
+        def threadedCorruptReply = resolveLoadRdb(handOffLGroup.execute('load-rdb ' + threadedCorruptRdb.absolutePath), callerLoop)
+        int leakedThreadedFds = 0
+        def threadedFdDir = new File('/proc/self/fd')
+        if (threadedFdDir.isDirectory()) {
+            def threadedTarget = threadedCorruptRdb.canonicalPath
+            threadedFdDir.listFiles()?.each { fdFile ->
+                try {
+                    if (Files.readSymbolicLink(fdFile.toPath()).toString() == threadedTarget) {
+                        leakedThreadedFds++
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        then: 'the failure of the parse thread is reported and the file handle is closed'
+        threadedCorruptReply instanceof ErrorReply
+        leakedThreadedFds == 0
+        threadedCorruptRdb.delete()
 
         when: 'a key of the rdb hashes to a slot that is not initialized, so the listener fails on the parse thread'
         handOffLocalPersist.clearOneSlotsForTest()
@@ -1564,6 +1619,7 @@ port ${tmpPort}
         missingReply == ErrorReply.NO_SUCH_FILE
 
         cleanup:
+        windowGate?.countDown()
         corruptRdb?.delete()
         listRdb?.delete()
         ttlRdb?.delete()
@@ -1935,6 +1991,21 @@ port ${tmpPort}
         ziplist.write(entryBytes)
         writeRdbString(out, ziplist.toByteArray())
 
+        out.write(0xFF) // OP_EOF
+        out.write(new byte[8]) // checksum
+        return out.toByteArray()
+    }
+
+    private static byte[] buildStringRdb(List<String> keys) {
+        def out = new ByteArrayOutputStream()
+        out.write('REDIS0011'.bytes)
+        out.write(0xFE) // OP_SELECTDB
+        writeRdbLen(out, 0)
+        keys.each { key ->
+            out.write(0x00) // RDB_TYPE_STRING
+            writeRdbString(out, key.bytes)
+            writeRdbString(out, ('v-' + key).bytes)
+        }
         out.write(0xFF) // OP_EOF
         out.write(new byte[8]) // checksum
         return out.toByteArray()

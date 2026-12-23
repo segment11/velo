@@ -329,8 +329,8 @@ class ShardStorageTest extends Specification {
         }
 
         then: 'the load completes exactly as today and nothing is recorded while recording is off'
-        listener.promises.size() == 4
-        listener.promises.every { it.isComplete() && it.isResult() }
+        listener.submittedWriteCount() == 4
+        listener.awaitPendingWrites() == null
         ShardStorage.slotMismatchCount() == 0
 
         when: 'the same load runs again with the recorder on'
@@ -343,7 +343,7 @@ class ShardStorageTest extends Specification {
         }
 
         then: 'every split-hash hand-off completes and the recorded sites are the pinned ones'
-        secondListener.promises.every { it.isComplete() && it.isResult() }
+        secondListener.awaitPendingWrites() == null
         ShardStorage.slotMismatchCount() == PINNED_LOAD_RDB_MISMATCH_COUNT
         ShardStorage.slotMismatchSitesForTest() == PINNED_LOAD_RDB_MISMATCH_SITES
     }

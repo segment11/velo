@@ -6,7 +6,6 @@ import com.moilioncircle.redis.replicator.rdb.iterable.ValueIterableEventListene
 import com.moilioncircle.redis.replicator.rdb.iterable.ValueIterableRdbVisitor;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
-import io.activej.promise.Promises;
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.Dict;
@@ -41,6 +40,9 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -1253,6 +1255,18 @@ public class LGroup extends BaseCommand {
         return OKReply.INSTANCE;
     }
 
+    private static final AtomicInteger LOAD_RDB_THREAD_SEQ = new AtomicInteger();
+
+    /**
+     * One thread per load: the rdb parse waits for the writes it hands off, window by window, so it must never
+     * run on a slot worker. Daemon threads, so a load still running at shutdown does not hold the JVM.
+     */
+    private static final ExecutorService LOAD_RDB_EXECUTOR = Executors.newThreadPerTaskExecutor(r -> {
+        var thread = new Thread(r, "load-rdb-" + LOAD_RDB_THREAD_SEQ.incrementAndGet());
+        thread.setDaemon(true);
+        return thread;
+    });
+
     CommandResult loadRdb() throws IOException {
         if (data.length != 2) {
             return ErrorReply.FORMAT;
@@ -1269,8 +1283,51 @@ public class LGroup extends BaseCommand {
             return ErrorReply.NO_SUCH_FILE;
         }
 
+        // the listener snapshots this command's services and options here, on the thread running the command
+        var eventListener = new MyRDBVisitorEventListener(this);
+        if (isAnySlotWorkerBound()) {
+            var asyncReply = new AsyncReply();
+            LOAD_RDB_EXECUTOR.execute(() -> {
+                try {
+                    asyncReply.complete(parseRdb(file, filePath, eventListener));
+                } catch (Exception e) {
+                    // the same error reply the synchronous path of handle() builds for a failed parse
+                    asyncReply.complete(new ErrorReply(e.getMessage()));
+                }
+            });
+            return asyncReply;
+        }
+        // no slot worker is bound (unit-test mode): every write runs inline, so the parse stays on this thread
+        return parseRdb(file, filePath, eventListener);
+    }
+
+    /**
+     * Whether a slot is bound to a slot worker event loop. The parse waits for the writes it hands off as soon
+     * as that is the case, which must not happen on a slot worker; without a bound loop every write is inline.
+     *
+     * @return true when the rdb parse has to run on its own thread
+     */
+    private boolean isAnySlotWorkerBound() {
+        for (var oneSlot : localPersist.initializedOneSlots()) {
+            if (oneSlot.getSlotWorkerEventloop() != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Parses the rdb and waits until every write it handed off completed, then attributes the writes to this
+     * command's request. Runs on the calling thread, or on a load-rdb thread when slot workers are bound.
+     *
+     * @param file          the rdb file
+     * @param filePath      the rdb file path, for the log
+     * @param eventListener the listener that hands the parsed keys off to the slot owners
+     * @return the number of loaded keys, or the error of the parse or of a write
+     * @throws IOException if the rdb cannot be read
+     */
+    Reply parseRdb(File file, String filePath, MyRDBVisitorEventListener eventListener) throws IOException {
         var r = new RedisRdbReplicator(file, Configuration.defaultSetting());
-        MyRDBVisitorEventListener eventListener;
         // A listener exception does not abort r.open(): the replicator hands it to its exception listeners and
         // keeps parsing, so the first one is recorded here and reported instead of a count that is too small.
         final var parseFailure = new AtomicReference<Throwable>();
@@ -1280,42 +1337,31 @@ public class LGroup extends BaseCommand {
 
             // the listener accumulates the consecutive batches of one list key and saves it on the last batch
             final int batchSize = 10_000;
-            eventListener = new MyRDBVisitorEventListener(this);
             r.addEventListener(new ValueIterableEventListener(batchSize, eventListener));
             r.open();
         } finally {
             r.close();
         }
 
-        // the parse loop above only submits the writes to the slot owners, reply after all of them completed
-        var asyncReply = new AsyncReply();
-        final int updateKeyCount = eventListener.updateKeyCount;
-        Promises.all(eventListener.getPromises()).whenComplete((result, e) -> {
-            // still after every submitted write completed, so the error reply never overtakes a pending write
-            var failure = parseFailure.get();
-            if (failure != null) {
-                log.error("Load rdb {} parse failed", filePath, failure);
-                asyncReply.complete(writeFailedReply(failure));
-                return;
-            }
-            if (e != null) {
-                log.error("Load rdb {} write failed", filePath, e);
-                asyncReply.complete(writeFailedReply(e));
-                return;
-            }
+        // after every handed-off write completed, also when the parse failed, so an error never overtakes a write
+        var failure = parseFailure.get();
+        if (failure == null) {
+            failure = eventListener.awaitPendingWrites();
+        }
+        if (failure != null) {
+            log.error("Load rdb {} failed", filePath, failure);
+            return writeFailedReply(failure);
+        }
 
-            // before asyncReply.complete: the completion publishes the attributions to the net worker.
-            // Promises.all only completes once every write promise did, so each result is available.
-            for (var p : eventListener.getPromises()) {
-                var writeAttribution = p.getResult();
-                recordWrite(writeAttribution.slot(), writeAttribution.lsn());
-            }
+        // before the reply completes: the completion publishes the attributions to the net worker. One attribution
+        // per written slot carries its highest LSN; the net worker merges a slot's attributions with max anyway.
+        for (var entry : eventListener.maxLsnBySlot().entrySet()) {
+            recordWrite(entry.getKey(), entry.getValue());
+        }
 
-            log.warn("Load rdb {}, skip key count={}, update key count={}", filePath,
-                    eventListener.skipKeyCount, updateKeyCount);
-            asyncReply.complete(new IntegerReply(updateKeyCount));
-        });
-        return asyncReply;
+        log.warn("Load rdb {}, skip key count={}, update key count={}", filePath,
+                eventListener.skipKeyCount, eventListener.updateKeyCount);
+        return new IntegerReply(eventListener.updateKeyCount);
     }
 
     /**
