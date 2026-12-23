@@ -19,6 +19,7 @@ import io.velo.BaseCommand;
 import io.velo.ShardServices;
 import io.velo.SlotHub;
 import io.velo.SocketInspector;
+import io.velo.persist.OneSlot;
 import io.velo.repl.v2.DownstreamRegistry;
 import io.velo.repl.v2.RoleController;
 import io.velo.reply.AsyncReply;
@@ -118,7 +119,7 @@ public class WGroup extends BaseCommand {
                 // the replicas caught up on every written slot is empty
                 return IntegerReply.REPLY_0;
             }
-            targets.add(new SlotTarget(entry.getKey(), registry, entry.getValue()));
+            targets.add(new SlotTarget(entry.getKey(), oneSlot, registry, entry.getValue()));
         }
 
         var asyncReply = new AsyncReply();
@@ -200,7 +201,9 @@ public class WGroup extends BaseCommand {
         Runnable onClose = () -> runOnCoordinator.accept(settle);
         for (var target : targets) {
             final short slot = target.slot();
-            var oneSlot = localPersist.oneSlot(slot);
+            // the slot looked up while the targets were built: it must not be looked up again, a slot released
+            // in between would be null here
+            var oneSlot = target.oneSlot();
             var loop = oneSlot.getSlotWorkerEventloop();
             Runnable register = () -> {
                 var ackHandle = target.registry().registerAckListener(onAck);
@@ -246,8 +249,7 @@ public class WGroup extends BaseCommand {
      */
     private Eventloop firstWrittenSlotLoop(@NotNull List<SlotTarget> targets) {
         for (var target : targets) {
-            var oneSlot = localPersist.oneSlot(target.slot());
-            var loop = oneSlot.getSlotWorkerEventloop();
+            var loop = target.oneSlot().getSlotWorkerEventloop();
             if (loop != null) {
                 return loop;
             }
@@ -256,13 +258,15 @@ public class WGroup extends BaseCommand {
     }
 
     /**
-     * A written slot of the session: the slot index, the registry of its replicas and the LSN to reach.
+     * A written slot of the session: the slot index, the slot itself as looked up when the targets were built,
+     * the registry of its replicas and the LSN to reach.
      *
      * @param slot     the slot index
+     * @param oneSlot  the slot as looked up when the target was built, never looked up again
      * @param registry the downstream registry of the slot
      * @param lsn      the LSN the replicas have to reach
      */
-    private record SlotTarget(short slot, DownstreamRegistry registry, long lsn) {
+    private record SlotTarget(short slot, OneSlot oneSlot, DownstreamRegistry registry, long lsn) {
     }
 
     /**
