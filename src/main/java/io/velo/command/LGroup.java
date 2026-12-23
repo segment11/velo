@@ -1337,7 +1337,7 @@ public class LGroup extends BaseCommand {
         try {
             r.setRdbVisitor(new ValueIterableRdbVisitor(r));
 
-            // the listener accumulates the consecutive batches of one list key and saves it on the last batch
+            // the listener accumulates the consecutive batches of one list key or split hash key and saves it on the last batch
             final int batchSize = 10_000;
             r.addEventListener(new ValueIterableEventListener(batchSize, eventListener));
             r.open();

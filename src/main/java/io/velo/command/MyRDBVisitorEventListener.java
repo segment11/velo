@@ -63,6 +63,10 @@ public class MyRDBVisitorEventListener implements EventListener {
     // the batches of one list key are delivered consecutively, they are accumulated here until the last batch
     private RedisList listAccumulator;
 
+    // the same for a split hash: the field index replaces h_k_{key}, so the fields of all batches of the key
+    // are accumulated here and the index is saved once when the last batch arrives
+    private RedisHashKeys splitHashKeysAccumulator;
+
     /**
      * The parse waits for the slot owners once this many writes are handed off and not completed yet.
      */
@@ -172,7 +176,7 @@ public class MyRDBVisitorEventListener implements EventListener {
             final ShardOpts optsLocal = this.opts;
 
             var isSkip = false;
-            var isListPending = false;
+            var isPendingBatch = false;
             if (event instanceof BatchedKeyStringValueString s) {
                 track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
                         slotWithKeyHash.slot(),
@@ -186,8 +190,8 @@ public class MyRDBVisitorEventListener implements EventListener {
                 for (var elementBytes : l.getValue()) {
                     listAccumulator.addLast(elementBytes);
                 }
-                isListPending = !l.isLast();
-                if (!isListPending) {
+                isPendingBatch = !l.isLast();
+                if (!isPendingBatch) {
                     // the whole save must run on the slot owner: set() resolves the owner's services (snow flake etc.)
                     // before the ownership guard in OneSlot.put
                     var rl = listAccumulator;
@@ -209,9 +213,15 @@ public class MyRDBVisitorEventListener implements EventListener {
                             slotWithKeyHash.slot(),
                             HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, CompressedValue.NO_EXPIRE))));
                 } else {
-                    var rhk = new RedisHashKeys();
+                    // the index replaces h_k_{key}, so accumulate all batches of the key
+                    // and save once when the last batch arrives
+                    if (h.getBatch() == 0) {
+                        splitHashKeysAccumulator = new RedisHashKeys();
+                    }
+                    var rhk = splitHashKeysAccumulator;
                     for (var entry : h.getValue().entrySet()) {
                         var field = Wal.keyString(entry.getKey());
+                        rhk.add(field);
                         var fieldKey = RedisHashKeys.fieldKey(key, field);
 
                         var slotWithKeyHashThisField = BaseCommand.slot(fieldKey, slotNumber);
@@ -219,12 +229,15 @@ public class MyRDBVisitorEventListener implements EventListener {
                                 slotWithKeyHashThisField.slot(),
                                 ShardStorage.set(ctx, optsLocal, entry.getValue(), slotWithKeyHashThisField, 0, 0L, false))));
                     }
-                    final short slotNumberLocal = this.slotNumber;
-                    final short keysKeySlot = BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumberLocal).slot();
-                    track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
-                            keysKeySlot,
-                            // rhk is always empty here (bug 98.1), so this reduces to removeDelay(h_k_{key})
-                            HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, CompressedValue.NO_EXPIRE))));
+                    isPendingBatch = !h.isLast();
+                    if (!isPendingBatch) {
+                        splitHashKeysAccumulator = null;
+                        final short slotNumberLocal = this.slotNumber;
+                        final short keysKeySlot = BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumberLocal).slot();
+                        track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
+                                keysKeySlot,
+                                HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, CompressedValue.NO_EXPIRE))));
+                    }
                 }
             } else if (event instanceof BatchedKeyStringValueTTLHash h) {
                 if (HGroup.isUseHH(keyBytes)) {
@@ -238,9 +251,15 @@ public class MyRDBVisitorEventListener implements EventListener {
                             slotWithKeyHash.slot(),
                             HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, CompressedValue.NO_EXPIRE))));
                 } else {
-                    var rhk = new RedisHashKeys();
+                    // the index replaces h_k_{key}, so accumulate all batches of the key
+                    // and save once when the last batch arrives
+                    if (h.getBatch() == 0) {
+                        splitHashKeysAccumulator = new RedisHashKeys();
+                    }
+                    var rhk = splitHashKeysAccumulator;
                     for (var entry : h.getValue().entrySet()) {
                         var field = Wal.keyString(entry.getKey());
+                        rhk.add(field);
                         var fieldKey = RedisHashKeys.fieldKey(key, field);
 
                         var slotWithKeyHashThisField = BaseCommand.slot(fieldKey, slotNumber);
@@ -251,12 +270,15 @@ public class MyRDBVisitorEventListener implements EventListener {
                                             ttlValue.getExpires(), false));
                         }));
                     }
-                    final short slotNumberLocal = this.slotNumber;
-                    final short keysKeySlot = BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumberLocal).slot();
-                    track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
-                            keysKeySlot,
-                            // rhk is always empty here (bug 98.1), so this reduces to removeDelay(h_k_{key})
-                            HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, CompressedValue.NO_EXPIRE))));
+                    isPendingBatch = !h.isLast();
+                    if (!isPendingBatch) {
+                        splitHashKeysAccumulator = null;
+                        final short slotNumberLocal = this.slotNumber;
+                        final short keysKeySlot = BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumberLocal).slot();
+                        track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
+                                keysKeySlot,
+                                HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, CompressedValue.NO_EXPIRE))));
+                    }
                 }
             } else if (event instanceof BatchedKeyStringValueSet s) {
                 var rhk = new RedisHashKeys();
@@ -280,8 +302,8 @@ public class MyRDBVisitorEventListener implements EventListener {
                 isSkip = true;
             }
 
-            if (isListPending) {
-                // counted when the last batch of this list arrives
+            if (isPendingBatch) {
+                // counted when the last batch of this key arrives
                 return;
             }
             if (isSkip) {

@@ -3,6 +3,7 @@ package io.velo.command
 import io.velo.ShardOwner
 import io.velo.SlotHub
 import com.moilioncircle.redis.replicator.rdb.datatype.TTLValue
+import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueHash
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueTTLHash
 import com.moilioncircle.redis.replicator.util.TTLByteArrayMap
 import io.activej.eventloop.Eventloop
@@ -22,6 +23,9 @@ import io.velo.persist.Mock
 import io.velo.persist.OneSlot
 import io.velo.persist.ReadonlyException
 import io.velo.reply.*
+import io.velo.rdb.RDBParser
+import io.velo.type.RedisHH
+import io.velo.type.RedisHashKeys
 import io.velo.type.RedisList
 import redis.clients.jedis.Jedis
 import spock.lang.Specification
@@ -1668,9 +1672,131 @@ port ${tmpPort}
         invalidReply == ErrorReply.INVALID_FILE
         missingReply == ErrorReply.NO_SUCH_FILE
 
+        when: 'bug 98.1: the rdb holds a split hash (the h_not_hh_ prefix) with two fields'
+        def hGroup = new HGroup(null, null, null)
+        hGroup.byPassGetSet = inMemoryGetSet
+        hGroup.from(BaseCommand.mockAGroup())
+        def splitTGroup = new TGroup(null, null, null)
+        splitTGroup.byPassGetSet = inMemoryGetSet
+        splitTGroup.from(BaseCommand.mockAGroup())
+        def sGroup = new SGroup(null, null, null)
+        sGroup.byPassGetSet = inMemoryGetSet
+        sGroup.from(BaseCommand.mockAGroup())
+        String splitHashKey = 'h_not_hh_load-rdb-split'
+        def splitHashRdb = File.createTempFile('velo-load-rdb-split-hash-', '.rdb')
+        splitHashRdb.bytes = buildHashRdb(splitHashKey, [f1: 'v1', f2: 'v2'])
+        def splitHashReply = resolveLoadRdb(lGroup.execute('load-rdb ' + splitHashRdb.absolutePath), callerLoop)
+        then: 'the key is counted and the field index h_k_{key} is written'
+        (splitHashReply as IntegerReply).integer == 1
+        inMemoryGetSet.getBuf(slot, RedisHashKeys.keysKey(splitHashKey), 0, 0L) != null
+
+        when: 'the commands that resolve the fields through the index run against the loaded split hash'
+        then: 'they answer as redis does, the direct field reads stay unchanged'
+        RedisHashKeys.decode(inMemoryGetSet.getBuf(slot, RedisHashKeys.keysKey(splitHashKey), 0, 0L).cv().compressedData).size() == 2
+        replyText(hGroup.execute("hgetall $splitHashKey")) == '[f1 v1 f2 v2]'
+        replyText(hGroup.execute("hkeys $splitHashKey")) == '[f1 f2]'
+        replyText(hGroup.execute("hlen $splitHashKey")) == '2'
+        replyText(hGroup.execute("hvals $splitHashKey")) == '[v1 v2]'
+        replyText(hGroup.execute("hrandfield $splitHashKey")) in ['f1', 'f2']
+        replyText(hGroup.execute("hscan $splitHashKey 0 novalues")) == '[0 [f1 f2]]'
+        replyText(hGroup.execute("httl $splitHashKey FIELDS 2 f1 f2")) == '[-1 -1]'
+        replyText(hGroup.execute("hget $splitHashKey f1")) == 'v1'
+        replyText(hGroup.execute("hexists $splitHashKey f2")) == '1'
+        replyText(splitTGroup.execute("type $splitHashKey")) == 'hash'
+        replyText(splitTGroup.execute("ttl $splitHashKey")) == '-1'
+        sGroup.execute("sscan $splitHashKey 0") == ErrorReply.WRONG_TYPE
+
+        when: 'hdel and hsetnx run against the loaded split hash'
+        def hdelReply = hGroup.execute("hdel $splitHashKey f2")
+        def hsetnxReply = hGroup.execute("hsetnx $splitHashKey f1 other")
+        then: 'the field and its value are removed, the existing field is kept'
+        replyText(hdelReply) == '1'
+        replyText(hsetnxReply) == '0'
+        inMemoryGetSet.getBuf(slot, RedisHashKeys.fieldKey(splitHashKey, 'f2'), 0, 0L) == null
+        replyText(hGroup.execute("hget $splitHashKey f1")) == 'v1'
+
+        when: 'restore without replace targets the loaded split hash'
+        def rGroup = new RGroup(null, null, null)
+        rGroup.byPassGetSet = inMemoryGetSet
+        rGroup.from(BaseCommand.mockAGroup())
+        def restoreRhh = new RedisHH()
+        restoreRhh.put('f9', 'v9'.bytes)
+        def busyKeyReply = rGroup.execute("restore $splitHashKey 0 bbb") { data -> data[3] = RDBParser.dumpHash(restoreRhh) }
+        then: 'the busy key check finds the index'
+        busyKeyReply == ErrorReply.BUSYKEY
+
+        when: 'the rdb is loaded again over the split hash, which holds another field meanwhile'
+        hGroup.execute("hset $splitHashKey f3 v3")
+        def reloadHashReply = resolveLoadRdb(lGroup.execute('load-rdb ' + splitHashRdb.absolutePath), callerLoop)
+        then: 'the index is not lost, it holds the fields of the rdb again'
+        (reloadHashReply as IntegerReply).integer == 1
+        inMemoryGetSet.getBuf(slot, RedisHashKeys.keysKey(splitHashKey), 0, 0L) != null
+        replyText(hGroup.execute("hgetall $splitHashKey")) == '[f1 v1 f2 v2]'
+
+        when: 'bug 98.2: a split hash is delivered to the listener as two consecutive batches'
+        def batchListener = new MyRDBVisitorEventListener(lGroup)
+        String batchedHashKey = 'h_not_hh_load-rdb-batched'
+        def batchedFields = [[b1: 'w1', b2: 'w2'], [b3: 'w3']]
+        batchedFields.eachWithIndex { fields, batch ->
+            def event = new BatchedKeyStringValueHash()
+            event.key = batchedHashKey.bytes
+            def batchValue = new HashMap<byte[], byte[]>()
+            fields.each { field, value -> batchValue.put(field.bytes, value.bytes) }
+            event.value = batchValue
+            event.batch = batch
+            event.last = batch == batchedFields.size() - 1
+            batchListener.onEvent(null, event)
+        }
+        def batchFailure = batchListener.awaitPendingWrites()
+        then: 'the index holds the fields of both batches, is written once and the key is counted once'
+        batchFailure == null
+        RedisHashKeys.decode(inMemoryGetSet.getBuf(slot, RedisHashKeys.keysKey(batchedHashKey), 0, 0L).cv().compressedData).size() == 3
+        replyText(hGroup.execute("hgetall $batchedHashKey")) == '[b1 w1 b2 w2 b3 w3]'
+        // one write per field plus the single index write
+        batchListener.submittedWriteCount() == 4
+        batchListener.updateKeyCount == 1
+
+        when: 'a split hash with per field ttls is delivered as two consecutive batches'
+        def ttlBatchListener = new MyRDBVisitorEventListener(lGroup)
+        String ttlBatchedHashKey = 'h_not_hh_load-rdb-ttl-batched'
+        def ttlBatchedFields = [['g1', 'x1'], ['g2', 'x2']]
+        def ttlBatchExpires = System.currentTimeMillis() + 600_000L
+        ttlBatchedFields.eachWithIndex { fieldAndValue, batch ->
+            def event = new BatchedKeyStringValueTTLHash()
+            event.key = ttlBatchedHashKey.bytes
+            def batchValue = new TTLByteArrayMap()
+            batchValue.put(fieldAndValue[0].bytes, new TTLValue(ttlBatchExpires, fieldAndValue[1].bytes))
+            event.value = batchValue
+            event.batch = batch
+            event.last = batch == ttlBatchedFields.size() - 1
+            ttlBatchListener.onEvent(null, event)
+        }
+        then: 'the index holds the fields of both batches, is written once and the key is counted once'
+        ttlBatchListener.awaitPendingWrites() == null
+        ttlBatchListener.submittedWriteCount() == 3
+        ttlBatchListener.updateKeyCount == 1
+        RedisHashKeys.decode(inMemoryGetSet.getBuf(slot, RedisHashKeys.keysKey(ttlBatchedHashKey), 0, 0L).cv().compressedData).size() == 2
+        replyText(hGroup.execute("hgetall $ttlBatchedHashKey")) == '[g1 x1 g2 x2]'
+
+        when: 'a split hash of 10 001 fields is loaded, one batch more than the library batch size'
+        String bigSplitHashKey = 'h_not_hh_load-rdb-big'
+        def bigSplitHashFields = new LinkedHashMap<String, String>()
+        (0..10_000).each { bigSplitHashFields.put("f${it}".toString(), "v${it}".toString()) }
+        def bigSplitHashRdb = File.createTempFile('velo-load-rdb-big-split-hash-', '.rdb')
+        bigSplitHashRdb.bytes = buildHashRdb(bigSplitHashKey, bigSplitHashFields)
+        def bigSplitHashReply = resolveLoadRdb(lGroup.execute('load-rdb ' + bigSplitHashRdb.absolutePath), callerLoop)
+        then: 'the index holds the fields of both batches and the key is counted once'
+        (bigSplitHashReply as IntegerReply).integer == 1
+        RedisHashKeys.decode(inMemoryGetSet.getBuf(slot, RedisHashKeys.keysKey(bigSplitHashKey), 0, 0L).cv().compressedData).size() == 10_001
+        replyText(hGroup.execute("hlen $bigSplitHashKey")) == '10001'
+        replyText(hGroup.execute("hget $bigSplitHashKey f0")) == 'v0'
+        replyText(hGroup.execute("hget $bigSplitHashKey f10000")) == 'v10000'
+
         cleanup:
         windowGate?.countDown()
         corruptRdb?.delete()
+        splitHashRdb?.delete()
+        bigSplitHashRdb?.delete()
         listRdb?.delete()
         ttlRdb?.delete()
         bigListRdb?.delete()
@@ -2069,6 +2195,61 @@ port ${tmpPort}
         out.write(0xFF) // OP_EOF
         out.write(new byte[8]) // checksum
         return out.toByteArray()
+    }
+
+    /**
+     * Builds a minimal RDB (version 11) that holds one hash key encoded as RDB_TYPE_HASH.
+     * The trailing CRC64 is not verified by redis-replicator.
+     *
+     * @param key    the hash key
+     * @param fields the fields and values in order
+     * @return the RDB file bytes
+     */
+    private static byte[] buildHashRdb(String key, Map<String, String> fields) {
+        def out = new ByteArrayOutputStream()
+        out.write('REDIS0011'.bytes)
+        out.write(0xFE) // OP_SELECTDB
+        writeRdbLen(out, 0)
+
+        out.write(0x04) // RDB_TYPE_HASH
+        writeRdbString(out, key.bytes)
+        writeRdbLen(out, fields.size())
+        fields.each { field, value ->
+            writeRdbString(out, field.bytes)
+            writeRdbString(out, value.bytes)
+        }
+
+        out.write(0xFF) // OP_EOF
+        out.write(new byte[8]) // checksum
+        return out.toByteArray()
+    }
+
+    /**
+     * Flattens a reply for comparison, e.g. {@code [f1 v1 f2 v2]}, {@code 2}, {@code nil}.
+     * The shared singletons such as IntegerReply.REPLY_0 are not IntegerReply instances, they only dump themselves.
+     *
+     * @param reply the reply of a command
+     * @return the flattened reply
+     */
+    private static String replyText(CommandResult reply) {
+        if (reply instanceof ErrorReply) {
+            return "Error(${(reply as ErrorReply).message})"
+        }
+        if (reply instanceof BulkReply) {
+            return (reply as BulkReply).asString()
+        }
+        if (reply instanceof MultiBulkReply) {
+            return '[' + (reply as MultiBulkReply).replies.collect { replyText(it) }.join(' ') + ']'
+        }
+        if (reply instanceof NilReply) {
+            return 'nil'
+        }
+        if (reply instanceof OKReply) {
+            return 'OK'
+        }
+        def sb = new StringBuilder()
+        reply.dumpForTest(sb, 0)
+        return sb.toString().trim()
     }
 
     /**
