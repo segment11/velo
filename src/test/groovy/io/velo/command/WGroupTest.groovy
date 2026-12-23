@@ -134,6 +134,50 @@ class WGroupTest extends Specification {
         reply instanceof IntegerReply
         (reply as IntegerReply).integer == 1L
 
+        when: 'the client has no writes but only one replica is online, so numreplicas 2 is out of reach'
+        def noWriteHolder = new AtomicReference<CommandResult>()
+        long startedAt = System.currentTimeMillis()
+        runOnLoop { noWriteHolder.set(wGroup.execute('wait 2 100')) }
+        def timedReply = awaitReply(noWriteHolder.get())
+        def waitedMs = System.currentTimeMillis() - startedAt
+
+        then: 'as in Redis, WAIT blocks for the timeout and then answers the number of online replicas'
+        noWriteHolder.get() instanceof AsyncReply
+        (timedReply as IntegerReply).integer == 1L
+        waitedMs >= 80L
+
+        when: 'the client has no writes and the online replicas reach numreplicas'
+        long immediateAt = System.currentTimeMillis()
+        runOnLoop { noWriteHolder.set(wGroup.execute('wait 1 100000')) }
+        def immediateReply = awaitReply(noWriteHolder.get())
+
+        then: 'WAIT answers at once, without waiting'
+        immediateReply instanceof IntegerReply
+        (immediateReply as IntegerReply).integer == 1L
+        System.currentTimeMillis() - immediateAt < 1000L
+
+        when: 'the client has no writes, the timeout is 0 and numreplicas 2 is out of reach'
+        runOnLoop { noWriteHolder.set(wGroup.execute('wait 2 0')) }
+
+        then: 'WAIT has no deadline and does not answer'
+        noWriteHolder.get() instanceof AsyncReply
+        (noWriteHolder.get() as AsyncReply).isDone() == false
+
+        when: 'a second replica comes online'
+        runOnLoop {
+            oneSlot.downstreamRegistry.handleHello(20L,
+                    new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6385', replId, 0L))
+        }
+
+        then: 'the wait answers 2 as soon as the replicas reach numreplicas'
+        ((noWriteHolder.get() as AsyncReply).future.get(5, TimeUnit.SECONDS) as IntegerReply).integer == 2L
+
+        when: 'the second replica is removed again'
+        runOnLoop { oneSlot.downstreamRegistry.onDisconnect(20L) }
+
+        then: 'the first replica and the one still in full snapshot remain'
+        oneSlot.downstreamRegistry.sessionCount() == 2
+
         when: 'WAIT on a replica node with lastSetLsn == 0 returns Redis replica error'
         def rcTempDir = File.createTempDir('velo-wgroup-rc-', '')
         def stubOps = Stub(RoleController.SlotRoleOperations) {
@@ -721,7 +765,62 @@ class WGroupTest extends Specification {
             harness.runOnWorker(1) { localPersist.oneSlot(slot1).downstreamRegistry.ackAndCloseListenerCount() } == 0
         }
 
+        when: 'the session has no writes left and asks for more replicas than are online, still without a current reactor'
+        SocketInspector.createUserDataIfNotSet(socket).clearLastLsnBySlot()
+        long noWriteBegin = System.currentTimeMillis()
+        def noWriteReply = awaitReply(wGroup.execute('wait 2 200'), 5000L)
+
+        then: 'the timeout is armed on the loop of the one slot that has a registry, then answers the online replicas'
+        (noWriteReply as IntegerReply).integer == 1L
+        System.currentTimeMillis() - noWriteBegin >= 150L
+        harness.awaitTrue {
+            harness.runOnWorker(1) { localPersist.oneSlot(slot1).downstreamRegistry.ackAndCloseListenerCount() } == 0
+        }
+
         cleanup:
         harness?.stop()
+    }
+
+    def 'test wait without writes and without any replication registry answers 0'() {
+        given: 'one slot without a replication registry, bound to an event loop, and a session without writes'
+        def socket = SocketInspectorTest.mockTcpSocket()
+        def wGroup = new WGroup(null, null, socket)
+        wGroup.from(BaseCommand.mockAGroup())
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        def eventloop = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(20))
+                .build()
+        eventloop.keepAlive(true)
+        Thread.start { eventloop.run() }
+        localPersist.clearOneSlotsForTest()
+        localPersist.addOneSlot(slot, eventloop)
+        def replyHolder = new AtomicReference<CommandResult>()
+        def executed = new CountDownLatch(1)
+
+        when: 'WAIT runs on the slot worker, as in production'
+        long begin = System.currentTimeMillis()
+        eventloop.execute {
+            replyHolder.set(wGroup.execute('wait 1 100'))
+            executed.countDown()
+        }
+        assert executed.await(5, TimeUnit.SECONDS)
+        def reply = awaitReply(replyHolder.get(), 5000L)
+
+        then: 'no replica can be online, so as in Redis the reply is 0 once the timeout expired'
+        localPersist.firstOneSlot().getDownstreamRegistry() == null
+        (reply as IntegerReply).integer == 0L
+        System.currentTimeMillis() - begin >= 80L
+
+        when: 'the same WAIT runs where no event loop can arm the timeout, as on a spec thread'
+        def immediate = wGroup.execute('wait 1 100')
+
+        then: 'the count is still 0 and answers at once'
+        immediate == IntegerReply.REPLY_0
+
+        cleanup:
+        eventloop.breakEventloop()
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
     }
 }

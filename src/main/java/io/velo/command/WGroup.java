@@ -99,27 +99,42 @@ public class WGroup extends BaseCommand {
         // the writes of this session, a cross slot write is done by several slot workers; the table is
         // written and cleared by the net worker, this command only reads it
         var lastLsnBySlot = veloUserData.getLastLsnBySlot();
-        if (lastLsnBySlot.isEmpty()) {
-            // Redis waits on offset 0 for a client without writes, satisfied by every online replica.
-            return new IntegerReply(countDistinctReplicas());
-        }
 
         int requiredReplicas = numReplicas <= 0L ? 0 : (int) Math.min(numReplicas, Integer.MAX_VALUE);
 
-        // every written slot has to be replicated, the reply counts the replicas caught up in all of them
+        // A session without recorded writes waits on offset 0, which every online replica acknowledged: the
+        // reply counts the online replicas and, as in Redis, is given at once once they reach numreplicas,
+        // while the wait blocks otherwise. Every written slot has to be replicated too, the reply counts the
+        // replicas caught up in all of them.
+        final boolean noWrites = lastLsnBySlot.isEmpty();
+        if (noWrites) {
+            var online = distinctOnlineReplicas();
+            if (online.size() >= requiredReplicas) {
+                return new IntegerReply(online.size());
+            }
+        }
         var targets = new ArrayList<SlotTarget>();
-        for (var entry : lastLsnBySlot.entrySet()) {
-            var oneSlot = localPersist.oneSlot(entry.getKey());
-            if (oneSlot != null && oneSlot.isAsSlave()) {
-                return WAIT_REPLICA_ERROR;
+        if (noWrites) {
+            for (var oneSlot : localPersist.initializedOneSlots()) {
+                var registry = oneSlot.getDownstreamRegistry();
+                if (registry != null) {
+                    targets.add(new SlotTarget(oneSlot.slot(), oneSlot, registry, 0L));
+                }
             }
-            var registry = oneSlot == null ? null : oneSlot.getDownstreamRegistry();
-            if (registry == null) {
-                // a released slot or a slot without a registry can never be caught up, so the intersection of
-                // the replicas caught up on every written slot is empty
-                return IntegerReply.REPLY_0;
+        } else {
+            for (var entry : lastLsnBySlot.entrySet()) {
+                var oneSlot = localPersist.oneSlot(entry.getKey());
+                if (oneSlot != null && oneSlot.isAsSlave()) {
+                    return WAIT_REPLICA_ERROR;
+                }
+                var registry = oneSlot == null ? null : oneSlot.getDownstreamRegistry();
+                if (registry == null) {
+                    // a released slot or a slot without a registry can never be caught up, so the intersection of
+                    // the replicas caught up on every written slot is empty
+                    return IntegerReply.REPLY_0;
+                }
+                targets.add(new SlotTarget(entry.getKey(), oneSlot, registry, entry.getValue()));
             }
-            targets.add(new SlotTarget(entry.getKey(), oneSlot, registry, entry.getValue()));
         }
 
         var asyncReply = new AsyncReply();
@@ -130,7 +145,10 @@ public class WGroup extends BaseCommand {
         // has a loop everything runs inline on the calling thread.
         final Eventloop currentLoop = Reactor.getCurrentReactorOrNull();
         final Eventloop coordinatorLoop = currentLoop != null ? currentLoop : firstWrittenSlotLoop(targets);
-
+        if (targets.isEmpty() && coordinatorLoop == null) {
+            // no slot has a registry, so the count is 0, and without an event loop the timeout cannot be armed
+            return IntegerReply.REPLY_0;
+        }
         Consumer<Runnable> runOnCoordinator = task -> {
             if (coordinatorLoop == null || coordinatorLoop.inReactorThread()) {
                 task.run();
@@ -148,8 +166,11 @@ public class WGroup extends BaseCommand {
         BiConsumer<Short, DownstreamRegistry.Cancellable> cancelOnSlot = (slot, handle) ->
                 SlotHub.post(slot, ShardServices.unbound(), ctx -> handle.cancel(), "WGroup.cancelWaitListener");
 
-        // the replicas that are caught up in every written slot
+        // the replicas that are caught up in every written slot; for a session without writes the online replicas
         Supplier<Set<String>> caughtUpReplicas = () -> {
+            if (noWrites) {
+                return distinctOnlineReplicas();
+            }
             Set<String> intersection = null;
             for (var target : targets) {
                 var replicas = target.registry().replicasAtOrAbove(target.lsn());
@@ -279,11 +300,12 @@ public class WGroup extends BaseCommand {
     }
 
     /**
-     * Counts distinct connected online (non-snapshot) downstream replicas across all initialized slots.
+     * The identities of the distinct connected online (non-snapshot) downstream replicas across all initialized
+     * slots.
      *
-     * @return number of distinct connected non-snapshot downstream replicas
+     * @return the connected non-snapshot downstream replicas
      */
-    private int countDistinctReplicas() {
+    private Set<String> distinctOnlineReplicas() {
         var endpoints = new HashSet<String>();
         for (var oneSlot : localPersist.initializedOneSlots()) {
             var registry = oneSlot.getDownstreamRegistry();
@@ -297,6 +319,6 @@ public class WGroup extends BaseCommand {
                 endpoints.add(DownstreamRegistry.replicaIdentity(session));
             }
         }
-        return endpoints.size();
+        return endpoints;
     }
 }
