@@ -1906,6 +1906,63 @@ port ${tmpPort}
         replyText(slotHGroup.execute("hsetnx $pastTtlHashKey f1 new")) == '1'
         replyText(slotHGroup.execute("hget $pastTtlHashKey f1")) == 'new'
 
+        when: 'bug 98.4: a member together hash is delivered as two consecutive batches'
+        def togetherBatchListener = new MyRDBVisitorEventListener(lGroup)
+        def togetherBatchedFields = [[c1: 'w1', c2: 'w2'], [c3: 'w3']]
+        togetherBatchedFields.eachWithIndex { fields, batch ->
+            def event = new BatchedKeyStringValueHash()
+            event.key = 'hh_load-rdb-batched'.bytes
+            def batchValue = new HashMap<byte[], byte[]>()
+            fields.each { field, value -> batchValue.put(field.bytes, value.bytes) }
+            event.value = batchValue
+            event.batch = batch
+            event.last = batch == togetherBatchedFields.size() - 1
+            togetherBatchListener.onEvent(null, event)
+        }
+        then: 'the hash holds the fields of both batches, is written once and the key is counted once'
+        togetherBatchListener.awaitPendingWrites() == null
+        togetherBatchListener.submittedWriteCount() == 1
+        togetherBatchListener.updateKeyCount == 1
+        replyText(hGroup.execute('hlen hh_load-rdb-batched')) == '3'
+        replyText(hGroup.execute('hget hh_load-rdb-batched c1')) == 'w1'
+        replyText(hGroup.execute('hget hh_load-rdb-batched c3')) == 'w3'
+
+        when: 'a member together hash with per field ttls is delivered as two consecutive batches'
+        def togetherTtlBatchListener = new MyRDBVisitorEventListener(lGroup)
+        def togetherTtlBatchedFields = [[d1: 'x1'], [d2: 'x2']]
+        togetherTtlBatchedFields.eachWithIndex { fields, batch ->
+            def event = new BatchedKeyStringValueTTLHash()
+            event.key = 'hh_load-rdb-ttl-batched'.bytes
+            def batchValue = new TTLByteArrayMap()
+            fields.each { field, value ->
+                batchValue.put(field.bytes, new TTLValue(System.currentTimeMillis() + 600_000L, value.bytes))
+            }
+            event.value = batchValue
+            event.batch = batch
+            event.last = batch == togetherTtlBatchedFields.size() - 1
+            togetherTtlBatchListener.onEvent(null, event)
+        }
+        then: 'the hash holds the fields of both batches, is written once and the key is counted once'
+        togetherTtlBatchListener.awaitPendingWrites() == null
+        togetherTtlBatchListener.submittedWriteCount() == 1
+        togetherTtlBatchListener.updateKeyCount == 1
+        replyText(hGroup.execute('hlen hh_load-rdb-ttl-batched')) == '2'
+        replyText(hGroup.execute('hget hh_load-rdb-ttl-batched d1')) == 'x1'
+        replyText(hGroup.execute('hget hh_load-rdb-ttl-batched d2')) == 'x2'
+
+        when: 'a member together hash of 10 001 fields is loaded, one batch more than the library batch size'
+        String bigTogetherHashKey = 'hh_load-rdb-big'
+        def bigTogetherHashFields = new LinkedHashMap<String, String>()
+        (0..10_000).each { bigTogetherHashFields.put("f${it}".toString(), "v${it}".toString()) }
+        def bigTogetherHashRdb = File.createTempFile('velo-load-rdb-big-together-hash-', '.rdb')
+        bigTogetherHashRdb.bytes = buildHashRdb(bigTogetherHashKey, bigTogetherHashFields)
+        def bigTogetherHashReply = resolveLoadRdb(lGroup.execute('load-rdb ' + bigTogetherHashRdb.absolutePath), callerLoop)
+        then: 'the hash holds the fields of both batches and the key is counted once'
+        (bigTogetherHashReply as IntegerReply).integer == 1
+        replyText(hGroup.execute("hlen $bigTogetherHashKey")) == '10001'
+        replyText(hGroup.execute("hget $bigTogetherHashKey f0")) == 'v0'
+        replyText(hGroup.execute("hget $bigTogetherHashKey f10000")) == 'v10000'
+
         cleanup:
         windowGate?.countDown()
         corruptRdb?.delete()
@@ -1913,6 +1970,7 @@ port ${tmpPort}
         bigSplitHashRdb?.delete()
         keyTtlRdb?.delete()
         pastTtlRdb?.delete()
+        bigTogetherHashRdb?.delete()
         listRdb?.delete()
         ttlRdb?.delete()
         bigListRdb?.delete()

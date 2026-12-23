@@ -67,6 +67,10 @@ public class MyRDBVisitorEventListener implements EventListener {
     // are accumulated here and the index is saved once when the last batch arrives
     private RedisHashKeys splitHashKeysAccumulator;
 
+    // the same for a member together hash: saveRedisHH replaces the key value, so the batches of the key
+    // are accumulated here and the hash is saved once when the last batch arrives
+    private RedisHH memberTogetherHashAccumulator;
+
     /**
      * The parse waits for the slot owners once this many writes are handed off and not completed yet.
      */
@@ -222,14 +226,23 @@ public class MyRDBVisitorEventListener implements EventListener {
                 }
             } else if (event instanceof BatchedKeyStringValueHash h) {
                 if (HGroup.isUseHH(keyBytes)) {
-                    var rhh = new RedisHH();
+                    // saveRedisHH replaces the key value, so accumulate all batches of the key
+                    // and save once when the last batch arrives
+                    if (h.getBatch() == 0) {
+                        memberTogetherHashAccumulator = new RedisHH();
+                    }
+                    var rhh = memberTogetherHashAccumulator;
                     for (var entry : h.getValue().entrySet()) {
                         rhh.put(Wal.keyString(entry.getKey()), entry.getValue());
                     }
 
-                    track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
-                            slotWithKeyHash.slot(),
-                            HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, ttl))));
+                    isPendingBatch = !h.isLast();
+                    if (!isPendingBatch) {
+                        memberTogetherHashAccumulator = null;
+                        track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
+                                slotWithKeyHash.slot(),
+                                HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, ttl))));
+                    }
                 } else {
                     // the index replaces h_k_{key}, so accumulate all batches of the key
                     // and save once when the last batch arrives
@@ -259,15 +272,24 @@ public class MyRDBVisitorEventListener implements EventListener {
                 }
             } else if (event instanceof BatchedKeyStringValueTTLHash h) {
                 if (HGroup.isUseHH(keyBytes)) {
-                    var rhh = new RedisHH();
+                    // saveRedisHH replaces the key value, so accumulate all batches of the key
+                    // and save once when the last batch arrives
+                    if (h.getBatch() == 0) {
+                        memberTogetherHashAccumulator = new RedisHH();
+                    }
+                    var rhh = memberTogetherHashAccumulator;
                     for (var entry : h.getValue().entrySet()) {
                         var ttlValue = entry.getValue();
                         rhh.put(Wal.keyString(entry.getKey()), ttlValue.getValue(), ttlValue.getExpires());
                     }
 
-                    track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
-                            slotWithKeyHash.slot(),
-                            HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, ttl))));
+                    isPendingBatch = !h.isLast();
+                    if (!isPendingBatch) {
+                        memberTogetherHashAccumulator = null;
+                        track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
+                                slotWithKeyHash.slot(),
+                                HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, ttl))));
+                    }
                 } else {
                     // the index replaces h_k_{key}, so accumulate all batches of the key
                     // and save once when the last batch arrives
