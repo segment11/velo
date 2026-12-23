@@ -30,7 +30,6 @@ import io.velo.reply.OKReply;
 import io.velo.reply.Reply;
 import io.velo.type.RedisList;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.VisibleForTesting;
 
 import java.io.File;
 import java.io.IOException;
@@ -1368,10 +1367,9 @@ public class LGroup extends BaseCommand {
      * Maps a failed write on a slot owner, or a failure of the rdb parse thread, to the load-rdb error reply. A
      * readonly owner replies the standard READONLY error, anything else is reported instead of swallowed.
      *
-     * @param e the exception of the failed write promise
+     * @param e the exception of the failed write or of the parse
      * @return the error reply
      */
-    @VisibleForTesting
     static Reply writeFailedReply(@NotNull Throwable e) {
         if (e instanceof ReadonlyException || e.getCause() instanceof ReadonlyException) {
             return ErrorReply.READONLY;
