@@ -49,6 +49,14 @@ Import-related classes include:
 
 These classes bridge parsed RDB entries into the normal Velo slot and command infrastructure.
 
+`load-rdb` checks the file on the slot worker that received the command and hands the parse to one daemon
+`load-rdb` thread, so loads run one after another and never occupy a slot worker. Every parsed key is handed off to
+its slot owner with `SlotHub.invokeFuture`; once `MyRDBVisitorEventListener.MAX_IN_FLIGHT_WRITES` (1 000) writes are
+in flight the parse waits for that window, so a large file never queues its whole content on the slot workers. The
+reply comes after the last write: the number of loaded keys, or the error of the parse or of a write — a listener
+exception on the parse thread is reported, not swallowed. Every written slot is attributed on the request before the
+reply completes, so a `WAIT` of the same client covers the loaded keys.
+
 ## Related Documents
 
 - [Type System](/home/kerry/ws/velo/doc/design/03_type_system_design.md)

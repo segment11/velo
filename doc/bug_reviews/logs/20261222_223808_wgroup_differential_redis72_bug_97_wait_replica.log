@@ -1,0 +1,184 @@
+# WAIT differential with one replica: Velo (2 slots) vs Redis 7.2.14
+Date: 2026-12-22 22:38:17
+Velo commit: e7b729e5  jar: build/libs/velo-1.2.0.jar  (Velo master + Velo replica, slotNumber=2, slotWorkers=1)
+Oracle: Redis server v=7.2.14 sha=f2262ecc:1 malloc=jemalloc-5.3.0 bits=64 build=4f6983edb8231a61
+Ports: velo master=45735 slave=45183 | redis master=39877 slave=56661
+Method: each scenario is ONE client session (redis-cli stdin), commands sent in order; G runs on the replica.
+A reply is compared byte for byte; the session elapsed time is recorded for the timeout scenarios.
+
+## info replication on the Velo master
+```
+role:master
+connected_slaves:1
+slave0:ip=0.0.0.0,port=45183,state=online,offset=775,lag=0
+master_host:0.0.0.0
+master_port:45735
+master_failover_state:no-failover
+master_replid:000000000000000000000000be8d34e8a566e05d
+master_replid2:0000000000000000000000000000000000000000
+master_repl_offset:775
+second_repl_offset:-1
+repl_backlog_active:1
+repl_backlog_size:1048576
+repl_backlog_first_byte_offset:0
+repl_backlog_histlen:775
+```
+
+## info replication on the Redis master
+```
+role:master
+connected_slaves:1
+slave0:ip=127.0.0.1,port=56661,state=online,offset=476,lag=0
+master_failover_state:no-failover
+master_replid:cb6e8bf2ecc02477f9a4eafbc483ab5f143778d9
+master_replid2:0000000000000000000000000000000000000000
+master_repl_offset:513
+second_repl_offset:-1
+repl_backlog_active:1
+repl_backlog_size:1048576
+repl_backlog_first_byte_offset:1
+repl_backlog_histlen:513
+```
+
+## Scenario A
+```
+commands (one session):
+  wait 1 0
+Velo  (15 ms):
+  1
+Redis (5 ms):
+  1
+DIFF: IDENTICAL
+```
+
+## Scenario B
+```
+commands (one session):
+  set k1 v1
+  wait 1 5000
+  get k1
+Velo  (22 ms):
+  OK
+  1
+  v1
+Redis (2 ms):
+  OK
+  1
+  v1
+DIFF: IDENTICAL
+```
+
+## Scenario C
+```
+commands (one session):
+  mset ka 1 kb 2 kc 3 kd 4 ke 5 kf 6 kg 7 kh 8
+  wait 1 5000
+  wait 2 300
+  wait 0 5000
+  dbsize
+Velo  (9 ms):
+  OK
+  1
+  1
+  1
+  9
+Redis (406 ms):
+  OK
+  1
+  1
+  1
+  9
+DIFF: IDENTICAL
+```
+
+## Scenario D
+```
+commands (one session):
+  set t1 1
+  wait 2 300
+Velo  (309 ms):
+  OK
+  1
+Redis (386 ms):
+  OK
+  1
+DIFF: IDENTICAL
+```
+
+## Scenario E
+```
+commands (one session):
+  wait 2 1000
+  wait 1 5000
+Velo  (9 ms):
+  1
+  1
+Redis (1076 ms):
+  1
+  1
+DIFF: IDENTICAL
+```
+
+## Scenario F
+```
+commands (one session):
+  wait 1
+  wait a b
+  wait 1 abc
+  wait 1 -1
+Velo  (12 ms):
+  ERR wrong number of arguments for 'wait' command
+  
+  ERR value is not an integer or out of range
+  
+  ERR timeout is not an integer or out of range
+  
+  ERR timeout is negative
+  
+Redis (6 ms):
+  ERR wrong number of arguments for 'wait' command
+  
+  ERR value is not an integer or out of range
+  
+  ERR timeout is not an integer or out of range
+  
+  ERR timeout is negative
+  
+DIFF: IDENTICAL
+```
+
+## Scenario H
+```
+commands (one session):
+  del ka kb kc kd
+  wait 1 5000
+  wait 1 0
+  dbsize
+Velo  (15 ms):
+  4
+  1
+  1
+  11
+Redis (9 ms):
+  4
+  1
+  1
+  7
+DIFF: DIFFERENT
+  4c4
+  < 11
+  ---
+  > 7
+```
+
+## Scenario G (on the replica)
+```
+command: wait 1 0
+Velo :
+  ERR WAIT cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is configured to be writable (which is not the default) writes to replicas are just local and are not propagated.
+  
+Redis:
+  ERR WAIT cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is configured to be writable (which is not the default) writes to replicas are just local and are not propagated.
+  
+DIFF: IDENTICAL
+```

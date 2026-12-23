@@ -41,7 +41,7 @@ Every physical [`OneSlot`](../../src/main/java/io/velo/persist/OneSlot.java) is 
 | [`DownstreamSession`](../../src/main/java/io/velo/repl/v2/DownstreamSession.java) / [`DownstreamRegistry`](../../src/main/java/io/velo/repl/v2/DownstreamRegistry.java) | `io.velo.repl.v2` | Session table keyed strictly by 64-bit `sessionId`, snapshot cursor ownership, sync/deferred long-poll `FETCH`, inline big-string expansion, `WAIT` listeners | Slot worker |
 | [`RoleController`](../../src/main/java/io/velo/repl/v2/RoleController.java) / [`LocalPersistSlotRoleOperations`](../../src/main/java/io/velo/repl/v2/LocalPersistSlotRoleOperations.java) / [`RoleTransitionState`](../../src/main/java/io/velo/repl/RoleTransitionState.java) | `io.velo.repl.v2` / `io.velo.repl` | Zero-ZooKeeper 2-phase node role transition state machine (`PREPARING → PREPARED → COMMITTING → STABLE`), write fencing, crash recovery, dual-role migration hooks | Coordinator + per-slot `runOnSlot` |
 | [`XGroup`](../../src/main/java/io/velo/command/XGroup.java) | `io.velo.command` | Thin (~260-line) server-side `X-REPL` frame dispatcher to `DownstreamRegistry` + `GET x_repl,...` admin helpers | Slot worker |
-| [`WGroup`](../../src/main/java/io/velo/command/WGroup.java) | `io.velo.command` | Event-driven Redis `WAIT numreplicas timeout` backed by `DownstreamRegistry.registerWaiter(...)` | Slot worker |
+| [`WGroup`](../../src/main/java/io/velo/command/WGroup.java) | `io.velo.command` | Event-driven Redis `WAIT numreplicas timeout` backed by the per-slot write table and `DownstreamRegistry.registerAckListener` / `registerCloseListener` | Slot worker |
 
 ---
 
@@ -207,11 +207,16 @@ Transient network errors, request timeouts, or I/O failures schedule reconnect w
   and are applied by the net worker when the reply reaches it, merged with `max` per slot; `wait` is a pipeline barrier,
   so the table is complete before the command runs. `WAIT numreplicas timeout` reads it and answers with the number of
   **distinct replicas** that are at or above the target LSN in **every** written slot (`registry.replicasAtOrAbove(lsn)`,
-  the size of the intersection) — immediately when the session has no recorded writes or the count is already
-  satisfied. Otherwise it registers a per-ack listener and a close listener on each written slot's registry
-  (`registerAckListener` / `registerCloseListener`), evaluates the intersection on one coordinator thread, arms the
-  timeout on that thread's loop, and cancels every listener on its owning slot worker once the reply settles. The net
-  worker clears the table when it writes the `WAIT` reply; the slot worker only reads it.
+  the size of the intersection) — at once when that count already reaches `numreplicas`. Otherwise it registers a
+  per-ack listener and a close listener on each written slot's registry (`registerAckListener` /
+  `registerCloseListener`), evaluates the intersection on one coordinator thread, arms the timeout on that thread's
+  loop, and cancels every listener on its owning slot worker once the reply settles. The net worker clears the table
+  when it writes the `WAIT` reply; the slot worker only reads it. Two rules follow Redis 7.2's `waitCommand`: a
+  written slot that was released or has no registry can never be caught up, so the reply is 0; and a session without
+  recorded writes waits on offset 0 — its count is the distinct online replicas, given at once when it reaches
+  `numreplicas`, otherwise the wait blocks for the timeout (no deadline when it is 0) and wakes when a replica comes
+  online. Verified against Redis 7.2.14 with one replica attached:
+  `doc/bug_reviews/logs/20261222_224910_wgroup_differential_redis72_bug_97_wait_replica.log`.
 
 ---
 
