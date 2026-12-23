@@ -4,7 +4,7 @@
 **Round:** 1
 **Author:** AI agent 1
 **Reviewer:** AI agent 2
-**Status:** fix stage complete — 5 fixed (97.1, 97.4, 97.5, 97.6, 97.7), 2 deferred to design Phase 3 (97.2, 97.3) — pending AI agent 2 re-review
+**Status:** closed — all 7 findings fixed (97.1, 97.4, 97.5, 97.6, 97.7 in the fix stage of 2026-12-03; 97.2 and 97.3 by design Phase 3), and all 14 commit-review concerns plus the adjacent items A1 / A3 closed by design Phase 3 and the fix stage of 2026-12-22 (`## Fix stage 2 and closure (2026-12-22)`). Bug 98, filed from this report, is a separate open report
 **Reviewed commit:** `3b3f7466` (`main`)
 **Scope of this round:** residual bugs of the Bug 96 families that the per-request `BaseCommand` allocation and the target-slot worker-service lookup did **not** remove:
 
@@ -134,7 +134,7 @@ Each batched list event creates a fresh `RedisList` holding only that batch and 
 
 **Severity:** Medium (cluster mode)
 **Class:** Concurrency — shared mutable state without safe publication
-**Status:** `DEFERRED to design Phase 3 (docs/plans/2026-12-02-thread-ownership-model-design.md, Revision 1 items 4 and 11) — not fixed`
+**Status:** was `DEFERRED to design Phase 3 (docs/plans/2026-12-02-thread-ownership-model-design.md, Revision 1 items 4 and 11) — not fixed`; **`fixed`** by design Phase 3 on 2026-12-16 (`a694dd51` single `topology-writer` + immutable `TopologySnapshot`, `12fc1d74` `checkClusterSlot` reads the snapshot, `ed3ecc80` Groovy topology mutations through `TopologyService.apply`) — see `## Status update (2026-12-22)`
 
 ### Cited files / lines
 
@@ -231,7 +231,7 @@ Publish the topology as an immutable snapshot, the same pattern already used for
 
 **Severity:** Medium (cluster mode; availability/latency plus a Bug 96.1-family off-thread mutation)
 **Class:** Concurrency — lock scope on the request path + slot-owned state touched off the owner thread
-**Status:** `DEFERRED to design Phase 3 (docs/plans/2026-12-02-thread-ownership-model-design.md, Revision 1 items 4 and 11) — not fixed`
+**Status:** was `DEFERRED to design Phase 3 (docs/plans/2026-12-02-thread-ownership-model-design.md, Revision 1 items 4 and 11) — not fixed`; **`fixed`** by design Phase 3 on 2026-12-16 (`a694dd51` persist → publish on the `topology-writer`, no monitor on the request path; `87dfa2ee` the slot re-initialisation runs on each slot owner through `SlotHub.invokeAllFuture`, both call sites) — see `## Status update (2026-12-22)`
 
 ### Cited files / lines
 
@@ -305,7 +305,7 @@ The trailing `initSlotsAgainAfterMultiShardLoadedOrChanged()` then runs on the c
 **Severity:** Medium-Low
 **Class:** Concurrency — Bug 96.4 family (per-socket write attribution)
 **Status:** `REFINED` — **fixed** (`c57ea3b1` per-slot write table and the replica intersection,
-`144d240b` `wait` as a pipeline barrier; see *Fix Log*)
+`144d240b` `wait` as a pipeline barrier; see *Fix Log*). Commit-review Concerns 1, 2 and 4 closed by `7d0cca43` (design Phase 3 Task 13: one coordinator thread, owner-thread cancellation, no listener leak); Concerns 3, 9b and 10 still open — see `## Status update (2026-12-22)`
 
 ### Cited files / lines
 
@@ -1113,37 +1113,524 @@ review where the two disagree. One bug per commit, failing test first, JaCoCo on
 
 | Finding | Failing-test evidence (RED) | Fix commit | Focused test | JaCoCo on the changed lines |
 |---|---|---|---|---|
-| 97.1 hand-off | `LGroupTest.test load rdb`: `IllegalStateException: Thread id not match, thread id=1, ...=70` logged by `DefaultExceptionListener`, `update key count=0`, `LRANGE` on the owner returned nothing | `81cc42b9` | `./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb"` green | `MyRDBVisitorEventListener` 64-82: list branch and the `asyncRun` hand-off covered |
+| 97.1 hand-off | `LGroupTest.test load rdb`: `IllegalStateException: Thread id not match, thread id=1, ...=70` logged by `DefaultExceptionListener`, `update key count=0`, `LRANGE` on the owner returned nothing | `81cc42b9` | `./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb"` green | as of `81cc42b9`, source since moved: `MyRDBVisitorEventListener` 64-82: list branch and the `asyncRun` hand-off covered |
 | 97.1 list TTL | same test: `ttl` on the owner returned `-1` although the RDB carried a 600 s expiry | `7ec164fc` | same | `LGroup.saveRedisList` 5-arg overload reached |
-| 97.1 truncation | same test: `LLEN` was `1` instead of `10 001` (only the last batch survived) | `3a00b5f7` | same | `MyRDBVisitorEventListener` 71-82: `batch == 0` and `isLast` both branches covered |
-| 97.1 shape (promise hand-off, `AsyncReply`, error reply) | same test: the reply was a synchronous `IntegerReply` instead of an `AsyncReply`; with a readonly foreign slot the reply was `IntegerReply(1)` while the owner write failed (`update key count=1`, the failure only in the library log) | `c5b741f0` | same + whole `LGroupTest` class (41 tests) | `LGroup` 1211-1260: 23/23 lines, 3/3 branch points; `MyRDBVisitorEventListener` 55-172: 101/103 (the two uncovered lines are the pre-existing unsupported-rdb-type branch) |
+| 97.1 truncation | same test: `LLEN` was `1` instead of `10 001` (only the last batch survived) | `3a00b5f7` | same | as of `3a00b5f7`, source since moved: `MyRDBVisitorEventListener` 71-82: `batch == 0` and `isLast` both branches covered |
+| 97.1 shape (promise hand-off, `AsyncReply`, error reply) | same test: the reply was a synchronous `IntegerReply` instead of an `AsyncReply`; with a readonly foreign slot the reply was `IntegerReply(1)` while the owner write failed (`update key count=1`, the failure only in the library log) | `c5b741f0` | same + whole `LGroupTest` class (41 tests) | `LGroup` 1211-1260: 23/23 lines, 3/3 branch points; as of `c5b741f0`: `MyRDBVisitorEventListener` 55-180: 101/103 lines, 1 partial (`:165`, the `ZSet` `else if`), 1 not-covered (`:174`, `isSkip = true;`) — range and attribution corrected 2026-12-22 per the commit review |
 | 97.5 | `KeyAnalysisHandlerTest.test addKey sampling counter loses no increment across slot workers`: 4 threads x 100 000 calls sampled **4 584** keys instead of exactly 4 000 | `3880e331` | `./gradlew :test --tests "io.velo.persist.index.KeyAnalysisHandlerTest"` green | `KeyAnalysisHandler` 184-206: the `getAndIncrement()` branch and both sides covered |
 | 97.6 | `DebugTest.test all`: `Modifier.isVolatile(Debug.getDeclaredField('logCmd').modifiers)` was false | `578e3908` | `./gradlew :test --tests "io.velo.DebugTest"` green | `Debug` 25-44: 3/3 lines (the three field initialisers) |
 | 97.7 | `FGroupTest.test flushdb`: the flush reply was already **completed** while the index clear future was still pending | `788224f7` | `./gradlew :test --tests "io.velo.command.FGroupTest"` green | `FGroup` 222-268: 23/23 lines, 3/3 branch points (index handler absent, clear failed, combined failure) |
 | 97.4 per-slot write table and replica intersection | `WGroupTest.test wait counts the replicas caught up in every written slot`: `WAIT` answered **1** although the replica had not replicated the slot-1 write of the same session (the correct answer is 0) | `c57ea3b1` | `./gradlew :test --tests "io.velo.command.WGroupTest" --tests "io.velo.SocketInspectorTest" --tests "io.velo.VeloUserDataInSocketTest" --tests "io.velo.command.BlockingListTest" --tests "io.velo.repl.v2.DownstreamRegistryTest"` green (42 tests) | `WGroup` 60-200: 83/87 lines, 21/24 branches; `VeloUserDataInSocket` 60-100: 7/7; `SocketInspector` 75-100: 6/8 (the two uncovered lines are the pre-existing defensive null branches); `DownstreamRegistry` 545-640: 23/25 |
-| 97.4 pipeline barrier | `MultiWorkerServerTest.test pipeline wait is a barrier after the preceding write`: the write table was left unconsumed in 3 of 10 rounds (`[[:], [0:440], [:], [:], [0:674], ...]`), ie. the `WAIT` ran before the `SET` write | `144d240b` | `./gradlew :test --tests "io.velo.MultiWorkerServerTest"` green (30 tests) | `MultiWorkerServer` 748-762: the new `"wait"` branch covered (both sides) |
+| 97.4 pipeline barrier | `MultiWorkerServerTest.test pipeline wait is a barrier after the preceding write`: the write table was left unconsumed in 3 of 10 rounds (`[[:], [0:440], [:], [:], [0:674], ...]`), ie. the `WAIT` ran before the `SET` write | `144d240b` | `./gradlew :test --tests "io.velo.MultiWorkerServerTest"` green (30 tests) | `MultiWorkerServer` 748-762: the new `"wait"` branch covered (both sides); ordering basis, added 2026-12-22 per the commit review: the net worker decodes and dispatches the next pipeline only after the previous reply was written — `MultiWorkerServer.java:916` + ActiveJ `ChannelSupplier.mapAsync` (`ChannelSupplier.java:141-149`) and `streamToImpl` (`:333-352`), as of `144d240b` |
 
 Live differential: `doc/bug_reviews/logs/20261203_013235_wait_differential_redis72_bug_97.log` — Velo (this
 build) vs Redis 7.2.14, the `WAIT` success replies and the `WAIT` error replies are byte-identical.
 
+Fix Log notes added 2026-12-22 per the commit review (Concerns 13 and 14):
+
+- `81cc42b9` turned the early `return` of `'test load rdb'` into a `canBulkLoad` flag, so the rest of the method (the
+  P1 corrupt-RDB regression, later the split-hash and invalid-file cases) now always runs (`LGroupTest.groovy` as of
+  that commit `:1330-1341, 1409-1411`).
+- `c57ea3b1` also added `DownstreamRegistry.registerCloseListener`, beyond the letter of notice decision 3c: a
+  demotion or failover (`closeAll`) now settles a pending `WAIT` with the current intersection size instead of
+  leaving it blocked until its timeout.
+
 ### Adjacent items seen while fixing (not fixed in this round)
 
-- **A1** (`InfoCommand.server()` NPE on a node that does not own the first to-client slot) — still open, untouched.
-- **A3** (fire-and-forget write errors) — closed by 97.1: the `load-rdb` hand-off is promise based and the
-  failure of an owner write is reported to the client.
+- **A1** (`InfoCommand.server()` NPE on a node that does not own the first to-client slot) — still open, untouched. *(Still open on 2026-12-22 at `main` `2e59e21f`: `InfoCommand.groovy:172-173` dereferences `localPersist.firstOneSlot()` without a null check.)*
+- **A3** (fire-and-forget write errors) — *the `load-rdb` half* closed by 97.1: the `load-rdb` hand-off is promise based and the
+  failure of an owner write is reported to the client. *The `MIGRATE … COPY` half is still open* (corrected 2026-12-22
+  per the commit review): the source removal is posted fire-and-forget, `MGroup.java:776-781` at `main` `2e59e21f`.
 - **New (not a finding yet):** `MyRDBVisitorEventListener` never fills the `RedisHashKeys` of a split hash
   (`MyRDBVisitorEventListener.java:82-95` and `:112-125`): the `rhk` passed to `hGroup.saveRedisHashKeys(rhk, key)`
   is always empty, and `HGroup.saveRedisHashKeys` removes the hash-keys key for an empty set
   (`HGroup.java:519-527`), so a hash loaded in split mode (`hashSaveMemberTogether = false`) loses its field
-  index. Pre-existing, not a threading bug, not fixed here (the reviewer has to file it first).
+  index. Pre-existing, not a threading bug, not fixed here (the reviewer has to file it first). *(Filed as Bug 98 on
+  2026-12-03 — 98.1, with 98.2 and 98.3; the correct line ranges as of `c5b741f0` are `:115-129` and `:141-156`.)*
 
 ### Residual risk
 
 - 97.2 and 97.3 are not fixed in this round: the cluster topology is still mutated without synchronization and
   `MultiShard.saveMeta()` still holds the `MultiShard` monitor across the JSON write and the slot re-init. Both are
-  covered by the design Phase 3 plan.
-- `WAIT` with `timeout = 0` keeps the Velo semantics "no deadline" (Redis returns immediately); this is
-  pre-existing behaviour and unchanged by this round.
+  covered by the design Phase 3 plan. *(2026-12-22: both fixed by design Phase 3 — `a694dd51`, `12fc1d74`, `ed3ecc80`,
+  `87dfa2ee`; see `## Status update (2026-12-22)`.)*
+- `WAIT` with `timeout = 0` keeps the Velo semantics "no deadline"; Redis blocks forever with timeout 0 as well
+  (`~/ws/redis/src/replication.c:3553-3562`, `blockForReplication`: `bpop.timeout == 0` means no deadline, immediate
+  reply only when `ackreplicas >= numreplicas`), so Velo matches — pre-existing behaviour, unchanged by this round.
+  *(Parenthetical corrected 2026-12-22 per the commit review: it said "Redis returns immediately".)*
 - The `TTLHash` branch of `MyRDBVisitorEventListener` (the per-field TTL hash rdb type) is not covered by a
   fixture, the available RDB writers produce no such type; the change there is the same one-line conversion as in
-  the other five branches.
+  the other five branches. *(Corrected 2026-12-22 per the commit review: `c5b741f0` added a synthetic-event test that
+  covers both TTL-hash sub-branches — `LGroupTest.groovy` as of that commit `:1371-1393` — so only "no RDB fixture"
+  is still true.)*
+
+---
+
+## Review Feedback (AI agent 2 — commit review, 2026-12-03)
+
+Reviewer: AI agent 2. Stage-4 commit review of the ten commits on `main`
+(`81cc42b9`, `7ec164fc`, `3a00b5f7`, `c5b741f0`, `3880e331`, `578e3908`, `788224f7`, `c57ea3b1`, `144d240b`,
+`72c16ab0`), reviewed at `72c16ab0`.
+
+### Method
+
+**Static review only — no test was re-executed and `./gradlew` was not run** (task rule). Nothing in
+`src/` or `dyn/` was modified; the only change made by this review is this appended section. What was read:
+
+- `AGENTS.md` ("Bug Reviews Workflow", "Bug Fix Execution Workflow"),
+  `doc/skills/velo-bug-review/SKILL.md`, `doc/skills/velo-bug-review/templates/report.md`.
+- This document in full — Stage-2 verdicts (`:556-1001`), `## Fix-stage change notice` (`:1007-1072`),
+  `## AI Agent 1 Response and Fix Log` (`:1076-1149`).
+- `docs/plans/2026-12-02-thread-ownership-model-design.md` Revision 1 items 2 / 4 / 9 (`:356-375`, `:392-396`,
+  `:398-450`) and Revision 2 item 4b (`:487-490`).
+- `git show <sha>` for each of the ten commits, plus fresh reads of the current sources:
+  `MyRDBVisitorEventListener.java`, `LGroup.java`, `WGroup.java`, `DownstreamRegistry.java`,
+  `DownstreamSession.java`, `VeloUserDataInSocket.java`, `SocketInspector.java`, `BaseCommand.java`,
+  `FGroup.java`, `KeyAnalysisHandler.java`, `Debug.java`, `MultiWorkerServer.java`, `OneSlot.java`,
+  `LocalPersist.java`, `HGroup.java`, `MGroup.java`, `DGroup.java`, `CGroup.java`, `RGroup.java`,
+  `AsyncReply.java`, `InfoCommand.groovy`, and the ten touched test files.
+- Library ground truth re-extracted from the sources jars: redis-replicator 3.10.0
+  (`ValueIterableEventListener.java` — batch order and the `isLast` flag) and ActiveJ 6.0-beta2
+  (`Promises.all(List)`, `ChannelSupplier.mapAsync`, `streamToImpl`, `OneSlot.asyncRun` / `Promise.ofFuture`).
+- The **already existing** JaCoCo report under `build/reports/jacocoHtml/` (written 2026-12-03 01:34, i.e. after
+  `144d240b`; `build/test-results/test/` holds the results of exactly the ten fix-stage test classes) was read
+  with `python3 scripts/jacoco_cover.py` to check the *denominators* and the not-covered attribution of the
+  Fix Log's JaCoCo column. Nothing was regenerated, so the covered counts of the three early 97.1 rows cannot be
+  reproduced (their source has since moved).
+
+### Per-commit review
+
+| Commit | Finding | Scope ok? | Test in same commit? | Verdict | Evidence |
+|---|---|---|---|---|---|
+| `81cc42b9` `fix: hand off load-rdb list writes to the slot owner` | 97.1 hand-off | Yes — 2 files (`MyRDBVisitorEventListener.java`, `LGroupTest.groovy`) | Yes — `LGroupTest.'test load rdb'` (name verbatim at `LGroupTest.groovy:1280`); red without the change because the guard throws and the key is missing | accept with follow-up | hand-off now wraps the **whole** `saveRedisList` call: `MyRDBVisitorEventListener.java:101-103` (at that commit `:70-73`); the `SnowFlake.nextId()` off-owner mutation of the Stage-2 blind spot is therefore gone (`BaseCommand.java:1292` path now runs on the owner) |
+| `7ec164fc` `fix: restore the list expiry when load rdb` | 97.1 list TTL | Yes — 2 files | Yes — same method, new `when:` block (`LGroupTest.groovy:1317-1333`) | accept | 5-arg overload used: `MyRDBVisitorEventListener.java:102` → `LGroup.saveRedisList(..., ttl)` (`LGroup.java:443`); TTL asserted 590..600 s |
+| `3a00b5f7` `fix: keep all list batches when load rdb` | 97.1 truncation (A2) | Yes — 3 files (`LGroup.java` comment only) | Yes — same method, 25 000/10 001-element case (`LGroupTest.groovy:1340-1360`) | accept | accumulator reset on `batch == 0`, saved on `isLast`, counted once: `MyRDBVisitorEventListener.java:86-104, 177-180`; the library really delivers one key's batches consecutively (`ValueIterableEventListener.java` list branch, `batch` starts at 0 per key), so the single-slot accumulator is sound |
+| `c5b741f0` `fix: load rdb replies after all owner writes complete and reports failures` | 97.1 shape (notice decision 2) | Yes — 3 files | Yes — same method; asserts `AsyncReply`, the readonly `ErrorReply.READONLY`, `writeFailedReply`, the empty RDB and the TTL-hash branch | accept with follow-up | every branch is a promise-returning hand-off: `MyRDBVisitorEventListener.java:83, 101, 112, 122, 126, 138, 148, 153, 162, 170`; reply only after `Promises.all(...)`: `LGroup.java:1229-1243`; `ReadonlyException` → `ErrorReply.READONLY`: `LGroup.java:1249-1259`; `Promises.all(List)` on an empty list is `Promise.complete()` (ActiveJ `Promises.java:341-347`), so an empty RDB still replies |
+| `3880e331` `fix: make key analysis sampling counter atomic` | 97.5 | Yes — 2 files | Yes — `KeyAnalysisHandlerTest.'test addKey sampling counter loses no increment across slot workers'` (`KeyAnalysisHandlerTest.groovy:102`) | accept | `private final AtomicLong addLoopCount` + single `getAndIncrement()`: `KeyAnalysisHandler.java:96, 188-190`; red evidence (4 584 sampled instead of 4 000) is directionally right — lost increments make the counter advance slower, i.e. over-sample |
+| `578e3908` `fix: make debug log switches volatile` | 97.6 (narrowed) | Yes — 2 files | Yes — `DebugTest.'test all'` (`DebugTest.groovy:8`) | accept | only the three flags touched: `Debug.java:31, 37, 43`; the five type-limit statics are untouched, as the Stage-2 verdict required |
+| `788224f7` `fix: flush db replies after the key analysis index is cleared` | 97.7 | Yes — 2 files | Yes — `FGroupTest.'test flushdb'` (`FGroupTest.groovy:212`), three new cases (pending / completed / failed clear) | accept | reply waits for `CompletableFuture.allOf(slotsFlushed, indexClear)`: `FGroup.java:226-256`; the aggregator always runs (`LocalPersist.doSthInSlots` → `Promises.all` on a possibly empty array), so `indexClear` cannot be left uncompleted by an empty slot list |
+| `c57ea3b1` `fix: wait counts the replicas caught up in every written slot` | 97.4 a/b/c (notice decision 3b/3c) | Yes — 5 production files + 5 test files, all 97.4 | Yes — `WGroupTest.'test wait counts the replicas caught up in every written slot'` (`WGroupTest.groovy:292`) plus the updated reflection tests | accept with follow-up | per-slot table with `merge(slot, lsn, Math::max)`: `VeloUserDataInSocket.java:72, 87-89`, immutable snapshot `:77-79`, entry point `SocketInspector.java:87-97`; `lastSetSeq` field/getter/`updateLastSetSeq` and both `BaseCommand` call sites removed (`BaseCommand.java:1241, 1388`); reply = size of the intersection of distinct replica identities over **every** target: `WGroup.java:131-145, 159`; reusable per-ack listener (Rev 2 item 4b) exists: `DownstreamRegistry.java:606-612`; both reflection tests updated as the notice asked |
+| `144d240b` `fix: make wait a pipeline barrier` | 97.4 a (notice decision 3a) | Yes — 2 files | Yes — `MultiWorkerServerTest.'test pipeline wait is a barrier after the preceding write'` (`MultiWorkerServerTest.groovy:693`) | accept with follow-up | `"wait"` joins the barrier set: `MultiWorkerServer.java:752-758`; the segmented path awaits the previous segment's reply promises **before** dispatching the barrier: `MultiWorkerServer.java:800-845`; verified independently that this is the only ordering hole (see Concern 6) |
+| `72c16ab0` `docs: add bug 97 review round 1 with the fix stage log` | docs | Yes — the doc + the differential log, nothing else | n/a | accept with follow-up | the differential log is honest about its own limits (`logs/20261203_013235_wait_differential_redis72_bug_97.log:148-149`) but see Concern 12 and the claim corrections below |
+
+Test names quoted in the Fix Log all exist verbatim in the sources
+(`LGroupTest.groovy:1280`, `KeyAnalysisHandlerTest.groovy:102`, `DebugTest.groovy:8`, `FGroupTest.groovy:212`,
+`WGroupTest.groovy:292`, `MultiWorkerServerTest.groovy:693`). No `obj.@field` and no cross-package non-public
+access was introduced by these commits: `oneSlot.slotWorkerEventloop = …` resolves to the public setter
+(`OneSlot.java:621`, field private at `:634`), `oneSlot.seqBinlog` / `.dynConfig` / `.downstreamRegistry` to
+public getters (`OneSlot.java:1219, 968, 379`), `SeqBinlog.append` / `replId` are public
+(`SeqBinlog.java:209, 478`), `KeyAnalysisHandler.flushdb()` is public (`KeyAnalysisHandler.java:311`) so the
+`io.velo.command` test subclass override is legal, and `ttlHashListener.promises` resolves to the public
+`getPromises()`. `scripts/test_field_access_check.sh --include-methods` was **not** run (it needs
+`./gradlew :compileJava`); this is a static reading only.
+
+### Strengths
+
+1. **97.1 was fixed in the shape the notice demanded, not in the shape that was already committed.** The
+   fire-and-forget `asyncRun` of `81cc42b9` was replaced by a promise-collecting hand-off (`c5b741f0`), and the
+   whole `LGroup.saveRedisList(...)` call — not just `OneSlot.put` — runs on the owner
+   (`MyRDBVisitorEventListener.java:101-103`), which closes the Stage-2 blind spot (the off-thread
+   `SnowFlake.nextId()` before the guard) instead of leaving it behind.
+2. **All six value branches are promise-returning**, with no `asyncExecute` left in the listener
+   (`MyRDBVisitorEventListener.java:82-175`), and the reply is produced only after `Promises.all(...)`
+   (`LGroup.java:1229-1243`), so an owner-side `ReadonlyException` becomes `ErrorReply.READONLY`
+   (`LGroup.java:1249-1259`) instead of a log line. The red test for that case is real, not a shape assertion.
+3. **The list accumulator is correct against the library.** `batch` restarts at 0 per key and the batches of one
+   key are delivered consecutively inside a single `ValueIterableEventListener.onEvent` call, so one
+   `listAccumulator` field is sufficient; `isListPending` also keeps `updateKeyCount` at one per key
+   (`MyRDBVisitorEventListener.java:89-96, 177-185`), and the 25 000-element case asserts the batch boundaries
+   `e9999` / `e10000` / `e19999` / `e24999`, not just the length.
+4. **97.4 implements the intersection, not `min(countPerSlot)`.** `caughtUpReplicas` starts from one slot's set
+   and `retainAll`s the others (`WGroup.java:131-145`); the identity is the announce endpoint via the shared
+   `DownstreamRegistry.replicaIdentity` (`DownstreamRegistry.java:592-595`), which is exactly the identity
+   `countDistinctReplicas` uses (`WGroup.java:232-247`), so a replica with two sessions counts once.
+   `replicasAtOrAbove` reads only the volatile immutable snapshot and volatile session fields
+   (`DownstreamRegistry.java:575-583`, `DownstreamSession.java:18-20`), so the cross-thread read is genuinely safe.
+5. **The one-shot-listener trap of Rev 2 item 4b was avoided.** `registerAckListener` fires on every ack until
+   cancelled (`DownstreamRegistry.java:606-612` + `notifyWaitListeners` `:901-911`) and `WGroup` no longer calls
+   `registerWaiter`; the Stage-2 "per-slot map alone is not enough" correction is honoured by `144d240b`.
+6. **Low-risk commits are exactly minimal**: `3880e331` (one field + one expression), `578e3908` (three
+   modifiers, no type-limit statics touched), `788224f7` (one `AsyncReply`, no change to the flush path).
+7. **The deferral of 97.2/97.3 is respected in the commits** — no commit touches `MultiShard`, `Shard`, `Node`
+   or the cluster Groovy commands, matching notice decision 4.
+
+### Concerns
+
+1. **Medium (High for the bug class) — the new `WAIT` listeners are cancelled from a foreign thread.**
+   `settle` iterates the collected handles and calls `cancel()` from whichever thread settled
+   (`WGroup.java:147-156`), and the handles are `() -> ackListeners.remove(id)` /
+   `() -> closeListeners.remove(id)` on plain `LinkedHashMap`s (`DownstreamRegistry.java:258-260, 611, 628`)
+   whose class contract says "All mutating operations are intended to run on the owning slot worker thread"
+   (`DownstreamRegistry.java:48`). Concrete paths: an ack on slot A's registry runs `evaluate` → `settle` on
+   **A's** worker and removes the listener registered in **B's** registry while B's worker may be inside
+   `registerAckListener` (`put`) or `notifyWaitListeners` (`new ArrayList<>(ackListeners.values())`,
+   `DownstreamRegistry.java:901-903`); the timeout runs on the *first* target's loop
+   (`WGroup.java:190-195, 206-215`) and cancels the other targets' listeners the same way. This is a new
+   instance of the exact family this round is about (slot-owned state mutated off the owner thread), and it is
+   precisely what design Rev 2 item 4b forbade: "each per-slot listener is cancelled with `SlotHub.post(...)`
+   (cleanup category)". Worst case is a lost/corrupted map entry (a `WAIT` that then only completes on timeout);
+   `notifyWaitListeners` and `closeAll` iterate copies, so no `ConcurrentModificationException` is thrown.
+2. **Medium — listener leak when `settle` runs before a queued `register`.** Registration is posted per target
+   (`loop.execute(register)`, `WGroup.java:183-187`) but `settle` only cancels what is already in `waiters`
+   (`WGroup.java:151-153`). For the common "already caught up" case (`WAIT 1 0` after a cross-slot write) the
+   first target's inline `evaluate` settles immediately, and the `register` tasks still queued on the other
+   slots' loops then add two listeners each that are **never** cancelled: `ackListeners` / `closeListeners` grow
+   with every `WAIT` of a long-lived connection and `notifyWaitListeners` iterates all of them on every ack
+   (`DownstreamRegistry.java:901-911`). They are only dropped by `closeAll`.
+3. **Medium — "every written slot" is not honoured for a slot without a registry.** `WGroup.java:106-119`
+   `continue`s when `localPersist.oneSlot(slot)` is `null` or `oneSlot.getDownstreamRegistry()` is `null`, so
+   such a slot contributes nothing to the intersection instead of an empty set. A session that wrote slot A
+   (registry with one caught-up replica) and slot B (no registry) gets `1` where the intersection is `0`.
+   The new test only covers the *all*-skipped case (`WGroupTest.groovy:366-374` → `IntegerReply.REPLY_0`).
+4. **Medium — the intersection is evaluated on several threads, against the approved design invariant.**
+   `caughtUpReplicas.get()` runs on each acking slot's worker (`WGroup.java:177-181` via
+   `DownstreamRegistry.java:901-911`), on the first target's timeout loop (`WGroup.java:190-195`), and inline on
+   the `WAIT` thread (`WGroup.java:184`). Rev 2 item 4b requires "the intersection is evaluated on **one**
+   coordinator thread" and Phase 3 carries "no intersection state is touched from more than one thread" as an
+   invariant (`docs/plans/2026-12-02-thread-ownership-model-design.md:487`). It is benign today — acked LSNs are
+   monotonic and `replicasAtOrAbove` reads only volatile/immutable state, so a non-simultaneous intersection is
+   a lower bound of the true intersection at the latest read — but it must be recorded as a Phase-3 deviation,
+   not silently inherited.
+5. **Medium — 97.1: parse-thread failures are still swallowed by the library.** No exception listener is added
+   (`LGroup.java:1213` still uses `Configuration.defaultSetting()`), so any throw inside `onEvent` — e.g. a
+   `null` `oneSlot` for an uninitialized/released slot (`MyRDBVisitorEventListener.java:78, 83, 101, 122, 126`)
+   — is still routed to the library's default listener and the load still replies with a short count and a
+   silently missing key. That is the failure mode the Stage-2 verdict called "arguably worse than an aborted
+   load". The notice's "do not depend on the library's `catch (IllegalStateException ignore)`" is met for the
+   ownership guard only.
+6. **Medium — the barrier orders replies, not owner writes.** It is sufficient for the commands checked:
+   `MSET` (`MGroup.java:420-431`), `DEL` (`DGroup.java:324-345`), cross-slot `COPY`
+   (`CGroup.java:681-694`, completes inside the owner task) and cross-worker `LMOVE`
+   (`RGroup.java:812-851`, completes inside the last owner task) all reply after every per-slot write. It is
+   **not** sufficient for `MIGRATE ... COPY`, whose source-side `removeDelay` is still fire-and-forget
+   (`MGroup.java:736-739`) — a pipelined `MIGRATE … COPY; WAIT` can snapshot a table without that removal's LSN.
+   I verified the ordering assumption the notice asked for: `MultiWorkerServer.java:916` uses
+   `mapAsync(pipeline -> handlePipeline(...))`, ActiveJ `ChannelSupplier.mapAsync` awaits the mapped promise
+   (`ChannelSupplier.java:141-149`) and `streamToImpl` pulls the next item only after the consumer's promise
+   completes (`ChannelSupplier.java:333-352`), so the next pipeline is decoded and dispatched only after the
+   previous reply was written; `ChannelSuppliers.prefetch(8, …)` buffers bytes but does not dispatch.
+7. **Low-Medium — unbounded promise accumulation.** `promises` keeps one `Promise` per key/batch for the whole
+   parse (`MyRDBVisitorEventListener.java:43, 49-51`) and `LGroup.java:1232` fans them all into a single
+   `Promises.all`. Design Rev 1 item 9 asked for "bounded-concurrency `SlotHub.invoke` futures"
+   (`docs/plans/2026-12-02-thread-ownership-model-design.md:395`); a multi-million-key RDB now retains millions
+   of promises plus one `PromiseAll` countdown.
+8. **Low — production-dead code left behind by `c57ea3b1`.** `registerWaiter` (`DownstreamRegistry.java:644`),
+   `waitListeners` (`:258`), `waitListenerCount()` (`:699`) and `countReplicasAtOrAbove` (`:556`, now only called
+   from `registerWaiter`) have no production caller any more — only `DownstreamRegistryTest`. The design states
+   the one-shot waiter cannot support an intersection, so keeping it invites exactly the misuse Rev 2 item 4b
+   warned about.
+9. **Low — table-clearing and `load-rdb` interaction are untested.** `settle` clears the whole table
+   (`WGroup.java:158`), so a write recorded after the snapshot is dropped and a later `WAIT` falls back to
+   `countDistinctReplicas()` (`WGroup.java:97-100`); this is safe only because of the net-worker serialisation
+   proven in Concern 6, and no test covers it. Separately, `load-rdb` writes now record into the **client's**
+   per-slot table through `lGroup.set` → `putToOneSlot` → `updateLastSetLsnIfPresent`
+   (`BaseCommand.java:1388-1396`), so a `WAIT` after `load-rdb` waits for every loaded slot — new behaviour,
+   undocumented, and untested.
+10. **Low — NPE window on a released slot.** `WGroup.java:174-175` and `:208-209` dereference
+    `localPersist.oneSlot(target.slot())` without the null check used at `:108`; a slot released between the
+    snapshot and the register/timeout step throws inside `cmdWait`.
+11. **Low — encapsulation / annotation smells.** `getPromises()` returns the live internal `ArrayList`
+    (`MyRDBVisitorEventListener.java:49-51`) although the javadoc says it is "only touched by the thread running
+    the rdb parse loop"; `LGroup.writeFailedReply` is annotated `@VisibleForTesting` but production calls it
+    (`LGroup.java:1235` → `:1249`).
+12. **Low — the differential cannot evidence the 97.4 change.** The log's own header says
+    `slotNumber=1 slotWorkers=1` and no replica is attached, so every `WAIT` returns `0` and neither the
+    per-slot table, the intersection nor the barrier is exercised
+    (`logs/20261203_013235_wait_differential_redis72_bug_97.log:5, 148-149`). It is valid evidence for the arity
+    and error texts only, and should not be cited as protocol evidence for the new semantics.
+13. **Low — `81cc42b9` changed the skip semantics of a pre-existing test.** The early `return` of
+    `'test load rdb'` became a `canBulkLoad` flag, so the rest of the method (including the P1 corrupt-RDB
+    regression and, later, the split-hash and invalid-file cases) now always runs
+    (`LGroupTest.groovy:1330-1341, 1409-1411`). Reasonable, but it is a behaviour change of an existing test and
+    should be stated in the Fix Log.
+14. **Low — `registerCloseListener` is beyond the notice's letter** (decision 3c asked only for the reusable
+    per-ack listener). It is a defensible hardening (a demotion must not leave `WAIT` blocked until the
+    timeout), but it changes `WAIT`'s reply on `closeAll` to "current intersection size"
+    (`DownstreamRegistry.java:788-796` → `WGroup.java:147-160`) and deserves a line in the Fix Log.
+
+### Pre-commit follow-ups
+
+These should have been in the reviewed commits; each is a concrete edit.
+
+1. `WGroup.java:147-156` — cancel each listener **on its owning thread** instead of inline: replace
+   `waiter.cancel()` with `localPersist.oneSlot(slot).getSlotWorkerEventloop().execute(waiter::cancel)`
+   (or the `SlotHub.post(..., "wait-listener-cancel")` shape of design Rev 2 item 4b), and remember the slot on
+   the handle (`SlotTarget` already has it at `WGroup.java:224`). This is the only change that removes Concern 1.
+2. `WGroup.java:172-188` — register **before** any evaluation can settle, or make `settle` idempotent against
+   late registrations: e.g. set a `registering` flag / register all targets first and evaluate afterwards, and in
+   `register` re-check `settled.get()` and cancel immediately if already settled. Removes Concern 2.
+3. `WGroup.java:106-119` — do not `continue` for a written slot with a null registry; add it to `targets` with
+   an empty replica set (or return `IntegerReply.REPLY_0` when any written slot has no registry), so the reply is
+   the true intersection. Removes Concern 3.
+4. `WGroup.java:174-175` and `:208-209` — null-check `oneSlot` (as `:108` does) or reuse the `OneSlot` captured
+   in `SlotTarget`. Removes Concern 10.
+5. `LGroup.java:1213-1226` — add an exception listener (`r.addExceptionListener(...)`) that records the failure
+   and makes `loadRdb` reply with an `ErrorReply` instead of a short count, and guard the `null` `oneSlot` at
+   `MyRDBVisitorEventListener.java:78`. Removes Concern 5.
+6. `DownstreamRegistry.java:258, 556, 644, 699` — delete `registerWaiter` / `waitListeners` /
+   `waitListenerCount` / `countReplicasAtOrAbove`, or mark them `@TestOnly` with a comment that the one-shot
+   waiter cannot serve a multi-slot intersection (Rev 2 item 4b). Removes Concern 8.
+7. `MyRDBVisitorEventListener.java:49-51` — return `List.copyOf(promises)` (or an `Iterable`) and drop the
+   `@VisibleForTesting` on `LGroup.java:1249` (production calls it). Removes Concern 11.
+
+### Post-commit follow-ups
+
+1. Record the two design deviations in `docs/plans/2026-12-02-thread-ownership-model-design.md` Revision 2
+   item 4b / Phase 3 row: (a) the intersection is currently evaluated on several threads (Concern 4), (b)
+   cancellation must be posted to the owning thread once `SlotHub.post` exists (Concern 1).
+2. Bound the `load-rdb` fan-in (Concern 7): submit in windows of N promises and await per window, or move to the
+   `SlotHub.invoke` bounded-concurrency shape of Rev 1 item 9
+   (`docs/plans/2026-12-02-thread-ownership-model-design.md:395`).
+3. Close the remaining `asyncExecute` fire-and-forget write site for the `WAIT` barrier (Concern 6):
+   `MGroup.java:736-739` — await the source removal (or record its LSN into the table before replying).
+4. Add regression tests for the untested interactions (Concern 9): a `WAIT` after `load-rdb` on the same
+   connection, and a write recorded between the snapshot and `settle`.
+5. Re-run `scripts/test_field_access_check.sh --include-methods` and the ten focused test classes in one task so
+   the JaCoCo report can be cited per commit; the current report is a single combined run and the three early
+   97.1 rows are unverifiable.
+6. Fix the Fix Log / residual-risk statements listed below, so the doc stays the single source of truth.
+
+### Verdict
+
+Using the `velo-bug-review` vocabulary:
+
+| Finding | Stage-2 verdict | Commit-review verdict | Disposition |
+|---|---|---|---|
+| 97.1 | REFINED | **CONFIRMED (inspection)** — the committed fix implements notice decision 2 in full (all branches promise-returning, whole `saveRedisList` on the owner, reply after `Promises.all`, TTL and truncation restored) | `fixed`, with post-commit follow-ups (Concerns 5, 7) |
+| 97.2 | CONFIRMED | unchanged — no commit touches the topology, as notice decision 4 requires | `won't fix` this round (deferred to design Phase 3) |
+| 97.3 | CONFIRMED | unchanged — both call sites (`MultiShard.saveMeta`, `ClusterxCommand.groovy:1284`) still open | `won't fix` this round (deferred to design Phase 3) |
+| 97.4 | CONFIRMED | **CONFIRMED (inspection)** — `wait` is in the barrier set, the per-slot table uses `merge(slot, lsn, Math::max)`, `lastSetSeq` is gone, the reply is the size of the intersection of distinct replicas; the reusable per-ack listener required by Rev 2 item 4b exists | `fixed`, with pre-commit follow-ups (Concerns 1, 2, 3) |
+| 97.5 | CONFIRMED | **CONFIRMED (inspection)** — `AtomicLong` + single `getAndIncrement()` | `fixed` |
+| 97.6 | REFINED | **CONFIRMED (inspection)** — only `Debug.java:31, 37, 43` | `fixed` |
+| 97.7 | CONFIRMED | **CONFIRMED (inspection)** — reply waits for the index clear, failure reported | `fixed` |
+
+**Overall: accept all ten commits; no commit is rejected.** Two items must be fixed before the next commit in
+this area (Concerns 1 and 2 — the cross-thread listener cancellation and the listener leak), one semantic gap
+should be closed (Concern 3), and the Fix Log needs the corrections listed below. Nothing found here reopens a
+Stage-2 verdict, and no new finding is raised beyond the adjacent-item triage at the end of this section.
+
+### Verification of the adjacent-items list
+
+| Item | Claim in `:1129-1138` | Verdict | Evidence |
+|---|---|---|---|
+| A1 | "`InfoCommand.server()` NPE … still open, untouched" | **Confirmed as stated** | `InfoCommand.groovy:169-170` still does `def firstOneSlot = localPersist.firstOneSlot()` then `firstOneSlot.masterUuid.toString()` with no null check; `LocalPersist.firstOneSlot()` returns `null` in cluster mode for a node that does not own the first to-client slot (`LocalPersist.java:677-689`, `MultiShard.firstToClientSlot`). No commit in this set touches `InfoCommand.groovy`. |
+| A3 | "closed by 97.1: the `load-rdb` hand-off is promise based and the failure of an owner write is reported" | **PARTIALLY CONFIRMED — the claim overstates the closure** | The `load-rdb` half is genuinely closed: `MyRDBVisitorEventListener.java:83-172` + `LGroup.java:1229-1243, 1249-1259`. A3's *second* cited site is untouched: `MGroup.java:736-739` still does `oneSlot.asyncExecute(() -> { removeDelay(slotWithKeyHash); });` — fire-and-forget, a `ReadonlyException` on the owner is still only logged. A3 should read "the `load-rdb` half closed; the `MIGRATE … COPY` half still open". |
+| New (unfiled) | "`MyRDBVisitorEventListener` never fills the `RedisHashKeys` of a split hash, so a hash loaded in split mode loses its field index" | **CONFIRMED (inspection) — claim correct, cited line ranges wrong** | Both split branches build an empty `rhk` and never add a field: `MyRDBVisitorEventListener.java:116` (`var rhk = new RedisHashKeys();`, plain hash) and `:142` (TTL hash), passed to `hGroup.saveRedisHashKeys(rhk, key)` at `:126-128` and `:153-155`; `HGroup.saveRedisHashKeys` removes the keys key for an empty set (`HGroup.java:519-527`, empty branch `:523-526`). The `rhk` of the **set** branch *is* filled (`:158-161`), so the defect is specific to split hashes, as claimed. The cited ranges `:82-95` and `:112-125` do **not** contain those branches (correct: `:115-129` and `:141-156`) — whoever files bug 98 should re-anchor them. Note that `c5b741f0` already loads in split mode in a test (`LGroupTest.groovy`, `localPersist.setHashSaveMemberTogether(false)`) and asserts only the key count, so the defect is currently invisible to the suite. |
+
+### Fix-log claim corrections
+
+1. **`MyRDBVisitorEventListener` 55-172: "101/103 (the two uncovered lines are the pre-existing
+   unsupported-rdb-type branch)" is wrong.** The existing report gives `Lines: 99 | Covered: 98 | Partial: 1 |
+   Not-covered: 0` for 55-172; `101/103` corresponds to `55-179` / `55-180` (`Lines: 103 | Covered: 101 |
+   Partial: 1 | Not-covered: 1`). The attribution is also off: inside 55-180 the only not-covered line is
+   `MyRDBVisitorEventListener.java:174` (`isSkip = true;`) and the partial line is `:165` (the `ZSet` `else if`);
+   the second not-covered line (`:182` `skipKeyCount++;`) needs the range to reach ≥ 182. Correct row:
+   `MyRDBVisitorEventListener 55-180: 101/103 lines, 1 partial (165), 1 not-covered (174)`.
+2. **The three early 97.1 JaCoCo rows cannot be checked and are mis-anchored.** "64-82: list branch and the
+   `asyncRun` hand-off" (`81cc42b9`) and "71-82: `batch == 0` and `isLast` both branches" (`3a00b5f7`) describe a
+   source state that no longer exists (the current `64-82` contains no list branch). Either re-anchor them to the
+   commit they were measured at or mark them "as of `81cc42b9` / `3a00b5f7`".
+   The rows that *are* checkable all match the existing report exactly: `LGroup 1211-1260` 23/23 + 3/3 branches,
+   `WGroup 60-200` 83/87 + 21/24 branches, `VeloUserDataInSocket 60-100` 7/7, `SocketInspector 75-100` 6/8
+   (partial `:93` + not-covered `:94`, both pre-existing defensive null branches — accurate),
+   `DownstreamRegistry 545-640` 23/25, `FGroup 222-268` 23/23 + 3/3, `Debug 25-44` 3/3,
+   `KeyAnalysisHandler` `:188` "All 2 branches covered" (the claim "both sides covered" holds),
+   `MultiWorkerServer 748-762` — the new `"wait"` line `:758` shows "All 2 branches covered" (the only partial in
+   the range is the pre-existing `:753`).
+3. **A3 "closed by 97.1"** — see the adjacent-items table: only half closed (`MGroup.java:736-739`).
+4. **The new unfiled item's citations** `MyRDBVisitorEventListener.java:82-95` / `:112-125` should be
+   `:115-129` / `:141-156` (see the table).
+5. **Notice decision 3a required the fix to "verify (and cite the lines) that the net worker starts the next
+   socket read only after the previous pipeline's reply promise completes".** The `144d240b` row does not cite
+   it. I verified it here instead: `MultiWorkerServer.java:916` + ActiveJ `ChannelSupplier.mapAsync`
+   (`csp/io/activej/csp/supplier/ChannelSupplier.java:141-149`) and `streamToImpl` (`:333-352`). Add that citation
+   to the Fix Log.
+6. **Residual risk, `WAIT` with `timeout = 0`:** "Redis returns immediately" is wrong — Redis blocks forever
+   with timeout 0 (`~/ws/redis/src/replication.c:3553-3562` → `blockForReplication`, `bpop.timeout == 0` means no
+   deadline), and it replies immediately only when `ackreplicas >= numreplicas` (`:3554-3558`), which is what
+   Velo's `evaluate`/`settle` now does. Velo's behaviour matches; only the parenthetical needs fixing.
+7. **Residual risk, `TTLHash` branch "not covered by a fixture":** `c5b741f0` added a synthetic-event test that
+   covers both sub-branches (`LGroupTest.groovy:1371-1393`, asserting `promises.size() == 3`,
+   `updateKeyCount == 2` and two `hget` results), so the branch *is* covered — only the "no RDB fixture" part of
+   the sentence is still true.
+
+---
+
+## Status update (2026-12-22, after design Phases 1–3)
+
+Updated by AI agent 1 at `main` `2e59e21f`, on request of the human. Method: every finding, commit-review concern
+and follow-up of this document was re-checked against the current sources (`src/main`, `dyn/src`) and the spec
+classes on `main`. The 52-class regression of `docs/plans/2026-12-08-thread-ownership-phase3-plan.md` Task 20 was
+re-run green at `c042e0b5` on 2026-12-22 (928 tests, 0 failures; `Field issues: 0`, `Method issues: 0`, `R1: 0`,
+`R2: 0`). No new test was written for this update; the one code change it records (`d4dfd2df`) is a removal (see
+its Fix Log row).
+
+### Findings
+
+| Finding | Disposition | Evidence |
+|---|---|---|
+| 97.1 | `fixed` (unchanged) | commit-review follow-ups 5 and 7 are still open, see below |
+| 97.2 | `fixed` — design Phase 3 | `checkClusterSlot` reads the immutable snapshot once per request (`MultiWorkerServer.java:384`); every topology mutation runs on the single `topology-writer` (`TopologyService.java:148`, `:248-270`) and the Groovy cluster commands go through `TopologyService.apply` (`ed3ecc80`). Specs: `TopologyServiceTest.groovy:75` (concurrent `apply` plus readers never see a partial mutation) and `TopologyServiceTest.groovy:132` (a reader never blocks on the writer). Commits `a694dd51`, `12fc1d74`, `ed3ecc80`. |
+| 97.3 | `fixed` — design Phase 3 | persist → publish → fan-out on the writer thread (`TopologyService.java:256-270`), persistence off every event loop, no monitor on the request path; the slot re-initialisation runs on each slot owner through `SlotHub.invokeAllFuture` (`LocalPersist.initSlotsAgainAfterMultiShardLoadedOrChangedAsync`), both call sites (`TopologyService.java:270`, `ClusterxCommand.groovy:1428`). Specs: `TopologyServiceTest.groovy:27` and `LocalPersistTest.groovy:839`. Commits `a694dd51`, `87dfa2ee`. |
+| 97.4 | `fixed`; Concerns 1, 2, 4 closed | one coordinator thread, every listener cancelled on its owning slot worker (`WGroup.java:152-153`), a registration that lands after `settle` is cancelled at once (`:213-219`); the write table is net-worker-owned (`0e24a4ed`, `e6d3efc4`). Specs: `WGroupTest.groovy:533, 577, 598, 636` and `MultiWorkerServerTest.groovy:3102, 3149`. Commit `7d0cca43`. |
+| 97.5, 97.6, 97.7 | `fixed` (unchanged) | — |
+
+### Commit-review concerns
+
+| # | Concern | Status | Evidence / where it lives now |
+|---|---|---|---|
+| 1 | `WAIT` listeners cancelled from a foreign thread | **closed** | `WGroup.java:152-153` (`SlotHub.post(slot, ..., ctx -> handle.cancel(), "WGroup.cancelWaitListener")`); `WGroupTest.groovy:577` |
+| 2 | listener leak when `settle` runs before a queued `register` | **closed** | `WGroup.java:213-219`; `WGroupTest.groovy:598` |
+| 3 | a written slot without a registry is skipped, so the reply is not the true intersection | **open** | `WGroup.java:119-121` still `continue`s; no spec for the mixed case |
+| 4 | intersection evaluated on several threads | **closed** | `WGroup.java:129-144` (one coordinator); `WGroupTest.groovy:533` |
+| 5 | parse-thread failures in `load-rdb` still swallowed by the library | **open** | `LGroup.java:1271` still uses `Configuration.defaultSetting()` with no exception listener; a null `oneSlot` on the parse thread would throw at `MyRDBVisitorEventListener.java:138, 144, 167, 176` and only reach the library's default listener |
+| 6 | the barrier orders replies, not owner writes: `MIGRATE … COPY` source removal is fire-and-forget | **open** | `MGroup.java:776-781` (`SlotHub.post(..., "MGroup.migrateCopyRemove")`); the removal's attribution now lands on the net worker directly (`SocketInspector.applyWriteAttributionOnNetWorker`), but still after the `MIGRATE` reply |
+| 7 | unbounded promise accumulation in `load-rdb` | **open** | `MyRDBVisitorEventListener.java:57` — one promise per key for the whole parse, no windowing |
+| 8 | production-dead one-shot waiter | **closed** | `d4dfd2df`, Fix Log row below |
+| 9 | untested interactions | **half open** | (a) a write recorded between the `WAIT` read and the table clear can no longer be dropped — the net worker clears the table when it writes the reply and the barrier holds later commands until then (`MultiWorkerServerTest.groovy:3149`). (b) no spec drives a `WAIT` after `load-rdb`, although `LGroup.java:1297-1300` records every loaded write on the request. |
+| 10 | NPE window on a released slot | **open** | `WGroup.java:208-209` and `:254-255` dereference `localPersist.oneSlot(...)` without the null check of `:111-114` |
+| 11 | `getPromises()` returns the live list; `writeFailedReply` is `@VisibleForTesting` but production calls it | **open** | `MyRDBVisitorEventListener.java:63-64`; `LGroup.java:1316-1317` vs `:1291` |
+| 12 | the differential cannot evidence the 97.4 semantics (no replica attached) | **open** — evidence gap | `logs/20261203_013235_wait_differential_redis72_bug_97.log` |
+| 13 | `81cc42b9` changed the skip semantics of `'test load rdb'` | **closed** — doc only | Fix Log note added above |
+| 14 | `registerCloseListener` beyond the notice's letter | **closed** — doc only | Fix Log note added above |
+
+### Follow-ups of the commit review
+
+- **Pre-commit:** 1 and 2 closed by `7d0cca43`; 6 closed by `d4dfd2df`; **3, 4, 5 and 7 open** (they are
+  Concerns 3, 10, 5 and 11).
+- **Post-commit:** 1 closed by `7d0cca43` — both deviations it asked to record no longer exist; **2 open**
+  (Concern 7); **3 open** (Concern 6); 4 — (a) closed (`MultiWorkerServerTest.groovy:3149`), **(b) open**
+  (Concern 9b); 5 closed by process (design Phase 3 ran both static gates and a per-task JaCoCo check after every
+  task); 6 closed by this update — the seven claim corrections are applied in place above and each is marked with
+  its date.
+
+### Adjacent items
+
+- **A1** — **open**: `InfoCommand.groovy:172-173`.
+- **A3** — the `load-rdb` half closed; the `MIGRATE … COPY` half **open** (`MGroup.java:776-781`).
+- The unfiled split-hash item is **Bug 98** (`bug_98_rdb_load_split_hash_keys_review_round_1.md`): 98.1 High,
+  98.2 Medium, 98.3 Medium, all `OPEN`.
+
+### Fix Log (2026-12-22)
+
+| Item | Failing-test evidence (RED) | Fix commit | Focused test | JaCoCo on the changed lines |
+|---|---|---|---|---|
+| Concern 8 — one-shot waiter left behind by `c57ea3b1` | removal only, so no red test (the `AGENTS.md` exception for unused-code removals); the six specs that used the old API as a hook were rewritten onto `registerAckListener` / `registerCloseListener` / `replicasAtOrAbove` in the same commit | `d4dfd2df` | `./gradlew :test --tests "io.velo.repl.v2.DownstreamRegistryTest"` 13/13; `WGroupTest`, `XGroupTest`, `RGroupTest`, `CrossSlotLsnTest`, `UpstreamSessionTest`, `TcpClientTest` and five more classes green | `DownstreamRegistry` `:718-745` after the removal: 22/25 lines, both listener loops and both catch branches covered; `:725-726` (the empty remaining-pending loop) were not covered before either |
+
+### Still open, in the order a fix stage should take them
+
+*(Everything in this list was fixed the same day — see `## Fix stage 2 and closure (2026-12-22)`. The list is kept as the record of what that fix stage took on.)*
+
+1. **Medium — Concern 5:** `load-rdb` still reports a short count when the parse thread throws (no replicator
+   exception listener, `LGroup.java:1271`).
+2. **Medium — Concern 3:** a written slot whose `OneSlot` has no `DownstreamRegistry` is skipped
+   (`WGroup.java:119-121`), so `WAIT` over-counts.
+3. **Medium — Concern 6 / A3:** `MIGRATE … COPY` removes the source key fire-and-forget (`MGroup.java:776-781`),
+   so a pipelined `MIGRATE … COPY; WAIT` can miss that removal.
+4. **Low-Medium — Concern 7:** unbounded promise list during `load-rdb`.
+5. **Low — A1:** `InfoCommand.server()` NPE on a node that does not own the first to-client slot.
+6. **Low — Concern 10, Concern 11, Concern 9b, Concern 12** (see the table).
+7. **Bug 98** — a separate report with three open findings.
+
+None of these was fixed by design Phases 1–3 or by the 2026-12-22 commits; each needs its own TDD commit.
+
+---
+
+## Fix stage 2 and closure (2026-12-22)
+
+Fix-stage agent: AI agent 1, on request of the human ("fix them"), at `main` after the merge of design Phase 3. One
+concern per commit, failing test first, JaCoCo on the changed lines, both static gates at 0 after every commit
+(`scripts/test_field_access_check.sh --include-methods` → `Field issues: 0` / `Method issues: 0`;
+`scripts/slot_hub_capture_check.sh --no-color` → `R1: 0` / `R2: 0`). Line numbers in the table are those of the
+commit that closed the item.
+
+### Fix Log
+
+| Item | Failing-test evidence (RED) | Fix commit | Focused test | JaCoCo on the changed lines |
+|---|---|---|---|---|
+| Concern 8 — one-shot waiter left behind by `c57ea3b1` | removal only (the `AGENTS.md` exception); the six specs that used it as a hook were rewritten onto the live listener API in the same commit | `d4dfd2df` | `DownstreamRegistryTest` 13/13, eleven related classes green | `DownstreamRegistry` `:718-745`: 22/25, both listener loops and both catch branches covered |
+| Concern 5 — a parse-thread failure in `load-rdb` is swallowed | `LGroupTest.'test load rdb'`: the reply was an `IntegerReply` while the log showed `DefaultExceptionListener … ArrayIndexOutOfBoundsException: Index 1 out of bounds for length 1` | `b9c17116` | `LGroupTest` 42/42 | `LGroup.loadRdb` 38/39 (the partial is the pre-existing path validation); `MyRDBVisitorEventListener` `:90-95` 4/4, both branches |
+| Concern 7 + 11a — unbounded fan-in, `getPromises()` hands out the live list | `LGroupTest.'test load rdb'`: `SlotHub.handoffCount() - handoffsBefore == window` → `3000 == 1000`, three windows handed off while the owner was held | `6382eeb3` | `LGroupTest` 42/42; `ShardStorageTest`, `HGroupTest`, `SlotHubTest`, `SlotHubCaptureCheckTest`, `CrossSlotLsnTest` and more, 307 tests, 0 failures | `MyRDBVisitorEventListener` 103/103 lines, 0 partial; `LGroup` `:1258-1365` 49/50 (partial = the pre-existing path validation) |
+| Loads run one after another (design choice on request of the human) | `LGroupTest.'test load rdb'`: a second load handed off its own window while the first was still waiting — `2000 == 1000` | `1be2456c` | `LGroupTest` 42/42 | executor block covered |
+| Concern 11b — `@VisibleForTesting` on a helper production calls | removal of a wrong annotation, no red test | `55539f1a` | `LGroupTest` 42/42 | n/a |
+| Concern 9b — no test for `WAIT` after `load-rdb` | characterization test: the behaviour was fixed by design Phase 3, so it passed on its first run | `6144b500` | `LGroupTest` 42/42 | the per-slot attribution lines covered |
+| Concern 3 — a written slot without a registry is skipped | `WGroupTest.'test wait counts the replicas caught up in every written slot'`: `WAIT 1 100` with one released and one caught-up written slot answered 1 | `91e805e6` | `WGroupTest` 11/11; `MultiWorkerServerTest`, `DownstreamRegistryTest`, `XGroupTest`, `SocketInspectorTest` | target-building block 10/10 |
+| Concern 10 — the written slot is looked up again | no red test: the window is a race without a deterministic reproduction; the second lookups were removed | `75f81b90` | `WGroupTest` 11/11; `MultiWorkerServerTest`, `DownstreamRegistryTest`, `XGroupTest` | registration loop 5/5, `firstWrittenSlotLoop` 6/6 |
+| Concern 6 / A3 — `MIGRATE` removes the source key fire-and-forget | `MGroupTest.'test migrate'`: `crossDone.await(300, MILLISECONDS) == false` → true — the reply completed while the source removal still waited for its held owner | `129bb534` | `MGroupTest` and eight related classes, 201 tests, 0 failures | `MGroup` `:756-796`: 26/29 — the removal hand-off, the nested completion with both branches and the attribution loop covered; the 2 not-covered lines and 1 partial are the pre-existing destination-refusal and dump-failure branches |
+| A1 — `INFO server` fails on a node without the first slot | `InfoCommandTest.'test server'`: `NullPointerException: Cannot invoke "OneSlot.getMasterUuid()" because "firstOneSlot" is null` | `e7b729e5` | `InfoCommandTest` 12/12 | `InfoCommand` `:175-180`: 6/6, all branches |
+
+The wording of Concern 6 and A3 said `MIGRATE … COPY`; the removal belongs to `MIGRATE` **without** `COPY`
+(`if (!isCopyFinal)`). The fix is the same either way.
+
+### What the fixes changed
+
+- **`load-rdb`** (`b9c17116`, `6382eeb3`, `1be2456c`): the replicator got an exception listener, and a listener failure
+  on the parse thread — now also a clear `IllegalStateException` for an uninitialized slot — is reported as an error
+  reply instead of a short count. The parse runs on one daemon `load-rdb` thread instead of the slot worker that
+  happened to receive the command, loads run one after another, and the parse waits for its writes once
+  `MyRDBVisitorEventListener.MAX_IN_FLIGHT_WRITES` (1 000) are in flight. The per-write promise list is gone: the
+  highest LSN per written slot is kept and attributed on the request. Design doc:
+  `doc/design/14_rdb_format_design.md`, "Import Path".
+- **`WAIT`** (`91e805e6`, `75f81b90`, `185855a8`): a written slot that was released or has no registry answers 0,
+  because no replica can be caught up on it; the slot looked up when the targets were built is kept on the target
+  and never looked up again; and `WAIT` **without** recorded writes now blocks like Redis while fewer than
+  `numreplicas` replicas are online (it used to answer at once with the replica count).
+- **`MIGRATE`** (`129bb534`): without `COPY` the source removal is awaited and attributed on the request before the
+  reply, so a pipelined `WAIT` sees it; a failed removal is reported instead of `OK`.
+- **`INFO server`** (`e7b729e5`): `run_id` falls back to the first initialized slot, or to forty zeros when no slot
+  is initialized.
+
+### Concern 12 — the differential with a replica
+
+Two live differentials, each with a Velo master and replica (`slotNumber=2`, so one session writes two slots) and a
+Redis 7.2.14 master and replica; every scenario is one client session, driven identically on both:
+
+- `logs/20261222_223808_wgroup_differential_redis72_bug_97_wait_replica.log`, Velo at `e7b729e5`: every `WAIT`
+  reply byte-identical, but two timings exposed a deviation the reply-only log could not show — `WAIT 2 300` and
+  `WAIT 2 1000` with one replica and no un-waited writes: Redis blocked 406 ms / 1076 ms, Velo answered in 9 ms.
+  Redis 7.2.14's `waitCommand` answers at once only when the replicas that acknowledged the client's write offset
+  already reach `numreplicas` (`~/ws/redis/src/replication.c`), so Velo's empty-table shortcut was wrong.
+- That deviation was fixed test-first (`185855a8`; RED in `WGroupTest.'test wait'`: `WAIT 2 100` with one replica
+  returned an `IntegerReply` at once instead of a pending `AsyncReply`; also covered: the immediate answer once the
+  count is reached, the endless wait with timeout 0 that wakes when a second replica comes online, and the 0 reply
+  of an instance without any replication registry). `WGroupTest` 12/12 and six related classes, 103 tests, 0
+  failures; `WGroup` `:101-150` 28/28, `cmdWait` 100/102.
+- `logs/20261222_224910_wgroup_differential_redis72_bug_97_wait_replica.log`, Velo at `185855a8`: scenarios A–G
+  byte-identical **and** the timings now match — 317 ms vs 396 ms for the `WAIT 2 300` session and 1010 ms vs
+  1076 ms for `WAIT 2 1000`.
+
+### Disposition
+
+| Item | Disposition |
+|---|---|
+| 97.1 – 97.7 | `fixed` |
+| Commit-review Concerns 1, 2, 4 | `fixed` — design Phase 3 (`7d0cca43`) |
+| Concerns 3, 5, 6, 7, 8, 9, 10, 11, 12 | `fixed` — this fix stage, commits above (9a by design Phase 3 plus `MultiWorkerServerTest` `:3149`) |
+| Concerns 13, 14 | `fixed` — doc notes added |
+| A1 | `fixed` (`e7b729e5`); A3 `fixed` (`129bb534`); the unfiled split-hash item is Bug 98 |
+| Bug 98 (98.1 High, 98.2 Medium, 98.3 Medium) | open, separate report |
+
+### Final regression (at `185855a8`)
+
+The 27 spec classes touched by this fix stage and by design Phase 3's `WAIT` / replication work — `LGroupTest`,
+`ShardStorageTest`, `MGroupTest`, `WGroupTest`, `InfoCommandTest`, `DownstreamRegistryTest`,
+`RoleTransitionStateTest`, `RoleControllerTest`, `FailoverManagerTest`, `HGroupTest`, `SlotHubTest`,
+`SlotHubCaptureCheckTest`, `MultiWorkerServerTest`, `SocketInspectorTest`, `CrossSlotLsnTest`, `XGroupTest`,
+`BlockingListTest`, `BlockingZSetTest`, `VeloUserDataInSocketTest`, `RGroupTest`, `SGroupTest`, `ZGroupTest`,
+`DGroupTest`, `FGroupTest`, `TcpClientTest`, `UpstreamSessionTest`, `OwnershipViolationTest` — ran in one task:
+564 tests, 0 failures, 0 errors, `BUILD SUCCESSFUL in 2m 49s`; `Field issues: 0` / `Method issues: 0`; `R1: 0` /
+`R2: 0` / `poisoned methods: 0` / `non-converged methods: 0`.
+
+### Residual risk
+
+- **`DBSIZE` after `DEL` differs from Redis, outside `WAIT`:** in both differentials `DEL` of four keys followed by
+  `DBSIZE` gave 11 on Velo and 7 on Redis, and still 11 three seconds later (scenario H / H2 of the logs). Velo's
+  `DBSIZE` sums each slot's persisted and WAL-buffered key count (`OneSlot.getAllKeyCount()`); why a deleted key
+  stays counted was not investigated here and needs its own review. The `WAIT` replies of that scenario are identical.
+- **`load-rdb` loads are serial by design:** a small load queued behind a large one waits for it. The parse thread is
+  a daemon and is not stopped when the server stops; a load still running then fails its writes once the slots are
+  cleaned up and reports an error to a client that is already gone.
+- **A replica that comes online during a blocked `WAIT` wakes it** only through a registry that existed when the wait
+  started; one created later (binlog turned on meanwhile) is not listened to.
+- `WAIT` with `timeout = 0` blocks forever while the count is out of reach, as in Redis (`~/ws/redis/src/replication.c`,
+  `blockForReplication`).
