@@ -16,7 +16,6 @@ import io.velo.ShardOpts;
 import io.velo.ShardServices;
 import io.velo.ShardStorage;
 import io.velo.SlotHub;
-import io.velo.CompressedValue;
 import io.velo.DictMap;
 import io.velo.WriteAttribution;
 import io.velo.persist.LocalPersist;
@@ -211,7 +210,7 @@ public class MyRDBVisitorEventListener implements EventListener {
 
                     track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
                             slotWithKeyHash.slot(),
-                            HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, CompressedValue.NO_EXPIRE))));
+                            HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, ttl))));
                 } else {
                     // the index replaces h_k_{key}, so accumulate all batches of the key
                     // and save once when the last batch arrives
@@ -236,7 +235,7 @@ public class MyRDBVisitorEventListener implements EventListener {
                         final short keysKeySlot = BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumberLocal).slot();
                         track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
                                 keysKeySlot,
-                                HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, CompressedValue.NO_EXPIRE))));
+                                HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, ttl))));
                     }
                 }
             } else if (event instanceof BatchedKeyStringValueTTLHash h) {
@@ -249,7 +248,7 @@ public class MyRDBVisitorEventListener implements EventListener {
 
                     track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
                             slotWithKeyHash.slot(),
-                            HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, CompressedValue.NO_EXPIRE))));
+                            HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, ttl))));
                 } else {
                     // the index replaces h_k_{key}, so accumulate all batches of the key
                     // and save once when the last batch arrives
@@ -260,6 +259,8 @@ public class MyRDBVisitorEventListener implements EventListener {
                     for (var entry : h.getValue().entrySet()) {
                         var field = Wal.keyString(entry.getKey());
                         rhk.add(field);
+                        // the aggregate reads filter the fields by the ttl cached in the index, not by the field cv
+                        rhk.putCachedExpireAt(field, entry.getValue().getExpires());
                         var fieldKey = RedisHashKeys.fieldKey(key, field);
 
                         var slotWithKeyHashThisField = BaseCommand.slot(fieldKey, slotNumber);
@@ -277,7 +278,7 @@ public class MyRDBVisitorEventListener implements EventListener {
                         final short keysKeySlot = BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumberLocal).slot();
                         track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
                                 keysKeySlot,
-                                HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, CompressedValue.NO_EXPIRE))));
+                                HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, ttl))));
                     }
                 }
             } else if (event instanceof BatchedKeyStringValueSet s) {
@@ -288,7 +289,7 @@ public class MyRDBVisitorEventListener implements EventListener {
                 final DictMap dictMapFinal = DictMap.getInstance();
                 track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
                         slotWithKeyHash.slot(),
-                        SGroup.saveRedisSet(rhk, slotWithKeyHash, ctx, optsLocal, dictMapFinal))));
+                        SGroup.saveRedisSet(rhk, slotWithKeyHash, ctx, optsLocal, dictMapFinal, false, ttl))));
             } else if (event instanceof BatchedKeyStringValueZSet z) {
                 var rz = new RedisZSet();
                 for (var entry : z.getValue()) {
@@ -297,7 +298,7 @@ public class MyRDBVisitorEventListener implements EventListener {
                 final DictMap dictMapFinal = DictMap.getInstance();
                 track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
                         slotWithKeyHash.slot(),
-                        ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, optsLocal, dictMapFinal))));
+                        ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, optsLocal, dictMapFinal, ttl))));
             } else {
                 isSkip = true;
             }

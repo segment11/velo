@@ -2,6 +2,7 @@ package io.velo.command
 
 import io.velo.ShardOwner
 import io.velo.SlotHub
+import com.moilioncircle.redis.replicator.rdb.datatype.ExpiredType
 import com.moilioncircle.redis.replicator.rdb.datatype.TTLValue
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueHash
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueTTLHash
@@ -1792,11 +1793,73 @@ port ${tmpPort}
         replyText(hGroup.execute("hget $bigSplitHashKey f0")) == 'v0'
         replyText(hGroup.execute("hget $bigSplitHashKey f10000")) == 'v10000'
 
+        when: 'bug 98.3: a split hash with per field ttls holds one expired field and one live field'
+        def fieldTtlListener = new MyRDBVisitorEventListener(lGroup)
+        String fieldTtlHashKey = 'h_not_hh_load-rdb-field-ttl'
+        def fieldTtlEvent = new BatchedKeyStringValueTTLHash()
+        fieldTtlEvent.key = fieldTtlHashKey.bytes
+        def fieldTtlValue = new TTLByteArrayMap()
+        fieldTtlValue.put('f_expired'.bytes, new TTLValue(System.currentTimeMillis() - 60_000L, 'v_expired'.bytes))
+        fieldTtlValue.put('f_live'.bytes, new TTLValue(System.currentTimeMillis() + 600_000L, 'v_live'.bytes))
+        fieldTtlEvent.value = fieldTtlValue
+        fieldTtlEvent.batch = 0
+        fieldTtlEvent.last = true
+        fieldTtlListener.onEvent(null, fieldTtlEvent)
+        then: 'the index carries the field ttls, so the expired field is not listed'
+        fieldTtlListener.awaitPendingWrites() == null
+        def fieldTtlIndex = RedisHashKeys.decode(inMemoryGetSet.getBuf(slot, RedisHashKeys.keysKey(fieldTtlHashKey), 0, 0L).cv().compressedData)
+        fieldTtlIndex.getCachedExpireAt('f_live') > System.currentTimeMillis()
+        fieldTtlIndex.getCachedExpireAt('f_expired') != CompressedValue.NO_EXPIRE
+        fieldTtlIndex.getCachedExpireAt('f_expired') < System.currentTimeMillis()
+        replyText(hGroup.execute("hgetall $fieldTtlHashKey")) == '[f_live v_live]'
+        replyText(hGroup.execute("hkeys $fieldTtlHashKey")) == '[f_live]'
+        replyText(hGroup.execute("hlen $fieldTtlHashKey")) == '1'
+        replyText(hGroup.execute("hscan $fieldTtlHashKey 0 novalues")) == '[0 [f_live]]'
+        replyText(hGroup.execute("httl $fieldTtlHashKey FIELDS 1 f_live")) ==~ /\[\d+\]/
+        replyText(hGroup.execute("httl $fieldTtlHashKey FIELDS 1 f_expired")) == '[-2]'
+
+        when: 'bug 98.3: a split hash, a member together hash, a set and a zset of the rdb carry an expiry'
+        long keyExpireAt = System.currentTimeMillis() + 600_000L
+        String splitKeyTtlHashKey = 'h_not_hh_load-rdb-key-ttl'
+        def keyTtlRdb = File.createTempFile('velo-load-rdb-key-ttl-', '.rdb')
+        keyTtlRdb.bytes = buildRdb([
+                [key: splitKeyTtlHashKey, type: 'hash', fields: [f1: 'v1'], expireAt: keyExpireAt],
+                [key: 'hash_load-rdb-key-ttl', type: 'hash', fields: [f1: 'v1'], expireAt: keyExpireAt],
+                [key: 'set_load-rdb-key-ttl', type: 'set', members: ['m1'], expireAt: keyExpireAt],
+                [key: 'zset_load-rdb-key-ttl', type: 'zset', members: ['z1'], expireAt: keyExpireAt],
+        ])
+        def keyTtlReply = resolveLoadRdb(lGroup.execute('load-rdb ' + keyTtlRdb.absolutePath), callerLoop)
+        then: 'the split hash index cv and every other container cv carry the key expiry'
+        (keyTtlReply as IntegerReply).integer == 4
+        Math.abs(inMemoryGetSet.getBuf(slot, RedisHashKeys.keysKey(splitKeyTtlHashKey), 0, 0L).cv().expireAt - keyExpireAt) <= 1000L
+        ((splitTGroup.execute('ttl hash_load-rdb-key-ttl') as IntegerReply).integer in 590L..600L)
+        ((splitTGroup.execute('ttl set_load-rdb-key-ttl') as IntegerReply).integer in 590L..600L)
+        ((splitTGroup.execute('ttl zset_load-rdb-key-ttl') as IntegerReply).integer in 590L..600L)
+        replyText(hGroup.execute("hget $splitKeyTtlHashKey f1")) == 'v1'
+
+        when: 'a member together hash with per field ttls carries a key expiry too'
+        def togetherTtlListener = new MyRDBVisitorEventListener(lGroup)
+        def togetherTtlEvent = new BatchedKeyStringValueTTLHash()
+        togetherTtlEvent.key = 'hash_load-rdb-field-ttl'.bytes
+        def togetherTtlValue = new TTLByteArrayMap()
+        togetherTtlValue.put('f_live'.bytes, new TTLValue(System.currentTimeMillis() + 600_000L, 'v_live'.bytes))
+        togetherTtlEvent.value = togetherTtlValue
+        togetherTtlEvent.expiredType = ExpiredType.MS
+        togetherTtlEvent.expiredValue = (Long) keyExpireAt
+        togetherTtlEvent.batch = 0
+        togetherTtlEvent.last = true
+        togetherTtlListener.onEvent(null, togetherTtlEvent)
+        then: 'the hash cv carries the key expiry and the field keeps its own ttl'
+        togetherTtlListener.awaitPendingWrites() == null
+        Math.abs(inMemoryGetSet.getBuf(slot, 'hash_load-rdb-field-ttl', 0, 0L).cv().expireAt - keyExpireAt) <= 1000L
+        RedisHH.decode(inMemoryGetSet.getBuf(slot, 'hash_load-rdb-field-ttl', 0, 0L).cv().compressedData).getExpireAt('f_live') > System.currentTimeMillis()
+
         cleanup:
         windowGate?.countDown()
         corruptRdb?.delete()
         splitHashRdb?.delete()
         bigSplitHashRdb?.delete()
+        keyTtlRdb?.delete()
         listRdb?.delete()
         ttlRdb?.delete()
         bigListRdb?.delete()
@@ -2199,24 +2262,67 @@ port ${tmpPort}
 
     /**
      * Builds a minimal RDB (version 11) that holds one hash key encoded as RDB_TYPE_HASH.
-     * The trailing CRC64 is not verified by redis-replicator.
      *
      * @param key    the hash key
      * @param fields the fields and values in order
      * @return the RDB file bytes
      */
     private static byte[] buildHashRdb(String key, Map<String, String> fields) {
+        return buildRdb([[key: key, type: 'hash', fields: fields]])
+    }
+
+    /**
+     * Builds a minimal RDB (version 11) from the given entries, the trailing CRC64 is not verified by redis-replicator.
+     * An entry is a map with {@code key}, {@code type} ({@code hash}, {@code set} or {@code zset}), {@code fields} or
+     * {@code members}, and an optional {@code expireAt} (the absolute expire time in millis).
+     *
+     * @param entries the keys of the rdb in order
+     * @return the RDB file bytes
+     */
+    private static byte[] buildRdb(List<Map> entries) {
         def out = new ByteArrayOutputStream()
         out.write('REDIS0011'.bytes)
         out.write(0xFE) // OP_SELECTDB
         writeRdbLen(out, 0)
 
-        out.write(0x04) // RDB_TYPE_HASH
-        writeRdbString(out, key.bytes)
-        writeRdbLen(out, fields.size())
-        fields.each { field, value ->
-            writeRdbString(out, field.bytes)
-            writeRdbString(out, value.bytes)
+        entries.each { entry ->
+            long expireAt = (entry.expireAt ?: 0L) as long
+            if (expireAt > 0) {
+                out.write(0xFC) // OP_EXPIRETIME_MS, 8 bytes little endian
+                for (int i = 0; i < 8; i++) {
+                    out.write((int) ((expireAt >> (i * 8)) & 0xff))
+                }
+            }
+            if (entry.type == 'hash') {
+                out.write(0x04) // RDB_TYPE_HASH
+                writeRdbString(out, entry.key.bytes)
+                writeRdbLen(out, entry.fields.size())
+                entry.fields.each { field, value ->
+                    writeRdbString(out, field.bytes)
+                    writeRdbString(out, value.bytes)
+                }
+            } else if (entry.type == 'set') {
+                out.write(0x02) // RDB_TYPE_SET
+                writeRdbString(out, entry.key.bytes)
+                writeRdbLen(out, entry.members.size())
+                entry.members.each { member ->
+                    writeRdbString(out, member.bytes)
+                }
+            } else if (entry.type == 'zset') {
+                out.write(0x05) // RDB_TYPE_ZSET_2
+                writeRdbString(out, entry.key.bytes)
+                writeRdbLen(out, entry.members.size())
+                entry.members.eachWithIndex { member, i ->
+                    writeRdbString(out, member.bytes)
+                    // the score is a binary double, 8 bytes little endian
+                    def scoreBits = Double.doubleToLongBits((double) (i + 1))
+                    for (int j = 0; j < 8; j++) {
+                        out.write((int) ((scoreBits >>> (j * 8)) & 0xff))
+                    }
+                }
+            } else {
+                throw new IllegalArgumentException('unsupported type ' + entry.type)
+            }
         }
 
         out.write(0xFF) // OP_EOF
