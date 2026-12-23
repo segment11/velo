@@ -7,9 +7,9 @@ import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.ShardOpts;
 import io.velo.ShardStorage;
-import io.velo.SocketInspector;
 import io.velo.SlotHub;
 import io.velo.Utils;
+import io.velo.WriteAttribution;
 import io.velo.dyn.CachedGroovyClassLoader;
 import io.velo.dyn.RefreshLoader;
 import io.velo.persist.Wal;
@@ -755,6 +755,8 @@ public class MGroup extends BaseCommand {
 
                 try {
                     var count = 0;
+                    // the source removals of a migrate without copy, one promise per removed key
+                    ArrayList<Promise<WriteAttribution>> removals = new ArrayList<>();
                     for (var p : promises) {
                         for (var d : p.getResult()) {
                             var one = list.get(d.index);
@@ -767,24 +769,32 @@ public class MGroup extends BaseCommand {
 
                             count++;
                             if (!isCopyFinal) {
-                                // the copy option keeps the key on the source instance
-                                // removeDelay must run on the key's owning slot worker thread:
-                                // this callback runs on the first key's worker (reactor path,
-                                // Promise.ofFuture bounce) or the last source's worker (fallback
-                                // path), so asyncExecute submits the removal to the owner
+                                // the copy option keeps the key on the source instance. The removal runs on the
+                                // key's owning slot worker and the reply waits for it, attributed on the request:
+                                // a pipelined WAIT after this MIGRATE has to see the removal's lsn like any write
                                 var slotWithKeyHash = one.slotWithKeyHash;
-                                SlotHub.post(slotWithKeyHash.slot(), fallback, ctx -> {
-                                    // fire-and-forget: there is no reply to carry the attribution, so the
-                                    // removal is attributed to the client's socket directly, on its net worker
-                                    var lsn = ShardStorage.removeDelay(ctx, opts, slotWithKeyHash);
-                                    SocketInspector.applyWriteAttributionOnNetWorker(opts.socket(), slotWithKeyHash.slot(), lsn);
-                                }, "MGroup.migrateCopyRemove");
+                                removals.add(SlotHub.invoke(slotWithKeyHash.slot(), fallback, ctx -> new WriteAttribution(
+                                        slotWithKeyHash.slot(),
+                                        ShardStorage.removeDelay(ctx, opts, slotWithKeyHash))));
                             }
                         }
                     }
 
                     var rr = count != 0 ? OKReply.INSTANCE : NOKEY_REPLY;
-                    asyncReply.complete(rr);
+                    Promises.all(removals).whenComplete((result, removalError) -> {
+                        if (removalError != null) {
+                            // a failed removal must be reported, the key would stay on the source instance
+                            log.error("Migrate remove source error={}", removalError.getMessage());
+                            asyncReply.completeExceptionally(Utils.wrapException("migrate", removalError));
+                            return;
+                        }
+                        // before asyncReply.complete: the completion publishes the attributions to the net worker
+                        for (var removal : removals) {
+                            var writeAttribution = removal.getResult();
+                            recordWrite(writeAttribution.slot(), writeAttribution.lsn());
+                        }
+                        asyncReply.complete(rr);
+                    });
                 } catch (Exception ex) {
                     // the destination instance replied with an error, the reply must be sent to the client
                     log.error("Migrate error={}", ex.getMessage());

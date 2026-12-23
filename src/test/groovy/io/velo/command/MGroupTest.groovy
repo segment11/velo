@@ -5,6 +5,7 @@ import io.activej.eventloop.Eventloop
 import io.velo.BaseCommand
 import io.velo.CompressedValue
 import io.velo.RequestHandler
+import io.velo.SlotHub
 import io.velo.SnowFlake
 import io.velo.Utils
 import io.velo.dyn.CachedGroovyClassLoader
@@ -14,6 +15,7 @@ import io.velo.mock.InMemoryGetSet
 import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.persist.OneSlot
+import io.velo.persist.ReadonlyException
 import io.velo.persist.Mock
 import io.velo.reply.*
 import io.velo.test.tools.RedisServer
@@ -22,8 +24,11 @@ import redis.clients.jedis.Jedis
 import spock.lang.Specification
 
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class MGroupTest extends Specification {
     def _MGroup = new MGroup(null, null, null)
@@ -435,6 +440,7 @@ class MGroupTest extends Specification {
         }
 
         def redisServer = new RedisServer('test-migrate').noSave().randomPort()
+        def harness = null
         Thread.start {
             redisServer.run()
         }
@@ -652,7 +658,8 @@ class MGroupTest extends Specification {
         inMemoryGetSet.put('f', cvF)
         mGroup.crossRequestWorker = true
         def crossNoCopyReply = mGroup.execute('migrate 127.0.0.1 ' + redisServer.port + ' "" 0 1000 KEYS f')
-        eventloopCurrent.run()
+        // the reply waits for the source removal on the owner, so this loop takes two continuations
+        resolveOnLoop(crossNoCopyReply, eventloopCurrent)
         then:
         crossNoCopyReply instanceof AsyncReply
         (crossNoCopyReply as AsyncReply).future.get(10, TimeUnit.SECONDS) == OKReply.INSTANCE
@@ -668,6 +675,7 @@ class MGroupTest extends Specification {
         then:
         crossCopyReply instanceof AsyncReply
         (crossCopyReply as AsyncReply).future.get(10, TimeUnit.SECONDS) == OKReply.INSTANCE
+
         inMemoryGetSet.getBuf(slot, 'g', 0, 0L) != null
 
         when: 'migrate with the auth option to a password protected destination'
@@ -832,7 +840,95 @@ class MGroupTest extends Specification {
         authClientsAfter == authClientsBefore
         selectClientsAfter == selectClientsBefore
 
+        when: 'a migrate without copy crosses workers and the owner of the source key is held right after the dump'
+        harness = new MultiWorkerTestHarness(2, (short) 2)
+        def localPersist = LocalPersist.instance
+        String srcKey = harness.keyForWorker(1, 'migrate-src')
+        def srcSlot = BaseCommand.slot(srcKey, 2 as short).slot()
+        harness.seedString(srcKey, 'src-value')
+        harness.runOnWorker(1) { localPersist.oneSlot(srcSlot).dynConfig.setBinlogOn(true) }
+        def holdGate = new CountDownLatch(1)
+        def holdRunning = new CountDownLatch(1)
+        long handoffsBefore = SlotHub.handoffCount()
+        harness.loops[1].execute {
+            // once the migrate handed its dump to this worker, the hold queues up right behind that dump
+            MultiWorkerTestHarness.awaitTrue({ SlotHub.handoffCount() > handoffsBefore }, 10)
+            harness.loops[1].execute {
+                holdRunning.countDown()
+                holdGate.await()
+            }
+        }
+        def crossGroup = new MGroup(null, null, null)
+        crossGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 2))
+        def crossData = ['migrate', '127.0.0.1', redisServer.port.toString(), '', '0', '1000', 'keys', srcKey]
+                .collect { it.bytes } as byte[][]
+        def crossRequest = new Request(crossData, false, false)
+        crossRequest.setSlotNumber((short) 2)
+        crossGroup.resetContext('migrate', crossData, null, crossRequest)
+        crossGroup.crossRequestWorker = true
+        def crossResult = new AtomicReference<CommandResult>()
+        def crossDone = new CountDownLatch(1)
+        harness.loops[0].execute {
+            def result = crossGroup.handle()
+            crossResult.set(result)
+            if (result instanceof AsyncReply) {
+                result.future.whenComplete { r, e -> crossDone.countDown() }
+            } else {
+                crossDone.countDown()
+            }
+        }
+        assert holdRunning.await(10, TimeUnit.SECONDS)
+
+        then: 'the reply waits for the source removal, which still waits for its held owner'
+        crossDone.await(300, TimeUnit.MILLISECONDS) == false
+
+        when: 'the owner is released'
+        holdGate.countDown()
+
+        then: 'the reply is OK, the source key is removed and its LSN is attributed on the request'
+        MultiWorkerTestHarness.awaitReply(crossResult.get(), 10) == OKReply.INSTANCE
+        harness.readStringOnOwner(srcKey) == null
+        def attributedLsns = [:]
+        if (crossRequest.writeLsn() > 0L) {
+            attributedLsns[crossRequest.writeSlot()] = crossRequest.writeLsn()
+        }
+        if (crossRequest.extraWrites() != null) {
+            crossRequest.extraWrites().each { attributedLsns[it.slot()] = it.lsn() }
+        }
+        def headLsn = new CompletableFuture<Long>()
+        harness.loops[1].execute { headLsn.complete(localPersist.oneSlot(srcSlot).seqBinlog.headLsn()) }
+        attributedLsns[srcSlot] == headLsn.get(5, TimeUnit.SECONDS)
+        attributedLsns[srcSlot] > 0L
+
+
+        when: 'the source slot is readonly, so the removal of a migrated key fails on its owner'
+        String readonlyKey = harness.keyForWorker(1, 'migrate-readonly')
+        def readonlySlot = BaseCommand.slot(readonlyKey, 2 as short).slot()
+        harness.seedString(readonlyKey, 'readonly-value')
+        harness.runOnWorker(1) { localPersist.oneSlot(readonlySlot).setReadonly(true) }
+        def readonlyGroup = new MGroup(null, null, null)
+        readonlyGroup.from(BaseCommand.mockAGroup((byte) 0, (byte) 2, (short) 2))
+        readonlyGroup.crossRequestWorker = true
+        def readonlyFailure = new AtomicReference<Throwable>()
+        def readonlyDone = new CountDownLatch(1)
+        harness.loops[0].execute {
+            def result = readonlyGroup.execute('migrate 127.0.0.1 ' + redisServer.port + ' "" 0 1000 KEYS ' + readonlyKey)
+            if (result instanceof AsyncReply) {
+                result.future.whenComplete { r, e -> readonlyFailure.set(e); readonlyDone.countDown() }
+            } else {
+                readonlyFailure.set(new IllegalStateException('unexpected sync reply ' + result))
+                readonlyDone.countDown()
+            }
+        }
+        assert readonlyDone.await(10, TimeUnit.SECONDS)
+
+        then: 'the failed removal is reported instead of an OK that leaves the key on the source'
+        readonlyFailure.get() != null
+        (readonlyFailure.get() instanceof ReadonlyException) ||
+                (readonlyFailure.get()?.cause instanceof ReadonlyException)
+
         cleanup:
+        harness?.stop()
         jedis.close()
         redisServer.stop()
         authJedis?.close()
@@ -871,6 +967,21 @@ class MGroupTest extends Specification {
                 }
             }
             return cv == null ? null : new OneSlot.BufOrCompressedValue(null, cv)
+        }
+    }
+
+    /**
+     * Pumps the calling thread's loop until an async command result completed, so every continuation bounced
+     * back to this thread runs, however many hops the command takes.
+     */
+    private static void resolveOnLoop(CommandResult result, Eventloop loop) {
+        if (result instanceof AsyncReply) {
+            def future = (result as AsyncReply).future
+            long deadline = System.currentTimeMillis() + 10_000
+            while (!future.isDone() && System.currentTimeMillis() < deadline) {
+                loop.run()
+                Thread.sleep(1)
+            }
         }
     }
 
