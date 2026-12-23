@@ -109,21 +109,16 @@ public class WGroup extends BaseCommand {
         var targets = new ArrayList<SlotTarget>();
         for (var entry : lastLsnBySlot.entrySet()) {
             var oneSlot = localPersist.oneSlot(entry.getKey());
-            if (oneSlot == null) {
-                continue;
-            }
-            if (oneSlot.isAsSlave()) {
+            if (oneSlot != null && oneSlot.isAsSlave()) {
                 return WAIT_REPLICA_ERROR;
             }
-            var registry = oneSlot.getDownstreamRegistry();
+            var registry = oneSlot == null ? null : oneSlot.getDownstreamRegistry();
             if (registry == null) {
-                continue;
+                // a released slot or a slot without a registry can never be caught up, so the intersection of
+                // the replicas caught up on every written slot is empty
+                return IntegerReply.REPLY_0;
             }
             targets.add(new SlotTarget(entry.getKey(), registry, entry.getValue()));
-        }
-        if (targets.isEmpty()) {
-            // nothing to wait for; the net worker clears the table when it writes this reply
-            return IntegerReply.REPLY_0;
         }
 
         var asyncReply = new AsyncReply();

@@ -382,6 +382,14 @@ class WGroupTest extends Specification {
         then: 'the reply is 0, the released slot has no replicas to wait for'
         releasedReply == IntegerReply.REPLY_0
 
+        when: 'one written slot was released while the other still has its caught up replica'
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn((short) 1, lsn1)
+        SocketInspector.createUserDataIfNotSet(socket).recordLastLsn((short) 0, lsn0)
+        def mixedReply = awaitReply(wGroup.execute('wait 1 100'))
+
+        then: 'no replica can be caught up on the released slot, so the intersection is empty and the reply is 0'
+        mixedReply == IntegerReply.REPLY_0
+
         cleanup:
         RoleController.resetForTest()
         eventloop.breakEventloop()
