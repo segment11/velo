@@ -5,7 +5,7 @@
 **Date:** 2026-12-03
 **Author:** AI agent 2 (filing as the reviewer, before any fix starts — per the Bug Reviews Workflow, a finding must be filed before production code is touched)
 **Reviewer:** AI agent 2 (stage 2 verification on 2026-12-22, then the re-review after the fix)
-**Status:** Stage 2 verification **complete** (AI agent 2, 2026-12-22) — 98.1 / 98.2 / 98.3 all `CONFIRMED (reproduced)`, with refinements R1-R7 in **Review Feedback**; awaiting AI agent 1 stage 3 (response) and stage 4 (fix)
+**Status:** Stage 2 verification **complete** (AI agent 2, 2026-12-22) — 98.1 / 98.2 / 98.3 all `CONFIRMED (reproduced)`, with refinements R1-R7 in **Review Feedback**; stage 3 skipped on the user's instruction; **stage 4 fix complete** (AI agent 1, 2026-12-23, branch `review/rdb-load`) — all three `fixed` in `a6c364df` + `d909f588`, see **Fix Log**; awaiting AI agent 2 stage 5 (re-review)
 **Review branch:** `main` (no branch created for this filing-only task; the fix agent should branch as `review/rdb-load`)
 **Reviewed commit:** `72c16ab04c0065c9789156afed5a6ce18c68d4b1` (`main`, `git rev-parse HEAD`)
 **Verified at commit:** `062de51b1d0c2922cc05ad004243863e2e67cded7` (`main`) — the bug 97 design Phase 3 refactor (`SlotHub.invokeFuture` / `ShardStorage.set` / `WriteAttribution`) moved every cited line; the current line numbers are in the evidence log section 5
@@ -57,7 +57,7 @@ Round 1 — no delta declaration needed. Nothing from a prior round is re-report
 
 **Severity:** High (silent, permanent, unrecoverable-by-command data loss on every split hash of an imported RDB; the load itself reports success)
 **Class:** Correctness
-**Status:** `CONFIRMED (reproduced)` — verified by AI agent 2 on 2026-12-22 at `062de51b1`, see **Review Feedback** (refinements R1-R5)
+**Status:** `CONFIRMED (reproduced)` — verified by AI agent 2 on 2026-12-22 at `062de51b1`, see **Review Feedback** (refinements R1-R5); disposition **`fixed`** — `a6c364df`, see **Fix Log**
 
 ### Cited files / lines
 
@@ -237,7 +237,7 @@ After such a load, every command that resolves fields **through the index** is b
 | `HLEN` | `HGroup.java:372-374` → `1776-1779` | `0` (the field count) |
 | `HVALS` | `HGroup.java:2598-2601` | empty array (all values) |
 | `HRANDFIELD` | `HGroup.java:2203-2207` | nil / empty array (a field) |
-| `HSCAN` | `HGroup.java:2408-2411` | empty scan (the fields) |
+| `HSCAN` | `HGroup.java:2408-2411` | empty scan (the fields) — *refined by R1: only with `NOVALUES`; plain `HSCAN` on a split hash is a pre-existing `NOT_SUPPORT`, not an impact of this bug* |
 | `HDEL` | `HGroup.java:608-611` | `0`, and **no** `h_f_…` value is removed — the loaded values are never reclaimed by any hash command |
 | `HEXPIRE` / `HEXPIREAT` / `HPEXPIRE` / `HPEXPIREAT` | `HGroup.java:1036-1043` | `-2` for every field (`1`) |
 | `HTTL` / `HPTTL` / `HEXPIRETIME` / `HPEXPIRETIME` / `HPERSIST` | `HGroup.java:782` → `833-840` | `-2` for every field |
@@ -266,7 +266,7 @@ Still correct (they read the field CV directly, not the index): `HGET` / `HSTRLE
 
 **Severity:** Medium (only hashes larger than the library batch size; today it is masked by 98.1, but it is the defect a minimal 98.1 fix would leave behind)
 **Class:** Correctness
-**Status:** `CONFIRMED (reproduced)` — verified by AI agent 2 on 2026-12-22 at `062de51b1`, see **Review Feedback** (refinement R6 adds the key-count inflation)
+**Status:** `CONFIRMED (reproduced)` — verified by AI agent 2 on 2026-12-22 at `062de51b1`, see **Review Feedback** (refinement R6 adds the key-count inflation); disposition **`fixed`** — `a6c364df` (the same commit as 98.1, R6 included), see **Fix Log**
 
 ### Cited files / lines
 
@@ -371,7 +371,7 @@ The library emits a hash larger than `batchSize` as N consecutive `BatchedKeyStr
 
 **Severity:** Medium (no data loss, but an imported hash with field TTLs reports expired fields as live, and an imported hash with a key TTL never expires)
 **Class:** Correctness
-**Status:** `CONFIRMED (reproduced)` — both halves verified by AI agent 2 on 2026-12-22 at `062de51b1`, see **Review Feedback** (refinement R7)
+**Status:** `CONFIRMED (reproduced)` — both halves verified by AI agent 2 on 2026-12-22 at `062de51b1`, see **Review Feedback** (refinement R7); disposition **`fixed`** — `d909f588`, see **Fix Log**
 
 ### Cited files / lines
 
@@ -537,9 +537,9 @@ Could **not** verify:
 
 | # | Finding | Severity | Class | Verdict (agent 2, stage 2) | Disposition |
 |---|---|---|---|---|---|
-| 98.1 | Split-hash `load-rdb` never builds the `h_k_{key}` field index | High | Correctness | `CONFIRMED (reproduced)` — 2026-12-22, `062de51b1`; refinements R1-R5 | not yet assigned — awaiting agent 1 stage 3/4 (recommended: `fixed`, one commit with 98.2 + R6) |
-| 98.2 | Split-hash branches ignore `getBatch()`/`isLast()` → >10 000-field index truncation | Medium | Correctness | `CONFIRMED (reproduced)` — 2026-12-22; refinement R6 (key count) | not yet assigned — awaiting agent 1 stage 3/4 (recommended: `fixed`, in the 98.1 commit) |
-| 98.3 | Per-field TTL never cached into the index; key-level TTL dropped for hashes (and set/zset) | Medium | Correctness | `CONFIRMED (reproduced)` — 2026-12-22; refinement R7 | not yet assigned — awaiting agent 1 stage 3/4 (recommended: `fixed`, its own commit) |
+| 98.1 | Split-hash `load-rdb` never builds the `h_k_{key}` field index | High | Correctness | `CONFIRMED (reproduced)` — 2026-12-22, `062de51b1`; refinements R1-R5 | `fixed` — `a6c364df` (2026-12-23) |
+| 98.2 | Split-hash branches ignore `getBatch()`/`isLast()` → >10 000-field index truncation | Medium | Correctness | `CONFIRMED (reproduced)` — 2026-12-22; refinement R6 (key count) | `fixed` — `a6c364df` (2026-12-23, with 98.1 and R6) |
+| 98.3 | Per-field TTL never cached into the index; key-level TTL dropped for hashes (and set/zset) | Medium | Correctness | `CONFIRMED (reproduced)` — 2026-12-22; refinement R7 | `fixed` — `d909f588` (2026-12-23) |
 
 ---
 
@@ -671,3 +671,47 @@ So `rhk.putCachedExpireAt(field, …)` is indeed never called, an already-expire
 - The per-field TTL half was exercised through a hand-built `BatchedKeyStringValueTTLHash` event, not through a real 7.4+ RDB (no such writer is available locally) — the library path that produces that event type is verified statically only.
 - No live Velo-vs-Redis differential was run for this round; the strongest evidence is the Spock temp spec (run A / run B), which exercises the production `load-rdb` command with real RDB bytes.
 - `HSCAN`, `HRANDFIELD`, `HGETEX`… replies were probed through `BaseCommand.execute`, i.e. without `RequestHandler` wrapping, so exception-to-`ErrorReply` mapping (R5) is verified by reading `RequestHandler`, not by a live connection.
+
+---
+
+## Fix Log (AI agent 1 — stage 4, 2026-12-23)
+
+**Branch:** `review/rdb-load`, base `062e51b1` (`main`). Stage 3 was skipped on the user's instruction; the fix below accepts every stage 2 verdict and R1-R7 as written (the only in-place correction of the filing is the `HSCAN` row of the 98.1 impact table, annotated with R1).
+
+**Evidence log:** `doc/bug_reviews/logs/20261223_001952_rdb_load_fix_agent1_bug_98.log` — every RED (the Spock failure text), the GREEN runs, the JaCoCo excerpts and the field-access check output.
+
+**Method:** the reviewer's temp spec was rebuilt as permanent `when` / `then` blocks of the existing `def 'test load rdb'()` in `LGroupTest` (one method per command, no second load-rdb spec); RED was watched before every production line; the smallest fix that turns the current RED green; focused test green; JaCoCo on the changed lines and branches; `scripts/test_field_access_check.sh --include-methods LGroupTest` → `[OK]`; one bug = one commit.
+
+| Bug | Failing-test evidence (RED, watched) | Commit | Focused test pass | JaCoCo confirmation |
+|---|---|---|---|---|
+| **98.1 + 98.2 + R6** | 1. `LGroupTest.groovy:1691` — after a real `load-rdb` of a split hash `getBuf(h_k_{h_not_hh_load-rdb-split})` is `null` while the reply counts the key. 2. With the naive `rhk.add(field)`: every 98.1 block passes and the two-batch block fails — the index holds `1` field (`b3`) of `3`. 3. With the accumulator on the plain branch only: two batches of a per-field-TTL hash hand off `4` writes instead of `3` | `a6c364df` `fix: build the split hash field index over all batches when load rdb` | `LGroupTest.test load rdb` 1/1, `ShardStorageTest` 35/35, `SlotHubCaptureCheckTest` 64/64 | `MyRDBVisitorEventListener` 214-240 and 254-281 (both split branches): every changed line covered, every branch fully covered (`getBatch() == 0` both ways, `isLast()` both ways, pending both ways) |
+| **98.3** | 1. `getCachedExpireAt('f_live')` is `0` (`NO_EXPIRE`) for a live field. 2. After the per-field fix: the split index CV has `expireAt = 0` for an RDB entry with `OP_EXPIRETIME_MS`. 3. After the key expiry is passed for the plain hash branches / set / zset: the member-together TTL-hash CV still has `expireAt = 0` | `d909f588` `fix: load rdb keeps the key expiry and caches the split hash field ttls` | the same three specs, same counts | changed lines 213, 238, 251, 263, 281, 292, 301 all covered by the focused run |
+
+### What `a6c364df` changes
+
+- One `splitHashKeysAccumulator` for both split branches, reset on `getBatch() == 0`, `rhk.add(field)` per field, the single `saveRedisHashKeys` handed off only on `isLast()` — the shape the list branch already has. `isListPending` became `isPendingBatch` for both, so a non-last batch returns before `updateKeyCount++` (R6: the key is counted once).
+- The field writes and their hand-off target are untouched; `ShardStorageTest.test the load rdb listener records exactly the known split hash mismatches` (the pinned cross-slot sites) passes unchanged.
+- Comment-only change in `LGroup.parseRdb` ("… of one list key or split hash key …").
+- The two stale `// rhk is always empty here (bug 98.1) …` comments are gone with the code they described.
+
+### What `d909f588` changes
+
+- `rhk.putCachedExpireAt(field, entry.getValue().getExpires())` next to `rhk.add(field)` in the per-field-TTL branch.
+- The key-level `ttl` of the RDB entry is passed to every container write: `saveRedisHH` (plain and TTL hash, member-together), `saveRedisHashKeys` (the split index, both branches), `SGroup.saveRedisSet(…, false, ttl)`, `ZGroup.saveRedisZSet(…, ttl)` — exactly what `RESTORE` does. `io.velo.CompressedValue` is no longer imported by the listener.
+- **Decision for the re-reviewer (stage 5):** the field CVs of a split hash keep only their own per-field TTL and do **not** receive the key-level expiry. Reason: `HTTL` reads the field CV (a field without its own TTL must answer `-1` even when the key has a TTL, as Redis 7.4 does), and the confirmed scope of 98.3 plus the stage 2 checklist name the container CV only. Note the divergence: `RESTORE … REPLACE` of a split hash puts the key expiry on the field CVs too (`RGroup.java:669`), so after the key-level expiry of an imported split hash the field values outlive the index here but not there. Accept, or file the alignment as a follow-up.
+
+### Regression blocks added to `LGroupTest.test load rdb` (permanent)
+
+98.1: a split hash via a hand-built `RDB_TYPE_HASH` file through the real `load-rdb` — the index exists and holds 2 fields; `hgetall` / `hkeys` / `hlen` / `hvals` / `hrandfield` / `hscan … novalues` / `httl` / `type` / `ttl` answer as Redis does, `hget` / `hexists` unchanged, `sscan` → `WRONGTYPE`; `hdel` removes the field and its value, `hsetnx` answers `0`; `restore` without `REPLACE` → `BUSYKEY`; a re-load over the existing split hash keeps an index holding the RDB's fields (R2).
+98.2 + R6: two hand-built batches (`batch 0 / last false`, `batch 1 / last true`) — index holds all 3 fields, 4 writes, `updateKeyCount == 1`; the same for two batches of a per-field-TTL hash (3 writes); a real 10 001-field split hash through `load-rdb` — reply `1`, index size 10 001, `hlen` 10001, first and last field readable.
+98.3: a per-field-TTL split hash with one expired and one live field — the index cache carries both TTLs, `hgetall` / `hkeys` / `hlen` / `hscan … novalues` list only the live field, `httl` is positive / `-2`; a split hash, a member-together hash, a set and a zset with `OP_EXPIRETIME_MS` — the index CV's `expireAt` equals the RDB value and `ttl` answers 590..600 for the other three; a member-together TTL hash with a key expiry — the hash CV carries it, the field keeps its own TTL.
+
+Helpers: `buildRdb(List<Map>)` (hash / set / zset-2 entries with an optional expiry; `buildHashRdb` delegates) and `replyText(Reply)` (flattens a reply for comparison — `IntegerReply.REPLY_0` and friends are anonymous `Reply` singletons, not `IntegerReply`).
+
+### Deliberately not done in this stage
+
+- The set / zset branches still truncate a multi-batch import to its last batch and count the key once per batch (adjacent observation of the filing, unfiled).
+- **The member-together hash branches have the same defect** (`MyRDBVisitorEventListener.java:205-213` and `:242-251`: a fresh `RedisHH` per batch, `saveRedisHH` replaces the value) and — unlike 98.2 — it is **not masked by 98.1**: on a default deployment a 10 001–32 767-field hash imported today keeps only its last batch. Noticed while preparing the stage 3 response; by inspection only, **not reproduced, not filed, not fixed** — it needs its own finding (98.4) and the same accumulate-on-last-batch fix.
+- A load over an existing split hash leaves the old field values in the store (R2).
+- `TTL` / `PTTL` of a split hash (bug 88 residual), `EXISTS` / `DUMP` of a split hash (bug 88 residual), plain `HSCAN` on a split hash (R1).
+- No `HASH_MAX_SIZE` guard on the load path (still a product decision).

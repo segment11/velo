@@ -57,6 +57,12 @@ reply comes after the last write: the number of loaded keys, or the error of the
 exception on the parse thread is reported, not swallowed. Every written slot is attributed on the request before the
 reply completes, so a `WAIT` of the same client covers the loaded keys.
 
+A key larger than the replicator's batch size (10 000 entries) arrives as several consecutive batched events. The
+listener accumulates the batches of one list or split hash key and writes once on the last batch, so the key is
+written whole and counted once. A split hash stores every field value under its `h_f_` key, then the field index
+`h_k_` once with the fields of all batches and their cached per-field TTLs; the key-level expiry of the RDB entry is
+written on every container — the member-together hash, the split hash index, the set and the zset.
+
 ## Related Documents
 
 - [Type System](/home/kerry/ws/velo/doc/design/03_type_system_design.md)

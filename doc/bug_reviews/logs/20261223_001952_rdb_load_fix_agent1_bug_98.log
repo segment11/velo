@@ -1,0 +1,409 @@
+# Bug 98 - `load-rdb` split-hash index (MyRDBVisitorEventListener + HGroup.saveRedisHashKeys + RedisHashKeys)
+# AI agent 1 - stage 4 FIX evidence (round 1)
+# Date: 2026-12-23 00:00-00:20 PST (the jvm timestamps in the xml reports are UTC: 07:55-08:20Z)
+# branch: review/rdb-load, base 062e51b1 (main)
+# report: doc/bug_reviews/bug_98_rdb_load_split_hash_keys_review_round_1.md (stage 2 verdicts: 3/3 CONFIRMED (reproduced))
+# method: TDD per bug - the reviewer's temp spec rebuilt as permanent when/then blocks of the existing
+#         `def 'test load rdb'()` in LGroupTest (one method per command, no second load-rdb spec),
+#         RED watched before every production line, minimal fix, focused test green, JaCoCo on the changed
+#         lines and branches, scripts/test_field_access_check.sh at 0, one bug = one commit
+#
+# commits
+#   e1da9691  docs: add the bug 98 report and the stage 2 verification evidence
+#   a6c364df  fix: build the split hash field index over all batches when load rdb      (98.1 + 98.2 + R6)
+#   d909f588  fix: load rdb keeps the key expiry and caches the split hash field ttls   (98.3)
+
+## Fix Log
+
+| bug | RED watched | commit | focused test green | JaCoCo |
+|---|---|---|---|---|
+| 98.1 + 98.2 + R6 | 1.1 index key absent after a real load-rdb (section 1.1); 1.2 with the naive `rhk.add(field)` the two-batch index holds 1 of 3 fields (section 1.2); 1.3 the per field ttl branch hands off 4 writes instead of 3 for two batches (section 1.3) | `a6c364df` | LGroupTest.test load rdb 1/1, ShardStorageTest 35/35, SlotHubCaptureCheckTest 64/64 (section 1.5) | MyRDBVisitorEventListener 214-240 and 254-281: every changed line covered, every branch fully covered (section 1.6) |
+| 98.3 | 2.1 the index cache of the live field is NO_EXPIRE (section 2.1); 2.2 the split index cv carries no key expiry (section 2.2); 2.3 the member together ttl hash cv carries no key expiry (section 2.3) | `d909f588` | the same three specs green (section 2.5) | changed lines 213, 238, 251, 263, 281, 292, 301 all covered (section 2.6) |
+
+## 1. Commit a6c364df - 98.1 + 98.2 + R6
+
+```
+a6c364df fix: build the split hash field index over all batches when load rdb (kerry, 2026-12-23)
+
+ src/main/java/io/velo/command/LGroup.java          |   2 +-
+ .../io/velo/command/MyRDBVisitorEventListener.java |  60 ++++---
+ src/test/groovy/io/velo/command/LGroupTest.groovy  | 181 +++++++++++++++++++++
+ 3 files changed, 223 insertions(+), 20 deletions(-)
+```
+
+### 1.1 RED - HEAD production (062e51b1) + the new regression blocks
+
+```
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb"
+  LGroupTest > test load rdb FAILED
+  BUILD FAILED in 10s
+
+LGroupTest.groovy:1691
+type: org.spockframework.runtime.ConditionNotSatisfiedError
+Condition not satisfied:
+
+inMemoryGetSet.getBuf(slot, RedisHashKeys.keysKey(splitHashKey), 0, 0L) != null
+|              |      |     |             |       |                     |
+|              null   0     |             |       |                     false
+|                           |             |       h_not_hh_load-rdb-split
+|                           |             h_k_{h_not_hh_load-rdb-split}
+|                           class io.velo.type.RedisHashKeys
+<io.velo.mock.InMemoryGetSet@7a845f91 map=inaccessible>
+```
+
+### 1.2 RED - the naive one line fix (`rhk.add(field)` in both per field loops), nothing else
+
+```
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb"
+  LGroupTest > test load rdb FAILED
+  BUILD FAILED in 14s
+
+every 98.1 block above it passes now, the two-batch block fails - the index keeps only the last batch (b3):
+type: org.spockframework.runtime.SpockComparisonFailure
+Condition not satisfied:
+
+RedisHashKeys.decode(inMemoryGetSet.getBuf(slot, RedisHashKeys.keysKey(batchedHashKey), 0, 0L).cv().compressedData).size() == 3
+|             |      |              |      |     |             |       |                       |    |               |      |
+|             |      |              |      0     |             |       |                       |    |               1      false
+|             |      |              |            |             |       |                       |    [0, 1, 0, 0, 0, 0, 0, 0, 0, 12, -2, -62, -51, 103, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 98, 51]
+|             |      |              |            |             |       |                       CompressedValue{seq=405416493342396420, expireAt=0, dictSeqOrSpType=-1024, keyHash=-7484320767623801644, compressedLength=26}
+|             |      |              |            |             |       h_not_hh_load-rdb-batched
+|             |      |              |            |             h_k_{h_not_hh_load-rdb-batched}
+|             |      |              |            class io.velo.type.RedisHashKeys
+|             |      |              BufOrCompressedValue[buf=null, cv=CompressedValue{seq=405416493342396420, expireAt=0, dictSeqOrSpType=-1024, keyHash=-7484320767623801644, compressedLength=26}]
+|             |      <io.velo.mock.InMemoryGetSet@5b0ddbcf map=inaccessible>
+|             <io.velo.type.RedisHashKeys@4ba61340 set=inaccessible expireAtByField=inaccessible>
+class io.velo.type.RedisHashKeys
+```
+
+### 1.3 RED - the accumulator applied to the plain hash branch only, the per field ttl branch still at its parent shape
+
+```
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb"
+  LGroupTest > test load rdb FAILED
+  BUILD FAILED in 11s
+
+two batches of a per field ttl hash hand off two index writes (4 writes) instead of one (3):
+type: org.spockframework.runtime.SpockComparisonFailure
+Condition not satisfied:
+
+ttlBatchListener.submittedWriteCount() == 3
+|                |                     |
+|                4                     false
+```
+
+### 1.4 The fix
+
+One accumulator for both split branches, reset on `batch == 0`, saved with the index on the last batch, the key counted
+once - the shape the list branch already has (`isListPending` became `isPendingBatch` for both):
+
+```java
+                    // the index replaces h_k_{key}, so accumulate all batches of the key
+                    // and save once when the last batch arrives
+                    if (h.getBatch() == 0) {
+                        splitHashKeysAccumulator = new RedisHashKeys();
+                    }
+                    var rhk = splitHashKeysAccumulator;
+                    for (var entry : h.getValue().entrySet()) {
+                        var field = Wal.keyString(entry.getKey());
+                        rhk.add(field);
+                        ...
+                    }
+                    isPendingBatch = !h.isLast();
+                    if (!isPendingBatch) {
+                        splitHashKeysAccumulator = null;
+                        ... HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, ...)
+                    }
+```
+
+The field writes and their hand-off target are untouched (the cross slot dispatch of a split hash field is a pinned
+bug 97 design decision, `ShardStorageTest.test the load rdb listener records exactly the known split hash mismatches`
+still passes unchanged).
+
+### 1.5 GREEN
+
+```
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb" --tests "io.velo.ShardStorageTest" --tests "io.velo.SlotHubCaptureCheckTest"
+  BUILD SUCCESSFUL in 36s
+  io.velo.command.LGroupTest  tests=1  failures=0 errors=0
+  io.velo.ShardStorageTest    tests=35 failures=0 errors=0
+  io.velo.SlotHubCaptureCheckTest tests=64 failures=0 errors=0
+
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb"     # focused run for the JaCoCo evidence
+  BUILD SUCCESSFUL in 3s
+
+$ scripts/test_field_access_check.sh --include-methods LGroupTest
+  [OK] No non-accessible field/property accesses found.
+```
+
+### 1.6 JaCoCo after the focused run
+
+```
+$ python3 scripts/jacoco_cover.py io.velo.command.MyRDBVisitorEventListener 214 240 --src
+Lines: 21 | Covered: 21 | Partial: 0 | Not-covered: 0
+Branches: 4 lines with branches, 4 fully covered
+
+Line  Status  Branch  Source
+----------------------------
+  214  ✓ covered         HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, CompressedValue.NO_EXPIRE))));
+  215  ✓ covered         } else {
+  218  ✓ covered       All 2 branches covered.  if (h.getBatch() == 0) {
+  219  ✓ covered         splitHashKeysAccumulator = new RedisHashKeys();
+  221  ✓ covered         var rhk = splitHashKeysAccumulator;
+  222  ✓ covered       All 2 branches covered.  for (var entry : h.getValue().entrySet()) {
+  223  ✓ covered         var field = Wal.keyString(entry.getKey());
+  224  ✓ covered         rhk.add(field);
+  225  ✓ covered         var fieldKey = RedisHashKeys.fieldKey(key, field);
+  227  ✓ covered         var slotWithKeyHashThisField = BaseCommand.slot(fieldKey, slotNumber);
+  228  ✓ covered         track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
+  229  ✓ covered         slotWithKeyHashThisField.slot(),
+  230  ✓ covered         ShardStorage.set(ctx, optsLocal, entry.getValue(), slotWithKeyHashThisField, 0, 0L, false))));
+  231  ✓ covered         }
+  232  ✓ covered       All 2 branches covered.  isPendingBatch = !h.isLast();
+  233  ✓ covered       All 2 branches covered.  if (!isPendingBatch) {
+  234  ✓ covered         splitHashKeysAccumulator = null;
+  235  ✓ covered         final short slotNumberLocal = this.slotNumber;
+  236  ✓ covered         final short keysKeySlot = BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumberLocal).slot();
+  237  ✓ covered         track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
+  239  ✓ covered         HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, CompressedValue.NO_EXPIRE))));
+
+
+$ python3 scripts/jacoco_cover.py io.velo.command.MyRDBVisitorEventListener 254 281 --src
+Lines: 21 | Covered: 21 | Partial: 0 | Not-covered: 0
+Branches: 4 lines with branches, 4 fully covered
+
+Line  Status  Branch  Source
+----------------------------
+  256  ✓ covered       All 2 branches covered.  if (h.getBatch() == 0) {
+  257  ✓ covered         splitHashKeysAccumulator = new RedisHashKeys();
+  259  ✓ covered         var rhk = splitHashKeysAccumulator;
+  260  ✓ covered       All 2 branches covered.  for (var entry : h.getValue().entrySet()) {
+  261  ✓ covered         var field = Wal.keyString(entry.getKey());
+  262  ✓ covered         rhk.add(field);
+  263  ✓ covered         var fieldKey = RedisHashKeys.fieldKey(key, field);
+  265  ✓ covered         var slotWithKeyHashThisField = BaseCommand.slot(fieldKey, slotNumber);
+  266  ✓ covered         track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> {
+  267  ✓ covered         var ttlValue = entry.getValue();
+  268  ✓ covered         return new WriteAttribution(slotWithKeyHashThisField.slot(),
+  269  ✓ covered         ShardStorage.set(ctx, optsLocal, ttlValue.getValue(), slotWithKeyHashThisField, 0,
+  270  ✓ covered         ttlValue.getExpires(), false));
+  272  ✓ covered         }
+  273  ✓ covered       All 2 branches covered.  isPendingBatch = !h.isLast();
+  274  ✓ covered       All 2 branches covered.  if (!isPendingBatch) {
+  275  ✓ covered         splitHashKeysAccumulator = null;
+  276  ✓ covered         final short slotNumberLocal = this.slotNumber;
+  277  ✓ covered         final short keysKeySlot = BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumberLocal).slot();
+  278  ✓ covered         track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
+  280  ✓ covered         HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, CompressedValue.NO_EXPIRE))));
+
+
+$ python3 scripts/jacoco_cover.py io.velo.command.MyRDBVisitorEventListener 1 320   (whole class)
+Lines: 155 | Covered: 151 | Partial: 2 | Not-covered: 2
+Branches: 33 lines with branches, 31 fully covered
+  (the 2 partial + 2 not covered lines of the whole class are 292, 302, 309, 310 - the zset / isSkip tail this fix does not touch)
+```
+
+## 2. Commit d909f588 - 98.3
+
+```
+d909f588 fix: load rdb keeps the key expiry and caches the split hash field ttls (kerry, 2026-12-23)
+
+ .../io/velo/command/MyRDBVisitorEventListener.java |  15 +--
+ src/test/groovy/io/velo/command/LGroupTest.groovy  | 120 +++++++++++++++++++--
+ 2 files changed, 121 insertions(+), 14 deletions(-)
+```
+
+### 2.1 RED - production at a6c364df + the new 98.3 blocks
+
+```
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb"
+  LGroupTest > test load rdb FAILED
+  BUILD FAILED in 9s
+
+type: org.spockframework.runtime.ConditionNotSatisfiedError
+Condition not satisfied:
+
+fieldTtlIndex.getCachedExpireAt('f_live') > System.currentTimeMillis()
+|             |                           | |      |
+|             0                           | |      1798013663788
+|                                         | class java.lang.System
+|                                         false
+```
+
+### 2.2 RED - after the minimal fix for 2.1 (`rhk.putCachedExpireAt(field, entry.getValue().getExpires())`)
+
+```
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb"
+  LGroupTest > test load rdb FAILED
+  BUILD FAILED in 11s
+
+type: org.spockframework.runtime.ConditionNotSatisfiedError
+Condition not satisfied:
+```
+
+### 2.3 RED - after the key expiry is passed for the plain hash branches, the set and the zset (one site left on purpose)
+
+```
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb"
+  LGroupTest > test load rdb FAILED
+  BUILD FAILED in 10s
+
+type: org.spockframework.runtime.ConditionNotSatisfiedError
+Condition not satisfied:
+```
+
+(A first attempt at this run failed on `600L in 590..600` - Groovy's IntRange does not contain a Long and
+`IntegerReply.integer` is a long - an assertion bug, not a code signal; the three ttl assertions use `590L..600L`.)
+
+### 2.4 The fix
+
+```diff
+-                            HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, CompressedValue.NO_EXPIRE))));
++                            HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, ttl))));          (x2: plain + per field ttl hash)
+-                                HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, CompressedValue.NO_EXPIRE))));
++                                HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, ttl)));  (x2)
++                        // the aggregate reads filter the fields by the ttl cached in the index, not by the field cv
++                        rhk.putCachedExpireAt(field, entry.getValue().getExpires());
+-                        SGroup.saveRedisSet(rhk, slotWithKeyHash, ctx, optsLocal, dictMapFinal))));
++                        SGroup.saveRedisSet(rhk, slotWithKeyHash, ctx, optsLocal, dictMapFinal, false, ttl))));
+-                        ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, optsLocal, dictMapFinal))));
++                        ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, optsLocal, dictMapFinal, ttl))));
+-import io.velo.CompressedValue;   (unused afterwards)
+```
+
+The field cvs of a split hash keep their own per field ttl and do not get the key expiry: `HTTL` reads the field cv,
+and the confirmed scope (98.3 + the stage 2 checklist) is the container cv - the index, the member together hash,
+the set and the zset. No claim is made about the `TTL` / `PTTL` reply of a split hash (bug 88 residual).
+
+### 2.5 GREEN
+
+```
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb" --tests "io.velo.ShardStorageTest" --tests "io.velo.SlotHubCaptureCheckTest"
+  BUILD SUCCESSFUL in 48s
+  io.velo.command.LGroupTest  tests=1  failures=0 errors=0
+  io.velo.ShardStorageTest    tests=35 failures=0 errors=0
+  io.velo.SlotHubCaptureCheckTest tests=64 failures=0 errors=0
+
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb"     # focused run for the JaCoCo evidence
+  BUILD SUCCESSFUL in 3s
+
+$ scripts/test_field_access_check.sh --include-methods LGroupTest
+  [OK] No non-accessible field/property accesses found.
+```
+
+### 2.6 JaCoCo after the focused run - every changed line
+
+```
+----------------------------
+  208  ✓ covered         rhh.put(Wal.keyString(entry.getKey()), entry.getValue());
+  209  ✓ covered         }
+  211  ✓ covered         track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
+  212  ✓ covered         slotWithKeyHash.slot(),
+  213  ✓ covered         HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, ttl))));
+  214  ✓ covered         } else {
+----------------------------
+  236  ✓ covered         track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
+  238  ✓ covered         HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, ttl))));
+  240  ✓ covered         }
+----------------------------
+  250  ✓ covered         slotWithKeyHash.slot(),
+  251  ✓ covered         HGroup.saveRedisHH(ctx, optsLocal, rhh, slotWithKeyHash, ttl))));
+  252  ✓ covered         } else {
+----------------------------
+  264  ✓ covered         var fieldKey = RedisHashKeys.fieldKey(key, field);
+  266  ✓ covered         var slotWithKeyHashThisField = BaseCommand.slot(fieldKey, slotNumber);
+----------------------------
+  278  ✓ covered         final short keysKeySlot = BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumberLocal).slot();
+  279  ✓ covered         track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
+  281  ✓ covered         HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, ttl))));
+Line  Status  Branch  Source
+----------------------------
+  286  ✓ covered       All 2 branches covered.  for (var memberBytes : s.getValue()) {
+  287  ✓ covered         rhk.add(new String(memberBytes));
+  288  ✓ covered         }
+  289  ✓ covered         final DictMap dictMapFinal = DictMap.getInstance();
+  290  ✓ covered         track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
+  291  ✓ covered         slotWithKeyHash.slot(),
+  292  ✓ covered         SGroup.saveRedisSet(rhk, slotWithKeyHash, ctx, optsLocal, dictMapFinal, false, ttl))));
+  293  ~ partial       1 of 2 branches missed.  } else if (event instanceof BatchedKeyStringValueZSet z) {
+  294  ✓ covered         var rz = new RedisZSet();
+  295  ✓ covered       All 2 branches covered.  for (var entry : z.getValue()) {
+  296  ✓ covered         rz.add(entry.getScore(), new String(entry.getElement()));
+  297  ✓ covered         }
+  298  ✓ covered         final DictMap dictMapFinal = DictMap.getInstance();
+  299  ✓ covered         track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
+  300  ✓ covered         slotWithKeyHash.slot(),
+Partial lines: 293
+Lines: 156 | Covered: 152 | Partial: 2 | Not-covered: 2
+Branches: 33 lines with branches, 31 fully covered
+
+$ python3 scripts/jacoco_cover.py io.velo.command.MyRDBVisitorEventListener 258 266 --src
+Lines: 7 | Covered: 7 | Partial: 0 | Not-covered: 0
+Branches: 1 lines with branches, 1 fully covered
+Line  Status  Branch  Source
+----------------------------
+  258  ✓ covered         var rhk = splitHashKeysAccumulator;
+  259  ✓ covered       All 2 branches covered.  for (var entry : h.getValue().entrySet()) {
+  260  ✓ covered         var field = Wal.keyString(entry.getKey());
+  261  ✓ covered         rhk.add(field);
+  263  ✓ covered         rhk.putCachedExpireAt(field, entry.getValue().getExpires());
+  264  ✓ covered         var fieldKey = RedisHashKeys.fieldKey(key, field);
+  266  ✓ covered         var slotWithKeyHashThisField = BaseCommand.slot(fieldKey, slotNumber);
+$ python3 scripts/jacoco_cover.py io.velo.command.MyRDBVisitorEventListener 299 303 --src
+Lines: 5 | Covered: 4 | Partial: 0 | Not-covered: 1
+Line  Status  Branch  Source
+----------------------------
+  299  ✓ covered         track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
+  300  ✓ covered         slotWithKeyHash.slot(),
+  301  ✓ covered         ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, optsLocal, dictMapFinal, ttl))));
+  302  ✓ covered         } else {
+  303  ✗ not-covered     isSkip = true;
+Not-covered lines: 303
+```
+
+## 2b. Independent RED re-derivation with the final test file (what the re-review does)
+
+Only the production file is reverted to the parent of each commit, LGroupTest stays as committed in d909f588:
+
+```
+$ git checkout 062e51b1 -- src/main/java/io/velo/command/MyRDBVisitorEventListener.java      # parent of a6c364df
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb"
+  BUILD FAILED in 10s
+  Condition not satisfied:
+
+  inMemoryGetSet.getBuf(slot, RedisHashKeys.keysKey(splitHashKey), 0, 0L) != null
+
+$ git checkout a6c364df -- src/main/java/io/velo/command/MyRDBVisitorEventListener.java      # parent of d909f588
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb"
+  BUILD FAILED in 11s
+  Condition not satisfied:
+
+  fieldTtlIndex.getCachedExpireAt('f_live') > System.currentTimeMillis()
+
+$ git checkout d909f588 -- src/main/java/io/velo/command/MyRDBVisitorEventListener.java      # restored, identical
+```
+
+## 2c. Final state at d909f588
+
+```
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb" --tests "io.velo.ShardStorageTest" --tests "io.velo.SlotHubCaptureCheckTest"
+  BUILD SUCCESSFUL in 44s
+  io.velo.command.LGroupTest        tests=1  failures=0 errors=0
+  io.velo.ShardStorageTest          tests=35 failures=0 errors=0
+  io.velo.SlotHubCaptureCheckTest   tests=64 failures=0 errors=0
+
+$ python3 scripts/jacoco_cover.py io.velo.command.MyRDBVisitorEventListener 205 303
+  Lines: 83 | Covered: 81 | Partial: 1 | Not-covered: 1
+  Branches: 17 lines with branches, 16 fully covered
+    293  ~ partial   } else if (event instanceof BatchedKeyStringValueZSet z) {   (the unknown type arm)
+    303  ✗ not-covered   isSkip = true;
+  both untouched by this fix
+```
+
+## 3. Not done in this stage (deliberately out of scope, see the report)
+
+- the set / zset branches still truncate a multi-batch import to its last batch and count the key once per batch
+- the member together hash branches have the same shape (a fresh RedisHH per batch, `saveRedisHH` replaces the value) -
+  noticed while preparing the stage 3 response, not reproduced, not filed
+- a load over an existing split hash leaves the old field values in the store (R2)
+- `TTL` / `PTTL` of a split hash, `EXISTS` / `DUMP` of a split hash (bug 88 residual), plain `HSCAN` of a split hash
