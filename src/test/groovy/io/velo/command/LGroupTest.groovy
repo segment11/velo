@@ -4,7 +4,10 @@ import io.velo.ShardOwner
 import io.velo.SlotHub
 import com.moilioncircle.redis.replicator.rdb.datatype.ExpiredType
 import com.moilioncircle.redis.replicator.rdb.datatype.TTLValue
+import com.moilioncircle.redis.replicator.rdb.datatype.ZSetEntry
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueHash
+import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueSet
+import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueZSet
 import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueTTLHash
 import com.moilioncircle.redis.replicator.util.TTLByteArrayMap
 import io.activej.eventloop.Eventloop
@@ -1683,6 +1686,9 @@ port ${tmpPort}
         def sGroup = new SGroup(null, null, null)
         sGroup.byPassGetSet = inMemoryGetSet
         sGroup.from(BaseCommand.mockAGroup())
+        def zGroup = new ZGroup(null, null, null)
+        zGroup.byPassGetSet = inMemoryGetSet
+        zGroup.from(BaseCommand.mockAGroup())
         String splitHashKey = 'h_not_hh_load-rdb-split'
         def splitHashRdb = File.createTempFile('velo-load-rdb-split-hash-', '.rdb')
         splitHashRdb.bytes = buildHashRdb(splitHashKey, [f1: 'v1', f2: 'v2'])
@@ -1963,6 +1969,51 @@ port ${tmpPort}
         replyText(hGroup.execute("hget $bigTogetherHashKey f0")) == 'v0'
         replyText(hGroup.execute("hget $bigTogetherHashKey f10000")) == 'v10000'
 
+        when: 'bug 98.5: a set and a zset are delivered as two consecutive batches'
+        def setBatchListener = new MyRDBVisitorEventListener(lGroup)
+        def zsetBatchListener = new MyRDBVisitorEventListener(lGroup)
+        [[[s1: 1.0d, s2: 2.0d], false], [[s3: 3.0d], true]].eachWithIndex { batchEntries, batch ->
+            def setEvent = new BatchedKeyStringValueSet()
+            setEvent.key = 'set_load-rdb-batched'.bytes
+            setEvent.value = batchEntries[0].keySet().collect { it.bytes } as Set
+            setEvent.batch = batch
+            setEvent.last = batchEntries[1]
+            setBatchListener.onEvent(null, setEvent)
+
+            def zsetEvent = new BatchedKeyStringValueZSet()
+            zsetEvent.key = 'zset_load-rdb-batched'.bytes
+            zsetEvent.value = batchEntries[0].collect { member, score -> new ZSetEntry(member.bytes, (double) score) } as Set
+            zsetEvent.batch = batch
+            zsetEvent.last = batchEntries[1]
+            zsetBatchListener.onEvent(null, zsetEvent)
+        }
+        then: 'both hold the members of both batches, are written once and the key is counted once'
+        setBatchListener.awaitPendingWrites() == null
+        setBatchListener.submittedWriteCount() == 1
+        setBatchListener.updateKeyCount == 1
+        replyText(sGroup.execute('smembers set_load-rdb-batched')) == '[s1 s2 s3]'
+        zsetBatchListener.awaitPendingWrites() == null
+        zsetBatchListener.submittedWriteCount() == 1
+        zsetBatchListener.updateKeyCount == 1
+        replyText(zGroup.execute('zrange zset_load-rdb-batched 0 -1')) == '[s1 s2 s3]'
+
+        when: 'a set and a zset of 10 001 members are loaded, one batch more than the library batch size'
+        def bigMembers = (0..10_000).collect { "m${it}".toString() }
+        def bigSetZSetRdb = File.createTempFile('velo-load-rdb-big-set-zset-', '.rdb')
+        bigSetZSetRdb.bytes = buildRdb([
+                [key: 'set_load-rdb-big', type: 'set', members: bigMembers],
+                [key: 'zset_load-rdb-big', type: 'zset', members: bigMembers],
+        ])
+        def bigSetZSetReply = resolveLoadRdb(lGroup.execute('load-rdb ' + bigSetZSetRdb.absolutePath), callerLoop)
+        then: 'both hold the members of both batches and every key is counted once'
+        (bigSetZSetReply as IntegerReply).integer == 2
+        replyText(sGroup.execute('scard set_load-rdb-big')) == '10001'
+        replyText(sGroup.execute('sismember set_load-rdb-big m0')) == '1'
+        replyText(sGroup.execute('sismember set_load-rdb-big m10000')) == '1'
+        replyText(zGroup.execute('zcard zset_load-rdb-big')) == '10001'
+        replyText(zGroup.execute('zrange zset_load-rdb-big 0 0')) == '[m0]'
+        replyText(zGroup.execute('zrange zset_load-rdb-big 10000 10000')) == '[m10000]'
+
         cleanup:
         windowGate?.countDown()
         corruptRdb?.delete()
@@ -1971,6 +2022,7 @@ port ${tmpPort}
         keyTtlRdb?.delete()
         pastTtlRdb?.delete()
         bigTogetherHashRdb?.delete()
+        bigSetZSetRdb?.delete()
         listRdb?.delete()
         ttlRdb?.delete()
         bigListRdb?.delete()

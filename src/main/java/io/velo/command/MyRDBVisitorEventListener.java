@@ -71,6 +71,10 @@ public class MyRDBVisitorEventListener implements EventListener {
     // are accumulated here and the hash is saved once when the last batch arrives
     private RedisHH memberTogetherHashAccumulator;
 
+    // the same for a set and a zset: saveRedisSet / saveRedisZSet replace the key value
+    private RedisHashKeys setAccumulator;
+    private RedisZSet zsetAccumulator;
+
     /**
      * The parse waits for the slot owners once this many writes are handed off and not completed yet.
      */
@@ -327,23 +331,41 @@ public class MyRDBVisitorEventListener implements EventListener {
                     }
                 }
             } else if (event instanceof BatchedKeyStringValueSet s) {
-                var rhk = new RedisHashKeys();
+                // saveRedisSet replaces the key value, so accumulate all batches of the key
+                // and save once when the last batch arrives
+                if (s.getBatch() == 0) {
+                    setAccumulator = new RedisHashKeys();
+                }
+                var rhk = setAccumulator;
                 for (var memberBytes : s.getValue()) {
                     rhk.add(new String(memberBytes));
                 }
-                final DictMap dictMapFinal = DictMap.getInstance();
-                track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
-                        slotWithKeyHash.slot(),
-                        SGroup.saveRedisSet(rhk, slotWithKeyHash, ctx, optsLocal, dictMapFinal, false, ttl))));
+                isPendingBatch = !s.isLast();
+                if (!isPendingBatch) {
+                    setAccumulator = null;
+                    final DictMap dictMapFinal = DictMap.getInstance();
+                    track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
+                            slotWithKeyHash.slot(),
+                            SGroup.saveRedisSet(rhk, slotWithKeyHash, ctx, optsLocal, dictMapFinal, false, ttl))));
+                }
             } else if (event instanceof BatchedKeyStringValueZSet z) {
-                var rz = new RedisZSet();
+                // saveRedisZSet replaces the key value, so accumulate all batches of the key
+                // and save once when the last batch arrives
+                if (z.getBatch() == 0) {
+                    zsetAccumulator = new RedisZSet();
+                }
+                var rz = zsetAccumulator;
                 for (var entry : z.getValue()) {
                     rz.add(entry.getScore(), new String(entry.getElement()));
                 }
-                final DictMap dictMapFinal = DictMap.getInstance();
-                track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
-                        slotWithKeyHash.slot(),
-                        ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, optsLocal, dictMapFinal, ttl))));
+                isPendingBatch = !z.isLast();
+                if (!isPendingBatch) {
+                    zsetAccumulator = null;
+                    final DictMap dictMapFinal = DictMap.getInstance();
+                    track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
+                            slotWithKeyHash.slot(),
+                            ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, optsLocal, dictMapFinal, ttl))));
+                }
             } else {
                 isSkip = true;
             }
