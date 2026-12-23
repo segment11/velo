@@ -1,0 +1,743 @@
+# Bug 98 - `load-rdb` split-hash index (MyRDBVisitorEventListener + HGroup.saveRedisHashKeys + RedisHashKeys)
+# AI agent 2 - stage 2 VERIFICATION evidence (round 1)
+# Date: 2026-12-22 23:20-23:35 PST
+# velo source: HEAD 062de51b1d0c2922cc05ad004243863e2e67cded7 (main), the report was filed at 72c16ab0 - every cited line number was re-derived
+# method: Spock temp spec (highest evidence tier), run twice - once at HEAD and once with the naive one line fix applied
+#         (rhk.add(field) inside both per field loops) to observe what the minimal 98.1 fix leaves behind (98.2 / 98.3)
+# no live redis differential: the oracle for the split-hash replies is the redis answer quoted in the spec table,
+#         the load path itself was driven by real rdb bytes parsed by redis-replicator 3.10.0 (ValueIterableRdbVisitor)
+# temp spec: src/test/groovy/io/velo/command/Bug98Agent2VerifyTest.groovy (deleted after the run, full source in section 1)
+# production file was restored with `git checkout --` after the patched run, verified byte identical to the pre-run copy
+
+## 0. Commands
+
+```
+$ cd /home/kerry/ws/velo
+$ git rev-parse HEAD
+062de51b1d0c2922cc05ad004243863e2e67cded7
+$ ./gradlew :test --tests "io.velo.command.Bug98Agent2VerifyTest"     # run A: HEAD, unpatched
+$ python3 - <<'EOF'                                                    # run B: naive one line fix
+  ... rhk.add(field) inserted after `var fieldKey = RedisHashKeys.fieldKey(key, field);` in BOTH split hash loops ...
+EOF
+$ ./gradlew :test --tests "io.velo.command.Bug98Agent2VerifyTest"     # run B
+$ git checkout -- src/main/java/io/velo/command/MyRDBVisitorEventListener.java
+$ diff -q /tmp/opencode/MyRDBVisitorEventListener.java.orig src/main/java/io/velo/command/MyRDBVisitorEventListener.java
+  (no output - identical)
+```
+
+## 1. Temp spec source (agent 1 rebuilds this as the permanent RED regression test)
+
+```groovy
+package io.velo.command
+
+import com.moilioncircle.redis.replicator.Configuration
+import com.moilioncircle.redis.replicator.RedisRdbReplicator
+import com.moilioncircle.redis.replicator.Replicator
+import com.moilioncircle.redis.replicator.event.Event
+import com.moilioncircle.redis.replicator.event.EventListener
+import com.moilioncircle.redis.replicator.rdb.datatype.TTLValue
+import com.moilioncircle.redis.replicator.rdb.iterable.ValueIterableEventListener
+import com.moilioncircle.redis.replicator.rdb.iterable.ValueIterableRdbVisitor
+import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueHash
+import com.moilioncircle.redis.replicator.rdb.iterable.datatype.BatchedKeyStringValueTTLHash
+import com.moilioncircle.redis.replicator.util.TTLByteArrayMap
+import io.velo.BaseCommand
+import io.velo.ConfForGlobal
+import io.velo.persist.Consts
+import io.velo.persist.LocalPersist
+import io.velo.persist.LocalPersistTest
+import io.velo.rdb.RDBParser
+import io.velo.reply.*
+import io.velo.type.RedisHH
+import io.velo.type.RedisHashKeys
+import spock.lang.Specification
+
+/**
+ * TEMPORARY verification spec written by AI agent 2 for the bug 98 stage 2 (verification).
+ * It prints the observed replies next to the redis answer, it is not a regression test.
+ */
+class Bug98Agent2VerifyTest extends Specification {
+
+    static String describe(Object reply) {
+        if (reply == null) {
+            return 'null'
+        }
+        if (reply instanceof ErrorReply) {
+            return "Error(${reply.message})"
+        }
+        if (reply instanceof BulkReply) {
+            return (reply as BulkReply).asString()
+        }
+        if (reply instanceof IntegerReply) {
+            return String.valueOf((reply as IntegerReply).integer)
+        }
+        if (reply instanceof MultiBulkReply) {
+            return '[' + (reply as MultiBulkReply).replies.collect { describe(it) }.join(' ') + ']'
+        }
+        if (reply instanceof NilReply) {
+            return 'nil'
+        }
+        if (reply instanceof OKReply) {
+            return 'OK'
+        }
+        if (reply instanceof Reply) {
+            // the anonymous singletons (MultiBulkReply.EMPTY, IntegerReply.REPLY_0, ...) only dump themselves
+            def sb = new StringBuilder()
+            (reply as Reply).dumpForTest(sb, 0)
+            return sb.toString().trim()
+        }
+        return reply.getClass().name
+    }
+
+    static String probe(BaseCommand group, String cmd) {
+        try {
+            return describe(group.execute(cmd))
+        } catch (Throwable t) {
+            return "THREW ${t.getClass().name}: ${t.message}"
+        }
+    }
+
+    /**
+     * Records every batched event the library emits and how many writes each one handed off.
+     */
+    static class RecordingListener implements EventListener {
+        final MyRDBVisitorEventListener delegate
+        final List<Map> records = []
+
+        RecordingListener(MyRDBVisitorEventListener delegate) {
+            this.delegate = delegate
+        }
+
+        @Override
+        void onEvent(Replicator replicator, Event event) {
+            int before = delegate.submittedWriteCount()
+            delegate.onEvent(replicator, event)
+            int after = delegate.submittedWriteCount()
+            if (event instanceof BatchedKeyStringValueHash h) {
+                records << [type: 'hash', key: new String(h.key), batch: h.batch, last: h.last,
+                            fields: h.value.size(), writes: after - before]
+            } else if (event instanceof BatchedKeyStringValueTTLHash t) {
+                records << [type: 'ttlHash', key: new String(t.key), batch: t.batch, last: t.last,
+                            fields: t.value.size(), writes: after - before]
+            } else {
+                records << [type: event.getClass().simpleName, writes: after - before]
+            }
+        }
+    }
+
+    static void writeRdbLen(ByteArrayOutputStream out, int len) {
+        if (len < 64) {
+            out.write(len)
+        } else if (len < 16_384) {
+            out.write(0x40 | (len >> 8))
+            out.write(len & 0xff)
+        } else {
+            out.write(0x80)
+            out.write((len >> 24) & 0xff)
+            out.write((len >> 16) & 0xff)
+            out.write((len >> 8) & 0xff)
+            out.write(len & 0xff)
+        }
+    }
+
+    static void writeRdbString(ByteArrayOutputStream out, byte[] bytes) {
+        writeRdbLen(out, bytes.length)
+        out.write(bytes)
+    }
+
+    static void writeExpireMs(ByteArrayOutputStream out, long expireAtMillis) {
+        out.write(0xFC) // OP_EXPIRETIME_MS
+        for (int i = 0; i < 8; i++) {
+            out.write((int) ((expireAtMillis >> (i * 8)) & 0xff))
+        }
+    }
+
+    /**
+     * @param entries list of maps: [key: String, type: 'hash'|'set', fields: LinkedHashMap or members: List, expireAt: long]
+     */
+    static byte[] buildRdb(List<Map> entries) {
+        def out = new ByteArrayOutputStream()
+        out.write('REDIS0011'.bytes)
+        out.write(0xFE) // OP_SELECTDB
+        writeRdbLen(out, 0)
+
+        entries.each { entry ->
+            long expireAt = (entry.expireAt ?: 0L) as long
+            if (expireAt > 0) {
+                writeExpireMs(out, expireAt)
+            }
+            if (entry.type == 'hash') {
+                out.write(0x04) // RDB_TYPE_HASH
+                writeRdbString(out, entry.key.bytes)
+                writeRdbLen(out, entry.fields.size())
+                entry.fields.each { field, value ->
+                    writeRdbString(out, field.bytes)
+                    writeRdbString(out, value.bytes)
+                }
+            } else if (entry.type == 'set') {
+                out.write(0x02) // RDB_TYPE_SET
+                writeRdbString(out, entry.key.bytes)
+                writeRdbLen(out, entry.members.size())
+                entry.members.each { member ->
+                    writeRdbString(out, member.bytes)
+                }
+            } else {
+                throw new IllegalArgumentException('unsupported type ' + entry.type)
+            }
+        }
+
+        out.write(0xFF) // OP_EOF
+        out.write(new byte[8]) // checksum
+        return out.toByteArray()
+    }
+
+    def 'verify 98.1 - load-rdb of a split hash never writes the field index'() {
+        given:
+        ConfForGlobal.isOnDynTrainDictForCompression = false
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
+
+        def lGroup = new LGroup(null, null, null)
+        lGroup.from(BaseCommand.mockAGroup())
+        def hGroup = new HGroup(null, null, null)
+        hGroup.from(BaseCommand.mockAGroup())
+        def tGroup = new TGroup(null, null, null)
+        tGroup.from(BaseCommand.mockAGroup())
+        def eGroup = new EGroup(null, null, null)
+        eGroup.from(BaseCommand.mockAGroup())
+        def sGroup = new SGroup(null, null, null)
+        sGroup.from(BaseCommand.mockAGroup())
+        def rGroup = new RGroup(null, null, null)
+        rGroup.from(BaseCommand.mockAGroup())
+
+        String splitKey = 'h_not_hh_b98'
+        String splitKeyUntouched = 'h_not_hh_b98b'
+        String togetherKey = 'hh_b98'
+        def rdb = File.createTempFile('velo-b98-split-', '.rdb')
+        rdb.bytes = buildRdb([
+                [key: splitKey, type: 'hash', fields: [f1: 'v1', f2: 'v2']],
+                [key: splitKeyUntouched, type: 'hash', fields: [g1: 'w1']],
+                [key: togetherKey, type: 'hash', fields: [f1: 'v1', f2: 'v2']],
+        ])
+
+        when: 'the rdb is loaded through the real load-rdb command'
+        def loadReply = lGroup.execute('load-rdb ' + rdb.absolutePath)
+        println "LOAD REPLY: ${describe(loadReply)}"
+
+        then: 'the control reads that bypass the index still work'
+        describe(loadReply) == '3'
+        probe(hGroup, "hget $splitKey f1") == 'v1'
+        probe(hGroup, "hget $togetherKey f1") == 'v1'
+        probe(hGroup, "hexists $splitKey f1") == '1'
+
+        and: 'every read that resolves fields through the h_k_{key} index is broken for the split hash'
+        println '--- 98.1 observed (velo) vs redis ---'
+        [
+                [hGroup, "hgetall $splitKey", 'hgetall', 'f1 v1 f2 v2'],
+                [hGroup, "hkeys $splitKey", 'hkeys', 'f1 f2'],
+                [hGroup, "hlen $splitKey", 'hlen', '2'],
+                [hGroup, "hvals $splitKey", 'hvals', 'v1 v2'],
+                [hGroup, "hrandfield $splitKey", 'hrandfield', 'a field'],
+                [hGroup, "hscan $splitKey 0", 'hscan', 'f1 v1 f2 v2'],
+                [hGroup, "hscan $splitKey 0 novalues", 'hscan novalues', 'f1 f2'],
+                [hGroup, "httl $splitKey FIELDS 1 f1", 'httl', '-1'],
+                [hGroup, "hexpire $splitKey 100 FIELDS 1 f1", 'hexpire', '1'],
+                [hGroup, "hgetdel $splitKey FIELDS 1 f1", 'hgetdel', 'v1'],
+                [hGroup, "hgetex $splitKey FIELDS 1 f2", 'hgetex', 'v2'],
+                [tGroup, "type $splitKey", 'type', 'hash'],
+                [tGroup, "ttl $splitKey", 'ttl', '-1'],
+                [eGroup, "exists $splitKey", 'exists', '1'],
+                [sGroup, "sscan $splitKey 0", 'sscan wrong type', 'WRONGTYPE'],
+                [hGroup, "hdel $splitKey f2", 'hdel', '1'],
+                [eGroup, "exists ${RedisHashKeys.keysKey(splitKey)}", 'index key exists', '1'],
+                [eGroup, "exists ${RedisHashKeys.fieldKey(splitKey, 'f2')}", 'field key exists after hdel', '0'],
+                [hGroup, "hsetnx $splitKey f1 v", 'hsetnx', '0'],
+        ].each { row ->
+            println String.format('%-34s velo=%-46s redis=%s', row[2], probe(row[0] as BaseCommand, row[1] as String), row[3])
+        }
+
+        and: 'the member-together control key is intact'
+        probe(hGroup, "hgetall $togetherKey") == '[f1 v1 f2 v2]'
+
+        and: 'the loaded fields are not restored by a later hset of another field'
+        probe(hGroup, "hset $splitKey f3 v3") == '1'
+        println "after hset f3: hgetall = ${probe(hGroup, "hgetall $splitKey")} (redis: f1 v1 f2 v2 f3 v3)"
+
+        and: 'restore without replace does not answer BUSYKEY for a loaded but never touched split hash'
+        def rhh = new RedisHH()
+        rhh.put('f9', 'v9'.bytes)
+        String restoreReply
+        try {
+            restoreReply = describe(rGroup.execute("restore $splitKeyUntouched 0 bbb") { data -> data[3] = RDBParser.dumpHash(rhh) })
+        } catch (Throwable t) {
+            restoreReply = "THREW ${t.getClass().name}: ${t.message}"
+        }
+        println "restore $splitKeyUntouched (no replace) = ${restoreReply} (redis: BUSYKEY)"
+        println "orphaned loaded field key g1 still exists = ${probe(eGroup, "exists ${RedisHashKeys.fieldKey(splitKeyUntouched, 'g1')}")}"
+        println "hgetall after the restore = ${probe(hGroup, "hgetall $splitKeyUntouched")}"
+
+        cleanup:
+        rdb?.delete()
+        localPersist.cleanUp()
+        localPersist.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'verify 98.1 - a load over an existing split hash deletes its index'() {
+        given:
+        ConfForGlobal.isOnDynTrainDictForCompression = false
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
+
+        def lGroup = new LGroup(null, null, null)
+        lGroup.from(BaseCommand.mockAGroup())
+        def hGroup = new HGroup(null, null, null)
+        hGroup.from(BaseCommand.mockAGroup())
+        def eGroup = new EGroup(null, null, null)
+        eGroup.from(BaseCommand.mockAGroup())
+
+        String splitKey = 'h_not_hh_b98reload'
+        def rdb = File.createTempFile('velo-b98-reload-', '.rdb')
+        rdb.bytes = buildRdb([[key: splitKey, type: 'hash', fields: [b1: 'w1']]])
+
+        when: 'the split hash exists with its index before the load'
+        probe(hGroup, "hset $splitKey a1 x1") == '1'
+        probe(hGroup, "hset $splitKey a2 x2") == '1'
+        println "before the load: hgetall = ${probe(hGroup, "hgetall $splitKey")}, index key exists = ${probe(eGroup, "exists ${RedisHashKeys.keysKey(splitKey)}")}"
+
+        and: 'an rdb holding the same key is loaded'
+        def loadReply = lGroup.execute('load-rdb ' + rdb.absolutePath)
+        println "LOAD REPLY: ${describe(loadReply)}"
+
+        then: 'the pre-existing index is deleted, the pre-existing field values are orphaned'
+        println "after the load:  hgetall = ${probe(hGroup, "hgetall $splitKey")} (redis: b1 w1)"
+        println "after the load:  index key exists = ${probe(eGroup, "exists ${RedisHashKeys.keysKey(splitKey)}")}"
+        println "after the load:  old field key a1 exists = ${probe(eGroup, "exists ${RedisHashKeys.fieldKey(splitKey, 'a1')}")}"
+        println "after the load:  old field key a2 exists = ${probe(eGroup, "exists ${RedisHashKeys.fieldKey(splitKey, 'a2')}")}"
+        println "after the load:  new field key b1 exists = ${probe(eGroup, "exists ${RedisHashKeys.fieldKey(splitKey, 'b1')}")}"
+        println "after the load:  hget a1 = ${probe(hGroup, "hget $splitKey a1")}"
+
+        cleanup:
+        rdb?.delete()
+        localPersist.cleanUp()
+        localPersist.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'verify 98.2 - a hash larger than the batch size emits several events and one index write each'() {
+        given:
+        ConfForGlobal.isOnDynTrainDictForCompression = false
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
+
+        def lGroup = new LGroup(null, null, null)
+        lGroup.from(BaseCommand.mockAGroup())
+        def hGroup = new HGroup(null, null, null)
+        hGroup.from(BaseCommand.mockAGroup())
+
+        String splitKey = 'h_not_hh_b98big'
+        int fieldCount = 10_001
+        def fields = new LinkedHashMap<String, String>()
+        (0..<fieldCount).each { fields.put("f${it}".toString(), "v${it}".toString()) }
+        def rdb = File.createTempFile('velo-b98-big-', '.rdb')
+        rdb.bytes = buildRdb([[key: splitKey, type: 'hash', fields: fields]])
+
+        def veloListener = new MyRDBVisitorEventListener(lGroup)
+        def recorder = new RecordingListener(veloListener)
+
+        when: 'the very same parse the load-rdb command runs is driven with the recording wrapper'
+        def r = new RedisRdbReplicator(rdb, Configuration.defaultSetting())
+        try {
+            r.setRdbVisitor(new ValueIterableRdbVisitor(r))
+            r.addEventListener(new ValueIterableEventListener(10_000, recorder))
+            r.open()
+        } finally {
+            r.close()
+        }
+        def failure = veloListener.awaitPendingWrites()
+
+        then: 'the library splits the hash into two events and every event hands off its own index write'
+        failure == null
+        println '--- 98.2 batched events emitted by ValueIterableEventListener(batchSize=10000) ---'
+        recorder.records.each { println it }
+        println "submittedWriteCount=${veloListener.submittedWriteCount()}, updateKeyCount=${veloListener.updateKeyCount}"
+        def hashRecords = recorder.records.findAll { it.type == 'hash' }
+        hashRecords.size() == 2
+        hashRecords[0].batch == 0 && hashRecords[0].last == false && hashRecords[0].fields == 10_000
+        hashRecords[1].batch == 1 && hashRecords[1].last == true && hashRecords[1].fields == 1
+        // one field write per field plus one saveRedisHashKeys per batch
+        hashRecords[0].writes == 10_000 + 1
+        hashRecords[1].writes == 1 + 1
+        // one key is counted twice, the load-rdb reply would report 2 keys for this single key
+        veloListener.updateKeyCount == 2
+
+        and: 'the field values are all durable while the index is missing'
+        probe(hGroup, "hget $splitKey f0") == 'v0'
+        probe(hGroup, "hget $splitKey f10000") == 'v10000'
+        println "hlen after load  = ${probe(hGroup, "hlen $splitKey")}"
+        println "hgetall after load = ${probe(hGroup, "hgetall $splitKey")}"
+
+        cleanup:
+        rdb?.delete()
+        localPersist.cleanUp()
+        localPersist.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'verify 98.3 - the key level ttl of the rdb is dropped for hash and set keys'() {
+        given:
+        ConfForGlobal.isOnDynTrainDictForCompression = false
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
+
+        def lGroup = new LGroup(null, null, null)
+        lGroup.from(BaseCommand.mockAGroup())
+        def tGroup = new TGroup(null, null, null)
+        tGroup.from(BaseCommand.mockAGroup())
+        def hGroup = new HGroup(null, null, null)
+        hGroup.from(BaseCommand.mockAGroup())
+
+        long expireAt = System.currentTimeMillis() + 600_000L
+        String splitKey = 'h_not_hh_b98ttl'
+        String togetherKey = 'hh_b98ttl'
+        String setKey = 'set_b98ttl'
+        def rdb = File.createTempFile('velo-b98-ttl-', '.rdb')
+        rdb.bytes = buildRdb([
+                [key: splitKey, type: 'hash', fields: [f1: 'v1'], expireAt: expireAt],
+                [key: togetherKey, type: 'hash', fields: [f1: 'v1'], expireAt: expireAt],
+                [key: setKey, type: 'set', members: ['m1'], expireAt: expireAt],
+        ])
+
+        when:
+        def loadReply = lGroup.execute('load-rdb ' + rdb.absolutePath)
+        println "LOAD REPLY: ${describe(loadReply)}"
+
+        then: 'the values are loaded but the key level ttl is gone'
+        println '--- 98.3 key level ttl (the rdb carried expireAt=now+600s) ---'
+        println "split hash    ttl = ${probe(tGroup, "ttl $splitKey")} (redis: 600)"
+        println "together hash ttl = ${probe(tGroup, "ttl $togetherKey")} (redis: 600)"
+        println "set           ttl = ${probe(tGroup, "ttl $setKey")} (redis: 600)"
+        println "split hash hget   = ${probe(hGroup, "hget $splitKey f1")}"
+        probe(hGroup, "hget $splitKey f1") == 'v1'
+
+        cleanup:
+        rdb?.delete()
+        localPersist.cleanUp()
+        localPersist.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'verify 98.3 - the per field ttl of a ttl hash is never cached into the index'() {
+        given:
+        ConfForGlobal.isOnDynTrainDictForCompression = false
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
+
+        def lGroup = new LGroup(null, null, null)
+        lGroup.from(BaseCommand.mockAGroup())
+        def hGroup = new HGroup(null, null, null)
+        hGroup.from(BaseCommand.mockAGroup())
+
+        String splitKey = 'h_not_hh_b98fieldttl'
+        def listener = new MyRDBVisitorEventListener(lGroup)
+        def event = new BatchedKeyStringValueTTLHash()
+        event.key = splitKey.bytes
+        def value = new TTLByteArrayMap()
+        value.put('f_expired'.bytes, new TTLValue(System.currentTimeMillis() - 60_000L, 'v_expired'.bytes))
+        value.put('f_live'.bytes, new TTLValue(System.currentTimeMillis() + 600_000L, 'v_live'.bytes))
+        event.value = value
+        event.batch = 0
+        event.last = true
+
+        when:
+        listener.onEvent(null, event)
+        def failure = listener.awaitPendingWrites()
+
+        then:
+        failure == null
+        println "submittedWriteCount=${listener.submittedWriteCount()}"
+        println "hget f_expired = ${probe(hGroup, "hget $splitKey f_expired")}"
+        println "hget f_live    = ${probe(hGroup, "hget $splitKey f_live")}"
+        println "hgetall        = ${probe(hGroup, "hgetall $splitKey")}"
+        println "hkeys          = ${probe(hGroup, "hkeys $splitKey")}"
+        println "httl f_live    = ${probe(hGroup, "httl $splitKey FIELDS 1 f_live")}"
+        println "httl f_expired = ${probe(hGroup, "httl $splitKey FIELDS 1 f_expired")}"
+
+        cleanup:
+        localPersist.cleanUp()
+        localPersist.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+}
+
+```
+
+## 2. Run A - HEAD 062de51b1, unpatched (all 5 features pass, the printed table is the observation)
+
+```
+> Task :segment_common:compileJava NO-SOURCE
+> Task :segment_common:compileGroovy UP-TO-DATE
+> Task :segment_common:processResources UP-TO-DATE
+> Task :segment_common:classes UP-TO-DATE
+> Task :segment_common:jar UP-TO-DATE
+> Task :segmentweb:compileJava NO-SOURCE
+> Task :segmentweb:compileGroovy UP-TO-DATE
+> Task :segmentweb:processResources NO-SOURCE
+> Task :segmentweb:classes UP-TO-DATE
+> Task :segmentweb:jar UP-TO-DATE
+> Task :compileJava
+> Task :compileGroovy
+> Task :processResources UP-TO-DATE
+> Task :classes
+> Task :compileTestJava UP-TO-DATE
+> Task :compileTestGroovy
+> Task :processTestResources UP-TO-DATE
+> Task :testClasses
+
+> Task :test
+
+Bug98Agent2VerifyTest > verify 98.1 - load-rdb of a split hash never writes the field index STANDARD_OUT
+    LOAD REPLY: 3
+    --- 98.1 observed (velo) vs redis ---
+    hgetall                            velo=(empty array)                                  redis=f1 v1 f2 v2
+    hkeys                              velo=(empty array)                                  redis=f1 f2
+    hlen                               velo=0                                              redis=2
+    hvals                              velo=(empty array)                                  redis=v1 v2
+    hrandfield                         velo=nil                                            redis=a field
+    hscan                              velo=Error(operation not supported)                 redis=f1 v1 f2 v2
+    hscan novalues                     velo=[0 (empty array)]                              redis=f1 f2
+    httl                               velo=[-2]                                           redis=-1
+    hexpire                            velo=[-2]                                           redis=1
+    hgetdel                            velo=[nil]                                          redis=v1
+    hgetex                             velo=[nil]                                          redis=v2
+    type                               velo=none                                           redis=hash
+    ttl                                velo=-2                                             redis=-1
+    exists                             velo=0                                              redis=1
+    sscan wrong type                   velo=[0 (empty array)]                              redis=WRONGTYPE
+    hdel                               velo=0                                              redis=1
+    index key exists                   velo=0                                              redis=1
+    field key exists after hdel        velo=1                                              redis=0
+    hsetnx                             velo=THREW java.lang.IllegalStateException: Hash field cv exists, key=h_not_hh_b98, field=f1 redis=0
+    after hset f3: hgetall = [f3 v3] (redis: f1 v1 f2 v2 f3 v3)
+    restore h_not_hh_b98b (no replace) = OK (redis: BUSYKEY)
+    orphaned loaded field key g1 still exists = 1
+    hgetall after the restore = [f9 v9]
+
+Bug98Agent2VerifyTest > verify 98.1 - a load over an existing split hash deletes its index STANDARD_OUT
+    before the load: hgetall = [a1 x1 a2 x2], index key exists = 1
+    LOAD REPLY: 1
+    after the load:  hgetall = (empty array) (redis: b1 w1)
+    after the load:  index key exists = 0
+    after the load:  old field key a1 exists = 1
+    after the load:  old field key a2 exists = 1
+    after the load:  new field key b1 exists = 1
+    after the load:  hget a1 = x1
+
+Bug98Agent2VerifyTest > verify 98.2 - a hash larger than the batch size emits several events and one index write each STANDARD_OUT
+    --- 98.2 batched events emitted by ValueIterableEventListener(batchSize=10000) ---
+    [type:PreRdbSyncEvent, writes:0]
+    [type:hash, key:h_not_hh_b98big, batch:0, last:false, fields:10000, writes:10001]
+    [type:hash, key:h_not_hh_b98big, batch:1, last:true, fields:1, writes:2]
+    [type:PostRdbSyncEvent, writes:0]
+    submittedWriteCount=10003, updateKeyCount=2
+    hlen after load  = 0
+    hgetall after load = (empty array)
+
+Bug98Agent2VerifyTest > verify 98.3 - the key level ttl of the rdb is dropped for hash and set keys STANDARD_OUT
+    LOAD REPLY: 3
+    --- 98.3 key level ttl (the rdb carried expireAt=now+600s) ---
+    split hash    ttl = -2 (redis: 600)
+    together hash ttl = -1 (redis: 600)
+    set           ttl = -1 (redis: 600)
+    split hash hget   = v1
+
+Bug98Agent2VerifyTest > verify 98.3 - the per field ttl of a ttl hash is never cached into the index STANDARD_OUT
+    submittedWriteCount=3
+    hget f_expired = nil
+    hget f_live    = v_live
+    hgetall        = (empty array)
+    hkeys          = (empty array)
+    httl f_live    = [-2]
+    httl f_expired = [-2]
+
+> Task :jacocoTestReport
+
+[Incubating] Problems report is available at: file:///home/kerry/ws/velo/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 9.0.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/8.14/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 12s
+13 actionable tasks: 5 executed, 8 up-to-date
+```
+
+## 3. Run B - the naive one line fix (rhk.add(field) per batch), production file restored afterwards
+
+```
+> Task :segment_common:compileJava NO-SOURCE
+> Task :segment_common:compileGroovy UP-TO-DATE
+> Task :segment_common:processResources UP-TO-DATE
+> Task :segment_common:classes UP-TO-DATE
+> Task :segment_common:jar UP-TO-DATE
+> Task :segmentweb:compileJava NO-SOURCE
+> Task :segmentweb:compileGroovy UP-TO-DATE
+> Task :segmentweb:processResources NO-SOURCE
+> Task :segmentweb:classes UP-TO-DATE
+> Task :segmentweb:jar UP-TO-DATE
+> Task :compileJava
+> Task :compileGroovy
+> Task :processResources UP-TO-DATE
+> Task :classes
+> Task :compileTestJava UP-TO-DATE
+> Task :compileTestGroovy
+> Task :processTestResources UP-TO-DATE
+> Task :testClasses
+
+> Task :test
+
+Bug98Agent2VerifyTest > verify 98.1 - load-rdb of a split hash never writes the field index STANDARD_OUT
+    LOAD REPLY: 3
+    --- 98.1 observed (velo) vs redis ---
+    hgetall                            velo=[f1 v1 f2 v2]                                  redis=f1 v1 f2 v2
+    hkeys                              velo=[f1 f2]                                        redis=f1 f2
+    hlen                               velo=2                                              redis=2
+    hvals                              velo=[v1 v2]                                        redis=v1 v2
+    hrandfield                         velo=f2                                             redis=a field
+    hscan                              velo=Error(operation not supported)                 redis=f1 v1 f2 v2
+    hscan novalues                     velo=[0 [f1 f2]]                                    redis=f1 f2
+    httl                               velo=[-1]                                           redis=-1
+    hexpire                            velo=[1]                                            redis=1
+    hgetdel                            velo=[v1]                                           redis=v1
+    hgetex                             velo=[v2]                                           redis=v2
+    type                               velo=hash                                           redis=hash
+    ttl                                velo=-1                                             redis=-1
+    exists                             velo=0                                              redis=1
+    sscan wrong type                   velo=Error(WRONGTYPE Operation against a key holding the wrong kind of value) redis=WRONGTYPE
+    hdel                               velo=1                                              redis=1
+    index key exists                   velo=0                                              redis=1
+    field key exists after hdel        velo=0                                              redis=0
+    hsetnx                             velo=1                                              redis=0
+    after hset f3: hgetall = [f1 v f3 v3] (redis: f1 v1 f2 v2 f3 v3)
+    restore h_not_hh_b98b (no replace) = Error(BUSYKEY Target key name already exists.) (redis: BUSYKEY)
+    orphaned loaded field key g1 still exists = 1
+    hgetall after the restore = [g1 w1]
+
+Bug98Agent2VerifyTest > verify 98.1 - a load over an existing split hash deletes its index STANDARD_OUT
+    before the load: hgetall = [a1 x1 a2 x2], index key exists = 1
+    LOAD REPLY: 1
+    after the load:  hgetall = [b1 w1] (redis: b1 w1)
+    after the load:  index key exists = 1
+    after the load:  old field key a1 exists = 1
+    after the load:  old field key a2 exists = 1
+    after the load:  new field key b1 exists = 1
+    after the load:  hget a1 = x1
+
+Bug98Agent2VerifyTest > verify 98.2 - a hash larger than the batch size emits several events and one index write each STANDARD_OUT
+    --- 98.2 batched events emitted by ValueIterableEventListener(batchSize=10000) ---
+    [type:PreRdbSyncEvent, writes:0]
+    [type:hash, key:h_not_hh_b98big, batch:0, last:false, fields:10000, writes:10001]
+    [type:hash, key:h_not_hh_b98big, batch:1, last:true, fields:1, writes:2]
+    [type:PostRdbSyncEvent, writes:0]
+    submittedWriteCount=10003, updateKeyCount=2
+    hlen after load  = 1
+    hgetall after load = [f10000 v10000]
+
+Bug98Agent2VerifyTest > verify 98.3 - the key level ttl of the rdb is dropped for hash and set keys STANDARD_OUT
+    LOAD REPLY: 3
+    --- 98.3 key level ttl (the rdb carried expireAt=now+600s) ---
+    split hash    ttl = -1 (redis: 600)
+    together hash ttl = -1 (redis: 600)
+    set           ttl = -1 (redis: 600)
+    split hash hget   = v1
+
+Bug98Agent2VerifyTest > verify 98.3 - the per field ttl of a ttl hash is never cached into the index STANDARD_OUT
+    submittedWriteCount=3
+    hget f_expired = nil
+    hget f_live    = v_live
+    hgetall        = [f_expired nil f_live v_live]
+    hkeys          = [f_expired f_live]
+    httl f_live    = [599]
+    httl f_expired = [-2]
+
+> Task :jacocoTestReport
+
+[Incubating] Problems report is available at: file:///home/kerry/ws/velo/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 9.0.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/8.14/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 11s
+13 actionable tasks: 5 executed, 8 up-to-date
+```
+
+## 4. Read the two runs together
+
+| probe | HEAD (run A) | naive fix (run B) | redis |
+|---|---|---|---|
+| hgetall / hkeys / hvals | (empty array) | [f1 v1 f2 v2] | f1 v1 f2 v2 |
+| hlen | 0 | 2 | 2 |
+| hrandfield | nil | a field | a field |
+| hscan (no NOVALUES) | Error(operation not supported) | Error(operation not supported) | the fields - pre-existing split mode limit, NOT an impact of 98.1 |
+| hscan ... novalues | [0 (empty array)] | [0 [f1 f2]] | f1 f2 |
+| httl / hexpire / hgetdel / hgetex | [-2] / [-2] / [nil] / [nil] | [-1] / [1] / [v1] / [v2] | -1 / 1 / v1 / v2 |
+| type | none | hash | hash |
+| ttl | -2 | -1 | -1 |
+| exists (main key) | 0 | 0 | 1 - unchanged by the fix, this is the known bug 88 residual |
+| sscan (wrong type) | [0 (empty array)] | Error(WRONGTYPE ...) | WRONGTYPE |
+| hdel f2 | 0, the h_f_ value stays | 1, the h_f_ value is removed | 1 |
+| hsetnx f1 | THREW IllegalStateException: Hash field cv exists | 1 (f1 was already removed by hgetdel) | 0/1 |
+| hgetall after a later hset f3 | [f3 v3] - not self healing | [f1 v f3 v3] | f1 v1 f2 v2 f3 v3 |
+| restore without replace on a loaded, untouched split hash | OK, the loaded h_f_ value is orphaned | Error(BUSYKEY ...) | BUSYKEY |
+| load over an existing split hash | index key deleted, old field values orphaned | index replaced, old field values still orphaned | the hash is replaced |
+| 10 001 field split hash | hlen 0, hgetall empty | hlen 1, hgetall [f10000 v10000] | 10 001 fields |
+| batched events (batchSize 10 000) | batch0 last=false 10 000 fields -> 10 001 writes, batch1 last=true 1 field -> 2 writes | identical | one saveRedisHashKeys per batch, last one wins |
+| updateKeyCount of that one key | 2 | 2 | the load-rdb reply counts the key twice |
+| key level ttl of a hash / set with expireAt=now+600s | split -2, together -1, set -1 | split -1, together -1, set -1 | 600 |
+| ttl hash with one expired and one live field | hgetall empty (98.1 masks it) | hgetall [f_expired nil f_live v_live] | only f_live |
+
+## 5. Line numbers re-derived at HEAD 062de51b1 (the report cites the 72c16ab0 shape)
+
+- `MyRDBVisitorEventListener.java:211-228` plain hash split branch (`rhk` at :212, per field loop :213-221, index write :224-227)
+- `MyRDBVisitorEventListener.java:240-260` per field ttl hash split branch (`rhk` at :241, loop :242-253, index write :256-259)
+- `MyRDBVisitorEventListener.java:261-269` set branch, the only `rhk.add(...)` of the file (:264)
+- `MyRDBVisitorEventListener.java:180-200` list branch, the batch aware reference (`getBatch()` :183, `isLast()` :189)
+- `HGroup.java:547-562` static `saveRedisHashKeys`, the empty set deletes the index (:552-554)
+- `HGroup.java:611-621` `isUseHH`, `RedisHH.java:20` the `h_not_hh_` prefix
+- `RGroup.java:659`, `:671`, `:674` the correct reference (key level ttl on all three writes, `rhk.add(field)`)
+- `RGroup.java:599` the split hash busy key probe, `SGroup.java:2429` the split hash wrong type probe
+- `TGroup.java:147` (`TYPE` probes `h_k_{key}`), `TGroup.java:189` (`TTL` probes `h_k_{key}`)
+- `LGroup.java:1341-1342` `batchSize = 10_000`
+- `RedisHashKeys.java:113-124` (`keysKey` / `fieldKey`), `:60-66` (`putCachedExpireAt`), `:166-168` (`add`), `:188-218` (`encode`)
+
+## 6. Post-run state (the workspace is left as it was found)
+
+```
+$ rm src/test/groovy/io/velo/command/Bug98Agent2VerifyTest.groovy          # the temp spec is only kept in this log
+$ diff -q /tmp/opencode/MyRDBVisitorEventListener.java.orig src/main/java/io/velo/command/MyRDBVisitorEventListener.java
+  (no output - identical, the naive fix is gone)
+$ git status --porcelain src/main src/test
+?? src/test/java/JavaStyleRefer.java                                       # pre-existing untracked file, not from this review
+$ ./gradlew :test --tests "io.velo.command.LGroupTest.test load rdb"       # HEAD is green again, refreshes test.exec / jacocoHtml
+  LGroupTest > test load rdb STANDARD_OUT
+  BUILD SUCCESSFUL in 12s
+$ ls build/classes/groovy/test/io/velo/command/ | grep -ci bug98
+  0                                                                         # the stale temp spec classes are gone
+$ python3 scripts/jacoco_cover.py io.velo.command.MyRDBVisitorEventListener 211 260
+  211 .. 260  every line covered, every branch covered
+```
+
+The last command matters for the fix stage: the existing `LGroupTest.test load rdb` **already executes** both split-hash
+branches (`:211-228` and `:240-260`, from the dump based block with `setHashSaveMemberTogether(false)` and from the
+hand built `BatchedKeyStringValueTTLHash` event), it just asserts nothing about the index. The gap is assertions, not
+execution - so the RED regression test is an extension of that spec, and the JaCoCo check of the fix has a baseline.
