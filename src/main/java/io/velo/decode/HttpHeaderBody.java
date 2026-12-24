@@ -65,6 +65,25 @@ public class HttpHeaderBody {
 
     private byte[] body;
 
+    /**
+     * Resets all parsed state so the instance can be reused for the next request.
+     * The instance is thread-confined to the net worker's decoder; reuse avoids the
+     * per-request header buffer allocation.
+     */
+    public void reset() {
+        headerLength = 0;
+        startIndex = 0;
+        action = null;
+        requestType = null;
+        httpVersion = null;
+        url = null;
+        isFullyRead = false;
+        lastHeaderName = null;
+        headers.clear();
+        contentLengthCache = -1;
+        body = null;
+    }
+
     /** The parsed HTTP action (e.g., "GET", "POST"). */
     public String action() {
         return action;

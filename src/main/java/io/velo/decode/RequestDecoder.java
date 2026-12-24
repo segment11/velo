@@ -24,6 +24,12 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
     // in local thread
     private final RESP resp = new RESP();
 
+    // in local thread, reused across http requests to avoid the per-request buffer allocation
+    private final HttpHeaderBody httpHeaderBody = new HttpHeaderBody();
+
+    /** Command data sentinel when an HTTP request carries no usable args, e.g. a GET without a query string. */
+    private static final byte[] NO_ARG_CMD_BYTES = "zzz".getBytes(StandardCharsets.UTF_8);
+
     private static boolean isShortPrefix(ByteBuf buf, byte[] target) {
         int readable = buf.readableBytes();
         if (readable > target.length) {
@@ -44,6 +50,27 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
                 || isShortPrefix(buf, HttpHeaderBody.PUT)
                 || isShortPrefix(buf, HttpHeaderBody.DELETE)
                 || isShortPrefix(buf, Repl.PROTOCOL_KEYWORD_BYTES);
+    }
+
+    /** Full in-place match of the target bytes at the reader index, no copy. Caller ensures enough readable bytes. */
+    private static boolean matchesAt(ByteBuf buf, byte[] target) {
+        int readerIndex = buf.readerIndex();
+        for (int i = 0; i < target.length; i++) {
+            if (buf.getByte(readerIndex + i) != target[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @return true if no arg is a null element, i.e. the RESP decode is complete */
+    private static boolean hasNullArg(byte[][] data) {
+        for (var bb : data) {
+            if (bb == null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static ByteBuf fromBufs(ByteBufs bufs) {
@@ -91,32 +118,22 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
                 throw new IllegalArgumentException("Unexpected short protocol prefix=" + buf.getByte(buf.readerIndex()));
             }
             data = resp.decode(buf);
-            if (data == null) {
+            if (data == null || hasNullArg(data)) {
                 return null;
             }
-
-            // Not all data is available yet; wait for more buffers
-            for (var bb : data) {
-                if (bb == null) {
-                    return null;
-                }
-            }
         } else {
-            var first6 = new byte[6];
-            buf.readBytes(first6);
-            var isGet = Arrays.equals(first6, 0, 3, HttpHeaderBody.GET, 0, 3);
-            var isPost = Arrays.equals(first6, 0, 4, HttpHeaderBody.POST, 0, 4);
-            var isPut = Arrays.equals(first6, 0, 3, HttpHeaderBody.PUT, 0, 3);
-            var isDelete = Arrays.equals(first6, 0, 6, HttpHeaderBody.DELETE, 0, 6);
+            // check protocol prefix in place, no copy, reader index stays at 0
+            var isGet = matchesAt(buf, HttpHeaderBody.GET);
+            var isPost = matchesAt(buf, HttpHeaderBody.POST);
+            var isPut = matchesAt(buf, HttpHeaderBody.PUT);
+            var isDelete = matchesAt(buf, HttpHeaderBody.DELETE);
             isHttp = isGet || isPost || isPut || isDelete;
-            isRepl = Arrays.equals(first6, 0, 6, Repl.PROTOCOL_KEYWORD_BYTES, 0, 6);
-
-            // set reader index back
-            buf.readerIndex(0);
+            isRepl = matchesAt(buf, Repl.PROTOCOL_KEYWORD_BYTES);
 
             // Parse request based on the protocol type
             if (isHttp) {
-                var h = new HttpHeaderBody();
+                var h = httpHeaderBody;
+                h.reset();
                 h.feed(buf, buf.readableBytes(), 0);
                 if (!h.isFullyRead()) {
                     return null;
@@ -128,7 +145,7 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
                     var pos = h.url.indexOf("?");
                     if (pos == -1) {
                         data = new byte[1][];
-                        data[0] = "zzz".getBytes(StandardCharsets.UTF_8);
+                        data[0] = NO_ARG_CMD_BYTES;
                     } else {
                         var arr = h.url.substring(pos + 1).split("&");
                         data = new byte[arr.length][];
@@ -149,7 +166,7 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
                     var body = h.body();
                     if (body == null) {
                         data = new byte[1][];
-                        data[0] = "zzz".getBytes(StandardCharsets.UTF_8);
+                        data[0] = NO_ARG_CMD_BYTES;
                     } else {
                         var arr = new String(body, StandardCharsets.UTF_8).split(" ");
                         data = new byte[arr.length][];
@@ -174,15 +191,8 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
             } else {
                 // Fallback to RESP decoding
                 data = resp.decode(buf);
-                if (data == null) {
+                if (data == null || hasNullArg(data)) {
                     return null;
-                }
-
-                // Not all data is available yet; wait for more buffers
-                for (var bb : data) {
-                    if (bb == null) {
-                        return null;
-                    }
                 }
             }
         }
