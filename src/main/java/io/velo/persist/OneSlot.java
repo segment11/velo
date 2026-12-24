@@ -20,6 +20,7 @@ import io.velo.NeedCleanUp;
 import io.velo.OwnershipViolationException;
 import io.velo.RequestHandler;
 import io.velo.ShardOwner;
+import io.velo.SlotHub;
 import io.velo.SnowFlake;
 import io.velo.StaticMemoryPrepareBytesStats;
 import io.velo.command.BlockingList;
@@ -2920,6 +2921,12 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             // net in / out bytes
             map.put("global_net_in_bytes", new SimpleGauge.ValueWithLabelValues((double) socketInspector.netInBytesLength(), labelValues));
             map.put("global_net_out_bytes", new SimpleGauge.ValueWithLabelValues((double) socketInspector.netOutBytesLength(), labelValues));
+
+            // slot hub dispatch counters, process-global, see SlotHub.invoke / invokeAllFuture / post
+            map.put("global_slot_hub_post_failure_count_total", new SimpleGauge.ValueWithLabelValues(
+                    (double) SlotHub.postFailureCount(), labelValues));
+            map.put("global_slot_hub_handoff_count_total", new SimpleGauge.ValueWithLabelValues(
+                    (double) SlotHub.handoffCount(), labelValues));
 
             // lru prepare bytes
             map.put("lru_prepare_mb_fd_key_bucket_all_slots", new SimpleGauge.ValueWithLabelValues(

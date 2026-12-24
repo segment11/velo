@@ -99,6 +99,43 @@ Decompression gauges (emitted when `decompressedCount > 0`):
 - `*_decompressed_cost_time_total_ms` — total decompression time in milliseconds.
 - `*_decompressed_cost_time_avg_ns` — average per-item decompression time in nanoseconds.
 
+## Slot Hub Dispatch Counters
+
+`SlotHub` exposes two process-lifetime dispatch counters through the `global` family:
+
+- `global_slot_hub_post_failure_count_total` — `SlotHub.postFailureCount()`, failures observed on the submit path
+- `global_slot_hub_handoff_count_total` — `SlotHub.handoffCount()`, hand-offs actually dispatched to a slot worker
+  other than the caller's
+
+Both are emitted with the global label convention `slot="-1"` and only by the first initialized slot: the values live in the
+`RawGetter` of [`OneSlot.addGlobalMetricsCollect()`](/home/kerry/ws/velo/src/main/java/io/velo/persist/OneSlot.java), the same
+getter that publishes `global_up_time` and `global_connected_client_count`.
+
+### Decision: gauge raw getter over a Prometheus Counter
+
+The counters are deliberately **not** `io.prometheus.client.Counter` instances, and this reasoning applies to any future
+monotonic metric in this module:
+
+1. **`AtomicLong` stays the single source of truth.** The multi-worker specs assert `handoffCount() == before` exactly, which
+   needs an atomic snapshot read. `LongAdder.sum()` is not atomic, and simpleclient's `Counter.Child` is `DoubleAdder` backed —
+   the same non-atomic-`sum()` problem. Making a Counter the source of truth would make those specs flaky; keeping both would
+   mean two increments per event (double bookkeeping on the dispatch path).
+
+2. **The hot path stays untouched.** Values are computed only when a scrape pulls `/?metrics`: the `RawGetter` runs at collect
+   time, and the dispatch path keeps its single `AtomicLong` increment (one `LOCK XADD` per cross-worker hand-off). A
+   `Counter.inc()` on that branch would be new per-event work for no scrape-side gain.
+
+3. **No per-metric collector subclasses.** Adding a metric to an existing family is one `map.put` in a `RawGetter`. The
+   reusable building blocks stay `SimpleGauge` + `RawGetter`; if strict `TYPE counter` semantics are ever required by a
+   monitoring stack, the clean move is one generic counter-style collector next to `SimpleGauge` — not one subclass per metric.
+
+4. **Counter typing is not missed in practice.** These series never reset mid-process, so `rate()` / `increase()` behave as
+   expected, and no consumer relies on the `TYPE counter` metadata line. The codebase already ships `_total`-named gauge
+   samples (`request_error_reply_count_total` under the `request_handler` family), so dashboards already read them as
+   counters.
+
+The assertion covering this is `OneSlotTest 'test global metrics expose slot hub post failure and handoff counters'`.
+
 ## Related Documents
 
 - [Persistence](/home/kerry/ws/velo/doc/design/02_persist_layer_design.md)

@@ -506,6 +506,35 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
+    def 'test global metrics expose slot hub post failure and handoff counters'() {
+        given:
+        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        localPersist.fixSlotThreadId((short) 1, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+
+        when:
+        oneSlot.clearGlobalMetricsCollect()
+        oneSlot.addGlobalMetricsCollect()
+        def samples = oneSlot.globalGauge.collect().first().samples
+
+        then:
+        def postFailure = samples.find { it.name == 'global_slot_hub_post_failure_count_total' }
+        postFailure != null
+        postFailure.value == (double) SlotHub.postFailureCount()
+        postFailure.labelValues == ['-1']
+
+        def handoff = samples.find { it.name == 'global_slot_hub_handoff_count_total' }
+        handoff != null
+        handoff.value == (double) SlotHub.handoffCount()
+        handoff.labelValues == ['-1']
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
     def 'test big string uuid is not key hash'() {
         given:
         LocalPersistTest.prepareLocalPersist()
