@@ -239,6 +239,27 @@ User can add new commands besides redis existing commands. Take ManageCommand as
    against a real Redis (see "Live Velo-vs-Redis differential" below)
 6. Verify performance with JMH benchmarks if relevant
 
+### Finding test-only and dead code
+
+`scripts/find_test_only_refs.py` audits main sources for classes whose only references are tests —
+or nothing at all — before a cleanup deletes them:
+
+```bash
+python3 scripts/find_test_only_refs.py                  # audit root project main sources
+python3 scripts/find_test_only_refs.py --submodules     # include segment_common / segmentweb
+python3 scripts/find_test_only_refs.py --method clusterNodesSlotRangeList   # check one method name
+python3 scripts/find_test_only_refs.py --list BoolReply                     # every file mentioning a name
+```
+
+`TEST_ONLY` hits are candidates to delete together with their tests, or to move to the test source set.
+`ENTRY_POINT` hits (their own `main()`: perf harnesses, `io.velo.tools`, `io.velo.test.tools`) and
+`io.velo.mock` are intentional tool/test support in main — do not delete. `ONLY_IN_COMMENTS_OR_STRINGS`
+hits need the referrer read first: it is either dead commented-out code (how `ErrorReplyException` was
+found) or Groovy hot-reload loading by path string (`RefreshLoader.getScriptText(...)`).
+
+It is a word-level tool over top-level declarations — always verify a hit by reading the code before
+deleting (see the script docstring for the full limitations).
+
 ### Live Velo-vs-Redis differential
 
 For bug fixes / new commands whose observable behavior is a Redis reply, a live differential is the
