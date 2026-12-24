@@ -6,6 +6,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.VisibleForTesting;
 
 import java.nio.ByteBuffer;
+import java.util.Locale;
 import java.util.HashMap;
 
 /**
@@ -38,7 +39,7 @@ public class RedisGeo {
          * @return corresponding Unit or UNKNOWN if not found
          */
         public static Unit fromString(@NotNull String unitString) {
-            return switch (unitString.toLowerCase()) {
+            return switch (unitString.toLowerCase(Locale.ROOT)) {
                 case "m" -> Unit.M;
                 case "km" -> Unit.KM;
                 case "mi" -> Unit.MI;

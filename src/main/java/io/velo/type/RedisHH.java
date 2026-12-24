@@ -2,14 +2,12 @@ package io.velo.type;
 
 import io.velo.CompressedValue;
 import io.velo.Dict;
-import io.velo.DictMissingException;
 import io.velo.persist.Wal;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.annotations.VisibleForTesting;
 
-import java.nio.ByteBuffer;
 import java.util.HashMap;
 
 /**
@@ -172,19 +170,6 @@ public class RedisHH {
     static volatile double PREFER_COMPRESS_RATIO = 0.9;
 
     /**
-     * @param dict               compression dictionary
-     * @param bodyBytesLength    body length
-     * @param rawBytesWithHeader raw bytes with header
-     * @param size               map size
-     * @param crc                CRC value
-     * @return compressed bytes if within ratio, otherwise null
-     */
-    static byte[] compressIfBytesLengthIsLong(Dict dict, int bodyBytesLength,
-                                              byte[] rawBytesWithHeader, short size, int crc) {
-        return TypeValueCodec.compressIfBytesLengthIsLong(dict, bodyBytesLength, rawBytesWithHeader, size, crc);
-    }
-
-    /**
      * @param data the byte array to decode
      * @return decoded RedisHH
      */
@@ -279,16 +264,5 @@ public class RedisHH {
                 break;
             }
         }
-    }
-
-    /**
-     * @param dictSeq         dictionary sequence
-     * @param bodyBytesLength body length
-     * @param data            compressed data
-     * @return decompressed ByteBuffer
-     * @throws DictMissingException if dictionary not found
-     */
-    static ByteBuffer decompressIfUseDict(int dictSeq, int bodyBytesLength, byte[] data) {
-        return TypeValueCodec.decompressIfUseDict(dictSeq, bodyBytesLength, data);
     }
 }

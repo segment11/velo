@@ -46,8 +46,6 @@ class RedisZSetTest extends Specification {
         when:
         rz.add(4, 'd')
         rz.add(5, 'e')
-        rz.print()
-        println rz.toString()
         then:
         rz.size() == 4
         rz.getSet().size() == 4

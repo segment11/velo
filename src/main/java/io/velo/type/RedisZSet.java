@@ -278,20 +278,14 @@ public class RedisZSet {
             if (!overwrite) {
                 return false;
             }
-
             memberMap.remove(member);
             set.remove(svExist);
-
-            var sv = new ScoreValue(score, member);
-            sv.isAlreadyWeighted = isAlreadyWeighted;
-            set.add(sv);
-            memberMap.put(member, sv);
-        } else {
-            var sv = new ScoreValue(score, member);
-            sv.isAlreadyWeighted = isAlreadyWeighted;
-            set.add(sv);
-            memberMap.put(member, sv);
         }
+
+        var sv = new ScoreValue(score, member);
+        sv.isAlreadyWeighted = isAlreadyWeighted;
+        set.add(sv);
+        memberMap.put(member, sv);
         return true;
     }
 
@@ -301,13 +295,6 @@ public class RedisZSet {
      */
     public ScoreValue get(String member) {
         return memberMap.get(member);
-    }
-
-    /** Prints all score-value pairs. */
-    public void print() {
-        for (var member : set) {
-            System.out.println(member);
-        }
     }
 
     /**
