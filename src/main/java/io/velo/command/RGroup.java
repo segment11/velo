@@ -305,8 +305,7 @@ public class RGroup extends BaseCommand {
 
         // no key in the slots of this worker, ask the other slot workers
         var asyncReply = new AsyncReply();
-        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), servicesSnapshot(),
-                        ctx -> randomKeyInOneSlot(ctx.slot()))
+        SlotHub.invokeAll(servicesSnapshot(), ctx -> randomKeyInOneSlot(ctx.slot()))
                 .whenComplete((keyList, e) -> {
                     if (e != null) {
                         log.error("async all error={}", e.getMessage());

@@ -373,7 +373,7 @@ public class IGroup extends BaseCommand {
         final short slotNumberFinal = slotNumber;
         final ShardOpts opts = shardOpts();
         var asyncReply = new AsyncReply();
-        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), servicesSnapshot(), ctx -> {
+        SlotHub.invokeAll(servicesSnapshot(), ctx -> {
             var oneSlot = ctx.slot();
             // put number + skip number
             int[] r = new int[2];
@@ -603,7 +603,7 @@ public class IGroup extends BaseCommand {
             final short slotNumberFinal = slotNumber;
             final ShardOpts opts = shardOpts();
             var slotsReply = new AsyncReply();
-            SlotHub.invokeAll(localPersist.initializedSlotNumbers(), servicesSnapshot(), ctx -> {
+            SlotHub.invokeAll(servicesSnapshot(), ctx -> {
                 var oneSlot = ctx.slot();
                 oneSlot.setBulkLoad(true);
 

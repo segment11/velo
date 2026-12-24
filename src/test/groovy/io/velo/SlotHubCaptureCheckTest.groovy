@@ -142,6 +142,13 @@ class SlotHubCaptureCheckTest extends Specification {
         violationsOf(r, 'capturingLambdaPassedToInvokeAll').contains('invokeAll@2')
     }
 
+    def 'test java fixture capturing lambda passed to the invoke all overload is rejected'() {
+        when:
+        def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
+        then: 'the two-arg overload puts the crossing function at position 1, not the fallback'
+        violationsOf(r, 'capturingLambdaPassedToInvokeAllOverload').contains('invokeAll@1')
+    }
+
     def 'test java fixture method reference stored in a local then passed is rejected'() {
         when:
         def r = SlotHubCaptureCheck.scanClasses(CLASS_ROOTS, [FIXTURE], FIXTURE_OWNER)
@@ -476,6 +483,29 @@ class FallbackB {
         violationsOf(r, 'dupX2MiddleSlot').contains('invoke@2')
         and: 'and the 1-slot model must not poison the method'
         !SlotHubCaptureCheck.LAST_POISONED.contains(ASM_FQCN + '#dupX2MiddleSlot')
+        cleanup:
+        dir.toFile().deleteDir()
+    }
+
+    def 'test a non static impl handle at the invoke all overload crossing position is rejected'() {
+        given: 'the two-arg invokeAll overload takes the fallback at position 0, so the crossing function is at position 1'
+        def dir = writeAsmClass('invokeAllOverloadNonStaticImpl', { MethodVisitor mv ->
+            mv.visitInsn(Opcodes.ACONST_NULL)
+            mv.visitInvokeDynamicInsn('get', '()Lio/velo/ShardFn;', lambdaBsm(),
+                    Type.getMethodType('()V'),
+                    new Handle(Opcodes.H_INVOKESPECIAL, 'io/velo/BaseCommand', 'getSlotNumber', '()I', false),
+                    Type.getMethodType('()V'))
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, 'io/velo/SlotHub', 'invokeAll',
+                    '(Lio/velo/ShardServices;Lio/velo/ShardFn;)Lio/activej/promise/Promise;', false)
+            mv.visitInsn(Opcodes.POP)
+            mv.visitInsn(Opcodes.RETURN)
+        })
+        when:
+        def r = SlotHubCaptureCheck.scanClasses([dir], [ASM_FQCN], [])
+        then: 'no captured arguments, so only clause 1 can fire — position 1 must not be treated as the fallback'
+        violationsOf(r, 'invokeAllOverloadNonStaticImpl').contains('invokeAll@1')
+        and: 'and the stack model stays in sync'
+        !SlotHubCaptureCheck.LAST_POISONED.contains(ASM_FQCN + '#invokeAllOverloadNonStaticImpl')
         cleanup:
         dir.toFile().deleteDir()
     }

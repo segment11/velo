@@ -89,6 +89,14 @@ public class SlotHubCaptureFixture extends BaseCommand {
         SlotHub.invokeAll(slots, ShardServices.unbound(), ctx -> this.helper());
     }
 
+    /**
+     * R1 clause 1, through the two-arg {@code invokeAll(fallback, fn)} overload whose crossing
+     * function is at position 1 — the position the three-arg overload reserves for the fallback.
+     */
+    public void capturingLambdaPassedToInvokeAllOverload() {
+        SlotHub.invokeAll(ShardServices.unbound(), ctx -> this.helper());
+    }
+
     /** R1 clause 1, with the indy stored in a local and loaded later (the RGroup.randomkey shape). */
     public void methodRefStoredInLocalThenPassed(OneSlot oneSlot) {
         ShardFn<Long> fn = this::helperForCtx;

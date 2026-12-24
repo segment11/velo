@@ -380,7 +380,7 @@ cluster_enabled:${ConfForGlobal.clusterEnabled ? 1 : 0}
     private AsyncReply keyspace(String prefixContent = null) {
         def fallback = servicesSnapshot()
         def asyncReply = new AsyncReply()
-        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), fallback, { ShardContext ctx ->
+        SlotHub.invokeAll(fallback, { ShardContext ctx ->
             def n1 = ctx.slot().getAllKeyCount()
             def n2 = ctx.slot().getAvgTtlInSecond().longValue()
             return new Tuple2<Long, Long>(n1, n2)

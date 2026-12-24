@@ -182,6 +182,24 @@ class SlotHubTest extends Specification {
         result.get() == [(short) 3, (short) 0, (short) 1]
     }
 
+    def 'test invoke all overload fans out over the initialized slots'() {
+        given:
+        def expected = localPersist.initializedSlotNumbers()
+        def result = new AtomicReference<Object>()
+        def done = new CountDownLatch(1)
+        when:
+        harness.runOnWorker(0) {
+            SlotHub.invokeAll(ShardServices.unbound(), { ctx -> ctx.slot().slot() } as ShardFn)
+                    .whenComplete { r, e ->
+                result.set(r)
+                done.countDown()
+            }
+        }
+        then: 'the convenience overload fans out over exactly initializedSlotNumbers(), in that order'
+        done.await(5, TimeUnit.SECONDS)
+        result.get() == expected
+    }
+
     def 'test invoke all runs inline when the slot has no event loop'() {
         given:
         def slot = (short) 0

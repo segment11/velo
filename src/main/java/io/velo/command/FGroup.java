@@ -228,7 +228,7 @@ public class FGroup extends BaseCommand {
         // must not depend on firstOneSlot(), which resolves to another node's slot (null) in cluster mode
         var indexClear = new CompletableFuture<Void>();
         var slotsFlushed = new AsyncReply();
-        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), servicesSnapshot(), ctx -> {
+        SlotHub.invokeAll(servicesSnapshot(), ctx -> {
             ctx.slot().flush();
             return true;
         }).whenComplete((resultList, e) -> {

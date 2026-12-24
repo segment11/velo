@@ -1169,7 +1169,7 @@ class ManageCommand extends BaseCommand {
                 case 'logRestore' -> debug.logRestore = isOn
                 case 'bulkLoad' -> {
                     def fallback = servicesSnapshot()
-                    SlotHub.invokeAll(localPersist.initializedSlotNumbers(), fallback, { ShardContext ctx ->
+                    SlotHub.invokeAll(fallback, { ShardContext ctx ->
                         ctx.slot().setBulkLoad(isOn)
                         return null
                     } as ShardFn).whenComplete((resultList, e) -> {

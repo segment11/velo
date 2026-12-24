@@ -1114,7 +1114,7 @@ migrating_state:ok
                 runOnSocketReactor { ->
                     try {
                         def fallback = servicesSnapshot()
-                        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), fallback, { ShardContext ctx ->
+                        SlotHub.invokeAll(fallback, { ShardContext ctx ->
                             ctx.slot().flush()
                             return true
                         } as ShardFn).whenComplete((resultList, flushEx) -> {

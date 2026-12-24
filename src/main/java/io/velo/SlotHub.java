@@ -118,7 +118,9 @@ public final class SlotHub {
      * uninitialized slots.
      * <p>
      * There is no aggregator argument: the {@code ShardFn} at argument position 2 <b>is</b> the
-     * boundary-crossing function, and the R1 capture check inspects it.
+     * boundary-crossing function, and the R1 capture check inspects it (the two-arg
+     * {@link #invokeAll(ShardServices, ShardFn)} overload puts it at position 1 — the check
+     * resolves the crossing position by arity).
      * <p>
      * Off-reactor this only succeeds when every initialized slot resolves inline (the caller owns it,
      * or it has no slot worker loop). That question is settled <b>before</b> anything is dispatched, so
@@ -153,6 +155,24 @@ public final class SlotHub {
         } catch (CompletionException e) {
             return Promise.ofException(unwrap(e));
         }
+    }
+
+    /**
+     * Convenience overload of {@link #invokeAll(Collection, ShardServices, ShardFn)}: fans out over
+     * {@code localPersist.initializedSlotNumbers()}, i.e. every currently initialized slot of this
+     * node — the target set of every production caller today.
+     * <p>
+     * The {@code ShardFn} at argument position 1 <b>is</b> the boundary-crossing function here; the
+     * R1 capture check resolves the crossing position by arity, not by a fixed index. Callers that
+     * need a specific subset (specs, or a fan-out over selected slots) use the explicit-slots form.
+     *
+     * @param fallback the services to fall back to per component
+     * @param fn       the hand-off function
+     * @param <T>      the result type
+     * @return the promise of the results, in {@code initializedSlotNumbers()} order
+     */
+    public static <T> Promise<List<T>> invokeAll(ShardServices fallback, ShardFn<T> fn) {
+        return invokeAll(localPersist.initializedSlotNumbers(), fallback, fn);
     }
 
     /**

@@ -402,8 +402,7 @@ public class DGroup extends BaseCommand {
         }
 
         var asyncReply = new AsyncReply();
-        SlotHub.invokeAll(localPersist.initializedSlotNumbers(), servicesSnapshot(),
-                ctx -> ctx.slot().getAllKeyCount())
+        SlotHub.invokeAll(servicesSnapshot(), ctx -> ctx.slot().getAllKeyCount())
                 .whenComplete((resultList, e) -> {
                     if (e != null) {
                         log.error("async all error={}", e.getMessage());

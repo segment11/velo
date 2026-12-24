@@ -377,11 +377,20 @@ public class SlotHubCaptureCheck {
         return HELPER_NAMES.contains(name) && helperOwners.contains(owner);
     }
 
-    /** True when the position is the SlotHub fallback argument (clause 1 does not apply). */
-    private static boolean isFallbackPosition(String helper, int pos) {
-        return pos == 1 && (helper.equals("invoke") || helper.equals("invokeAll")
-                || helper.equals("post") || helper.equals("invokeFuture")
-                || helper.equals("invokeAllFuture"));
+    /**
+     * True when the position is the SlotHub fallback argument (clause 1 does not apply).
+     * <p>
+     * {@code invokeAll} has two overloads: {@code (slots, fallback, fn)} puts the fallback at
+     * position 1, while the convenience overload {@code (fallback, fn)} puts it at position 0 — its
+     * crossing function sits at position 1 and must not be mistaken for the fallback, or a clause-1
+     * only shape there would be silently accepted.
+     */
+    private static boolean isFallbackPosition(String helper, int pos, int argc) {
+        if (helper.equals("invokeAll")) {
+            return argc == 2 ? pos == 0 : pos == 1;
+        }
+        return pos == 1 && (helper.equals("invoke") || helper.equals("post")
+                || helper.equals("invokeFuture") || helper.equals("invokeAllFuture"));
     }
 
     /** Only doSthInSlots argument position 1 (the aggregator) is exempt. */
@@ -1069,7 +1078,7 @@ public class SlotHubCaptureCheck {
             if (val == null || val.isEmpty()) {
                 continue;
             }
-            boolean fallbackPos = isFallbackPosition(helper, pos);
+            boolean fallbackPos = isFallbackPosition(helper, pos, argVals.length);
             for (var siteIdx : val.sites) {
                 var site = sites.get(siteIdx);
                 String reason = null;
