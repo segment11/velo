@@ -211,4 +211,26 @@ class CategoryTest extends Specification {
         }
         return d
     }
+
+    def 'test set with get option is read write'() {
+        given:
+        def d = new byte[4][]
+        d[0] = 'set'.bytes
+        d[1] = 'k'.bytes
+        d[2] = 'v'.bytes
+        d[3] = null
+
+        expect:
+        Category.isReadWriteCmd('set', data('set', 'k', 'v', 'get'))
+        Category.isReadWriteCmd('set', data('set', 'k', 'v', 'GET'))
+
+        and: 'non get options and plain set are not'
+        !Category.isReadWriteCmd('set', data('set', 'k', 'v', 'ex'))
+        !Category.isReadWriteCmd('set', data('set', 'k', 'v', 'goo'))
+        !Category.isReadWriteCmd('set', data('set', 'k', 'v'))
+        !Category.isReadWriteCmd('get', data('get', 'k', 'v', 'get'))
+
+        and: 'a null option element does not throw'
+        !Category.isReadWriteCmd('set', d)
+    }
 }

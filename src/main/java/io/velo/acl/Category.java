@@ -47,7 +47,8 @@ public enum Category {
 
         if ("set".equals(cmd) && data != null) {
             for (int i = 3; i < data.length; i++) {
-                if ("get".equalsIgnoreCase(new String(data[i]))) {
+                // "get".equalsIgnoreCase(new String(data[i])) without the per-arg String allocation
+                if (isGetArg(data[i])) {
                     return true;
                 }
             }
@@ -56,12 +57,31 @@ public enum Category {
         return false;
     }
 
+    private static boolean isGetArg(byte[] bytes) {
+        if (bytes == null || bytes.length != 3) {
+            return false;
+        }
+        return (bytes[0] == 'g' || bytes[0] == 'G')
+                && (bytes[1] == 'e' || bytes[1] == 'E')
+                && (bytes[2] == 't' || bytes[2] == 'T');
+    }
+
     /**
      * @param cmd the command to check
      * @return true if the command is a write command
      */
     public static boolean isWriteCmd(String cmd) {
         return writeCmdSet.contains(cmd);
+    }
+
+    /**
+     * Registers the command list for one category and builds the reverse command-to-categories index.
+     */
+    private static void register(Category category, List<String> cmds) {
+        CMD_LIST_BY_CATEGORY.put(category, cmds);
+        for (var cmd : cmds) {
+            CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>()).add(category);
+        }
     }
 
     static {
@@ -91,11 +111,7 @@ public enum Category {
                 "slowlog",
                 "sync"
         );
-        CMD_LIST_BY_CATEGORY.put(admin, adminCmdList);
-        for (var cmd : adminCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(admin);
-        }
+        register(admin, adminCmdList);
 
         List<String> bitmapCmdList = List.of(
                 "bitcount",
@@ -106,11 +122,7 @@ public enum Category {
                 "getbit",
                 "setbit"
         );
-        CMD_LIST_BY_CATEGORY.put(bitmap, bitmapCmdList);
-        for (var cmd : bitmapCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(bitmap);
-        }
+        register(bitmap, bitmapCmdList);
 
         List<String> blockingCmdList = List.of(
                 "blmove",
@@ -124,11 +136,7 @@ public enum Category {
                 "xread",
                 "xreadgroup"
         );
-        CMD_LIST_BY_CATEGORY.put(blocking, blockingCmdList);
-        for (var cmd : blockingCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(blocking);
-        }
+        register(blocking, blockingCmdList);
 
         List<String> connectionCmdList = List.of(
                 "auth",
@@ -144,11 +152,7 @@ public enum Category {
                 "select",
                 "wait"
         );
-        CMD_LIST_BY_CATEGORY.put(connection, connectionCmdList);
-        for (var cmd : connectionCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(connection);
-        }
+        register(connection, connectionCmdList);
 
         List<String> dangerousCmdList = List.of(
                 "acl",
@@ -186,11 +190,7 @@ public enum Category {
                 "swapdb",
                 "sync"
         );
-        CMD_LIST_BY_CATEGORY.put(dangerous, dangerousCmdList);
-        for (var cmd : dangerousCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(dangerous);
-        }
+        register(dangerous, dangerousCmdList);
 
         List<String> geoCmdList = List.of(
                 "geoadd",
@@ -204,11 +204,7 @@ public enum Category {
                 "geosearch",
                 "geosearchstore"
         );
-        CMD_LIST_BY_CATEGORY.put(geo, geoCmdList);
-        for (var cmd : geoCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(geo);
-        }
+        register(geo, geoCmdList);
 
         List<String> hashCmdList = List.of(
                 "hdel",
@@ -240,11 +236,7 @@ public enum Category {
                 "hstrlen",
                 "hvals"
         );
-        CMD_LIST_BY_CATEGORY.put(hash, hashCmdList);
-        for (var cmd : hashCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(hash);
-        }
+        register(hash, hashCmdList);
 
         List<String> hyperloglogCmdList = List.of(
                 "pfadd",
@@ -253,11 +245,7 @@ public enum Category {
                 "pfmerge",
                 "pfselftest"
         );
-        CMD_LIST_BY_CATEGORY.put(hyperloglog, hyperloglogCmdList);
-        for (var cmd : hyperloglogCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(hyperloglog);
-        }
+        register(hyperloglog, hyperloglogCmdList);
 
         List<String> fastCmdList = List.of(
                 "append",
@@ -376,11 +364,7 @@ public enum Category {
                 "zrevrank",
                 "zscore"
         );
-        CMD_LIST_BY_CATEGORY.put(fast, fastCmdList);
-        for (var cmd : fastCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(fast);
-        }
+        register(fast, fastCmdList);
 
         List<String> keyspaceCmdList = List.of(
                 "copy",
@@ -414,11 +398,7 @@ public enum Category {
                 "type",
                 "unlink"
         );
-        CMD_LIST_BY_CATEGORY.put(keyspace, keyspaceCmdList);
-        for (var cmd : keyspaceCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(keyspace);
-        }
+        register(keyspace, keyspaceCmdList);
 
         List<String> listCmdList = List.of(
                 "blmove",
@@ -446,11 +426,7 @@ public enum Category {
                 "sort",
                 "sort_ro"
         );
-        CMD_LIST_BY_CATEGORY.put(list, listCmdList);
-        for (var cmd : listCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(list);
-        }
+        register(list, listCmdList);
 
         List<String> pubsubCmdList = List.of(
                 "psubscribe",
@@ -459,11 +435,7 @@ public enum Category {
                 "subscribe",
                 "unsubscribe"
         );
-        CMD_LIST_BY_CATEGORY.put(pubsub, pubsubCmdList);
-        for (var cmd : pubsubCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(pubsub);
-        }
+        register(pubsub, pubsubCmdList);
 
         List<String> readCmdList = List.of(
                 "bitcount",
@@ -556,22 +528,14 @@ public enum Category {
                 "zscore",
                 "zunion"
         );
-        CMD_LIST_BY_CATEGORY.put(read, readCmdList);
-        for (var cmd : readCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(read);
-        }
+        register(read, readCmdList);
 
         List<String> scriptingCmdList = List.of(
                 "eval",
                 "evalsha",
                 "script"
         );
-        CMD_LIST_BY_CATEGORY.put(scripting, scriptingCmdList);
-        for (var cmd : scriptingCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(scripting);
-        }
+        register(scripting, scriptingCmdList);
 
         List<String> setCmdList = List.of(
                 "sadd",
@@ -594,11 +558,7 @@ public enum Category {
                 "sunion",
                 "sunionstore"
         );
-        CMD_LIST_BY_CATEGORY.put(set, setCmdList);
-        for (var cmd : setCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(set);
-        }
+        register(set, setCmdList);
 
         List<String> sortedsetCmdList = List.of(
                 "bzpopmax",
@@ -639,11 +599,7 @@ public enum Category {
                 "zunion",
                 "zunionstore"
         );
-        CMD_LIST_BY_CATEGORY.put(sortedset, sortedsetCmdList);
-        for (var cmd : sortedsetCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(sortedset);
-        }
+        register(sortedset, sortedsetCmdList);
 
         List<String> slowCmdList = List.of(
                 "acl",
@@ -795,11 +751,7 @@ public enum Category {
                 "zunion",
                 "zunionstore"
         );
-        CMD_LIST_BY_CATEGORY.put(slow, slowCmdList);
-        for (var cmd : slowCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(slow);
-        }
+        register(slow, slowCmdList);
 
         List<String> streamCmdList = List.of(
                 "xack",
@@ -818,11 +770,7 @@ public enum Category {
                 "xsetid",
                 "xtrim"
         );
-        CMD_LIST_BY_CATEGORY.put(stream, streamCmdList);
-        for (var cmd : streamCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(stream);
-        }
+        register(stream, streamCmdList);
 
         List<String> stringCmdList = List.of(
                 "append",
@@ -849,11 +797,7 @@ public enum Category {
                 "strlen",
                 "substr"
         );
-        CMD_LIST_BY_CATEGORY.put(string, stringCmdList);
-        for (var cmd : stringCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(string);
-        }
+        register(string, stringCmdList);
 
         List<String> transactionCmdList = List.of(
                 "discard",
@@ -862,11 +806,7 @@ public enum Category {
                 "unwatch",
                 "watch"
         );
-        CMD_LIST_BY_CATEGORY.put(transaction, transactionCmdList);
-        for (var cmd : transactionCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(transaction);
-        }
+        register(transaction, transactionCmdList);
 
         List<String> writeCmdList = List.of(
                 "append",
@@ -984,11 +924,7 @@ public enum Category {
                 "zremrangebyscore",
                 "zunionstore"
         );
-        CMD_LIST_BY_CATEGORY.put(write, writeCmdList);
-        for (var cmd : writeCmdList) {
-            var categories = CATEGORY_LIST_BY_CMD.computeIfAbsent(cmd, k -> new ArrayList<>());
-            categories.add(write);
-        }
+        register(write, writeCmdList);
 
         writeCmdSet.addAll(writeCmdList);
 
