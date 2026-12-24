@@ -15,6 +15,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class TaskRunnable implements Runnable {
     private static final Logger log = LoggerFactory.getLogger(TaskRunnable.class);
 
+    /** The reschedule interval between task loop ticks. */
+    private static final long INTERVAL_MS = 10L;
+
+    /** The delay before the first tick while the server has not finished starting. */
+    private static final long NOT_STARTED_DELAY_MS = 1000L;
+
     /** The slot worker ID. */
     private final byte slotWorkerId;
 
@@ -47,13 +53,8 @@ public class TaskRunnable implements Runnable {
      */
     public void chargeOneSlots(OneSlot[] oneSlots) {
         for (var oneSlot : oneSlots) {
-            if (oneSlot == null) {
-                continue;
-            }
-            if (oneSlot.slot() % slotWorkers == slotWorkerId) {
-                oneSlot.setSlotWorkerEventloop(slotWorkerEventloop);
-                oneSlot.setRequestHandler(requestHandler);
-                this.oneSlots.addIfAbsent(oneSlot);
+            if (oneSlot != null) {
+                addOneSlotIfCharged(oneSlot);
             }
         }
     }
@@ -111,9 +112,8 @@ public class TaskRunnable implements Runnable {
             return;
         }
 
-        final long INTERVAL_MS = 10L;
         if (!isStartDone) {
-            slotWorkerEventloop.delay(INTERVAL_MS * 100, this);
+            slotWorkerEventloop.delay(NOT_STARTED_DELAY_MS, this);
             return;
         }
 
