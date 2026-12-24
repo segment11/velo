@@ -511,10 +511,9 @@ public class BlockingList {
                 if (xx != null) {
                     fromLeftToRight[leftI] = null;
                     leftI++;
+
                     // do move
                     var dstSlot = xx.dstSlotWithKeyHash.slot();
-                    var dstOneSlot = localPersist.oneSlot(dstSlot);
-
                     // Bug 96.4: the destination write is attributed to the BLOCKED WAITER's socket,
                     // not the pushing client's — hence opts.withSocket(promise.socket()).
                     SlotHub.post(dstSlot, fallback, ctx -> {
@@ -564,10 +563,9 @@ public class BlockingList {
                 if (xx != null) {
                     fromLeftToRight[index] = null;
                     rightI++;
+
                     // do move
                     var dstSlot = xx.dstSlotWithKeyHash.slot();
-                    var dstOneSlot = localPersist.oneSlot(dstSlot);
-
                     // Bug 96.4: the destination write is attributed to the BLOCKED WAITER's socket,
                     // not the pushing client's — hence opts.withSocket(promise.socket()).
                     SlotHub.post(dstSlot, fallback, ctx -> {

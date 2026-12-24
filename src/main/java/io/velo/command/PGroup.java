@@ -574,7 +574,6 @@ public class PGroup extends BaseCommand {
             var slot = entry.getKey();
             var subList = entry.getValue();
 
-            var oneSlot = localPersist.oneSlot(slot);
             var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> readHllList(ctx, opts, subList));
             promises.add(p);
         }
@@ -645,7 +644,6 @@ public class PGroup extends BaseCommand {
             var slot = entry.getKey();
             var subList = entry.getValue();
 
-            var oneSlot = localPersist.oneSlot(slot);
             var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> readHllList(ctx, opts, subList));
             promises.add(p);
         }
@@ -678,9 +676,9 @@ public class PGroup extends BaseCommand {
                 // On the non-reactor fallback path (no bounce, e.g. tests calling execute() directly),
                 // this callback runs on a source slot worker thread, so asyncCall submits the merge
                 // to the dst slot eventloop instead — see bug 84.1.
-                var dstOneSlot = localPersist.oneSlot(dstS.slot());
                 // `opts` is already hoisted above the source fan-out in this method
                 final var dstLsn = new AtomicLong();
+
                 SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> {
                     HllWithBytes dstHllWithBytes;
                     try {

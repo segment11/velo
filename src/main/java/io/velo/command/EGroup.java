@@ -211,7 +211,6 @@ public class EGroup extends BaseCommand {
             var slot = entry.getKey();
             var subList = entry.getValue();
 
-            var oneSlot = localPersist.oneSlot(slot);
             var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
                 ArrayList<Boolean> valueList = new ArrayList<>();
                 for (var slotWithKeyHash : subList) {

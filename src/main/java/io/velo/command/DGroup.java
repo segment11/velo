@@ -12,7 +12,6 @@ import io.velo.persist.LocalPersist;
 import io.velo.ShardOpts;
 import io.velo.ShardStorage;
 import io.velo.Utils;
-import io.velo.persist.OneSlot;
 import io.velo.persist.Wal;
 import io.velo.rdb.RDBParser;
 import io.velo.reply.AsyncReply;
@@ -358,7 +357,6 @@ public class DGroup extends BaseCommand {
             var slot = entry.getKey();
             var subList = entry.getValue();
 
-            var oneSlot = localPersist.oneSlot(slot);
             var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
                 ArrayList<RemoveResult> valueList = new ArrayList<>();
                 for (var slotWithKeyHash : subList) {

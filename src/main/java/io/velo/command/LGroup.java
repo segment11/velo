@@ -50,7 +50,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * This includes commands like LASTSAVE, LINDEX, LLEN, LPOP, LPUSH, LRANGE, LREM, LSET, LTRIM.
  */
 public class LGroup extends BaseCommand {
-    /** Error reply for a LPOS RANK of zero, redis rejects it. */
+    /**
+     * Error reply for a LPOS RANK of zero, redis rejects it.
+     */
     private static final ErrorReply LPOS_RANK_ZERO = new ErrorReply(
             "RANK can't be zero: use 1 to start from the first match, 2 from the second ... "
                     + "or use negative to start from the end of the list");
@@ -736,10 +738,11 @@ public class LGroup extends BaseCommand {
         }
         var slotWithKeyHash = slots.get(idx);
         var keyBytes = keyBytesArr[idx];
-        var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
+
         final ShardOpts opts = shardOpts();
         final var lsn = new AtomicLong();
-        return SlotHub.invoke(oneSlot.slot(), servicesSnapshot(),
+
+        return SlotHub.invoke(slotWithKeyHash.slot(), servicesSnapshot(),
                         ctx -> lmpopOneKey(ctx, opts, slotWithKeyHash, keyBytes, isLeft, count, lsn))
                 .then(reply -> {
                     if (reply != null) {

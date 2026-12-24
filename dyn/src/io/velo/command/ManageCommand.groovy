@@ -710,11 +710,11 @@ class ManageCommand extends BaseCommand {
             })
             return ClusterxCommand.OK
         }
-        def oneSlot = localPersist.oneSlot(innerSlot)
 
         def asyncReply = new AsyncReply()
         def fallbackAbort = servicesSnapshot()
-        SlotHub.invoke(oneSlot.slot(), fallbackAbort, { ShardContext ctx ->
+
+        SlotHub.invoke(innerSlot, fallbackAbort, { ShardContext ctx ->
             def slotOwner = ctx.slot()
             // revert the in-flight import: stop fetching, drop any relay downstream, discard partial data —
             // the target reverts to not owning this slot (the source still owns it, untouched)

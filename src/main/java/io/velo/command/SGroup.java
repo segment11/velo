@@ -1427,7 +1427,6 @@ public class SGroup extends BaseCommand {
         ArrayList<Promise<RedisHashKeys>> promises = new ArrayList<>(list.size() - 1);
         for (int i = 1; i < list.size(); i++) {
             var other = list.get(i);
-            var oneSlot = localPersist.oneSlot(other.slot());
             var p = SlotHub.invoke(other.slot(), servicesSnapshot(), ctx -> SGroup.getRedisSet(other, ctx, opts));
             promises.add(p);
         }
@@ -1531,7 +1530,6 @@ public class SGroup extends BaseCommand {
         ArrayList<Promise<RedisHashKeys>> promises = new ArrayList<>(list.size());
         for (int i = 0; i < list.size(); i++) {
             var other = list.get(i);
-            var oneSlot = localPersist.oneSlot(other.slot());
             var p = SlotHub.invoke(other.slot(), servicesSnapshot(), ctx -> SGroup.getRedisSet(other, ctx, opts));
             promises.add(p);
         }
@@ -1706,7 +1704,6 @@ public class SGroup extends BaseCommand {
         ArrayList<Promise<RedisHashKeys>> promises = new ArrayList<>(list.size() - 1);
         for (int i = 1; i < list.size(); i++) {
             var other = list.get(i);
-            var oneSlot = localPersist.oneSlot(other.slot());
             var p = SlotHub.invoke(other.slot(), servicesSnapshot(), ctx -> SGroup.getRedisSet(other, ctx, opts));
             promises.add(p);
         }
@@ -1985,14 +1982,13 @@ public class SGroup extends BaseCommand {
                     dstRl.addLast(e);
                 }
 
-                var targetOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
                 var subListSize = subList.size();
-
                 var asyncReply = new AsyncReply();
 
                 final ShardOpts opts = shardOpts();
                 final DictMap dictMapFinal = DictMap.getInstance();
-                var p = SlotHub.invoke(targetOneSlot.slot(), servicesSnapshot(),
+
+                var p = SlotHub.invoke(dstSlotWithKeyHash.slot(), servicesSnapshot(),
                         ctx -> LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, ctx, opts, dictMapFinal));
 
                 p.whenComplete((v, t) -> {
@@ -2074,14 +2070,13 @@ public class SGroup extends BaseCommand {
                     dstRl.addLast(e.getBytes());
                 }
 
-                var targetOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
                 var subListSize = subList.size();
-
                 var asyncReply = new AsyncReply();
 
                 final ShardOpts opts = shardOpts();
                 final DictMap dictMapFinal = DictMap.getInstance();
-                var p = SlotHub.invoke(targetOneSlot.slot(), servicesSnapshot(),
+
+                var p = SlotHub.invoke(dstSlotWithKeyHash.slot(), servicesSnapshot(),
                         ctx -> LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, ctx, opts, dictMapFinal));
 
                 p.whenComplete((v, t) -> {
@@ -2167,14 +2162,13 @@ public class SGroup extends BaseCommand {
                     dstRl.addLast(e.getBytes());
                 }
 
-                var targetOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
                 var subListSize = subList.size();
-
                 var asyncReply = new AsyncReply();
 
                 final ShardOpts opts = shardOpts();
                 final DictMap dictMapFinal = DictMap.getInstance();
-                var p = SlotHub.invoke(targetOneSlot.slot(), servicesSnapshot(),
+
+                var p = SlotHub.invoke(dstSlotWithKeyHash.slot(), servicesSnapshot(),
                         ctx -> LGroup.saveRedisList(dstRl, dstSlotWithKeyHash, ctx, opts, dictMapFinal));
 
                 p.whenComplete((v, t) -> {
@@ -2242,8 +2236,6 @@ public class SGroup extends BaseCommand {
             return IntegerReply.REPLY_1;
         }
 
-        var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
-
         var asyncReply = new AsyncReply();
 
         // handle() runs on the src slot worker (src is the first key), so the dst set
@@ -2253,6 +2245,7 @@ public class SGroup extends BaseCommand {
         // only after the dst write succeeded
         final ShardOpts opts = shardOpts();
         final DictMap dictMapFinal = DictMap.getInstance();
+
         SlotHub.invoke(dstSlotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
             var dstRhk = SGroup.getRedisSet(dstSlotWithKeyHash, ctx, opts);
             if (dstRhk == null) {

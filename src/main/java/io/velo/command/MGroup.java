@@ -312,7 +312,6 @@ public class MGroup extends BaseCommand {
             var slot = entry.getKey();
             var subList = entry.getValue();
 
-            var oneSlot = localPersist.oneSlot(slot);
             var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
                 ArrayList<ValueBytesAndIndex> valueList = new ArrayList<>();
                 for (var one : subList) {
@@ -414,8 +413,7 @@ public class MGroup extends BaseCommand {
             var slot = entry.getKey();
             var subList = entry.getValue();
 
-            var oneSlot = localPersist.oneSlot(slot);
-            Promise<Long> p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
+            var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
                 long maxLsn = 0L;
                 for (var one : subList) {
                     maxLsn = Math.max(maxLsn, ShardStorage.set(ctx, opts, one.valueBytes, one.slotWithKeyHash, 0, 0L, false));
@@ -487,7 +485,6 @@ public class MGroup extends BaseCommand {
             var slot = entry.getKey();
             var subList = entry.getValue();
 
-            var oneSlot = localPersist.oneSlot(slot);
             var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> {
                 for (var one : subList) {
                     if (ShardStorage.exists(ctx, opts, one.slotWithKeyHash)) {
@@ -520,8 +517,7 @@ public class MGroup extends BaseCommand {
                 var slot = entry.getKey();
                 var subList = entry.getValue();
 
-                var oneSlot = localPersist.oneSlot(slot);
-                Promise<MsetnxSlotResult> p = SlotHub.invoke(slot, fallback, ctx -> {
+                var p = SlotHub.invoke(slot, fallback, ctx -> {
                     // the check and the write must run in the same slot task, so that no other
                     // command can create the key between them, the key of another client must
                     // never be overwritten by the msetnx command
@@ -717,7 +713,6 @@ public class MGroup extends BaseCommand {
                 var slot = entry.getKey();
                 var subList = entry.getValue();
 
-                var oneSlot = localPersist.oneSlot(slot);
                 var p = SlotHub.invoke(slot, fallback, ctx -> {
                     ArrayList<DumpBytesAndTtlAndIndex> dumpBytesList = new ArrayList<>();
                     for (var one : subList) {

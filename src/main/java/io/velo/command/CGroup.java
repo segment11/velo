@@ -678,14 +678,13 @@ public class CGroup extends BaseCommand {
 
         // current slot worker is src key slot's slot worker
         var dstSlot = dstSlotWithKeyHash.slot();
-        var dstOneSlot = localPersist.oneSlot(dstSlot);
-
         var asyncReply = new AsyncReply();
 
         boolean finalReplace = replace;
         final ShardOpts opts = shardOpts();
         // hoisted: a Request is a plain value, so capturing it is not a capture of this command
         final @Nullable Request req = this.request;
+
         SlotHub.post(dstSlot, servicesSnapshot(), ctx -> {
             try {
                 if (ShardStorage.exists(ctx, opts, dstSlotWithKeyHash) && !finalReplace) {

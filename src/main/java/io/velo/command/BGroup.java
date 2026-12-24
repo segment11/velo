@@ -735,7 +735,6 @@ public class BGroup extends BaseCommand {
             var slot = entry.getKey();
             var subList = entry.getValue();
 
-            var oneSlot = localPersist.oneSlot(slot);
             var p = SlotHub.invoke(slot, servicesSnapshot(), ctx -> readBitopSourceValues(ctx, opts, subList));
             promises.add(p);
         }

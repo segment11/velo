@@ -766,11 +766,9 @@ public class GGroup extends BaseCommand {
             return IntegerReply.REPLY_0;
         }
 
-        var dstOneSlot = localPersist.oneSlot(dstS.slot());
-
         var asyncReply = new AsyncReply();
-
         final ShardOpts opts = shardOpts();
+
         var p = SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> ShardStorage.removeDelay(ctx, opts, dstS));
         p.whenComplete((v, t) -> {
             if (t != null) {
@@ -1047,14 +1045,12 @@ public class GGroup extends BaseCommand {
                     ZGroup.saveRedisZSet(dstRz, dstS, this, dictMap);
                     return new IntegerReply(dstRz.size());
                 } else {
-                    var dstOneSlot = localPersist.oneSlot(dstS.slot());
-
                     var asyncReply = new AsyncReply();
-
                     // handle() runs on the src key's slot worker, dispatch the dst write to the
                     // dst slot eventloop so it stays on the owning slot thread
                     final ShardOpts opts = shardOpts();
                     final DictMap dictMapFinal = DictMap.getInstance();
+
                     SlotHub.invoke(dstS.slot(), servicesSnapshot(),
                             ctx -> ZGroup.saveRedisZSet(dstRz, dstS, ctx, opts, dictMapFinal))
                             .whenComplete((v, t) -> {
@@ -1080,13 +1076,11 @@ public class GGroup extends BaseCommand {
                 saveRedisGeo(dstRg, dstS);
                 return new IntegerReply(dstRg.size());
             } else {
-                var dstOneSlot = localPersist.oneSlot(dstS.slot());
-
                 var asyncReply = new AsyncReply();
-
                 // handle() runs on the src key's slot worker, dispatch the dst write to the
                 // dst slot eventloop so it stays on the owning slot thread
                 final ShardOpts opts = shardOpts();
+
                 SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> saveRedisGeo(ctx, opts, dstRg, dstS))
                         .whenComplete((v, t) -> {
                             if (t != null) {

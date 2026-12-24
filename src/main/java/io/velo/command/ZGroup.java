@@ -1523,7 +1523,6 @@ public class ZGroup extends BaseCommand {
         ArrayList<Promise<RedisZSet>> promises = new ArrayList<>(list.size() - 1);
         for (int i = 1; i < list.size(); i++) {
             var other = list.get(i);
-            var oneSlot = localPersist.oneSlot(other.slot());
             var p = SlotHub.invoke(other.slot(), servicesSnapshot(), ctx -> ZGroup.getRedisZSetOrSet(other, ctx, opts));
             promises.add(p);
         }
@@ -1728,7 +1727,6 @@ public class ZGroup extends BaseCommand {
         ArrayList<Promise<RedisZSet>> promises = new ArrayList<>(list.size() - 1);
         for (int i = 1; i < list.size(); i++) {
             var other = list.get(i);
-            var oneSlot = localPersist.oneSlot(other.slot());
             var p = SlotHub.invoke(other.slot(), servicesSnapshot(), ctx -> ZGroup.getRedisZSetOrSet(other, ctx, opts));
             promises.add(p);
         }
@@ -2873,8 +2871,8 @@ public class ZGroup extends BaseCommand {
             var slotWithKeyHash = slotWithKeyHashListParsed.get(i);
             targetSlots[i] = slotWithKeyHash;
             targetKeyBytes[i] = data[2 + i];
-            var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
             int finalI = i;
+
             var p = SlotHub.invoke(slotWithKeyHash.slot(), servicesSnapshot(), ctx -> {
                 var cv = ShardStorage.getCv(ctx, opts, slotWithKeyHash, true);
                 if (cv == null) {
@@ -2939,9 +2937,9 @@ public class ZGroup extends BaseCommand {
                 // this callback on the first key's worker (asyncExecute submits unless that
                 // worker also owns this slot); on the non-reactor fallback path the callback
                 // runs on the last source's worker and the slot hub submits to the owner.
-                var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
                 var resultReply = new MultiBulkReply(arr);
-                SlotHub.invoke(oneSlot.slot(), fallback,
+
+                SlotHub.invoke(slotWithKeyHash.slot(), fallback,
                         ctx -> ZGroup.saveRedisZSet(rz, slotWithKeyHash, ctx, opts, dictMapFinal))
                         .whenComplete((sr, se) -> {
                             if (se != null) {

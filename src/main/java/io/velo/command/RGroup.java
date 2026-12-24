@@ -35,18 +35,16 @@ import io.velo.type.RedisHH;
 import io.velo.type.RedisHashKeys;
 import io.velo.type.RedisList;
 import io.velo.type.RedisZSet;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.VisibleForTesting;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
-import org.jetbrains.annotations.Nullable;
-
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
-import java.util.function.Function;
 
 /**
  * Handles Redis commands starting with letter 'R'.
@@ -437,18 +435,17 @@ public class RGroup extends BaseCommand {
             return isNx ? IntegerReply.REPLY_1 : OKReply.INSTANCE;
         }
 
-        var dstSlot = dstS.slot();
-        var dstOneSlot = localPersist.oneSlot(dstSlot);
-
         // handle() runs on the src slot worker (src is the first key), so the dst write must be
         // dispatched to the dst slot eventloop. The src removeDelay in the whenComplete below
         // relies on the Promise.ofFuture bounce: on the reactor path the dst promise completion
         // comes back to this (src) worker, so it also runs on the src slot worker thread.
+        var dstSlot = dstS.slot();
         var asyncReply = new AsyncReply();
 
         final ShardOpts opts = shardOpts();
         final var dstLsn = new AtomicLong();
-        SlotHub.invoke(dstS.slot(), servicesSnapshot(), ctx -> {
+
+        SlotHub.invoke(dstSlot, servicesSnapshot(), ctx -> {
             try {
                 if (isNx) {
                     var isExist = ShardStorage.exists(ctx, opts, dstS);
@@ -500,7 +497,9 @@ public class RGroup extends BaseCommand {
         return asyncReply;
     }
 
-    /** The redis error reply for the readonly and readwrite commands when the cluster support is disabled. */
+    /**
+     * The redis error reply for the readonly and readwrite commands when the cluster support is disabled.
+     */
     private final static ErrorReply CLUSTER_SUPPORT_DISABLED = new ErrorReply("This instance has cluster support disabled");
 
     private final static String REPLACE = "replace";
@@ -777,11 +776,11 @@ public class RGroup extends BaseCommand {
      * {@code BlockingList} calls it. It never completes a reply itself, so a caller can attribute
      * {@code lsn} before it completes one.
      *
-     * @param ctx               the destination worker's context
-     * @param opts              the origin's options
+     * @param ctx                the destination worker's context
+     * @param opts               the origin's options
      * @param dstSlotWithKeyHash the destination key
-     * @param dstLeft           true to push to the head
-     * @param memberValueBytes  the moved element
+     * @param dstLeft            true to push to the head
+     * @param memberValueBytes   the moved element
      * @return the reply to send and the binlog LSN of the destination write ({@code 0L} when nothing was written)
      */
     static MoveDstResult moveDstCallback(ShardContext ctx, ShardOpts opts, SlotWithKeyHash dstSlotWithKeyHash,
@@ -870,13 +869,12 @@ public class RGroup extends BaseCommand {
     private CommandResult moveCrossWorker(SlotWithKeyHash srcSlotWithKeyHash, SlotWithKeyHash dstSlotWithKeyHash,
                                           boolean srcLeft, boolean dstLeft) {
         var asyncReply = new AsyncReply();
-        var srcOneSlot = localPersist.oneSlot(srcSlotWithKeyHash.slot());
-        var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
 
         final ShardOpts opts = shardOpts();
         final var fallback = servicesSnapshot();
         // hoisted: a Request is a plain value, so capturing it is not a capture of this command
         final @Nullable Request req = this.request;
+
         // step 1: the destination worker validates the destination type
         SlotHub.post(dstSlotWithKeyHash.slot(), fallback, ctx -> {
             boolean dstTypeOk;
@@ -1090,13 +1088,11 @@ public class RGroup extends BaseCommand {
                                                boolean srcLeft, boolean dstLeft, double timeoutSeconds,
                                                ITcpSocket reqSocket) {
         var asyncReply = new AsyncReply();
-        var srcOneSlot = localPersist.oneSlot(srcSlotWithKeyHash.slot());
-        var dstOneSlot = localPersist.oneSlot(dstSlotWithKeyHash.slot());
-
         final ShardOpts opts = shardOpts();
         final var fallback = servicesSnapshot();
         // hoisted: a Request is a plain value, so capturing it is not a capture of this command
         final @Nullable Request req = this.request;
+
         // step 1: the destination worker validates the destination type
         SlotHub.post(dstSlotWithKeyHash.slot(), fallback, ctx -> {
             boolean dstTypeOk;

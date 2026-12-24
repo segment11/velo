@@ -198,7 +198,6 @@ public class MyRDBVisitorEventListener implements EventListener {
                 throw new IllegalStateException(
                         "load-rdb: slot=" + slotWithKeyHash.slot() + " is not initialized, key=" + key);
             }
-            var oneSlot = localPersist.oneSlot(slotWithKeyHash.slot());
             final ShardOpts optsLocal = this.opts;
 
             var isSkip = false;
@@ -260,7 +259,7 @@ public class MyRDBVisitorEventListener implements EventListener {
                         var fieldKey = RedisHashKeys.fieldKey(key, field);
 
                         var slotWithKeyHashThisField = BaseCommand.slot(fieldKey, slotNumber);
-                        track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
+                        track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
                                 slotWithKeyHashThisField.slot(),
                                 ShardStorage.set(ctx, optsLocal, entry.getValue(), slotWithKeyHashThisField, 0, ttl, false))));
                     }
@@ -269,7 +268,7 @@ public class MyRDBVisitorEventListener implements EventListener {
                         splitHashKeysAccumulator = null;
                         final short slotNumberLocal = this.slotNumber;
                         final short keysKeySlot = BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumberLocal).slot();
-                        track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
+                        track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
                                 keysKeySlot,
                                 HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, ttl))));
                     }
@@ -315,7 +314,7 @@ public class MyRDBVisitorEventListener implements EventListener {
                         var fieldKey = RedisHashKeys.fieldKey(key, field);
 
                         var slotWithKeyHashThisField = BaseCommand.slot(fieldKey, slotNumber);
-                        track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
+                        track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
                                 slotWithKeyHashThisField.slot(),
                                 ShardStorage.set(ctx, optsLocal, ttlValue.getValue(), slotWithKeyHashThisField, 0,
                                         fieldExpireAt, false))));
@@ -325,7 +324,7 @@ public class MyRDBVisitorEventListener implements EventListener {
                         splitHashKeysAccumulator = null;
                         final short slotNumberLocal = this.slotNumber;
                         final short keysKeySlot = BaseCommand.slot(RedisHashKeys.keysKey(key), slotNumberLocal).slot();
-                        track(SlotHub.invokeFuture(oneSlot.slot(), fallbackServices, ctx -> new WriteAttribution(
+                        track(SlotHub.invokeFuture(slotWithKeyHash.slot(), fallbackServices, ctx -> new WriteAttribution(
                                 keysKeySlot,
                                 HGroup.saveRedisHashKeys(ctx, optsLocal, rhk, key, slotNumberLocal, ttl))));
                     }
