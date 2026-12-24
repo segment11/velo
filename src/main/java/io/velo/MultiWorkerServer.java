@@ -436,7 +436,9 @@ public class MultiWorkerServer extends Launcher {
                 if (data.length == 2) {
                     return Promise.of(new BulkReply(data[1]).buffer());
                 } else {
-                    return Promise.of(ErrorReply.FORMAT.buffer());
+                    // redis replies WRONG_NUMBER for ECHO wrong arity; kept "syntax error" for
+                    // byte compatibility, handleFast bypasses the serializeReply refinement
+                    return Promise.of(new ErrorReply("syntax error").buffer());
                 }
             }
             case PING_COMMAND -> {
@@ -473,7 +475,9 @@ public class MultiWorkerServer extends Launcher {
 
     private Promise<ByteBuf> handleShutdown(Request request) {
         if (!isShutdownArgsValid(request.getData())) {
-            return Promise.of(ErrorReply.FORMAT.buffer());
+            // genuine syntax error, redis-aligned; NOT the FORMAT marker, handleFast bypasses
+            // the serializeReply refinement
+            return Promise.of(ErrorReply.SYNTAX.buffer());
         }
 
         if (shutdownRequested.compareAndSet(false, true)) {
@@ -662,6 +666,8 @@ public class MultiWorkerServer extends Launcher {
         if (reply == null) {
             return null;
         }
+        // identity comparison: FORMAT is the wrong-arity placeholder marker, refined into the
+        // redis-style WRONG_NUMBER here; a genuine ErrorReply.SYNTAX must stay "syntax error"
         if (reply == ErrorReply.FORMAT) {
             reply = ErrorReply.WRONG_NUMBER(request.cmd());
         }

@@ -557,7 +557,7 @@ class LGroupTest extends Specification {
         inMemoryGetSet.put(slot, 'a', 0, cv)
         reply = rGroup.execute('rpop a 2')
         then:
-        reply == MultiBulkReply.NULL
+        reply == NullArrayReply.INSTANCE
 
         when:
         reply = lGroup.execute('lpop a')
@@ -568,7 +568,7 @@ class LGroupTest extends Specification {
         inMemoryGetSet.remove(slot, 'a')
         reply = rGroup.execute('rpop a 2')
         then:
-        reply == MultiBulkReply.NULL
+        reply == NullArrayReply.INSTANCE
 
         when:
         SocketInspector.setResp3(socket, true)

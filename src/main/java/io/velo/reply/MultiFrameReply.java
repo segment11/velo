@@ -52,9 +52,7 @@ public class MultiFrameReply implements Reply {
     @Override
     public ByteBuf bufferAsHttp() {
         // like MultiBulkReply: the RESP text with the crlf folded to lf
-        var buf = buffer();
-        var string = new String(buf.array(), buf.head(), buf.tail() - buf.head());
-        return ByteBuf.wrapForReading(string.replaceAll("\r\n", "\n").getBytes());
+        return Reply.toHttpBody(buffer());
     }
 
     @TestOnly

@@ -10,21 +10,6 @@ import org.jetbrains.annotations.TestOnly;
 public class MultiBulkReply implements Reply {
     private static final byte[] EMPTY_HTTP_BODY_BYTES = "[]".getBytes();
 
-    /** Null reply for multi-bulk in RESP3 format. */
-    public static final Reply NULL = new Reply() {
-        private static final byte[] RESP3_NULL_ARRAY_BYTES = "*-1\r\n".getBytes();
-
-        @Override
-        public ByteBuf buffer() {
-            return ByteBuf.wrapForReading(RESP3_NULL_ARRAY_BYTES);
-        }
-
-        @Override
-        public ByteBuf bufferAsHttp() {
-            return ByteBuf.wrapForReading(EMPTY_HTTP_BODY_BYTES);
-        }
-    };
-
     /** Empty multi-bulk reply in RESP2 format. */
     public static final Reply EMPTY = new Reply() {
         private static final byte[] RESP2_EMPTY_ARRAY_BYTES = "*0\r\n".getBytes();
@@ -47,13 +32,27 @@ public class MultiBulkReply implements Reply {
         }
     };
 
-    /** SCAN_EMPTY reply for scan with no results. */
-    public static final MultiBulkReply SCAN_EMPTY = new MultiBulkReply(new Reply[]{BulkReply.ZERO, EMPTY});
-
     /** Marker byte for multi-bulk reply in RESP format. */
     private static final byte MARKER = '*';
     private static final byte MARKER_MAP = '%';
     private static final byte MARKER_SET = '~';
+
+    private static final Reply[] SCAN_EMPTY_REPLIES = {BulkReply.ZERO, EMPTY};
+    private static final byte[] SCAN_EMPTY_RESP2_BYTES = serialize(SCAN_EMPTY_REPLIES, false, false, false).asArray();
+    private static final byte[] SCAN_EMPTY_RESP3_BYTES = serialize(SCAN_EMPTY_REPLIES, false, false, true).asArray();
+
+    /** SCAN_EMPTY reply for scan with no results, pre-serialized static bytes. */
+    public static final MultiBulkReply SCAN_EMPTY = new MultiBulkReply(SCAN_EMPTY_REPLIES) {
+        @Override
+        public ByteBuf buffer() {
+            return ByteBuf.wrapForReading(SCAN_EMPTY_RESP2_BYTES);
+        }
+
+        @Override
+        public ByteBuf bufferAsResp3() {
+            return ByteBuf.wrapForReading(SCAN_EMPTY_RESP3_BYTES);
+        }
+    };
 
     /** The replies contained in this multi-bulk reply. */
     private final Reply[] replies;
@@ -114,43 +113,43 @@ public class MultiBulkReply implements Reply {
         return true;
     }
 
-    @Override
-    public ByteBuf buffer() {
+    /**
+     * Serializes the replies as one RESP array buffer: the marker, the count and the
+     * sub-reply frames concatenated.
+     *
+     * @param replies the replies to contain, null means the RESP2 null array
+     * @param isMap   true if this is a map reply
+     * @param isSet   true if this is a set reply
+     * @param asResp3 true to serialize the RESP3 flavor, map / set markers and resp3 sub-replies
+     * @return the serialized buffer
+     */
+    private static ByteBuf serialize(Reply[] replies, boolean isMap, boolean isSet, boolean asResp3) {
         var slice = new Slice();
-        slice.writeByte(MARKER);
+        slice.writeByte(asResp3 ? (isMap ? MARKER_MAP : (isSet ? MARKER_SET : MARKER)) : MARKER);
         if (replies == null) {
             slice.writeBytes(BulkReply.NEG_ONE_WITH_CRLF);
         } else {
-            slice.writeBytes(BulkReply.numToBytes(replies.length, true));
+            slice.writeBytes(BulkReply.numToBytes(asResp3 && isMap ? replies.length / 2 : replies.length, true));
             for (var reply : replies) {
-                var subBuffer = reply.buffer();
+                var subBuffer = asResp3 ? reply.bufferAsResp3() : reply.buffer();
                 slice.writeBytes(subBuffer.array(), subBuffer.head(), subBuffer.tail() - subBuffer.head());
             }
         }
         return ByteBuf.wrap(slice.getArray(), 0, slice.getWriteIndex());
+    }
+
+    @Override
+    public ByteBuf buffer() {
+        return serialize(replies, isMap, isSet, false);
     }
 
     @Override
     public ByteBuf bufferAsResp3() {
-        var slice = new Slice();
-        slice.writeByte(isMap ? MARKER_MAP : (isSet ? MARKER_SET : MARKER));
-        if (replies == null) {
-            slice.writeBytes(BulkReply.NEG_ONE_WITH_CRLF);
-        } else {
-            slice.writeBytes(BulkReply.numToBytes(isMap ? replies.length / 2 : replies.length, true));
-            for (var reply : replies) {
-                var subBuffer = reply.bufferAsResp3();
-                slice.writeBytes(subBuffer.array(), subBuffer.head(), subBuffer.tail() - subBuffer.head());
-            }
-        }
-        return ByteBuf.wrap(slice.getArray(), 0, slice.getWriteIndex());
+        return serialize(replies, isMap, isSet, true);
     }
 
     @Override
     public ByteBuf bufferAsHttp() {
-        var buf = buffer();
-        // replace \r\n
-        var string = new String(buf.array(), buf.head(), buf.tail() - buf.head());
-        return ByteBuf.wrapForReading(string.replaceAll("\r\n", "\n").getBytes());
+        return Reply.toHttpBody(buffer());
     }
 }

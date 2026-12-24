@@ -5,26 +5,20 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.TestOnly;
 
 import java.util.Arrays;
+import java.util.Objects;
 
 /**
  * Bulk reply in Redis protocol for binary-safe data.
  */
 public class BulkReply implements Reply {
-    private byte[] raw;
+    private final byte[] raw;
 
     /**
      * @return the raw bytes decoded as a string
      */
     @TestOnly
     public String asString() {
-        assert raw != null;
         return new String(raw);
-    }
-
-    /**
-     * Creates an empty bulk reply with no raw bytes set.
-     */
-    public BulkReply() {
     }
 
     /**
@@ -35,10 +29,10 @@ public class BulkReply implements Reply {
     }
 
     /**
-     * @param raw the raw bytes
+     * @param raw the raw bytes, must not be null (a null bulk is {@link NilReply}, not a null-raw BulkReply)
      */
     public BulkReply(byte[] raw) {
-        this.raw = raw;
+        this.raw = Objects.requireNonNull(raw, "raw");
     }
 
     /**
@@ -146,26 +140,19 @@ public class BulkReply implements Reply {
 
     @Override
     public ByteBuf buffer() {
-        int size = raw != null ? raw.length : -1;
-        var sizeBytes = numToBytes(size, true);
-
-        int len = 1 + sizeBytes.length + (size >= 0 ? size + 2 : 0);
+        var sizeBytes = numToBytes(raw.length, true);
+        int len = 1 + sizeBytes.length + raw.length + 2;
         var bytes = new byte[len];
         var buf = ByteBuf.wrapForWriting(bytes);
         buf.writeByte(MARKER);
         buf.write(sizeBytes);
-        if (size >= 0) {
-            buf.write(raw);
-            buf.write(CRLF);
-        }
+        buf.write(raw);
+        buf.write(CRLF);
         return buf;
     }
 
     @Override
     public ByteBuf bufferAsResp3() {
-        if (raw == null) {
-            return NilReply.INSTANCE.bufferAsResp3();
-        }
         // check if is simple string
         var isAllSimpleChar = true;
         final int simpleStringMaxLength = 32;
@@ -189,18 +176,13 @@ public class BulkReply implements Reply {
         var bytes = new byte[len];
         var buf = ByteBuf.wrapForWriting(bytes);
         buf.writeByte(MARKER_RESP3);
-        if (size != 0) {
-            buf.write(raw);
-        }
+        buf.write(raw);
         buf.write(CRLF);
         return buf;
     }
 
     @Override
     public ByteBuf bufferAsHttp() {
-        if (raw == null) {
-            return ByteBuf.empty();
-        }
         return ByteBuf.wrapForReading(raw);
     }
 
@@ -212,7 +194,6 @@ public class BulkReply implements Reply {
     @TestOnly
     @Override
     public boolean dumpForTest(StringBuilder sb, int nestCount) {
-        assert raw != null;
         sb.append("\"").append(new String(raw)).append("\"");
         return true;
     }

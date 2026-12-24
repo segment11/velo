@@ -1087,6 +1087,14 @@ class MultiWorkerServerTest extends Specification {
         new String(encoded.getResult().asArray()) == "-ERR wrong number of arguments for 'blpop' command\r\n"
 
         when:
+        def syntax = new AsyncReply()
+        encoded = server.transferAsyncReply(request, syntax, false)
+        syntax.complete(ErrorReply.SYNTAX)
+        then:
+        // genuine syntax errors are never refined into WRONG_NUMBER, unlike the FORMAT arity marker
+        new String(encoded.getResult().asArray()) == '-ERR syntax error\r\n'
+
+        when:
         def timeout = new AsyncReply()
         encoded = server.transferAsyncReply(request, timeout, true)
         timeout.complete(NullArrayReply.INSTANCE)

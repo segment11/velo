@@ -21,6 +21,7 @@ import io.velo.persist.ReadonlyException;
 import io.velo.persist.Wal;
 import io.velo.reply.AsyncReply;
 import io.velo.reply.BulkReply;
+import io.velo.reply.NullArrayReply;
 import io.velo.reply.CommandResult;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.IntegerReply;
@@ -662,7 +663,7 @@ public class LGroup extends BaseCommand {
                 if (isResp3) {
                     return NilReply.INSTANCE;
                 } else {
-                    return MultiBulkReply.NULL;
+                    return NullArrayReply.INSTANCE;
                 }
             } else {
                 return NilReply.INSTANCE;

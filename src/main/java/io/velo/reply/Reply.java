@@ -41,14 +41,14 @@ public non-sealed interface Reply extends CommandResult {
         return true;
     }
 
-    @TestOnly
-    class DumpReply implements Reply {
-        @Override
-        public ByteBuf buffer() {
-            return null;
-        }
+    /**
+     * Folds the RESP CRLF line endings of the given buffer to LF, for use as an HTTP body.
+     *
+     * @param buf the RESP-encoded buffer
+     * @return the HTTP body buffer
+     */
+    static ByteBuf toHttpBody(ByteBuf buf) {
+        var string = new String(buf.array(), buf.head(), buf.tail() - buf.head());
+        return ByteBuf.wrapForReading(string.replaceAll("\r\n", "\n").getBytes());
     }
-
-    @TestOnly
-    static final Reply DUMP_REPLY = new DumpReply();
 }

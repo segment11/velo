@@ -982,7 +982,7 @@ class ZGroupPart2Test extends Specification {
         // a missing member answers a null array when the score is requested too
         reply = zGroup.execute('zrank a member0 withscore')
         then:
-        reply == MultiBulkReply.NULL
+        reply == NullArrayReply.INSTANCE
 
         when:
         // an unknown 4th argument is a syntax error
@@ -1003,7 +1003,7 @@ class ZGroupPart2Test extends Specification {
         when:
         reply = zGroup.execute('zrank a member0 withscore')
         then:
-        reply == MultiBulkReply.NULL
+        reply == NullArrayReply.INSTANCE
 
         when:
         rz.add(0.1, 'member0')
@@ -1046,7 +1046,7 @@ class ZGroupPart2Test extends Specification {
         when:
         reply = zGroup.execute('zrank a member1 withscore')
         then:
-        reply == MultiBulkReply.NULL
+        reply == NullArrayReply.INSTANCE
 
         when:
         reply = zGroup.execute('zrank a >key withscore')

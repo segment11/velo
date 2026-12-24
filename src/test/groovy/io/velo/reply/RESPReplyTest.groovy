@@ -1,5 +1,6 @@
 package io.velo.reply
 
+import io.activej.bytebuf.ByteBuf
 import io.activej.promise.Promise
 import spock.lang.Specification
 
@@ -16,17 +17,25 @@ class RESPReplyTest extends Specification {
         IntegerReply.REPLY_0.buffer().asArray() == ":0\r\n".bytes
         IntegerReply.REPLY_1.buffer().asArray() == ":1\r\n".bytes
         MultiBulkReply.EMPTY.buffer().asArray() == "*0\r\n".bytes
-        MultiBulkReply.NULL.buffer().asArray() == "*-1\r\n".bytes
+        NullArrayReply.INSTANCE.buffer().asArray() == "*-1\r\n".bytes
+        NullArrayReply.INSTANCE.bufferAsResp3().asArray() == "_\r\n".bytes
         MultiBulkReply.SCAN_EMPTY.replies.length == 2
         MultiBulkReply.SCAN_EMPTY.buffer().asArray() == "*2\r\n\$1\r\n0\r\n*0\r\n".bytes
+        MultiBulkReply.SCAN_EMPTY.bufferAsResp3().asArray() == "*2\r\n+0\r\n*0\r\n".bytes
         MultiBulkReply.EMPTY.dumpForTest(new StringBuilder(), 0)
         MultiBulkReply.SCAN_EMPTY.dumpForTest(new StringBuilder(), 1)
         ErrorReply.clusterMoved(100, 'localhost', 6380).message == 'MOVED 100 localhost:6380'
         ErrorReply.clusterMoved(100, 'localhost', 6380).buffer().asArray() == "-MOVED 100 localhost:6380\r\n".bytes
-        Reply.DUMP_REPLY.buffer() == null
-        Reply.DUMP_REPLY.bufferAsResp3() == null
-        Reply.DUMP_REPLY.bufferAsHttp() == null
-        Reply.DUMP_REPLY.dumpForTest(null, 0)
+        def dumpReply = new Reply() {
+            @Override
+            ByteBuf buffer() {
+                return null
+            }
+        }
+        dumpReply.buffer() == null
+        dumpReply.bufferAsResp3() == null
+        dumpReply.bufferAsHttp() == null
+        dumpReply.dumpForTest(null, 0)
     }
 
     def 'test static as http'() {
@@ -37,7 +46,7 @@ class RESPReplyTest extends Specification {
         IntegerReply.REPLY_0.bufferAsHttp().asArray() == '0'.bytes
         IntegerReply.REPLY_1.bufferAsHttp().asArray() == '1'.bytes
         MultiBulkReply.EMPTY.bufferAsHttp().asArray() == '[]'.bytes
-        MultiBulkReply.NULL.bufferAsHttp().asArray() == '[]'.bytes
+        NullArrayReply.INSTANCE.bufferAsHttp().asArray() == '[]'.bytes
         NilReply.INSTANCE.dumpForTest(new StringBuilder(), 0)
         IntegerReply.REPLY_0.dumpForTest(new StringBuilder(), 0)
         IntegerReply.REPLY_1.dumpForTest(new StringBuilder(), 0)
@@ -46,7 +55,6 @@ class RESPReplyTest extends Specification {
 
     def 'test others'() {
         expect:
-        IntegerReply.bufferPreload(null).asArray() == "\$-1\r\n".bytes
         new IntegerReply(100).integer == 100
         new IntegerReply(100).buffer().asArray() == ":100\r\n".bytes
         new IntegerReply(100).bufferAsHttp().asArray() == "100".bytes
@@ -67,8 +75,13 @@ class RESPReplyTest extends Specification {
         ErrorReply.INVALID_FLOAT.buffer().asArray() == '-ERR value is not a valid float\r\n'.bytes
         ErrorReply.SORT_SCORE_NOT_DOUBLE.message == "One or more scores can't be converted into double"
         ErrorReply.SORT_SCORE_NOT_DOUBLE.buffer().asArray() == "-ERR One or more scores can't be converted into double\r\n".bytes
-        ErrorReply.FORMAT.message == 'syntax error'
-        ErrorReply.FORMAT.buffer().asArray() == '-ERR syntax error\r\n'.bytes
+        // FORMAT and SYNTAX are distinct identity markers: the dispatcher refines only FORMAT
+        // into WRONG_NUMBER by reference comparison, see MultiWorkerServer.serializeReply
+        !ErrorReply.FORMAT.is(ErrorReply.SYNTAX)
+        ErrorReply.FORMAT.message == 'format error'
+        ErrorReply.FORMAT.buffer().asArray() == '-ERR format error\r\n'.bytes
+        ErrorReply.SYNTAX.message == 'syntax error'
+        ErrorReply.SYNTAX.buffer().asArray() == '-ERR syntax error\r\n'.bytes
         ErrorReply.RANGE_OUT_OF_INDEX.message == 'value is out of range'
         ErrorReply.RANGE_OUT_OF_INDEX.buffer().asArray() == '-ERR value is out of range\r\n'.bytes
         ErrorReply.NOT_SUPPORT.message == 'operation not supported'
@@ -121,12 +134,12 @@ class RESPReplyTest extends Specification {
         new BulkReply('bulk').buffer().asArray() == "\$4\r\nbulk\r\n".bytes
         new BulkReply('bulk').bufferAsResp3().asArray() == "+bulk\r\n".bytes
         new BulkReply('').bufferAsResp3().asArray() == "+\r\n".bytes
-        new BulkReply((byte[]) null).bufferAsResp3().asArray() == "_\r\n".bytes
-        new BulkReply((byte[]) null).bufferAsHttp().asArray() == "".bytes
         // blob string as too long
         new BulkReply('12345678' * 5).bufferAsResp3().asArray()[0] == '$'.bytes[0]
         // blob string as has not printable char
         new BulkReply(('\r')).bufferAsResp3().asArray()[0] == '$'.bytes[0]
+        // non-ascii byte is not a simple string either, 0x7f is the only positive byte hitting the upper bound
+        new BulkReply((byte[]) [0x7f]).bufferAsResp3().asArray()[0] == '$'.bytes[0]
         new BulkReply('bulk').bufferAsHttp().asArray() == "bulk".bytes
         new BulkReply('bulk').dumpForTest(new StringBuilder(), 0)
         !new BulkReply(1L).equals(null)
@@ -162,6 +175,12 @@ class RESPReplyTest extends Specification {
         then:
         new MultiBulkReply(repliesMap, true, false).bufferAsResp3().asArray() == '%2\r\n+key1\r\n+value1\r\n+key2\r\n#t\r\n'.bytes
         new MultiBulkReply(repliesMap, false, true).bufferAsResp3().asArray() == '~4\r\n+key1\r\n+value1\r\n+key2\r\n#t\r\n'.bytes
+
+        when:
+        new BulkReply((byte[]) null)
+        then:
+        // a null bulk is NilReply, BulkReply rejects null raw bytes
+        thrown(NullPointerException)
     }
 
     def 'test async reply'() {

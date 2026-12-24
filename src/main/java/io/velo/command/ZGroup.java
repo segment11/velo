@@ -18,6 +18,7 @@ import io.velo.persist.KeyLoader;
 import io.velo.persist.ReadonlyException;
 import io.velo.reply.AsyncReply;
 import io.velo.reply.BulkReply;
+import io.velo.reply.NullArrayReply;
 import io.velo.reply.CommandResult;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.IntegerReply;
@@ -2384,12 +2385,12 @@ public class ZGroup extends BaseCommand {
         var slotWithKeyHash = slotWithKeyHashListParsed.getFirst();
         var rz = getRedisZSet(slotWithKeyHash);
         if (rz == null || rz.isEmpty()) {
-            return withScore ? MultiBulkReply.NULL : NilReply.INSTANCE;
+            return withScore ? NullArrayReply.INSTANCE : NilReply.INSTANCE;
         }
 
         var sv = rz.get(new String(memberBytes));
         if (sv == null) {
-            return withScore ? MultiBulkReply.NULL : NilReply.INSTANCE;
+            return withScore ? NullArrayReply.INSTANCE : NilReply.INSTANCE;
         }
 
         int rank = sv.getInitRank();

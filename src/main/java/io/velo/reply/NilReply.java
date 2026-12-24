@@ -14,7 +14,7 @@ public class NilReply implements Reply {
     /** Singleton instance. */
     public static final NilReply INSTANCE = new NilReply();
 
-    private static final byte[] NIL = new BulkReply().buffer().asArray();
+    private static final byte[] NIL = "$-1\r\n".getBytes();
     private static final byte[] HTTP_BODY_BYTES = "".getBytes();
     private static final byte[] NULL_BYTES = "_\r\n".getBytes();
 

@@ -10,8 +10,16 @@ import java.util.Objects;
  */
 public class ErrorReply implements Reply {
 
-    /** Error reply for bad arguments structure, redis' syntax error text, used for both arity and bad-value as a simplification. */
-    public static final ErrorReply FORMAT = new ErrorReply("syntax error");
+    /**
+     * Error reply for structurally bad arguments, e.g. wrong arity, redis' syntax error case.
+     * <p>
+     * Identity marker: the dispatcher refines this exact instance into {@link #WRONG_NUMBER(String)}
+     * by reference comparison ({@code MultiWorkerServer#serializeReply}), so wrong-arity replies read
+     * like redis. The message text is an internal placeholder only, it must not reach the wire un-refined.
+     * {@link #SYNTAX} is deliberately a different singleton for genuine syntax errors and is never refined,
+     * so do not merge the two constants despite their similar role.
+     */
+    public static final ErrorReply FORMAT = new ErrorReply("format error");
 
     /**
      * @param cmd the command name
@@ -69,7 +77,7 @@ public class ErrorReply implements Reply {
     /** Error reply for bloom filter not exists. */
     public static final ErrorReply BF_NOT_EXISTS = new ErrorReply("bloom filter not exists");
 
-    /** Error reply for syntax error. */
+    /** Error reply for a genuine syntax error, never refined into WRONG_NUMBER, unlike {@link #FORMAT}. */
     public static final ErrorReply SYNTAX = new ErrorReply("syntax error");
 
     /** Error reply for not an integer, the text is aligned with redis. */
@@ -177,6 +185,10 @@ public class ErrorReply implements Reply {
     private final String message;
     private final boolean rawErrorPrefix;
 
+    // lazily encoded RESP bytes, deterministic for the final message / rawErrorPrefix pair,
+    // so fixed error constants serialize the string concat and getBytes only once
+    private volatile byte[] cachedRespBytes;
+
     /**
      * @param message the error message
      */
@@ -222,12 +234,20 @@ public class ErrorReply implements Reply {
 
     @Override
     public ByteBuf buffer() {
+        var bytes = cachedRespBytes;
+        if (bytes == null) {
+            bytes = encodeResp();
+            cachedRespBytes = bytes;
+        }
+        return ByteBuf.wrapForReading(bytes);
+    }
+
+    private byte[] encodeResp() {
         var safeMessage = message == null ? "" : message;
         if (safeMessage.indexOf('\r') >= 0 || safeMessage.indexOf('\n') >= 0) {
             safeMessage = safeMessage.replace('\r', ' ').replace('\n', ' ');
         }
-        var bytes = ((rawErrorPrefix ? "-" : "-ERR ") + safeMessage + "\r\n").getBytes();
-        return ByteBuf.wrapForReading(bytes);
+        return ((rawErrorPrefix ? "-" : "-ERR ") + safeMessage + "\r\n").getBytes();
     }
 
     @Override

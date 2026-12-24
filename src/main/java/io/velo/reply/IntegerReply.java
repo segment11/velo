@@ -8,53 +8,30 @@ import org.jetbrains.annotations.TestOnly;
  */
 public class IntegerReply implements Reply {
 
-    private static final byte[] b0 = "0".getBytes();
-    private static final byte[] b1 = "1".getBytes();
-
-    /** Integer reply with value 1. */
-    public static final Reply REPLY_1 = new Reply() {
-        @Override
-        public ByteBuf buffer() {
-            return integer1ByteBuf.slice();
-        }
-
-        @Override
-        public ByteBuf bufferAsHttp() {
-            return ByteBuf.wrapForReading(b1);
-        }
-
-        @TestOnly
-        @Override
-        public boolean dumpForTest(StringBuilder sb, int nestCount) {
-            sb.append("1");
-            return true;
-        }
-    };
-
-    /** Integer reply with value 0. */
-    public static final Reply REPLY_0 = new Reply() {
-        @Override
-        public ByteBuf buffer() {
-            return integer0ByteBuf.slice();
-        }
-
-        @Override
-        public ByteBuf bufferAsHttp() {
-            return ByteBuf.wrapForReading(b0);
-        }
-
-        @TestOnly
-        @Override
-        public boolean dumpForTest(StringBuilder sb, int nestCount) {
-            sb.append("0");
-            return true;
-        }
-    };
-
-    private static final ByteBuf integer1ByteBuf = bufferPreload(1L);
-    private static final ByteBuf integer0ByteBuf = bufferPreload(0L);
-
     private static final byte MARKER = ':';
+
+    private static final byte[] REPLY_0_BYTES = ":0\r\n".getBytes();
+    private static final byte[] REPLY_1_BYTES = ":1\r\n".getBytes();
+
+    /**
+     * Integer reply with value 1, pre-serialized static bytes.
+     */
+    public static final IntegerReply REPLY_1 = new IntegerReply(1) {
+        @Override
+        public ByteBuf buffer() {
+            return ByteBuf.wrapForReading(REPLY_1_BYTES);
+        }
+    };
+
+    /**
+     * Integer reply with value 0, pre-serialized static bytes.
+     */
+    public static final IntegerReply REPLY_0 = new IntegerReply(0) {
+        @Override
+        public ByteBuf buffer() {
+            return ByteBuf.wrapForReading(REPLY_0_BYTES);
+        }
+    };
 
     /**
      * @return the integer value of this reply
@@ -72,11 +49,7 @@ public class IntegerReply implements Reply {
         this.integer = integer;
     }
 
-    static ByteBuf bufferPreload(Long x) {
-        if (x == null) {
-            return NilReply.INSTANCE.buffer();
-        }
-
+    static ByteBuf bufferPreload(long x) {
         var sizeBytes = BulkReply.numToBytes(x, true);
         int len = 1 + sizeBytes.length;
 
