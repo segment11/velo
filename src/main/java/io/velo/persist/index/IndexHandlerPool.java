@@ -5,6 +5,7 @@ import io.activej.eventloop.Eventloop;
 import io.activej.promise.Promise;
 import io.velo.ConfForGlobal;
 import io.velo.NeedCleanUp;
+import io.velo.extend.BetaExtend;
 import net.openhft.affinity.AffinityStrategies;
 import net.openhft.affinity.AffinityThreadFactory;
 import org.jetbrains.annotations.TestOnly;
@@ -23,6 +24,7 @@ import java.util.function.Consumer;
  * {@link KeyAnalysisHandler} for RocksDB based key analysis. Work is dispatched to a
  * worker by worker id.
  */
+@BetaExtend
 public class IndexHandlerPool implements NeedCleanUp {
 
     @VisibleForTesting

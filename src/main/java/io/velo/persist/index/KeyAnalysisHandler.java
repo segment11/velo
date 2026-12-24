@@ -5,6 +5,7 @@ import io.activej.config.Config;
 import io.activej.eventloop.Eventloop;
 import io.velo.ConfForGlobal;
 import io.velo.NeedCleanUp;
+import io.velo.extend.BetaExtend;
 import io.velo.metric.SimpleGauge;
 import io.velo.persist.Wal;
 import org.apache.commons.io.FileUtils;
@@ -43,6 +44,7 @@ import static io.activej.config.converter.ConfigConverters.ofInteger;
  * periodically groups them by prefix during quiet periods, and exposes the resulting
  * top-k prefix counts. All DB access is serialized onto a single event loop.
  */
+@BetaExtend
 public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
     /**
      * Inner periodic task interface run by the handler on the event loop.

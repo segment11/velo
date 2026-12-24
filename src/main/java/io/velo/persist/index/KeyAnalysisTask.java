@@ -1,6 +1,7 @@
 package io.velo.persist.index;
 
 import io.activej.config.Config;
+import io.velo.extend.BetaExtend;
 import io.velo.persist.Wal;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
@@ -25,6 +26,7 @@ import static io.activej.config.converter.ConfigConverters.ofLocalTime;
  * Periodic analysis task that samples the analysis store during quiet periods, groups
  * keys by prefix length, and keeps the top-k prefix counts. Tuning is read from config.
  */
+@BetaExtend
 public class KeyAnalysisTask implements KeyAnalysisHandler.InnerTask {
     private final KeyAnalysisHandler handler;
     private final RocksDB db;
