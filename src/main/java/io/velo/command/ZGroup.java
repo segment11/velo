@@ -350,17 +350,14 @@ public class ZGroup extends BaseCommand {
                 numKeys = Integer.parseInt(new String(numKeysBytes));
             } catch (NumberFormatException e) {
                 return slotWithKeyHashList;
-//                throw new ErrorReplyException(ErrorReply.INVALID_INTEGER.getMessage());
             }
 
             if (numKeys < 1) {
                 return slotWithKeyHashList;
-//                throw new ErrorReplyException(ErrorReply.INVALID_INTEGER.getMessage());
             }
 
             if (data.length < numKeys + 2) {
                 return slotWithKeyHashList;
-//                throw new ErrorReplyException(ErrorReply.SYNTAX.getMessage());
             }
 
             for (int i = 2; i < numKeys + 2; i++) {
@@ -388,17 +385,14 @@ public class ZGroup extends BaseCommand {
                 numKeys = Integer.parseInt(new String(numKeysBytes));
             } catch (NumberFormatException e) {
                 return slotWithKeyHashList;
-//                throw new ErrorReplyException(ErrorReply.INVALID_INTEGER.getMessage());
             }
 
             if (numKeys < 1) {
                 return slotWithKeyHashList;
-//                throw new ErrorReplyException(ErrorReply.INVALID_INTEGER.getMessage());
             }
 
             if (data.length < numKeys + 3) {
                 return slotWithKeyHashList;
-//                throw new ErrorReplyException(ErrorReply.SYNTAX.getMessage());
             }
 
             for (int i = 3; i < numKeys + 3; i++) {
