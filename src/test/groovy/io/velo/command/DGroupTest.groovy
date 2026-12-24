@@ -71,15 +71,17 @@ class DGroupTest extends Specification {
         dGroup.execute(input) == expected
 
         where:
-        input         | expected
-        'debug'       | ErrorReply.FORMAT
-        'del'         | ErrorReply.FORMAT
-        'dump'        | ErrorReply.FORMAT
-        'decr'        | ErrorReply.FORMAT
-        'decrby'      | ErrorReply.FORMAT
-        'decrbyfloat' | ErrorReply.FORMAT
-        'dbsize a'    | ErrorReply.FORMAT
-        'zzz'         | ErrorReply.UNKNOWN_COMMAND('zzz')
+        input          | expected
+        'debug'        | ErrorReply.FORMAT
+        'debug object' | ErrorReply.FORMAT
+        'debug log'    | ErrorReply.FORMAT
+        'del'          | ErrorReply.FORMAT
+        'dump'         | ErrorReply.FORMAT
+        'decr'         | ErrorReply.FORMAT
+        'decrby'       | ErrorReply.FORMAT
+        'decrbyfloat'  | ErrorReply.FORMAT
+        'dbsize a'     | ErrorReply.FORMAT
+        'zzz'          | ErrorReply.UNKNOWN_COMMAND('zzz')
     }
 
     def 'test handle - decr decrby decrbyfloat'() {
@@ -229,6 +231,60 @@ class DGroupTest extends Specification {
         reply = dGroup.execute('debug _ test_xxx')
         then: 'the sub command is not supported'
         reply == ErrorReply.DEBUG_SUB_COMMAND_NOT_SUPPORT
+    }
+
+    def 'test debug protocol'() {
+        given:
+        def dGroup = new DGroup(null, null, null)
+        dGroup.from(BaseCommand.mockAGroup())
+
+        def dataProtocol = new byte[3][]
+        dataProtocol[0] = 'debug'.bytes
+        dataProtocol[1] = 'protocol'.bytes
+        dataProtocol[2] = 'true'.bytes
+
+        expect: 'no key, so no slot is parsed'
+        _DGroup.parseSlots('debug', dataProtocol, 128).size() == 0
+
+        when: 'true, resp2 is an integer reply like redis addReplyBool'
+        def reply = dGroup.execute('debug protocol true')
+        then:
+        reply instanceof BoolReply
+        (reply as Reply).buffer().asArray() == ':1\r\n'.bytes
+        (reply as Reply).bufferAsResp3().asArray() == '#t\r\n'.bytes
+
+        when: 'false'
+        reply = dGroup.execute('debug protocol false')
+        then:
+        reply instanceof BoolReply
+        (reply as Reply).buffer().asArray() == ':0\r\n'.bytes
+        (reply as Reply).bufferAsResp3().asArray() == '#f\r\n'.bytes
+
+        when: 'map, 3 entries of an integer key and a bool value, only the second value is true'
+        reply = dGroup.execute('debug protocol map')
+        then:
+        (reply as Reply).buffer().asArray() == '*6\r\n:0\r\n:0\r\n:1\r\n:1\r\n:2\r\n:0\r\n'.bytes
+        (reply as Reply).bufferAsResp3().asArray() == '%3\r\n:0\r\n#f\r\n:1\r\n#t\r\n:2\r\n#f\r\n'.bytes
+
+        when: 'the type name is case insensitive'
+        reply = dGroup.execute('debug protocol TRUE')
+        then:
+        (reply as Reply).bufferAsResp3().asArray() == '#t\r\n'.bytes
+
+        when: 'an unsupported type name'
+        reply = dGroup.execute('debug protocol string')
+        then:
+        reply == new ErrorReply('Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false')
+
+        when: 'wrong number of arguments'
+        reply = dGroup.execute('debug protocol')
+        then:
+        reply == new ErrorReply("unknown subcommand or wrong number of arguments for 'protocol'. Try DEBUG HELP.")
+
+        when: 'too many arguments'
+        reply = dGroup.execute('debug protocol true false')
+        then:
+        reply == new ErrorReply("unknown subcommand or wrong number of arguments for 'protocol'. Try DEBUG HELP.")
     }
 
     def 'test del'() {

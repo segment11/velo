@@ -53,8 +53,9 @@ class RESPReplyTest extends Specification {
         new DoubleReply(BigDecimal.valueOf(1.1)).buffer().asArray() == "\$3\r\n1.1\r\n".bytes
         new DoubleReply(BigDecimal.valueOf(1.1)).bufferAsResp3().asArray() == ",1.1\r\n".bytes
         new DoubleReply(BigDecimal.valueOf(1.1)).doubleValue() == 1.1d
-        BoolReply.T.buffer().asArray() == "\$4\r\ntrue\r\n".bytes
-        BoolReply.F.buffer().asArray() == "\$5\r\nfalse\r\n".bytes
+        // resp2 is an integer reply, like redis addReplyBool
+        BoolReply.T.buffer().asArray() == ":1\r\n".bytes
+        BoolReply.F.buffer().asArray() == ":0\r\n".bytes
         BoolReply.T.bufferAsResp3().asArray() == "#t\r\n".bytes
         BoolReply.F.bufferAsResp3().asArray() == "#f\r\n".bytes
         ErrorReply.WRONG_NUMBER('test').message == "wrong number of arguments for 'test' command"
@@ -139,7 +140,7 @@ class RESPReplyTest extends Specification {
                 BoolReply.T,
                 new DoubleReply(1.0)
         ]
-        new MultiBulkReply(replies).buffer().asArray() == '*3\r\n$5\r\nbulk1\r\n$4\r\ntrue\r\n$1\r\n1\r\n'.bytes
+        new MultiBulkReply(replies).buffer().asArray() == '*3\r\n$5\r\nbulk1\r\n:1\r\n$1\r\n1\r\n'.bytes
         new MultiBulkReply(replies).bufferAsResp3().asArray() == '*3\r\n+bulk1\r\n#t\r\n,1\r\n'.bytes
         new MultiBulkReply(replies).bufferAsResp3().asArray() == '*3\r\n+bulk1\r\n#t\r\n,1\r\n'.bytes
         new MultiBulkReply(replies).bufferAsHttp() != null

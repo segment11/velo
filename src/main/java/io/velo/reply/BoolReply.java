@@ -4,6 +4,8 @@ import io.activej.bytebuf.ByteBuf;
 
 /**
  * Boolean reply with TRUE and FALSE states.
+ * RESP3 replies {@code #t\r\n} / {@code #f\r\n}, RESP2 replies the integers {@code :1} / {@code :0},
+ * aligned with the redis {@code addReplyBool()}.
  */
 public enum BoolReply implements Reply {
     /** True boolean value. */
@@ -30,7 +32,8 @@ public enum BoolReply implements Reply {
 
     @Override
     public ByteBuf buffer() {
-        return new BulkReply(value ? TRUE_BYTES : FALSE_BYTES).buffer();
+        // resp2 has no boolean type, redis replies an integer for it
+        return (value ? IntegerReply.REPLY_1 : IntegerReply.REPLY_0).buffer();
     }
 
     @Override

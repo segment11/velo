@@ -1,0 +1,194 @@
+Velo vs Redis differential: DEBUG PROTOCOL (boolean-only scope: true | false | map)
+date: 2026-12-24 00:00:21 PST
+oracle: redis-server 7.2.11 on port 6379, started with --enable-debug-command yes (DEBUG is gated by default in 7.2)
+velo:   build/libs/velo-1.2.0.jar on port 7389 (7379 was already taken by another instance)
+driver: scripts/debug_protocol_diff.py, one fresh connection per command, raw reply bytes dumped with repr()
+resp3:  HELLO 3 is sent on every connection before the command
+
+== expected divergences ==
+1. the 10 type names outside the boolean-only scope (string|integer|double|bignum|null|array|set|attrib|push|verbatim):
+   velo replies the redis "Wrong protocol type name..." error, redis replies the real type. By design.
+2. "debug object" (2 tokens) and "debug zzz x": pre-existing velo texts ("wrong number of arguments for debug command",
+   "debug subcommand not support") vs redis addReplySubcommandSyntaxError. Not touched by this change.
+3. everything else (true, false, map, case variants, unknown name, arity errors incl. the case preserving PROTOCOL echo)
+   is byte identical in RESP2 and RESP3.
+
+== note on the harness ==
+the first RESP2 run right after the velo restart read 3 empty replies (map, TRUE, False) because the 0.5s read
+timeout expired during warmup; two immediate re-runs had 0 empty replies. The transcripts below are from a clean run.
+
+===== RESP2: redis =====
+### redis port=6379 RESP2
+debug protocol true                      => b':1\r\n'
+debug protocol false                     => b':0\r\n'
+debug protocol map                       => b'*6\r\n:0\r\n:0\r\n:1\r\n:1\r\n:2\r\n:0\r\n'
+debug protocol TRUE                      => b':1\r\n'
+debug protocol False                     => b':0\r\n'
+debug protocol MaP                       => b'*6\r\n:0\r\n:0\r\n:1\r\n:1\r\n:2\r\n:0\r\n'
+debug protocol zzz                       => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol                           => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol                           => b"-ERR unknown subcommand or wrong number of arguments for 'protocol'. Try DEBUG HELP.\r\n"
+debug protocol true false                => b"-ERR unknown subcommand or wrong number of arguments for 'protocol'. Try DEBUG HELP.\r\n"
+debug PROTOCOL                           => b"-ERR unknown subcommand or wrong number of arguments for 'PROTOCOL'. Try DEBUG HELP.\r\n"
+debug PROTOCOL true                      => b':1\r\n'
+debug protocol string                    => b'$11\r\nHello World\r\n'
+debug protocol integer                   => b':12345\r\n'
+debug protocol double                    => b'$5\r\n3.141\r\n'
+debug protocol bignum                    => b'$37\r\n1234567999999999999999999999999999999\r\n'
+debug protocol null                      => b'$-1\r\n'
+debug protocol array                     => b'*3\r\n:0\r\n:1\r\n:2\r\n'
+debug protocol set                       => b'*3\r\n:0\r\n:1\r\n:2\r\n'
+debug protocol attrib                    => b'$39\r\nSome real reply following the attribute\r\n'
+debug protocol push                      => b'-ERR RESP2 is not supported by this command\r\n'
+debug protocol verbatim                  => b'$25\r\nThis is a verbatim\nstring\r\n'
+debug                                    => b"-ERR wrong number of arguments for 'debug' command\r\n"
+debug object                             => b"-ERR unknown subcommand or wrong number of arguments for 'object'. Try DEBUG HELP.\r\n"
+debug zzz x                              => b"-ERR unknown subcommand or wrong number of arguments for 'zzz'. Try DEBUG HELP.\r\n"
+
+
+===== RESP2: velo =====
+### velo port=7389 RESP2
+debug protocol true                      => b':1\r\n'
+debug protocol false                     => b':0\r\n'
+debug protocol map                       => b'*6\r\n:0\r\n:0\r\n:1\r\n:1\r\n:2\r\n:0\r\n'
+debug protocol TRUE                      => b':1\r\n'
+debug protocol False                     => b':0\r\n'
+debug protocol MaP                       => b'*6\r\n:0\r\n:0\r\n:1\r\n:1\r\n:2\r\n:0\r\n'
+debug protocol zzz                       => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol                           => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol                           => b"-ERR unknown subcommand or wrong number of arguments for 'protocol'. Try DEBUG HELP.\r\n"
+debug protocol true false                => b"-ERR unknown subcommand or wrong number of arguments for 'protocol'. Try DEBUG HELP.\r\n"
+debug PROTOCOL                           => b"-ERR unknown subcommand or wrong number of arguments for 'PROTOCOL'. Try DEBUG HELP.\r\n"
+debug PROTOCOL true                      => b':1\r\n'
+debug protocol string                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol integer                   => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol double                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol bignum                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol null                      => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol array                     => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol set                       => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol attrib                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol push                      => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol verbatim                  => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug                                    => b"-ERR wrong number of arguments for 'debug' command\r\n"
+debug object                             => b"-ERR wrong number of arguments for 'debug' command\r\n"
+debug zzz x                              => b'-ERR debug subcommand not support\r\n'
+
+
+===== RESP2: diff (redis vs velo) =====
+13,22c13,22
+< debug protocol string                    => b'$11\r\nHello World\r\n'
+< debug protocol integer                   => b':12345\r\n'
+< debug protocol double                    => b'$5\r\n3.141\r\n'
+< debug protocol bignum                    => b'$37\r\n1234567999999999999999999999999999999\r\n'
+< debug protocol null                      => b'$-1\r\n'
+< debug protocol array                     => b'*3\r\n:0\r\n:1\r\n:2\r\n'
+< debug protocol set                       => b'*3\r\n:0\r\n:1\r\n:2\r\n'
+< debug protocol attrib                    => b'$39\r\nSome real reply following the attribute\r\n'
+< debug protocol push                      => b'-ERR RESP2 is not supported by this command\r\n'
+< debug protocol verbatim                  => b'$25\r\nThis is a verbatim\nstring\r\n'
+---
+> debug protocol string                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol integer                   => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol double                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol bignum                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol null                      => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol array                     => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol set                       => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol attrib                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol push                      => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol verbatim                  => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+24,25c24,25
+< debug object                             => b"-ERR unknown subcommand or wrong number of arguments for 'object'. Try DEBUG HELP.\r\n"
+< debug zzz x                              => b"-ERR unknown subcommand or wrong number of arguments for 'zzz'. Try DEBUG HELP.\r\n"
+---
+> debug object                             => b"-ERR wrong number of arguments for 'debug' command\r\n"
+> debug zzz x                              => b'-ERR debug subcommand not support\r\n'
+
+===== RESP3: redis =====
+### redis port=6379 RESP3 (HELLO 3)
+debug protocol true                      => b'#t\r\n'
+debug protocol false                     => b'#f\r\n'
+debug protocol map                       => b'%3\r\n:0\r\n#f\r\n:1\r\n#t\r\n:2\r\n#f\r\n'
+debug protocol TRUE                      => b'#t\r\n'
+debug protocol False                     => b'#f\r\n'
+debug protocol MaP                       => b'%3\r\n:0\r\n#f\r\n:1\r\n#t\r\n:2\r\n#f\r\n'
+debug protocol zzz                       => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol                           => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol                           => b"-ERR unknown subcommand or wrong number of arguments for 'protocol'. Try DEBUG HELP.\r\n"
+debug protocol true false                => b"-ERR unknown subcommand or wrong number of arguments for 'protocol'. Try DEBUG HELP.\r\n"
+debug PROTOCOL                           => b"-ERR unknown subcommand or wrong number of arguments for 'PROTOCOL'. Try DEBUG HELP.\r\n"
+debug PROTOCOL true                      => b'#t\r\n'
+debug protocol string                    => b'$11\r\nHello World\r\n'
+debug protocol integer                   => b':12345\r\n'
+debug protocol double                    => b',3.141\r\n'
+debug protocol bignum                    => b'(1234567999999999999999999999999999999\r\n'
+debug protocol null                      => b'_\r\n'
+debug protocol array                     => b'*3\r\n:0\r\n:1\r\n:2\r\n'
+debug protocol set                       => b'~3\r\n:0\r\n:1\r\n:2\r\n'
+debug protocol attrib                    => b'|1\r\n$14\r\nkey-popularity\r\n*2\r\n$7\r\nkey:123\r\n:90\r\n$39\r\nSome real reply following the attribute\r\n'
+debug protocol push                      => b'$40\r\nSome real reply following the push reply\r\n>2\r\n$16\r\nserver-cpu-usage\r\n:42\r\n'
+debug protocol verbatim                  => b'=29\r\ntxt:This is a verbatim\nstring\r\n'
+debug                                    => b"-ERR wrong number of arguments for 'debug' command\r\n"
+debug object                             => b"-ERR unknown subcommand or wrong number of arguments for 'object'. Try DEBUG HELP.\r\n"
+debug zzz x                              => b"-ERR unknown subcommand or wrong number of arguments for 'zzz'. Try DEBUG HELP.\r\n"
+
+
+===== RESP3: velo =====
+### velo port=7389 RESP3 (HELLO 3)
+debug protocol true                      => b'#t\r\n'
+debug protocol false                     => b'#f\r\n'
+debug protocol map                       => b'%3\r\n:0\r\n#f\r\n:1\r\n#t\r\n:2\r\n#f\r\n'
+debug protocol TRUE                      => b'#t\r\n'
+debug protocol False                     => b'#f\r\n'
+debug protocol MaP                       => b'%3\r\n:0\r\n#f\r\n:1\r\n#t\r\n:2\r\n#f\r\n'
+debug protocol zzz                       => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol                           => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol                           => b"-ERR unknown subcommand or wrong number of arguments for 'protocol'. Try DEBUG HELP.\r\n"
+debug protocol true false                => b"-ERR unknown subcommand or wrong number of arguments for 'protocol'. Try DEBUG HELP.\r\n"
+debug PROTOCOL                           => b"-ERR unknown subcommand or wrong number of arguments for 'PROTOCOL'. Try DEBUG HELP.\r\n"
+debug PROTOCOL true                      => b'#t\r\n'
+debug protocol string                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol integer                   => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol double                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol bignum                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol null                      => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol array                     => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol set                       => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol attrib                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol push                      => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug protocol verbatim                  => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+debug                                    => b"-ERR wrong number of arguments for 'debug' command\r\n"
+debug object                             => b"-ERR wrong number of arguments for 'debug' command\r\n"
+debug zzz x                              => b'-ERR debug subcommand not support\r\n'
+
+
+===== RESP3: diff (redis vs velo) =====
+13,22c13,22
+< debug protocol string                    => b'$11\r\nHello World\r\n'
+< debug protocol integer                   => b':12345\r\n'
+< debug protocol double                    => b',3.141\r\n'
+< debug protocol bignum                    => b'(1234567999999999999999999999999999999\r\n'
+< debug protocol null                      => b'_\r\n'
+< debug protocol array                     => b'*3\r\n:0\r\n:1\r\n:2\r\n'
+< debug protocol set                       => b'~3\r\n:0\r\n:1\r\n:2\r\n'
+< debug protocol attrib                    => b'|1\r\n$14\r\nkey-popularity\r\n*2\r\n$7\r\nkey:123\r\n:90\r\n$39\r\nSome real reply following the attribute\r\n'
+< debug protocol push                      => b'$40\r\nSome real reply following the push reply\r\n>2\r\n$16\r\nserver-cpu-usage\r\n:42\r\n'
+< debug protocol verbatim                  => b'=29\r\ntxt:This is a verbatim\nstring\r\n'
+---
+> debug protocol string                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol integer                   => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol double                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol bignum                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol null                      => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol array                     => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol set                       => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol attrib                    => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol push                      => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+> debug protocol verbatim                  => b'-ERR Wrong protocol type name. Please use one of the following: string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false\r\n'
+24,25c24,25
+< debug object                             => b"-ERR unknown subcommand or wrong number of arguments for 'object'. Try DEBUG HELP.\r\n"
+< debug zzz x                              => b"-ERR unknown subcommand or wrong number of arguments for 'zzz'. Try DEBUG HELP.\r\n"
+---
+> debug object                             => b"-ERR wrong number of arguments for 'debug' command\r\n"
+> debug zzz x                              => b'-ERR debug subcommand not support\r\n'

@@ -16,11 +16,13 @@ import io.velo.persist.OneSlot;
 import io.velo.persist.Wal;
 import io.velo.rdb.RDBParser;
 import io.velo.reply.AsyncReply;
+import io.velo.reply.BoolReply;
 import io.velo.reply.BulkReply;
 import io.velo.reply.CommandResult;
 import io.velo.reply.DoubleReply;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.IntegerReply;
+import io.velo.reply.MultiBulkReply;
 import io.velo.reply.NilReply;
 import io.velo.reply.OKReply;
 import io.velo.reply.Reply;
@@ -32,6 +34,7 @@ import io.velo.type.RedisZSet;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -239,11 +242,19 @@ public class DGroup extends BaseCommand {
     }
 
     private Reply debug() {
-        if (data.length < 3) {
+        if (data.length < 2) {
             return ErrorReply.FORMAT;
         }
 
         var subCmd = new String(data[1]).toLowerCase();
+        if ("protocol".equals(subCmd)) {
+            return debugProtocol();
+        }
+
+        if (data.length < 3) {
+            return ErrorReply.FORMAT;
+        }
+
         if ("object".equals(subCmd)) {
             var slotWithKeyHash = slotWithKeyHashListParsed.getFirst();
             var cv = getCv(slotWithKeyHash);
@@ -281,6 +292,35 @@ public class DGroup extends BaseCommand {
         }
 
         return ErrorReply.DEBUG_SUB_COMMAND_NOT_SUPPORT;
+    }
+
+    /**
+     * Handles the {@code DEBUG PROTOCOL <type>} sub command. Only the boolean related types are
+     * supported: true, false and map. The reply bytes are aligned with redis 7.2.14 debug.c.
+     *
+     * @return the reply for this sub command
+     */
+    private Reply debugProtocol() {
+        if (data.length != 3) {
+            // redis addReplySubcommandSyntaxError echoes the sub command as sent, truncated to 128 bytes
+            var subCmdBytes = data[1];
+            var subCmdEcho = new String(subCmdBytes, 0, Math.min(subCmdBytes.length, 128));
+            return new ErrorReply("unknown subcommand or wrong number of arguments for '" + subCmdEcho +
+                    "'. Try DEBUG HELP.");
+        }
+
+        var typeName = new String(data[2]).toLowerCase(Locale.ROOT);
+        return switch (typeName) {
+            case "true" -> BoolReply.T;
+            case "false" -> BoolReply.F;
+            // 3 entries of an integer key and a bool value, only the second value is true
+            case "map" -> new MultiBulkReply(new Reply[]{
+                    new IntegerReply(0), BoolReply.F,
+                    new IntegerReply(1), BoolReply.T,
+                    new IntegerReply(2), BoolReply.F}, true, false);
+            default -> new ErrorReply("Wrong protocol type name. Please use one of the following: " +
+                    "string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false");
+        };
     }
 
     private CommandResult del() {
