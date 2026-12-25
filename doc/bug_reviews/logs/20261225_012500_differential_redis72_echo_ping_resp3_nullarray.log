@@ -1,0 +1,312 @@
+# Velo-vs-redis 7.2 live differential: echo/ping wrong arity + RESP3 null array timeout replies
+
+Date: 2026-12-25 01:15-01:25 PST
+Velo: build/libs/velo-1.2.0.jar (main @ 5310bea4 + working tree = 041b2265), port 7380, config velo7380.properties (dir=/tmp/velo-data2)
+Redis oracle: 7.2.11, port 6389, save '' appendonly no
+Purpose: wire-byte evidence for 3 changes: (1) ECHO wrong arity now WRONG_NUMBER
+(2) PING >1 arg now WRONG_NUMBER; (3) RESP3 null array for blpop/brpop/bzpopmin/bzpopmax/blmpop/bzmpop timeouts now _ (NullArrayReply unification, reply package refactor item 2), plus getex invalid trailing option regression pin.
+Method: raw-socket RESP driver (below), identical byte command sequences to both servers, reply bytes parsed and compared.
+Environment note: a pre-existing velo instance (pid 109553, from 2026-12-01, config /tmp/velo-async-repro) holds port 7379 and the /var/lib/velo lock; the differential used the isolated second instance port 7380 (velo7380.properties, dir=/tmp/velo-data2) and a fresh redis on 6389. Pre-existing redis instances on 6379/16379/6398 were left untouched.
+Result: diff velo.out redis.out -> empty, byte-identical on all 25 cases. RESP2 timeout null arrays *-1, RESP3 timeout null arrays _, arity errors byte-equal including canonical lowercase command name.
+Driver limitation: the HELLO 3 reply itself shows <timeout> in the transcript - the driver parser cannot fully parse the large RESP3 map; subsequent replies in the same session parsed clean and matched byte-for-byte, proving the session stayed in sync and RESP3 mode was active.
+
+================ DRIVER SCRIPT ================
+"""Raw-socket RESP differential driver: sends identical command sequences to two
+servers and records the exact wire bytes of each reply.
+
+Usage: python3 differential_driver.py <host> <port> <out-file>
+"""
+import socket
+import sys
+
+
+def resp(*args: bytes) -> bytes:
+    out = [f"*{len(args)}\r\n".encode()]
+    for a in args:
+        out.append(f"${len(a)}\r\n".encode() + a + b"\r\n")
+    return b"".join(out)
+
+
+def read_reply(sock) -> bytes:
+    """Read one complete RESP reply using a small parser for the types in use."""
+    buf = b""
+
+    def need(n):
+        nonlocal buf
+        while len(buf) < n:
+            chunk = sock.recv(4096)
+            if not chunk:
+                return False
+            buf += chunk
+        return True
+
+    if not need(1):
+        return buf
+    t, buf = buf[:1], buf[1:]
+
+    def line():
+        nonlocal buf
+        while b"\r\n" not in buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                return None
+            buf += chunk
+        l, buf = buf.split(b"\r\n", 1)
+        return l
+
+    if t in b"+-:_#(),":
+        return t + (line() or b"") + b"\r\n"
+    if t == b"$":
+        l = line()
+        n = int(l)
+        if n == -1:
+            return t + l + b"\r\n"
+        if not need(n + 2):
+            return t + l + b"\r\n" + buf
+        data, buf = buf[:n], buf[n + 2:]
+        return t + l + b"\r\n" + data + b"\r\n"
+    if t in b"*%~":
+        l = line()
+        n = int(l)
+        out = t + l + b"\r\n"
+        for _ in range(n):
+            out += read_reply(sock)
+        return out
+    return t + buf
+
+
+CASES = [
+    ("echo no args", resp(b"echo")),
+    ("echo two args", resp(b"echo", b"a", b"b")),
+    ("echo three args", resp(b"echo", b"a", b"b", b"c")),
+    ("echo uppercase two args", resp(b"ECHO", b"a", b"b")),
+    ("echo correct baseline", resp(b"echo", b"hello")),
+    ("ping no args", resp(b"ping")),
+    ("ping one message arg", resp(b"ping", b"hello")),
+    ("ping two args", resp(b"ping", b"a", b"b")),
+    ("ping three args", resp(b"ping", b"a", b"b", b"c")),
+    ("getex invalid trailing option (resp2)", resp(b"set", b"gxk", b"v1")),
+    ("getex invalid trailing option (resp2 cmd)", resp(b"getex", b"gxk", b"ex", b"60", b"xx")),
+    ("blpop timeout null array (resp2)", resp(b"blpop", b"lk", b"0.01")),
+    ("brpop timeout null array (resp2)", resp(b"brpop", b"lk", b"0.01")),
+    ("bzpopmin timeout (resp2)", resp(b"bzpopmin", b"zk", b"0.01")),
+    ("bzpopmax timeout (resp2)", resp(b"bzpopmax", b"zk", b"0.01")),
+    ("blmpop timeout null array (resp2)", resp(b"blmpop", b"0.01", b"1", b"lk", b"left")),
+    ("bzmpop timeout null array (resp2)", resp(b"bzmpop", b"0.01", b"1", b"zk", b"min")),
+]
+
+CASES_RESP3 = [
+    ("hello 3", resp(b"hello", b"3")),
+    ("blpop timeout null array (resp3)", resp(b"blpop", b"lk", b"0.01")),
+    ("brpop timeout null array (resp3)", resp(b"brpop", b"lk", b"0.01")),
+    ("bzpopmin timeout (resp3)", resp(b"bzpopmin", b"zk", b"0.01")),
+    ("bzpopmax timeout (resp3)", resp(b"bzpopmax", b"zk", b"0.01")),
+    ("blmpop timeout null array (resp3)", resp(b"blmpop", b"0.01", b"1", b"lk", b"left")),
+    ("bzmpop timeout null array (resp3)", resp(b"bzmpop", b"0.01", b"1", b"zk", b"min")),
+    ("getex invalid trailing option (resp3)", resp(b"getex", b"gxk", b"ex", b"60", b"xx")),
+    ("echo two args (resp3 session)", resp(b"echo", b"a", b"b")),
+]
+
+
+def main():
+    host, port, out_path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+    lines = []
+
+    def run_case(label, cmd, sock=None):
+        own = sock is None
+        if own:
+            sock = socket.create_connection((host, port), timeout=5)
+            sock.settimeout(2)
+        lines.append(f"### {label}")
+        sock.sendall(cmd)
+        try:
+            reply = read_reply(sock)
+        except socket.timeout:
+            reply = b"<timeout>"
+        lines.append(reply.decode("utf-8", "backslashreplace"))
+        if own:
+            sock.close()
+        return reply
+
+    for label, cmd in CASES:
+        run_case(label, cmd)
+
+    # one RESP3 session for the resp3 cases
+    sock = socket.create_connection((host, port), timeout=5)
+    sock.settimeout(2)
+    for label, cmd in CASES_RESP3:
+        run_case(label, cmd, sock)
+    sock.close()
+
+    with open(out_path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print(f"wrote {out_path}")
+
+
+if __name__ == "__main__":
+    main()
+
+================ VELO TRANSCRIPT (port 7380) ================
+### echo no args
+-ERR wrong number of arguments for 'echo' command
+
+### echo two args
+-ERR wrong number of arguments for 'echo' command
+
+### echo three args
+-ERR wrong number of arguments for 'echo' command
+
+### echo uppercase two args
+-ERR wrong number of arguments for 'echo' command
+
+### echo correct baseline
+$5
+hello
+
+### ping no args
++PONG
+
+### ping one message arg
+$5
+hello
+
+### ping two args
+-ERR wrong number of arguments for 'ping' command
+
+### ping three args
+-ERR wrong number of arguments for 'ping' command
+
+### getex invalid trailing option (resp2)
++OK
+
+### getex invalid trailing option (resp2 cmd)
+-ERR syntax error
+
+### blpop timeout null array (resp2)
+*-1
+
+### brpop timeout null array (resp2)
+*-1
+
+### bzpopmin timeout (resp2)
+*-1
+
+### bzpopmax timeout (resp2)
+*-1
+
+### blmpop timeout null array (resp2)
+*-1
+
+### bzmpop timeout null array (resp2)
+*-1
+
+### hello 3
+<timeout>
+### blpop timeout null array (resp3)
+_
+
+### brpop timeout null array (resp3)
+_
+
+### bzpopmin timeout (resp3)
+_
+
+### bzpopmax timeout (resp3)
+_
+
+### blmpop timeout null array (resp3)
+_
+
+### bzmpop timeout null array (resp3)
+_
+
+### getex invalid trailing option (resp3)
+-ERR syntax error
+
+### echo two args (resp3 session)
+-ERR wrong number of arguments for 'echo' command
+
+
+================ REDIS 7.2 TRANSCRIPT (port 6389) ================
+### echo no args
+-ERR wrong number of arguments for 'echo' command
+
+### echo two args
+-ERR wrong number of arguments for 'echo' command
+
+### echo three args
+-ERR wrong number of arguments for 'echo' command
+
+### echo uppercase two args
+-ERR wrong number of arguments for 'echo' command
+
+### echo correct baseline
+$5
+hello
+
+### ping no args
++PONG
+
+### ping one message arg
+$5
+hello
+
+### ping two args
+-ERR wrong number of arguments for 'ping' command
+
+### ping three args
+-ERR wrong number of arguments for 'ping' command
+
+### getex invalid trailing option (resp2)
++OK
+
+### getex invalid trailing option (resp2 cmd)
+-ERR syntax error
+
+### blpop timeout null array (resp2)
+*-1
+
+### brpop timeout null array (resp2)
+*-1
+
+### bzpopmin timeout (resp2)
+*-1
+
+### bzpopmax timeout (resp2)
+*-1
+
+### blmpop timeout null array (resp2)
+*-1
+
+### bzmpop timeout null array (resp2)
+*-1
+
+### hello 3
+<timeout>
+### blpop timeout null array (resp3)
+_
+
+### brpop timeout null array (resp3)
+_
+
+### bzpopmin timeout (resp3)
+_
+
+### bzpopmax timeout (resp3)
+_
+
+### blmpop timeout null array (resp3)
+_
+
+### bzmpop timeout null array (resp3)
+_
+
+### getex invalid trailing option (resp3)
+-ERR syntax error
+
+### echo two args (resp3 session)
+-ERR wrong number of arguments for 'echo' command
+
+
+================ DIFF ================
+(empty diff - byte-identical)
