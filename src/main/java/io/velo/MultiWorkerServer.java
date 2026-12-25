@@ -436,9 +436,9 @@ public class MultiWorkerServer extends Launcher {
                 if (data.length == 2) {
                     return Promise.of(new BulkReply(data[1]).buffer());
                 } else {
-                    // redis replies WRONG_NUMBER for ECHO wrong arity; kept "syntax error" for
-                    // byte compatibility, handleFast bypasses the serializeReply refinement
-                    return Promise.of(new ErrorReply("syntax error").buffer());
+                    // redis-aligned: handleFast bypasses the serializeReply FORMAT refinement,
+                    // so the WRONG_NUMBER reply is built here directly, like redis arity errors
+                    return Promise.of(ErrorReply.WRONG_NUMBER(cmd).buffer());
                 }
             }
             case PING_COMMAND -> {

@@ -126,9 +126,24 @@ class MultiWorkerServerTest extends Specification {
         def pingData = new byte[1][]
         pingData[0] = 'ping'.bytes
         def pingRequest = new Request(pingData, false, false)
+        def echoNoArgData = new byte[1][]
+        echoNoArgData[0] = 'echo'.bytes
+        def echoNoArgRequest = new Request(echoNoArgData, false, false)
+        def echoTwoArgsData = new byte[3][]
+        echoTwoArgsData[0] = 'echo'.bytes
+        echoTwoArgsData[1] = 'a'.bytes
+        echoTwoArgsData[2] = 'b'.bytes
+        def echoTwoArgsRequest = new Request(echoTwoArgsData, false, false)
+        def echoOkData = new byte[2][]
+        echoOkData[0] = 'echo'.bytes
+        echoOkData[1] = 'hello'.bytes
+        def echoOkRequest = new Request(echoOkData, false, false)
         String pingResponseText = null
         String badResponseText = null
         String duplicateSaveResponseText = null
+        String echoNoArgResponseText = null
+        String echoTwoArgsResponseText = null
+        String echoOkResponseText = null
         String responseText = null
         String secondResponseText = null
 
@@ -145,6 +160,18 @@ class MultiWorkerServerTest extends Specification {
         duplicateSaveP.whenResult { reply ->
             duplicateSaveResponseText = new String(reply.array())
         }.result
+        def echoNoArgP = m.handleRequest(echoNoArgRequest, socket)
+        echoNoArgP.whenResult { reply ->
+            echoNoArgResponseText = new String(reply.array())
+        }.result
+        def echoTwoArgsP = m.handleRequest(echoTwoArgsRequest, socket)
+        echoTwoArgsP.whenResult { reply ->
+            echoTwoArgsResponseText = new String(reply.array())
+        }.result
+        def echoOkP = m.handleRequest(echoOkRequest, socket)
+        echoOkP.whenResult { reply ->
+            echoOkResponseText = new String(reply.array())
+        }.result
         def shutdownNotRequestedForBadOption = firstShutdownLatch.await(150, TimeUnit.MILLISECONDS)
         def p = m.handleRequest(goodRequest, socket)
         p.whenResult { reply ->
@@ -159,6 +186,10 @@ class MultiWorkerServerTest extends Specification {
         pingResponseText == '+PONG\r\n'
         badResponseText == '-ERR syntax error\r\n'
         duplicateSaveResponseText == '-ERR syntax error\r\n'
+        // redis-aligned: wrong arity for echo replies WRONG_NUMBER, not syntax error
+        echoNoArgResponseText == "-ERR wrong number of arguments for 'echo' command\r\n"
+        echoTwoArgsResponseText == "-ERR wrong number of arguments for 'echo' command\r\n"
+        echoOkResponseText == "\$5\r\nhello\r\n"
         !shutdownNotRequestedForBadOption
         responseText == '+OK\r\n'
         secondResponseText == '+OK\r\n'
