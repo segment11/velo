@@ -126,6 +126,15 @@ class MultiWorkerServerTest extends Specification {
         def pingData = new byte[1][]
         pingData[0] = 'ping'.bytes
         def pingRequest = new Request(pingData, false, false)
+        def pingMsgData = new byte[2][]
+        pingMsgData[0] = 'ping'.bytes
+        pingMsgData[1] = 'hello'.bytes
+        def pingMsgRequest = new Request(pingMsgData, false, false)
+        def pingExtraArgsData = new byte[3][]
+        pingExtraArgsData[0] = 'ping'.bytes
+        pingExtraArgsData[1] = 'a'.bytes
+        pingExtraArgsData[2] = 'b'.bytes
+        def pingExtraArgsRequest = new Request(pingExtraArgsData, false, false)
         def echoNoArgData = new byte[1][]
         echoNoArgData[0] = 'echo'.bytes
         def echoNoArgRequest = new Request(echoNoArgData, false, false)
@@ -139,6 +148,8 @@ class MultiWorkerServerTest extends Specification {
         echoOkData[1] = 'hello'.bytes
         def echoOkRequest = new Request(echoOkData, false, false)
         String pingResponseText = null
+        String pingMsgResponseText = null
+        String pingExtraArgsResponseText = null
         String badResponseText = null
         String duplicateSaveResponseText = null
         String echoNoArgResponseText = null
@@ -151,6 +162,14 @@ class MultiWorkerServerTest extends Specification {
         def pingP = m.handleRequest(pingRequest, socket)
         pingP.whenResult { reply ->
             pingResponseText = new String(reply.array())
+        }.result
+        def pingMsgP = m.handleRequest(pingMsgRequest, socket)
+        pingMsgP.whenResult { reply ->
+            pingMsgResponseText = new String(reply.array())
+        }.result
+        def pingExtraArgsP = m.handleRequest(pingExtraArgsRequest, socket)
+        pingExtraArgsP.whenResult { reply ->
+            pingExtraArgsResponseText = new String(reply.array())
         }.result
         def badP = m.handleRequest(badRequest, socket)
         badP.whenResult { reply ->
@@ -184,6 +203,9 @@ class MultiWorkerServerTest extends Specification {
 
         then:
         pingResponseText == '+PONG\r\n'
+        // redis-aligned: one message arg echoes it, more than one arg replies WRONG_NUMBER
+        pingMsgResponseText == "\$5\r\nhello\r\n"
+        pingExtraArgsResponseText == "-ERR wrong number of arguments for 'ping' command\r\n"
         badResponseText == '-ERR syntax error\r\n'
         duplicateSaveResponseText == '-ERR syntax error\r\n'
         // redis-aligned: wrong arity for echo replies WRONG_NUMBER, not syntax error

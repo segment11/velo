@@ -444,9 +444,13 @@ public class MultiWorkerServer extends Launcher {
             case PING_COMMAND -> {
                 if (data.length == 1) {
                     return Promise.of(PongReply.INSTANCE.buffer());
-                } else {
+                } else if (data.length == 2) {
                     var messageBytes = data[1];
                     return Promise.of(new BulkReply(messageBytes).buffer());
+                } else {
+                    // redis-aligned: ping allows 0 or 1 args only, handleFast bypasses the
+                    // serializeReply FORMAT refinement, so build the WRONG_NUMBER reply here
+                    return Promise.of(ErrorReply.WRONG_NUMBER(cmd).buffer());
                 }
             }
         }
