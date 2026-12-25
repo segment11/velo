@@ -50,7 +50,7 @@ One decode produces a **pipeline** of `Request` objects, not a single request. `
 | 3 | auth gate | `:513-517` | `NO_AUTH` unless cmd is `auth` or `hello` |
 | 4 | ACL check | `:519-531` | `ACL_PERMIT_LIMIT` / `ACL_PERMIT_KEY_LIMIT`, plus `AclUsers.recordAclLog` |
 | 5 | `shutdown` | `:533-535` | `handleShutdown`, arg-validated, runs on a daemon thread after 100ms |
-| 6 | `echo` / `ping` | `:537-540` | `handleFast` replies `BulkReply` / `PongReply` — **never reaches a command group** |
+| 6 | `echo` / `ping` | `:537-540` | `handleFast` replies `BulkReply` / `PongReply`; wrong arity replies `WRONG_NUMBER` here directly (redis-aligned, `handleFast` bypasses the `serializeReply` FORMAT refinement) — **never reaches a command group** |
 | 7 | readonly connection | `:542-544` | `READONLY` for write commands |
 | 8 | cluster slot check | `:546-552` | `checkClusterSlot` → `CLUSTER_SLOT_NOT_SET` / `CLUSTER_SLOT_CROSS_SHARDS` / `MOVED` |
 | 9 | cross-worker detection | `:554-571` | sets `request.isCrossRequestWorker` when a multi-key request spans slot workers |
@@ -328,7 +328,11 @@ Decision rules:
 
 Two handling rules apply before encoding:
 
-- `ErrorReply.FORMAT` is rewritten to `ErrorReply.WRONG_NUMBER(cmd)` inside `serializeReply` (`MultiWorkerServer.java:638-640`)
+- `ErrorReply.FORMAT` is rewritten to `ErrorReply.WRONG_NUMBER(cmd)` inside `serializeReply` (`MultiWorkerServer.java:638-640`).
+  `FORMAT` is a distinct identity marker (placeholder text `"format error"`, deliberately never sent un-refined), while
+  `ErrorReply.SYNTAX` is a separate singleton for genuine syntax errors and is never refined — the two must not be
+  merged despite their similar roles, and `handleFast` bypasses this refinement, building `WRONG_NUMBER` itself for
+  `echo` / `ping` wrong arity
 - an `AsyncReply` is bridged back onto the net-worker reactor before `serializeReply` / `serializeError` runs: via
   `asyncReply.pipeTo(cb)` on the multi-worker path (`:671`) or `transferAsyncReply` (`:703-711`, using
   `reply.toPromiseOnCurrentReactor()`) on the single-worker inline path
