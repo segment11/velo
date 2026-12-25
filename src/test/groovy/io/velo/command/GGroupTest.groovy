@@ -269,7 +269,8 @@ class GGroupTest extends Specification {
         when:
         reply = gGroup.execute('getex a ex 60 xx')
         then:
-        reply == ErrorReply.FORMAT
+        // redis-aligned: xx is not a getex option, it is a syntax error, not the FORMAT marker
+        reply == ErrorReply.SYNTAX
 
         when: 'expire seconds overflow'
         reply = gGroup.execute('getex a ex 9223372036854775807')
