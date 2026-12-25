@@ -102,7 +102,16 @@ public class Wal implements InMemoryEstimate {
 
         public int persistLength() {
             // include key
-            return CompressedValue.KEY_HEADER_LENGTH + keyBytes().length + cvEncoded.length;
+            return persistLength(keyBytes());
+        }
+
+        /**
+         * @param keyBytes the pre-encoded key bytes, use {@link #keyBytes()} result to avoid re-encoding
+         * @return the persist length
+         */
+        public int persistLength(byte[] keyBytes) {
+            // include key
+            return CompressedValue.KEY_HEADER_LENGTH + keyBytes.length + cvEncoded.length;
         }
 
         public static int persistLength(int keyLength, int cvEncodedLength) {
@@ -123,12 +132,26 @@ public class Wal implements InMemoryEstimate {
          * @return the total encoded length of this log entry
          */
         public int encodeLength() {
-            int vLength = ENCODED_HEADER_LENGTH + keyBytes().length + cvEncoded.length;
+            return encodeLength(keyBytes());
+        }
+
+        /**
+         * @param keyBytes the pre-encoded key bytes, use {@link #keyBytes()} result to avoid re-encoding
+         * @return the total encoded length of this log entry
+         */
+        public int encodeLength(byte[] keyBytes) {
+            int vLength = ENCODED_HEADER_LENGTH + keyBytes.length + cvEncoded.length;
             return 4 + vLength;
         }
 
         public byte[] encode(boolean isEndAppend0ForBreak) {
-            var keyBytes = keyBytes();
+            return encode(isEndAppend0ForBreak, keyBytes());
+        }
+
+        /**
+         * @param keyBytes the pre-encoded key bytes, use {@link #keyBytes()} result to avoid re-encoding
+         */
+        public byte[] encode(boolean isEndAppend0ForBreak, byte[] keyBytes) {
             int vLength = ENCODED_HEADER_LENGTH + keyBytes.length + cvEncoded.length;
             // 4 -> vLength
             var bytes = new byte[4 + vLength + (isEndAppend0ForBreak ? 4 : 0)];
@@ -786,10 +809,11 @@ public class Wal implements InMemoryEstimate {
      */
     public void putFromX(@NotNull V v, boolean isValueShort, int offset) {
         var targetGroupBeginOffset = targetGroupBeginOffset();
-        putVToFile(v, isValueShort, offset, targetGroupBeginOffset);
+        var keyBytes = v.keyBytes();
+        putVToFile(v, isValueShort, offset, targetGroupBeginOffset, keyBytes);
 
         // update write position
-        var encodeLength = v.encodeLength();
+        var encodeLength = v.encodeLength(keyBytes);
         if (isValueShort) {
             writePositionShortValue = offset + encodeLength;
         } else {
@@ -809,14 +833,14 @@ public class Wal implements InMemoryEstimate {
         }
     }
 
-    private void putVToFile(@NotNull V v, boolean isValueShort, int offset, long targetGroupBeginOffset) {
+    private void putVToFile(@NotNull V v, boolean isValueShort, int offset, long targetGroupBeginOffset, byte[] keyBytes) {
         var raf = isValueShort ? walSharedFileShortValue : walSharedFile;
         try {
             raf.seek(targetGroupBeginOffset + offset);
-            if (offset + v.encodeLength() < ONE_GROUP_BUFFER_SIZE - 4) {
-                raf.write(v.encode(true));
+            if (offset + v.encodeLength(keyBytes) < ONE_GROUP_BUFFER_SIZE - 4) {
+                raf.write(v.encode(true, keyBytes));
             } else {
-                raf.write(v.encode(false));
+                raf.write(v.encode(false, keyBytes));
             }
         } catch (IOException e) {
             log.error("Write to file error", e);
@@ -863,8 +887,9 @@ public class Wal implements InMemoryEstimate {
             int offset = 0;
             for (var entry : delayToKeyBucketValues.entrySet()) {
                 var v = entry.getValue();
-                putVToFile(v, false, offset, targetGroupBeginOffset);
-                var encodeLength = v.encodeLength();
+                var keyBytes = v.keyBytes();
+                putVToFile(v, false, offset, targetGroupBeginOffset, keyBytes);
+                var encodeLength = v.encodeLength(keyBytes);
                 offset += encodeLength;
                 assert offset < ONE_GROUP_BUFFER_SIZE;
 
@@ -878,8 +903,9 @@ public class Wal implements InMemoryEstimate {
             int offset = 0;
             for (var entry : delayToKeyBucketShortValues.entrySet()) {
                 var v = entry.getValue();
-                putVToFile(v, true, offset, targetGroupBeginOffset);
-                var encodeLength = v.encodeLength();
+                var keyBytes = v.keyBytes();
+                putVToFile(v, true, offset, targetGroupBeginOffset, keyBytes);
+                var encodeLength = v.encodeLength(keyBytes);
                 offset += encodeLength;
                 assert offset < ONE_GROUP_BUFFER_SIZE;
 
@@ -911,8 +937,9 @@ public class Wal implements InMemoryEstimate {
     public PutResult put(boolean isValueShort, @NotNull String key, @NotNull V v, long lastPersistTimeMs) {
         var targetGroupBeginOffset = targetGroupBeginOffset();
         var offset = isValueShort ? writePositionShortValue : writePosition;
+        var keyBytes = v.keyBytes();
 
-        var encodeLength = v.encodeLength();
+        var encodeLength = v.encodeLength(keyBytes);
         if (offset + encodeLength > ONE_GROUP_BUFFER_SIZE) {
             boolean needPersist = true;
             var keyCount = isValueShort ? delayToKeyBucketShortValues.size() : delayToKeyBucketValues.size();
@@ -942,7 +969,7 @@ public class Wal implements InMemoryEstimate {
 
         // bulk load need not wal write
         if (!bulkLoad) {
-            putVToFile(v, isValueShort, offset, targetGroupBeginOffset);
+            putVToFile(v, isValueShort, offset, targetGroupBeginOffset, keyBytes);
         }
         if (isValueShort) {
             writePositionShortValue += encodeLength;
@@ -950,31 +977,17 @@ public class Wal implements InMemoryEstimate {
             writePosition += encodeLength;
         }
 
-        // 2 ms at least do persist once, suppose once batch 150 key values, 1 thread 1s may persist 1000 / 2 * 150 = 75000 key values
-        final int atLeastDoPersistOnceIntervalMs = ConfForSlot.global.confWal.atLeastDoPersistOnceIntervalMs;
-        final double checkAtLeastDoPersistOnceSizeRate = ConfForSlot.global.confWal.checkAtLeastDoPersistOnceSizeRate;
         BigStringFiles bsf = bigStringFiles();
+
         if (isValueShort) {
             delayToKeyBucketShortValues.put(key, v);
             delayToKeyBucketValues.remove(key);
 
             lastSeqShortValueAfterPut = v.seq;
 
-            boolean needPersist = delayToKeyBucketShortValues.size() >= ConfForSlot.global.confWal.shortValueSizeTrigger;
-            if (needPersist) {
-                needPersistCountTotal++;
-                needPersistKvCountTotal += delayToKeyBucketShortValues.size();
-                needPersistOffsetTotal += writePositionShortValue;
-            } else {
-                if (delayToKeyBucketShortValues.size() >= ConfForSlot.global.confWal.shortValueSizeTrigger * checkAtLeastDoPersistOnceSizeRate) {
-                    if (System.currentTimeMillis() - lastPersistTimeMs > atLeastDoPersistOnceIntervalMs) {
-                        needPersist = true;
-                        needPersistCountTotal++;
-                        needPersistKvCountTotal += delayToKeyBucketShortValues.size();
-                        needPersistOffsetTotal += writePositionShortValue;
-                    }
-                }
-            }
+            var needPersist = checkNeedPersistAndUpdateStats(
+                    delayToKeyBucketShortValues.size(), ConfForSlot.global.confWal.shortValueSizeTrigger,
+                    lastPersistTimeMs, writePositionShortValue);
 
             if (bsf != null) bsf.updateUuidFromEncoded(v.key, v.cvEncoded);
 
@@ -987,27 +1000,43 @@ public class Wal implements InMemoryEstimate {
 
         lastSeqAfterPut = v.seq;
 
-        boolean needPersist = delayToKeyBucketValues.size() >= ConfForSlot.global.confWal.valueSizeTrigger;
-        if (needPersist) {
-            needPersistCountTotal++;
-            needPersistKvCountTotal += delayToKeyBucketValues.size();
-            needPersistOffsetTotal += writePosition;
-        } else {
-            if (delayToKeyBucketValues.size() >= ConfForSlot.global.confWal.valueSizeTrigger * checkAtLeastDoPersistOnceSizeRate) {
-                if (System.currentTimeMillis() - lastPersistTimeMs > atLeastDoPersistOnceIntervalMs) {
-                    needPersist = true;
-                    needPersistCountTotal++;
-                    needPersistKvCountTotal += delayToKeyBucketValues.size();
-                    needPersistOffsetTotal += writePosition;
-                }
-            }
-        }
+        var needPersist = checkNeedPersistAndUpdateStats(
+                delayToKeyBucketValues.size(), ConfForSlot.global.confWal.valueSizeTrigger,
+                lastPersistTimeMs, writePosition);
 
         if (!needPersist) {
             if (bsf != null) bsf.updateUuidFromEncoded(v.key, v.cvEncoded);
         }
 
         return new PutResult(needPersist, false, v, null, needPersist ? 0 : offset);
+    }
+
+    /**
+     * Checks the need-persist triggers after one append and updates the need-persist stats when
+     * triggered. Trigger order: size at or over the trigger, or size over the rate-scaled trigger
+     * when the time since the last persist exceeds the minimal interval.
+     *
+     * @param size              the wal group delayed values size after this append
+     * @param trigger           the size trigger config value
+     * @param lastPersistTimeMs the last persist time in milliseconds
+     * @param writePositionNow  the wal group write position after this append
+     * @return true if the wal group should be persisted now
+     */
+    private boolean checkNeedPersistAndUpdateStats(int size, int trigger, long lastPersistTimeMs, long writePositionNow) {
+        var confWal = ConfForSlot.global.confWal;
+        boolean needPersist = size >= trigger;
+        if (!needPersist
+                && size >= trigger * confWal.checkAtLeastDoPersistOnceSizeRate
+                && System.currentTimeMillis() - lastPersistTimeMs > confWal.atLeastDoPersistOnceIntervalMs) {
+            needPersist = true;
+        }
+
+        if (needPersist) {
+            needPersistCountTotal++;
+            needPersistKvCountTotal += size;
+            needPersistOffsetTotal += writePositionNow;
+        }
+        return needPersist;
     }
 
     int intervalDeleteExpiredBigStringFiles() {

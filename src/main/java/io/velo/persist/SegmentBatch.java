@@ -322,7 +322,8 @@ public class SegmentBatch implements InSlotMetricCollector {
 
         var persistLength = SegmentBatch2.SEGMENT_HEADER_LENGTH;
         for (Wal.V v : list) {
-            persistLength += v.persistLength();
+            var keyBytes = v.keyBytes();
+            persistLength += v.persistLength(keyBytes);
 
             if (persistLength < chunkSegmentLength) {
                 onceList.add(v);
@@ -331,7 +332,7 @@ public class SegmentBatch implements InSlotMetricCollector {
                 tmpSegmentIndex++;
 
                 onceList.clear();
-                persistLength = SegmentBatch2.SEGMENT_HEADER_LENGTH + v.persistLength();
+                persistLength = SegmentBatch2.SEGMENT_HEADER_LENGTH + v.persistLength(keyBytes);
                 onceList.add(v);
             }
         }
