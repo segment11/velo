@@ -1343,6 +1343,73 @@ slots
         Consts.persistDir.deleteDir()
     }
 
+    def 'test setslot clears the import marker of the shard it took the slot over'() {
+        given:
+        def savedClusterEnabled = ConfForGlobal.clusterEnabled
+        ConfForGlobal.clusterEnabled = false
+
+        def data1 = new byte[1][]
+        def cGroup = new CGroup('cluster', data1, null)
+        cGroup.from(BaseCommand.mockAGroup())
+        def clusterx = new ClusterxCommand(cGroup)
+
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def multiShard = localPersist.multiShard
+        def topologyService = multiShard.getTopologyService()
+        def shards = multiShard.shards
+
+        and: 'a second shard, so an unrelated in-flight import can be checked'
+        shards << new Shard()
+        shards[1].nodes << new Node(master: true, nodeIdFix: 'other_node_id', host: 'localhost', port: 7379)
+        shards[0].nodes[0].master = false
+        multiShard.syncSnapshotForTest()
+
+        and: 'the local shard imports slot 0 and the other shard imports slot 4096'
+        topologyService.updateMigration({ MigrationState state ->
+            state.withShardMigration(new MigrationState.ShardMigration(0, 0, Shard.NO_MIGRATING_SLOT, null, 0))
+                    .withShardMigration(new MigrationState.ShardMigration(1, 4096, Shard.NO_MIGRATING_SLOT, null, 0))
+        })
+        MultiWorkerTestHarness.awaitTrue {
+            topologyService.current().migration().shardMigration(0).importMigratingSlot() == 0
+                    && topologyService.current().migration().shardMigration(1).importMigratingSlot() == 4096
+        }
+
+        and: 'this node is the charge node of the target shard'
+        ConfForGlobal.clusterEnabled = true
+        def selfNode = shards[0].nodes[0]
+
+        def data6 = new byte[6][]
+        data6[1] = 'setslot'.bytes
+        data6[2] = '0'.bytes
+        data6[3] = 'node'.bytes
+        data6[4] = selfNode.nodeId().bytes // self node is the new owner (charge/promote path)
+        data6[5] = '9'.bytes
+        clusterx.data = data6
+
+        when:
+        def reply = clusterx.setslot()
+
+        then: 'the cutover commits'
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
+
+        and: 'the import marker of the shard that took the slot over is cleared'
+        MultiWorkerTestHarness.awaitTrue {
+            topologyService.current().migration().shardMigration(0).importMigratingSlot() == Shard.NO_MIGRATING_SLOT
+        }
+
+        and: 'an unrelated in-flight import on another shard survives'
+        topologyService.current().migration().shardMigration(1).importMigratingSlot() == 4096
+
+        cleanup:
+        ConfForGlobal.clusterEnabled = savedClusterEnabled
+        localPersist.oneSlots()[slot] = null
+        localPersist?.cleanUp()
+        localPersist?.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+
     def 'test setslot returns a clean error when the metadata commit fails to persist'() {
         given:
         def savedClusterEnabled = ConfForGlobal.clusterEnabled
