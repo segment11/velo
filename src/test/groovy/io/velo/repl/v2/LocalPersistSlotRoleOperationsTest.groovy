@@ -107,18 +107,23 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
     }
 
     def 'test startup recovery of an interrupted promotion rolls the prepared slot back to a slave of the recorded prior master'() {
-        given: 'a real 2-slot node; slot 1 is a slave of A with a checkpoint, then is prepared for MASTER when the node crashes'
+        given: 'a real 2-slot node; both slots were slaves of A with checkpoints (readonly on disk, no upstream yet on restart), and slot 1 was prepared for MASTER before the crash'
         def localPersist = prepareTwoSlotNode()
+        def unprepared = localPersist.oneSlot(slot0)
         def prepared = localPersist.oneSlot(slot1)
         int portA = freeClosedPort()
+        unprepared.setUpstreamCheckpointForTest(88L, 4096L)
+        unprepared.setReadonly(true)
         prepared.setUpstreamCheckpointForTest(88L, 8192L)
         prepared.commitAsSlaveRole('127.0.0.1', portA)
         assert prepared.isAsSlave() && prepared.isReadonly()
         prepared.prepareForMasterRole()
         assert prepared.isReadonly() && !prepared.isAsSlave()
+        assert !unprepared.isAsSlave()
         and: 'role-transition.json = PREPARING / MASTER / prepared=[1], started from SLAVE of A'
         def store = new RoleTransitionState.Store(localPersist.persistDir)
         def targets = new LinkedHashMap<Short, RoleTransitionState.BinlogTarget>()
+        targets.put(unprepared.slot(), new RoleTransitionState.BinlogTarget(0, 5000L))
         targets.put(prepared.slot(), new RoleTransitionState.BinlogTarget(0, 5001L))
         store.save(RoleTransitionState.begin(5L, RoleTransitionState.TargetRole.MASTER, '', 0, targets,
                 new RoleTransitionState.PriorRole(RoleTransitionState.TargetRole.SLAVE, '127.0.0.1', portA))
@@ -129,7 +134,7 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
         def err = new AtomicReference<Exception>()
         controller.resumePendingRoleTransition({ e -> err.set(e) })
 
-        then: 'the promotion is ABORTED and the node unfenced, and both the node role and the slot are what they were before: slave of A'
+        then: 'the promotion is ABORTED and the node unfenced, and both the node role and every slot (prepared and unprepared) are slaves of A'
         err.get() == null
         !controller.isWriteFenced()
         controller.masterFailoverState() == RoleController.NO_FAILOVER
@@ -143,9 +148,19 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
         prepared.isAsSlave()
         prepared.upstreamSession.masterHost() == '127.0.0.1'
         prepared.upstreamSession.masterPort() == portA
-        and: 'the re-attached session resumes incrementally from the untouched checkpoint'
+        and: 'unprepared slot 0 is also re-attached to Master A (bug 100.4 C1)'
+        unprepared.isAsSlave()
+        unprepared.upstreamSession.masterHost() == '127.0.0.1'
+        unprepared.upstreamSession.masterPort() == portA
+        unprepared.isReadonly()
+        !unprepared.isCanRead()
+        !unprepared.dynConfig.isBinlogOn()
+        and: 'both re-attached sessions resume incrementally from their untouched checkpoints'
+        unprepared.upstreamSession.replId() == 88L
+        unprepared.upstreamSession.appliedLsn() == 4096L
         prepared.upstreamSession.replId() == 88L
         prepared.upstreamSession.appliedLsn() == 8192L
+        !unprepared.isServingSlotForDownstream()
         !prepared.isServingSlotForDownstream()
 
         cleanup:
@@ -153,15 +168,19 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
     }
 
     def 'test startup recovery of an interrupted slave retarget rolls the prepared slot back to a slave of the old master'() {
-        given: 'a real 2-slot node; slot 1 is a slave of A with a checkpoint, then is prepared for SLAVE of B when the node crashes'
+        given: 'a real 2-slot node; both slots were slaves of A with checkpoints (readonly on disk, no upstream yet on restart), and slot 1 was prepared for SLAVE of B before the crash'
         def localPersist = prepareTwoSlotNode()
+        def unprepared = localPersist.oneSlot(slot0)
         def prepared = localPersist.oneSlot(slot1)
         int portA = freeClosedPort()
         int portB = freeClosedPort()
+        unprepared.setUpstreamCheckpointForTest(99L, 8192L)
+        unprepared.setReadonly(true)
         prepared.setUpstreamCheckpointForTest(99L, 16384L)
         prepared.commitAsSlaveRole('127.0.0.1', portA)
         prepared.prepareForSlaveRole()
         assert prepared.isReadonly() && !prepared.isCanRead()
+        assert !unprepared.isAsSlave()
         and: 'role-transition.json = PREPARING / SLAVE of B / prepared=[1], started from SLAVE of A'
         def store = new RoleTransitionState.Store(localPersist.persistDir)
         store.save(RoleTransitionState.begin(6L, RoleTransitionState.TargetRole.SLAVE, '127.0.0.1', portB, [:],
@@ -173,7 +192,7 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
         def err = new AtomicReference<Exception>()
         controller.resumePendingRoleTransition({ e -> err.set(e) })
 
-        then: 'the retarget is ABORTED and the node is again a slave of A - not a master flag over slave slots, nor a writable slot'
+        then: 'the retarget is ABORTED and the node and both slots (prepared and unprepared) are again slaves of A'
         err.get() == null
         !controller.isWriteFenced()
         controller.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
@@ -187,6 +206,15 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
         prepared.upstreamSession.masterPort() == portA
         prepared.upstreamSession.replId() == 99L
         prepared.upstreamSession.appliedLsn() == 16384L
+        and: 'unprepared slot 0 is also re-attached to Master A (bug 100.4 C1)'
+        unprepared.isAsSlave()
+        unprepared.upstreamSession.masterHost() == '127.0.0.1'
+        unprepared.upstreamSession.masterPort() == portA
+        unprepared.isReadonly()
+        !unprepared.isCanRead()
+        !unprepared.dynConfig.isBinlogOn()
+        unprepared.upstreamSession.replId() == 99L
+        unprepared.upstreamSession.appliedLsn() == 8192L
 
         cleanup:
         cleanUpNode(localPersist)

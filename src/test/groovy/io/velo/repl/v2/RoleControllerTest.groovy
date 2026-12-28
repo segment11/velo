@@ -658,6 +658,26 @@ class RoleControllerTest extends Specification {
         ops.slotState(2).rollbackCount == 0
         ops.slotState(3).rollbackCount == 0
         store.load().phase() == RoleTransitionState.Phase.ABORTED
+
+        when: 'resumePendingRoleTransition aborts persisted PREPARING with priorRole=MASTER'
+        def opsMasterPrior = newOps('resume-preparing-master-prior')
+        def storeMasterPrior = new RoleTransitionState.Store(opsMasterPrior.persistDir())
+        storeMasterPrior.save(RoleTransitionState.begin(6L, RoleTransitionState.TargetRole.SLAVE, '10.0.0.9', 7379, [:],
+                new RoleTransitionState.PriorRole(RoleTransitionState.TargetRole.MASTER, '', 0))
+                .withPreparedSlot((short) 0))
+        def cMasterPrior = new RoleController(opsMasterPrior)
+        def errMasterPrior = new AtomicReference<Exception>(new RuntimeException('not-called'))
+        cMasterPrior.resumePendingRoleTransition({ ex -> errMasterPrior.set(ex) })
+
+        then: 'only prepared slot 0 is rolled back and node remains MASTER'
+        errMasterPrior.get() == null
+        !cMasterPrior.isWriteFenced()
+        cMasterPrior.isMaster()
+        cMasterPrior.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
+        opsMasterPrior.slotState(0).rollbackCount == 1
+        opsMasterPrior.slotState(1).rollbackCount == 0
+        opsMasterPrior.slotState(2).rollbackCount == 0
+        opsMasterPrior.slotState(3).rollbackCount == 0
     }
 
     def 'test resume pending role transition completes COMMITTING master for remaining slots only'() {

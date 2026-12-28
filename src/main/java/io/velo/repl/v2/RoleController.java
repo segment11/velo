@@ -1089,10 +1089,14 @@ public class RoleController implements NeedCleanUp {
                                                        short[] allSlots,
                                                        @NotNull RoleTransitionState loaded,
                                                        @Nullable Consumer<Exception> cb) {
-        var preparedSlots = toSortedSlotArray(allSlots, loaded.preparedSlots());
         var priorRole = loaded.priorRole();
+        // On a slave restart no slot holds an in-memory upstream session yet, so every slot not already
+        // attached to priorRole must be re-attached (mirroring Phase.STABLE startup), not only preparedSlots.
+        var slotsToRollback = priorRole != null && priorRole.role() == RoleTransitionState.TargetRole.SLAVE
+                ? slotsNotSlaveOf(slotOps, allSlots, priorRole.upstreamHost(), priorRole.upstreamPort())
+                : toSortedSlotArray(allSlots, loaded.preparedSlots());
         var rollbackError = new AtomicReference<Exception>();
-        dispatchOnSlots(slotOps, preparedSlots,
+        dispatchOnSlots(slotOps, slotsToRollback,
                 slot -> slotOps.rollbackSlotOnAbort(slot, loaded.targetRole(), priorRole),
                 rollbackError,
                 () -> {
