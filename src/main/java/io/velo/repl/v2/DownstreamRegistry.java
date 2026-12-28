@@ -222,7 +222,10 @@ public class DownstreamRegistry implements NeedCleanUp {
             detachPending(sessionId, this);
             cancelTimerOnce();
             boolean rebased = binlog.isRebasing() || binlog.replId() != parkedReplId;
-            var code = rebased ? ReplErrorCode.REPLID_MISMATCH : ReplErrorCode.NOT_SERVING;
+            // A cancelled fetch does not mean the slot stopped being served (the registry was closed by a
+            // failover, a demotion prepare or a slot release, or the session was evicted while idle): the slave
+            // re-handshakes, and the terminal answer is the next HELLO's to give.
+            var code = rebased ? ReplErrorCode.REPLID_MISMATCH : ReplErrorCode.RETRYABLE;
             var message = rebased ? "Binlog rebased while fetch was parked" : "Fetch cancelled";
             future.complete(errorReply(code, message));
         }
@@ -459,7 +462,8 @@ public class DownstreamRegistry implements NeedCleanUp {
 
         // Re-verify session, serving state, and binlog head in case a WAIT callback mutated state re-entrantly.
         if (sessions.get(sessionId) != session) {
-            return new SyncResult(errorReply(ReplErrorCode.NOT_SERVING, "Session closed: " + sessionId));
+            // the session was closed under this request: retryable, like any other session loss
+            return new SyncResult(errorReply(ReplErrorCode.RETRYABLE, "Session closed: " + sessionId));
         }
 
         headLsn = binlog.headLsn();

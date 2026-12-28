@@ -1313,11 +1313,13 @@ class DownstreamRegistryTest extends Specification {
         })
         def disconnectRes = registry.handleFetch(2L, new FetchPayload(headBeforeDisconnect, 4096, 1000), scheduler)
 
-        then: 'handleFetch returns ERROR(NOT_SERVING) immediately and parks 0 waiters'
+        then: 'handleFetch answers ERROR(RETRYABLE) immediately and parks 0 waiters: the session was closed under the request, so the slave re-handshakes (bug 100.3)'
         disconnectRes instanceof SyncResult
         def discReply = (disconnectRes as SyncResult).reply()
         discReply.type() == ReplMessageType.ERROR
-        (discReply.payload() as ErrorPayload).code() == ReplErrorCode.NOT_SERVING
+        def discErr = discReply.payload() as ErrorPayload
+        discErr.code() == ReplErrorCode.RETRYABLE
+        discErr.message() == 'Session closed: 2'
         registry.getSession(2L) == null
         binlog.parkedWaiterCount() == 0
         registry.pendingFetchCount() == 0

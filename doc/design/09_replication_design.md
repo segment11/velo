@@ -83,6 +83,7 @@ Every physical [`OneSlot`](../../src/main/java/io/velo/persist/OneSlot.java) is 
 | `3` | `REPLID_MISMATCH` | Master `replId` changed (e.g., promotion or post-snapshot rebase) | Clear saved checkpoint → `HANDSHAKING` → `FULL_SNAPSHOT`. |
 | `4` | `NOT_SERVING` | Slot is uninitialized or `isServingSlotForDownstream() == false` | Transition to `CLOSED`. |
 | `5` | `INTERNAL` | Unexpected server-side error | Reconnect with capped exponential backoff. |
+| `6` | `RETRYABLE` | Transient: the slot is not served *yet* (a migration target still catching up), the session is unknown (a registration race), or a parked `FETCH` was cancelled (the registry was closed by a failover, a demotion prepare or a slot release, or the session was evicted while idle — bug 100.3) | Re-handshake with backoff. A cancelled fetch is never the terminal answer: the next `HELLO` carries it (`NOT_SERVING`) when the slot really stopped being served. |
 
 ---
 

@@ -12,6 +12,8 @@ import io.velo.persist.LocalPersistTest
 import io.velo.persist.index.IndexHandlerPool
 import io.velo.persist.index.KeyAnalysisHandler
 import io.velo.repl.v2.BinlogPayloadCodec
+import io.velo.repl.v2.DownstreamRegistry
+import io.velo.repl.v2.ReplErrorCode
 import io.velo.repl.v2.ReplPayloads
 import io.velo.repl.v2.RoleController
 import io.velo.reply.*
@@ -155,6 +157,10 @@ class FGroupTest extends Specification {
         // slot 1 replica connects with savedReplId=0 (FULL_SNAPSHOT -> inSnapshot=true, lagging)
         oneSlot1.downstreamRegistry.handleHello(12L,
                 new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, 'localhost:6381', 0L, 0L))
+        // the caught-up replica of slot 0 long-polls: its FETCH is parked (the steady state of a caught-up replica)
+        def parkedFetch = oneSlot0.downstreamRegistry.handleFetch(11L, new ReplPayloads.FetchPayload(head0, 64 * 1024, 1000),
+                { long d, Runnable r -> ({ -> } as DownstreamRegistry.Cancellable) } as DownstreamRegistry.TimerScheduler) as DownstreamRegistry.DeferredResult
+        assert oneSlot0.downstreamRegistry.pendingFetchCount() == 1
         reply = fGroup.failover()
         then:
         resolveReply(reply) instanceof ErrorReply
@@ -162,6 +168,15 @@ class FGroupTest extends Specification {
         // fenced slots are rolled back when the failover aborts
         !oneSlot0.isReadonly()
         !oneSlot1.isReadonly()
+        and: 'bug 100.3: the parked FETCH of the already-demoted slot 0 is answered RETRYABLE, so that replica re-handshakes and is served again after the rollback'
+        parkedFetch.future().isDone()
+        def cancelled = (parkedFetch.future().get() as DownstreamRegistry.WireReply).payload() as ReplPayloads.ErrorPayload
+        cancelled.code() == ReplErrorCode.RETRYABLE
+        cancelled.message() == 'Fetch cancelled'
+        oneSlot0.downstreamRegistry.pendingFetchCount() == 0
+        oneSlot0.isServingSlotForDownstream()
+        (oneSlot0.downstreamRegistry.handleHello(11L,
+                new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, 'localhost:6380', replId0, head0)).payload() as ReplPayloads.HiPayload).mode() == ReplPayloads.HiMode.INCREMENTAL
 
         when: 'replica ackedLsn behind headLsn aborts failover'
         oneSlot0.downstreamRegistry.handleHello(11L,
