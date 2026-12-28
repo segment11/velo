@@ -1150,6 +1150,7 @@ Groovy manual    2 tests, 0 failures
 - **Harness coverage gaps (Low).** The committed e2e exercises neither the 99.1 arm nor the 99.3 guard; its abort assertion accepts
   `OK`; its 99.2 assertion covers the charge node only. The source-first order is now exercised by nothing in the repo except the
   reviewer's `[K]` run.
+- **Pre-existing, not caused by the fixes: `OneSlotTest` is order-dependent (Low).** `test read compressed value from bucket value covers plain and pvm values` intermittently NPEs (`getKeyLoader().getValueXByKey(...)` returns null) in the combined focused run and passes in isolation. Measured 2026-12-28: 1/3 runs at `d687c55a` (before any of this round's C2/99.6 work and before `d85bd80e`) and 0/4 runs at HEAD — so it is a pre-existing isolation issue of that spec, not a regression of the five fixes or of the follow-ups. It mutates the global `ConfForSlot.global.confWal.shortValueSizeTrigger` without restoring it. Already recorded as a residual in bug 84 ("OneSlotTest isolation flake").
 - **Not verified here:** `ClusterMigrationStressManualTest` / `ClusterOperationProcessManualTest` were not re-run for 99.5
   flakiness (the stage-2 note recommended it); no live differential applies (Velo-internal cluster protocol; the oracle is
   `doc/design/20_slot_migration_replication_model.md`); the master-side cost of the C2 churn was not measured on the master's log
