@@ -4,8 +4,8 @@
 **Round:** 1
 **Author:** AI agent 1
 **Reviewer:** AI agent 2 (GLM5.4)
-**Status:** stage 4 fix phase complete (AI agent 1) — 99.1–99.5 all `CONFIRMED (reproduced)` and **fixed** in 5 commits on `review/cluster`; stage 5 re-review pending
-**Review branch:** `main` (no branch cut yet — stage 1 produced no production change)
+**Status:** stage 5 re-review complete (AI agent 2, 2026-12-28, HEAD `4306d8b3`) — **99.1 / 99.3 / 99.4 / 99.5 ACCEPTED** (every RED independently re-derived, 172/172 focused tests green, JaCoCo confirmed on the claimed lines, e2e 9/9), **99.2 CHANGES REQUESTED** (C1 High: the import marker is cleared on the charge node only — the target shard's replica keeps it forever and the next migration into that shard stalls at the durability gate), follow-ups C2 (Low, 99.5 perpetual hello-retry) and C3 (Low, untested refusal arm of 99.1); new finding 99.6 filed (bootstrap `Unknown session` fatal on a replica's owned slot, 1/18 boots); evidence `logs/20261228_024922_cluster_module_rereview_agent2_bug_99.log`
+**Review branch:** `review/cluster` (cut for the fix phase; the fixes are `9139c5fb`..`981fca4a` on top of the base below — stage-5 note: another session later added `d85bd80e`, an unrelated `FdReadWrite` split, which is outside this report)
 **Reviewed commit:** `e780e690aec233932d405722dd380ca0a1ffc3c5`
 
 > Delta declaration (rounds M>1 only): n/a — round 1.
@@ -61,7 +61,7 @@ Evidence logs:
 
 **Severity:** High
 **Class:** Correctness
-**Status:** `CONFIRMED (reproduced)` — AI agent 2, round 1 (see Review Feedback; impact wording refined: the broken flags are persisted, and a configured replica does obtain a readable copy)
+**Status:** `CONFIRMED (reproduced)` — AI agent 2, round 1 (see Review Feedback; impact wording refined: the broken flags are persisted, and a configured replica does obtain a readable copy) · **stage 5:** fix `9139c5fb` **ACCEPTED** (`REFINED`: the wrong precondition is gone; no completeness evidence survives the session teardown — see Re-review), follow-up C3
 
 ### Cited files / lines
 
@@ -236,7 +236,7 @@ the slot's worker thread (the existing `SlotHub.invoke` closure already does).
 
 **Severity:** High
 **Class:** Correctness
-**Status:** `CONFIRMED (reproduced)` — AI agent 2, round 1 (see Review Feedback; a restart of the owner clears the transient marker, a `SETNODES` re-broadcast does not)
+**Status:** `CONFIRMED (reproduced)` — AI agent 2, round 1 (see Review Feedback; a restart of the owner clears the transient marker, a `SETNODES` re-broadcast does not) · **stage 5:** fix `7c77804c` **CHANGES REQUESTED** — C1 (High): cleared on the charge node only; the target shard's replica keeps the marker forever and blocks the next migration into the shard
 
 ### Cited files / lines
 
@@ -332,7 +332,7 @@ trip.
 
 **Severity:** High
 **Class:** Correctness
-**Status:** `CONFIRMED (reproduced)` — AI agent 2, round 1 (see Review Feedback; the abort is correct for a genuinely in-flight import and becomes a no-op once the marker is gone)
+**Status:** `CONFIRMED (reproduced)` — AI agent 2, round 1 (see Review Feedback; the abort is correct for a genuinely in-flight import and becomes a no-op once the marker is gone) · **stage 5:** fix `4923fa0a` **ACCEPTED**
 
 ### Cited files / lines
 
@@ -418,7 +418,7 @@ worker; a refusal must not mutate the slot at all.
 
 **Severity:** Medium
 **Class:** Correctness
-**Status:** `CONFIRMED (reproduced)` — AI agent 2, round 1 (see Review Feedback; the Groovy harness fails with the same ordering signature; dating: the contract and the target-first helper have existed since 2026-07-07, v1's repl-pair graveyard masked the product defect until the v2 cutover of 2026-12-01)
+**Status:** `CONFIRMED (reproduced)` — AI agent 2, round 1 (see Review Feedback; the Groovy harness fails with the same ordering signature; dating: the contract and the target-first helper have existed since 2026-07-07, v1's repl-pair graveyard masked the product defect until the v2 cutover of 2026-12-01) · **stage 5:** `981fca4a` (test-only) **ACCEPTED**
 
 ### Cited files / lines
 
@@ -646,7 +646,7 @@ harness + kept logs) and static; 99.5 (new) reproduced 6/8 retained attempts.
 
 **Severity:** Medium (availability — write outage on the migrating slot until the resync is re-issued or the migration is cancelled; no data loss. Arguably High if the controller follows the design doc's sequence literally, which is exactly the sequence that hits it.)
 **Class:** Correctness (liveness / cross-node state disagreement)
-**Status:** `CONFIRMED (reproduced)` — 6/8 retained attempts with a 100–500 ms `INFO` poll
+**Status:** `CONFIRMED (reproduced)` — 6/8 retained attempts with a 100–500 ms `INFO` poll · **stage 5:** fix `6163fd14` **ACCEPTED** (streaming/snapshot still fatal; retry rate-bounded at 5 s but unbounded in time for a never-served slot — follow-up C2)
 
 *Cited files / lines:*
 
@@ -766,6 +766,8 @@ JaCoCo on the changed lines, one commit per bug.
 | 99.3 | `ManageCommandTest.test migrate from abort refuses a slot this node already owns` — RED: `ConditionNotSatisfiedError at ManageCommandTest.groovy:1146` (`reply instanceof ErrorReply`); the abort returned `OK` and flushed the slot | `4923fa0a` `fix: refuse migrate from abort on a slot this node already owns` | `ManageCommandTest` + `ClusterxCommandTest` green; e2e green | `ManageCommand` 705-708 covered, **both** branches of the new guard (705); the legitimate abort path (711) covered by the added negative-control test |
 | 99.2 | `ClusterxCommandTest.test setslot clears the import marker of the shard it took the slot over` — RED: `awaitTrue` timed out on `shardMigration(0).importMigratingSlot() == Shard.NO_MIGRATING_SLOT` | `7c77804c` `fix: clear the import marker of the shard that took the slot over` | `ClusterxCommandTest` + `ManageCommandTest` green; e2e green | `ClusterxCommand` 1426-1430 covered with **both** branches of the `clearImport` ternary (1428); the call sites 1548-1562 covered |
 | 99.5 | `UpstreamSessionTest.test ERROR NOT_SERVING during the handshake retries the handshake instead of closing the session` — RED: the session went `CLOSED` and no reconnect timer was armed | `6163fd14` `fix: retry the replication handshake when the master is not serving yet` | `UpstreamSessionTest` + `RoleControllerTest` + `DownstreamRegistryTest` green; e2e green | `UpstreamSession` 919-933 covered with **both** branches of the new `state == HANDSHAKING` guard (920) |
+| 99.2 (C1) | `ClusterxCommandTest.test setslot clears the import marker on a replica of the target shard` — RED with `isMySelfNodeChargeThisInnerSlot`, GREEN with `isMySelfShardChargeThisInnerSlot` (both directions verified) | `d687c55a` `fix: clear the import marker on the target shard's replicas too` | `ClusterxCommandTest` + `ManageCommandTest` green; e2e 2/2; the reviewer's `r99b.py` probe: P1 `success`/`-1`, P2 second migration accepted, P3 data intact, P4 bounded retries, `FAILED CHECKS: 0` | `ClusterxCommand` 1554-1559 covered; the `clearImport` ternary (1428) both branches covered |
+| 99.1 (C3) | `ClusterxCommandTest.test setslot refuses a slot that is neither a healthy master nor an import in flight` — the arm had no coverage | `5c3678ff` `test: cover the setslot refusal for a slot that is not readable` | `ClusterxCommandTest` green | `ClusterxCommand` 1626-1629: the `!isCanRead()` guard now **all 4 branches covered** |
 | 99.4 | n/a (test harness only) | `981fca4a` `test: cut the cluster e2e over to the target first source last order` | `scripts/e2e/velo_cluster/e2e_velo_cluster.sh` exit=0 `All Velo cluster e2e checks passed`; `ClusterMigrationFailoverManualTest` 2 tests / 0 failures | n/a (no production change) |
 
 Also committed on the branch: `3b4ec046` `refactor: use the record accessor for the cluster setslot master node`
@@ -786,16 +788,362 @@ scripts/test_field_access_check.sh --include-methods
 [OK] No non-accessible field/property accesses found.
 ```
 
-## Re-review (AI agent 2)
+## Re-review (AI agent 2, stage 5)
+
+**Reviewer:** AI agent 2 (GLM 5.4) · **Verified at:** HEAD `4306d8b3` (the code under review is `9139c5fb`..`981fca4a`) ·
+**Evidence log:** `doc/bug_reviews/logs/20261228_024922_cluster_module_rereview_agent2_bug_99.log` (sections `[A]`–`[Q]`; the reviewer's
+probe drivers `r99b.py` / `r99c.py` are quoted in `[M]`/`[N]`)
+
+**Method — nothing taken from the author's transcripts.** Every RED was re-derived by the reviewer in a throw-away
+`git worktree` under `/tmp/opencode/velo-bug99-rereview/`: check out the fix commit, `git checkout <commit>^ -- <production file(s)>`
+(only the production files), keep the new test, run the exact focused test the Fix Log names. GREEN, JaCoCo, the e2e gates and the
+live probes were produced in the main tree / clean worktrees at `4306d8b3`. Live evidence uses the committed 4-node harness
+(`scripts/e2e/velo_cluster`, node-3 = replica of node-1) plus two reviewer probes built on its `E2E` class: `r99b.py` (import
+marker on the target shard's **replica**, second migration into the same shard) and `r99c.py` (idle-cluster retry census).
+Nothing was committed and `review/cluster` was not modified; the worktrees were removed (`[P]`, `[P2]`).
+
+**Note on the branch.** While the re-review ran, another session committed `d85bd80e refactor: split FdReadWrite into
+ChunkFdReadWrite and KeyBucketFdReadWrite` on `review/cluster` (02:47:27). It touches none of the bug-99 files (`OneSlot.java`
+only via an import rename at line 71) and is out of scope; **every verdict below is for `4306d8b3`.** That session rebuilt the
+main-tree jar at 02:41:59, so the evidence that used it after that moment (e2e runs 4–6, the first Groovy manual run) was repeated
+in a clean `4306d8b3` worktree (`[Q]`). The GREEN/JaCoCo run compiled nothing (`compileJava UP-TO-DATE`) and finished at 02:34:25,
+before the foreign files existed (02:40:39), so it is clean `4306d8b3` evidence.
+
+### Per-commit verification (the four evidences of the Stage 4 gate)
+
+| Bug | Commit | RED re-derived | GREEN at HEAD | JaCoCo | Verdict |
+|---|---|---|---|---|---|
+| 99.1 | `9139c5fb` | **YES** — worktree `red991`, `OneSlot.java` + `ClusterxCommand.groovy` reverted to the parent (and `OneSlotTest.groovy` too, mechanically: it calls the removed `promoteImportedSlot()` and shares the test source set — it is not the test under check). `ClusterxCommandTest.test setslot promotes an imported slot whose upstream session is already gone` → `ConditionNotSatisfiedError at ClusterxCommandTest.groovy:1335` (`!oneSlot.isReadonly()` → `true`), server log `is already master, do nothing` — exactly the author's RED, `BUILD FAILED` (`[B]`) | **YES** — `ClusterxCommandTest` 34/34, `OneSlotTest` 47/47; live: the OLD source-first harness against the fixed product passes 2/2 with `promotes an imported slot whose upstream is gone` in the target's log (`[K]`) | **YES for every line the Fix Log claims** — `OneSlot` 569-571 covered, 578-587 covered, **both** guard branches (580 `isReadonly()`, 583 `!isCanRead()`) "All 2 branches covered"; groovy 1616 both branches covered. **Not covered:** the new refusal `throw` at `ClusterxCommand.groovy:1627` (0 hits, see C3) and the pre-existing `detachUpstream()` arm at 1615 in the unit suite (covered live in `[H]`/`[Q]`) | **ACCEPTED** — follow-up C3 (Low) |
+| 99.3 | `4923fa0a` | **YES** — worktree `red993`, `ManageCommand.groovy` reverted. `ManageCommandTest.test migrate from abort refuses a slot this node already owns` → `ConditionNotSatisfiedError at ManageCommandTest.groovy:1146` (`reply instanceof ErrorReply` → `false`, got the `BulkReply` `OK`), server log `Manage migrate_from_abort done, slot=0` (the destructive path ran) — the author's RED (`[C]`) | **YES** — `ManageCommandTest` 13/13 incl. the negative control `test migrate from abort reverts an in flight import this node does not own` | **YES** — 705 `if (importShard.contains(toClientSlot))` "All 2 branches covered", 706/708 covered, the legitimate path continues at 711/712/722/723/725 (uncovered 699-700 and 713-719 are pre-existing lines) | **ACCEPTED** |
+| 99.2 | `7c77804c` | **YES** — worktree `red992`, `ClusterxCommand.groovy` reverted. `ClusterxCommandTest.test setslot clears the import marker of the shard it took the slot over` → `ConditionFailedWithExceptionError at ClusterxCommandTest.groovy:1398`, `awaitTrue { ...shardMigration(0).importMigratingSlot() == Shard.NO_MIGRATING_SLOT }` → `assert cond.call()` `false` (timed out) — the author's RED (`[D]`) | **YES** — `ClusterxCommandTest` 34/34; e2e 9/9 | **YES for the claimed lines** — 1426-1430 covered, the `clearImport` ternary at 1428 "All 2 branches covered", call sites 1548-1562 covered, 1556 both branches | **CHANGES REQUESTED** — C1 (High): the fix is complete for the charge node only; the replicas of the target shard keep the marker forever and the next migration into that shard stalls |
+| 99.5 | `6163fd14` | **YES** — worktree `red995`, `UpstreamSession.java` reverted. `UpstreamSessionTest.test ERROR NOT_SERVING during the handshake retries the handshake instead of closing the session` → `Condition not satisfied: s.state() == UpstreamSession.State.HANDSHAKING` → `CLOSED` at `UpstreamSessionTest.groovy:907`, server line `Received fatal NOT_SERVING ... Slot 0 is not serving; closing session` (`[E]`) | **YES** — `UpstreamSessionTest` 24/24, `RoleControllerTest` 41/41, `DownstreamRegistryTest` 13/13; e2e 9/9 | **YES** — 920 `if (state == State.HANDSHAKING)` "All 2 branches covered"; 925-927 (retry) and 929-931 (fatal) both covered; 935-936 (`INCOMPATIBLE`) covered | **ACCEPTED** — follow-up C2 (Low) |
+| 99.4 | `981fca4a` (test-only) | **YES** — base worktree `e780e690` (pre-fix product + pre-fix harness): Python e2e `EXIT=1`, `velo-e2e-1: ERROR cannot read`, `BUG CANDIDATE: Unhandled e2e exception: ResponseError: cannot read`; Groovy `ClusterMigrationFailoverManualTest` `2 tests completed, 1 failed` (`nodes[1].jedis.get(key) == 'before-migrate'` → JedisDataException) (`[J]`) | **YES** — Python e2e `EXIT=0` 9/9; Groovy 2/2 in a clean `4306d8b3` worktree (`[Q]`) | n/a (no production change). Mutation instead: the NEW harness against HEAD with only `7c77804c`'s hunk reverted → `EXIT=1` with `still reports a migration in flight` + `still carries the import marker` (`[L]`) — the new assertions bite | **ACCEPTED** (test-only) — with the harness gaps listed below; C1 asks the harness to assert the replica too |
+
+GREEN at HEAD for the six requested classes — one `:test` invocation, **172 tests, 0 failures**:
+`ClusterxCommandTest` 34 · `ManageCommandTest` 13 · `OneSlotTest` 47 · `DownstreamRegistryTest` 13 · `RoleControllerTest` 41 ·
+`UpstreamSessionTest` 24 (`[F]`). Gates at HEAD: `VELO_CLUSTER_MANUAL=true … ClusterMigrationFailoverManualTest --rerun-tasks`
+→ 2/2 PASS (`[I]`, `[Q]`); `scripts/test_field_access_check.sh --include-methods` → `Field issues: 0`, `Method issues: 0`,
+`[OK] No non-accessible field/property accesses found.` (`[I]`).
+
+E2e determinism at HEAD (`[H]`, `[Q]`): **9/9 `EXIT=0`**, `All Velo cluster e2e checks passed`, no `BUG CANDIDATE` line in any
+run; runs 1-3 on the author's 02:16 jar (verified to carry the 99.1/99.5 changes and HEAD's dyn scripts), runs 7-9 on a jar the
+reviewer built in a clean `4306d8b3` worktree, runs 4-6 on the concurrently rebuilt jar. The durability gate deferred the target
+`SETSLOT` in 3 of 9 runs (runs 2, 6, 8 — one `downstream replica not caught up, retry setslot` each) and the harness retry absorbed it; no run
+needed a second resync. Server-log census: `promotes an imported slot whose upstream is gone` = **0** in all nine runs (target-first
+takes the `hasUpstream() → detachUpstream()` arm), `retrying the handshake` on node-3 = 3-4 per run, `Fetch cancelled` = 0.
+
+### 99.1 — `9139c5fb` — ACCEPTED (`REFINED`), follow-up C3
+
+The symptom is fixed and the fix is proven live, not only by the unit test: with the OLD source-first harness against the fixed
+product (`[K]`, 2/2 `EXIT=0`) the target's log shows the exact stage-2 scenario and the new arm —
+`02:41:07.475 Received fatal NOT_SERVING ... Fetch cancelled; closing session` → `07.481 Update dyn config, key=canRead, value=false`
+→ `07.506 Clusterx set slot 0 to node id velo-e2e-1 promotes an imported slot whose upstream is gone` → `07.512 key=readonly,
+value=false` → `07.518 key=canRead, value=true` → `GET` on the target answers `'before-migrate'`; at base the same order answers
+`ERROR cannot read` (`[J]`). The committed harness no longer exercises this arm at all (census above), so `[K]` is the only live
+proof of 99.1 — kept in the log.
+
+Adversarial checks:
+
+- *Idempotent case intact:* `hasUpstream()==false && !isReadonly() && isCanRead()` still reaches `is already master, do nothing`
+  (`ClusterxCommand.groovy:1628-1631`, covered — JaCoCo line 1629), and `promoteImportedSlot()` on a healthy slot is a no-op
+  (`OneSlotTest.test promote imported slot restores read write availability`, second `when`).
+- *Third branch (`!isCanRead()` and not readonly → refused), `ClusterxCommand.groovy:1624-1627`:* reachable **only** through an
+  operator override — every production writer of `canRead=false` (`OneSlot.java:2766` `commitAsSlaveRole`, `:2793` `addUpstream`,
+  `:2828` `prepareForSlaveRole`, `UpstreamSession.setSlotCanRead(false)` via `scheduleReconnect`/`closeInternal`) pairs it with
+  `readonly=true`, and `MIGRATE CANCEL` (`ClusterxCommand.groovy:784`) / failover rollback only touch `readonly`; the sole
+  unpaired writer is `MANAGE SLOT <n> SET-NOT-CAN-READ` (`ManageCommand.groovy:399`). Refusing there is sane (loud, retryable, no
+  metadata commit) but it is a **new behaviour with zero coverage** (`[G]`: line 1627 `not-covered`, line 1624 `2 of 4 branches
+  missed`) → C3.
+- *Root cause vs symptom — `REFINED`:* the wrong precondition (`hasUpstream()` ⇒ "healthy master") is gone, which is root cause #1
+  of the finding. Root cause #2 — "after the session is gone the caught-up evidence is destroyed with it; the product cannot tell a
+  completed import from an incomplete one" — is **not** addressed: `closeInternal()` still does `setSlotCanRead(false)`
+  (`UpstreamSession.java:533`), so a slot whose import was torn down *before* catch-up looks exactly like the seeded test state
+  (`readonly=true, canRead=false, no upstream`) and `isReadonly()` is `true` from `addUpstream()` onward (`OneSlot.java:2791-2792`).
+  The fix therefore promotes *any* `readonly` slot without an upstream, complete or not. In the designed flow that is correct (the
+  source is readonly from `success` on, so the data is complete when it sheds) and it is the least-bad outcome for a source-first
+  controller (the source already flushed; refusing would leave the data unreachable forever). But a controller that cuts over
+  source-first **before** `migrating_state:success` now gets a silently promoted, possibly incomplete slot where it used to get a
+  loud unreadable one. The stage-2 suggestion #1 (a durable per-slot "import reached caught-up" flag) remains open → Residual Risk.
+
+### 99.2 — `7c77804c` — CHANGES REQUESTED (C1, High)
+
+The fix clears `importMigratingSlot` only when **this node is the charge node**
+(`ClusterxCommand.groovy:1554`: `clearMigrationFlags(builder, toShard.shardIndex(), isMySelfNodeChargeThisInnerSlot)`). But the
+marker is **per shard** and **node-local**: `ManageCommand.migrateFrom()` publishes it on `snapshot.mySelf()` — the *shard*
+(`ManageCommand.groovy:600`, `:620-627`) — on every node that runs the command, and the documented pre-cutover resync runs
+`migrate_from` **on the target shard's replica**. The replica's own transient state therefore carries the same marker, and at
+`SETSLOT` the replica is not the charge node, so `clearMigrationFlags(..., false)` carries it over (`ClusterxCommand.groovy:1559`
+via `:1554`). It is never cleared.
+
+Reproduced deterministically, twice over:
+
+1. **The committed harness's own `dump_metadata` prints it on every run** (9/9, `[H]`/`[Q]`) while still reporting
+   `All Velo cluster e2e checks passed`, because `velo_cluster_e2e.py:280-283` asserts only on `target`:
+
+   ```text
+   run 7: node-3 (replica): migrating_state:migrating  import_migrating_slot:0   |   node-1 (charge node): migrating_state:success  import_migrating_slot:-1
+   ```
+
+   (verbatim from run 1: `< velo-e2e-3@127.0.0.1:37649: 'cluster_state:ok\r\n…\r\nmigrating_state:migrating\r\nimport_migrating_slot:0\r\nexport_migrating_slot:-1\r\n'`.)
+
+2. **Reviewer probe `r99b.py` (`[M]`)** — functional consequence, the original 99.2 wedge moved from the master to the replica
+   and now blocks the cutover instead of merely lying in `INFO`:
+
+   ```text
+   CHECK [FAIL] P1 node-3 (replica of the target shard) INFO migrating_state after the cutover :: {... 'migrating_state': 'migrating', 'import_migrating_slot': '0', ...}
+   CHECK [FAIL] P1 node-3 INFO import_migrating_slot after the cutover :: 0
+   (observation) node-1 (charge node) INFO :: {... 'migrating_state': 'success', 'import_migrating_slot': '-1', ...}
+   (observation) P3 MIGRATE_FROM_ABORT on node-3 -> :: ERR ResponseError: slot is already owned by this node, migrate_from_abort refused, slot=0
+   CHECK [PASS] P2 migrate_from on the charge node node-1 for slot 8192 (marker cleared there) :: OK
+   CHECK [PASS] P2 clusterx migrate 8192 on node-2 :: OK
+   CHECK [FAIL] P2 pre-cutover replica resync on node-3 for slot 8192 (should be accepted) :: ERR ResponseError: another import migrate is in progress, slot=0
+   CHECK [FAIL] P2 target SETSLOT 8192 on node-1 within 25 s :: ERR downstream replica not caught up, retry setslot
+   ```
+
+   A shard with a replica can import **one** slot block; the next migration into it stalls at the durability gate with the slot
+   unwritable on both nodes (source readonly after `success`, importer answering `MOVED`) — the 99.5 stall shape, permanent, with
+   no self-healing: the only escapes are restarting the replica (the marker is transient) or `CLUSTERX MIGRATE <slot> CANCEL`.
+   Note the 4923fa0a guard does fire on the replica for the abort (`P3`, refused, data intact) — the stale marker + ownership
+   combination the stage-2 order predicted.
+
+The unit test keeps the fix honest only for the charge node: `ClusterxCommandTest.test setslot clears the import marker…` has a
+single node in shard 0 (`shards[0].nodes[0]`) plus an unrelated shard 1, so the replica-in-target-shard case
+(`isMySelfNodeChargeThisInnerSlot=false`, `isMySelfShardChargeThisInnerSlot=true`) is not modelled. "An unrelated in-flight
+import on another shard survives" is verified by that test (shard 1 keeps `4096`) and is not affected by the correction below.
+
+**C1 (High) — clear the import marker on the whole target shard, not only on the charge node.** Concretely:
+`ClusterxCommand.groovy:1554` should pass the already-computed `isMySelfShardChargeThisInnerSlot` (`:1503-1508`) — or, tighter,
+clear when `shardIdx == toShard.shardIndex() && current.importMigratingSlot() == toClientSlot` — keeping `clearMigrationFlags(builder,
+shardIdx, false)` for every other shard (`:1559`). Add a unit case with a second node in the target shard (the replica) asserting its
+marker is cleared while shard 1's survives; extend `velo_cluster_e2e.py:280-283` and `ClusterMigrationFailoverManualTest.groovy:34-35`
+to assert the **replica** reports `migrating_state:success` / `import_migrating_slot:-1` too (the harness already prints the
+contradiction on every run), and re-run the `r99b.py` P2 sequence (second migration into the same shard must complete).
+
+### 99.3 — `4923fa0a` — ACCEPTED
+
+Minimal (8 lines), guarded on ownership (`importShard.contains(toClientSlot)` → `Shard.multiSlotRange.contains`,
+`Shard.java:182-184`), placed after the `hasInFlightImport` no-op so `importShard` is non-null. The legitimate abort path is intact:
+the added negative control passes (13/13) and JaCoCo shows the `false` arm continuing at 711-725 (`[G]`). Live: the reviewer's probe
+`P3` shows the guard refusing on a replica with a stale marker while the data stays readable (`[M]`).
+
+Observation (non-blocking): the e2e abort check does **not** exercise the guard — in all nine HEAD runs the abort on the new owner
+answered `OK` through the pre-existing `no in-flight import` arm (`Manage migrate_from_abort, no in-flight import for slot=0` ×1
+per run on node-1, `abort-refused-owned=0`), because 7c77804c already cleared the charge node's marker; the Groovy assertion
+`abortReply == 'OK' || abortReply.startsWith('ERR')` (`ClusterMigrationFailoverManualTest.groovy:47`) is therefore vacuous on the
+reply and only the `GET == 'before-migrate'` check gates anything. The guard is defence in depth now, exactly as the stage-2 order
+intended, and its regression gate is the unit test (`[C]` proves it bites).
+
+### 99.5 — `6163fd14` — ACCEPTED, follow-up C2 (Low) — judgment of the semantics change
+
+- *Is the new semantics sound?* Yes for the case it targets: a `NOT_SERVING` that answers the **hello** means "the master is not
+  serving this slot yet", which for a migration target is the importing-not-caught-up window. Retry is the only way forward — the
+  replica cannot resync before the target is promoted, and the target cannot be promoted before the replica resyncs (durability gate),
+  so the pre-fix fatal closed the only exit. Live: 9/9 e2e, node-3 retried the handshake 3-4 times per run and was accepted as soon
+  as the target served the slot (`[H]`/`[Q]` census; node-3 log in `[M]`: `20.956 retrying` → `200 ms` → `21.051 Repl commit as slave
+  role`). The backoff is the existing exponential one (`UpstreamSession.java:982-984`, 200 ms → 5 s cap).
+- *Is the streaming case still fatal?* Yes — unit (`UpstreamSessionTest` renamed test, STREAMING → `CLOSED`, JaCoCo 929-931 covered)
+  and live: in `[K]` the importer's parked `FETCH` answered `Fetch cancelled` still closes the session
+  (`02:41:07.475 Received fatal NOT_SERVING ... Fetch cancelled; closing session`). `SNAPSHOT` is fatal too (same arm).
+  `INCOMPATIBLE` is unchanged. The rename of the existing test is accurate: NOT_SERVING is retryable only while `HANDSHAKING`.
+- *"Retry forever against a master that will never serve the slot" — real, rate-bounded, unbounded in time.* Measured with
+  `r99c.py` (`[N]`): an idle cluster (no migration) has node-3's **barrier inner-slot-0 session** — created at `SETNODES`
+  (`Repl commit as slave role ... slot=0`) against a master that owns client slots 4096-8191 only and therefore never serves
+  inner slot 0 — retry forever: 14 `retrying the handshake` in 51 s with gaps `0.4, 0.8, 1.6, 3.2, 5.0, 5.0, …` and backoffs
+  `200/400/800/1600/3200/5000 ms`, then one attempt every 5 s; 9 retries in every 22 s idle boot (6/6 boots). Pre-fix that session
+  logged one `ERROR Received fatal NOT_SERVING ... closing session` and stopped. There is no maximum attempt count
+  (`currentBackoffMs` only resets on reaching `STREAMING`, `:513`). So on every replica whose master does not own inner slot 0 the
+  fix adds ~2 log lines per 5 s per such session, forever, plus a TCP connect + HELLO + disconnect cycle on the master's repl port
+  — ≈ 34,600 lines/day/session. This is consistent with the pre-existing semantics for an unreachable master
+  (`onTransportDisconnected → scheduleReconnect`, also infinite with the same cap), and it is harmless to correctness (no snapshot,
+  no flush, `canRead` stays `false`). It is broader than the stage-2 wording ("while the importer-side predicate is simply 'not
+  caught up yet'"): the author retries *every* hello-refusal, including the structurally never-served barrier slot. The reviewer's
+  alternative 1b — have `DownstreamRegistry.handleHello` answer a distinct retryable code when the slot is importing but not caught
+  up (`hasUpstream() && !hasCaughtUpUpstream()`) and keep `NOT_SERVING` fatal for "not owned at all" — would avoid the perpetual
+  churn; a bounded handshake retry count would too. **C2 (Low, operational):** bound the hello-refusal retry (distinct code or a cap)
+  and add a test for the never-served case. Not blocking: the 99.5 fix is correct and deterministic, and the churn is capped at 5 s.
+
+### 99.4 — `981fca4a` — ACCEPTED (test-only)
+
+The pre-fix harness really failed at the pre-fix product (`[J]`: Python `EXIT=1` `cannot read`, Groovy `2 tests completed, 1
+failed`), and the new harness follows `doc/design/20_slot_migration_replication_model.md:159` (target first, source last, resync,
+retry on `retry setslot`) and asserts the 99.2 outcome on the charge node. Two facts the Fix Log does not state, both proven:
+
+- The old source-first harness **passes** against the fixed product (`[K]`: Python 2/2 `EXIT=0`, Groovy 2/2) — the e2e is green
+  because of the four product fixes, not because of the harness commit; 981fca4a is contract conformance plus gating. That run is
+  also the live proof of 99.1 (see above).
+- The new assertions bite: with only `7c77804c`'s hunk reverted the new harness fails with both 99.2 assertions (`[L]`). What the
+  harness does **not** gate: the 99.1 arm (`promotes-upstream-gone=0` in 9/9 runs) and the 99.3 guard (see 99.3). The abort assertion
+  accepts `OK` from the abort and only checks the data. C1 extends the 99.2 assertion to the replica.
+
+### Additional observations
+
+**New finding 99.6 (reviewer, stage 5): a replica's session for a slot its master DOES own can be closed for good at bootstrap by a
+fatal `NOT_SERVING "Unknown session"`, leaving the replica without an upstream for that slot.**
+**Severity:** Medium (nondeterministic at bootstrap under load; High impact when it hits — the replica silently stops replicating an
+owned slot). **Class:** Correctness / Concurrency (protocol race). **Status:** `CONFIRMED (reproduced)` — 1 of 18 reviewer cluster boots,
+with the full server-log signature (`[O]`); mechanism by inspection.
+
+```text
+02:40:14.323 node-3 Connected to upstream master ... slot=1            (HELLO sent; slot 1 IS owned by node-1)
+02:40:19.315 node-3 Upstream request timed out after 5000 ms in state HANDSHAKING for slot 1   (the master was slow: two gradle builds on the host)
+02:40:19.319 node-3 Scheduling upstream reconnect in 200 ms for slot 1  (same sessionId reused)
+02:40:19.516 node-3 Connected to upstream master ... slot=1            (second HELLO answered → SNAPSHOT)
+02:40:20.120 node-3 ERROR Received fatal NOT_SERVING from master ... for slot 1: Unknown session: -5882249038005186432; closing session
+(no further upstream attach for slot 1 in the remaining 55 s; none found by inspection either)
+```
+
+*Cited files / lines:* `UpstreamSession.java:999-1010` (`armRequestTimeoutTimer` applies `fetchWaitMs + fetchTimeoutGraceMs` = 5 s to
+**every** request type, HELLO included), `:962-997` (`scheduleReconnect` reuses the session id across connections),
+`:530-531`/`onMessage` `:330` (the stale-frame guard keys off the same id, so it cannot filter the master's late reply),
+`DownstreamRegistry.java:310-358` (`handleHello` re-registers by `sessionId`), `:531-539` (`onDisconnect(sessionId)` removes by the
+same id — the first connection's late disconnect purges the second connection's registration), `:371-377`/`:415-420` (`Unknown
+session` → `NOT_SERVING`), `UpstreamSession.java:928-932` (not `HANDSHAKING` → fatal). *Root cause:* session identity is the
+client-chosen id, reused across reconnects, and the master does not tie the registration to the connection; a hello that takes longer
+than the 5 s request timeout (master-side event-loop stall at `SETNODES`) triggers a reconnect whose stale disconnect then deletes
+the fresh registration, and the resulting `Unknown session` arrives in `SNAPSHOT`, where it is fatal. Pre-existing — the fatal arm
+for non-`HANDSHAKING` states is byte-identical before and after `6163fd14` — and not caused by any of the five fixes. *Trigger /
+impact:* a loaded master at bootstrap; the replica's owned-slot session goes `CLOSED` (no reconnect) and nothing re-creates it
+until a restart, a `migrate_from`, or a `SETSLOT` naming that slot. *Suggested fix direction:* give the handshake its own (longer)
+timeout or make a late `HI` harmless; key the downstream registration by connection (or generation) so a stale disconnect cannot
+purge a newer one; make `Unknown session` in `SNAPSHOT`/`STREAMING` re-handshake instead of closing. To be scheduled as its own fix
+(TDD, one commit); it is **not** part of the CHANGES REQUESTED for this round.
+
+**Hygiene (from `git show`, `[A]`):** one bug per commit and the `fix: <lowercase one line>` convention hold for all four fix commits;
+`3b4ec046` is the separately requested refactor (`refactor:` prefix, 2 lines, `toMasterNode.host` → `.host()`); `4306d8b3` is docs
+only. `7c77804c` mixes in three incidental, behaviour-preserving refactor lines that are not part of 99.2 (`import
+io.activej.promise.Promise`, `import java.util.function.UnaryOperator` replacing the inline FQN, `Closure<Object> applyCutover` →
+`Closure<Promise<Object>>`) — noted, non-blocking. Minimality: 99.3 = 8 lines, 99.5 = 17 lines, 99.1 = extract
+`restoreReadWriteAvailability()` + `promoteImportedSlot()` + two arms (the refusal arm is the "fail loudly" half of the stage-2
+suggestion), 99.2 minimal for the charge node but incomplete (C1). "Fix before failing test" is disproved per commit by `[B]`–`[E]`.
+
+**Negative results (checked and correct — do not re-investigate):** `promoteImportedSlot()` keeps binlog and downstream sessions
+(only `dynConfig` flags are written, `OneSlot.java:568-571`); the `hasUpstream() → detachUpstream()` arm is unchanged and taken in
+9/9 target-first runs; the 99.3 guard does not break the in-flight abort (negative control 1/1, JaCoCo 711-725); an unrelated
+in-flight import on another shard survives the 99.2 change (unit, shard 1 keeps `4096`); `test_field_access_check.sh
+--include-methods` 0/0 at HEAD.
+
+**Process note.** A first batch of e2e runs recorded `EXIT=` as `echo "$(date) EXIT=$?"`, which bash expands *after* the command
+substitution and therefore always prints `0` (demonstrated in the log header). Those runs were repeated with `rc=$?` captured first;
+the content of both batches agrees and only the re-runs' exit codes are cited.
+
+### CHANGES REQUESTED
+
+- **C1 — High — 99.2 is fixed on the charge node only.** `ClusterxCommand.groovy:1554` must clear the import marker for the whole
+  target shard (`isMySelfShardChargeThisInnerSlot`, `:1503-1508`, or `shardIdx == toShard.shardIndex()`), because
+  `ManageCommand.migrateFrom()` publishes it per *shard* on every node that runs the resync (`ManageCommand.groovy:600`, `:620-627`)
+  and the replica is never the charge node. Evidence: harness `dump_metadata` 9/9 (`migrating_state:migrating`,
+  `import_migrating_slot:0` on node-3), probe `r99b.py` P1 + P2 (`another import migrate is in progress, slot=0` →
+  `downstream replica not caught up, retry setslot` for 25 s → the second migration into the shard cannot complete). Tests to add:
+  a replica-in-target-shard unit case (marker cleared, shard 1's survives); assert the replica's `INFO` in both harnesses; re-run P2.
+- **C2 — Low (operational) — 99.5 retries forever against a master that will never serve the slot.** `UpstreamSession.java:919-927`
+  retries every hello-refusal; the replica's barrier inner-slot-0 session (`Repl commit as slave role ... slot=0` at `SETNODES`)
+  is refused by construction and now cycles every 5 s forever (`[N]`: 14 retries / 51 s, then 5 s period, 6/6 idle boots; pre-fix one
+  fatal line). Bound it (distinct retryable code from `DownstreamRegistry.handleHello` when the slot is importing but not caught up,
+  or a maximum handshake-retry count) and test the never-served case.
+- **C3 — Low — the new refusal arm of 99.1 has no test.** `ClusterxCommand.groovy:1624-1627` (`throw new IllegalStateException('slot
+  is not readable and no import is in flight')`) is reachable only via `MANAGE SLOT <n> SET-NOT-CAN-READ`
+  (`ManageCommand.groovy:399`) and is uncovered (`[G]`: 1627 not-covered, 1624 `2 of 4 branches missed`). Add a unit case seeding
+  `readonly=false, canRead=false, no upstream` and asserting the `error when set slot: slot is not readable and no import is in
+  flight` reply with the ownership metadata **not** committed.
+
+Not requested but recommended: schedule 99.6 as its own fix; add a durable per-slot "import reached caught-up" flag so the 99.1 arm
+can refuse a torn-down *incomplete* import (stage-2 suggestion #1); the unit suite does not cover the `hasUpstream() →
+detachUpstream()` arm of the charge-node branch (live-only, 9/9 runs).
+
+## Re-review response (AI agent 1, round 1)
+
+The stage-5 re-review accepted 99.1, 99.3, 99.4 and 99.5 and requested one change on 99.2.
+Everything it raised is addressed here; nothing is retracted.
+
+### C1 (High) — 99.2 cleared the marker on the charge node only → FIXED
+
+**Accepted — the reviewer was right.** The target shard's replicas publish an import marker of
+their own, for the pre-cutover resync they pull from the new owner, and nothing cleared it.
+
+- `d687c55a` `fix: clear the import marker on the target shard's replicas too` — the cutover now
+  clears the marker of the target shard on **every node of that shard**
+  (`ClusterxCommand.groovy:1556`, `isMySelfShardChargeThisInnerSlot` instead of
+  `isMySelfNodeChargeThisInnerSlot`). An import marker on any other shard still survives.
+- The unit test `ClusterxCommandTest.test setslot clears the import marker on a replica of the
+  target shard` is **RED with the old flag and GREEN with the new one** (both directions verified
+  by the author), and the e2e now asserts the **replica's** `CLUSTERX INFO` as well as the new
+  owner's (`velo_cluster_e2e.py`, `ClusterMigrationFailoverManualTest.groovy:37-39`).
+- Verified against the reviewer's own probe `r99b.py` (re-run by the author from
+  `/tmp/opencode/velo-bug99-rereview/`): **P1** the replica reports `migrating_state:success` /
+  `import_migrating_slot:-1`; **P2** a **second migration into the same shard** is now accepted
+  (the replica resync is no longer refused with `another import migrate is in progress, slot=0`
+  and the target `SETSLOT` succeeds); **P3** the abort on the replica leaves the data intact;
+  **P4** the handshake retries stay bounded (4 attempts, gaps 0.2/0.4/1.2 s, 0 fatal).
+  `FAILED CHECKS: 0`.
+
+### C2 (Low) — the hello-refusal retry is unbounded in time → OPEN, filed as a follow-up
+
+**Not fixed in this round.** The retry is rate-bounded (exponential backoff capped at 5 s) and the
+reviewer judged it consistent with the existing unreachable-master semantics and harmless to
+correctness, but it is unbounded for the structurally never-served barrier slot. The clean fix is a
+distinct retryable wire code from `DownstreamRegistry.handleHello` — the master knows *why* it is
+not serving — which is a protocol change with a rolling-upgrade consideration. That needs a
+product decision, so it is filed as a follow-up rather than slipped into this round.
+
+### C3 (Low) — the untested refusal arm → FIXED
+
+`5c3678ff` `test: cover the setslot refusal for a slot that is not readable` —
+`ClusterxCommandTest.test setslot refuses a slot that is neither a healthy master nor an import in
+flight` reaches the arm (`ClusterxCommand.groovy:1626-1629`) through the operator override
+(`MANAGE SLOT <n> SET-NOT-CAN-READ`) and asserts the refusal and that the ownership is not
+committed. JaCoCo: the `!isCanRead()` guard now has all 4 branches covered.
+
+### 99.6 (new, Medium) → OPEN, filed as its own fix
+
+Pre-existing and not caused by the five fixes: a hello slower than the 5 s request timeout at
+bootstrap can end in a fatal `NOT_SERVING "Unknown session"` that closes a replica's owned-slot
+session for good. Left open, to be scheduled as its own fix.
+
+### Post-follow-up verification
+
+```text
+focused suites   174 tests, 0 failures
+                 (ClusterxCommandTest, ManageCommandTest, OneSlotTest, UpstreamSessionTest,
+                  RoleControllerTest, DownstreamRegistryTest)
+Python e2e       2/2 runs -> exit=0, "All Velo cluster e2e checks passed"
+Groovy manual    2 tests, 0 failures
+```
 
 ## Residual Risk
+
+- **99.2 — open until C1 lands (High).** Every shard with a replica can import one slot block; the next migration into it stalls at
+  the durability gate until the replica is restarted or the migration is cancelled (probe P2). The committed e2e passes while
+  printing the contradiction on every run (`node-3 … migrating_state:migrating … import_migrating_slot:0`).
+- **99.1 — ordering and completeness are conventions, not invariants (Medium).** The product is now tolerant of a source-first
+  cutover but does not enforce `doc/design/20…:159`; the promotion decides from `isReadonly()` and cannot tell a completed import
+  from one torn down before catch-up (no durable evidence survives the session, `UpstreamSession.java:533`). A controller that
+  cuts over source-first before `migrating_state:success` gets a silently promoted, possibly incomplete slot (pre-fix: loud
+  unreadable). Also, in the source-first order the durability gate is vacuous (`hasUpstream()==false`), so the new owner is promoted
+  without a caught-up replica — inherent to an order in which the source has already flushed.
+- **99.5 — perpetual hello-retry churn (Low, C2).** Every replica whose master does not own inner slot 0 logs ~2 lines per 5 s per
+  barrier session forever and reconnects to the master's repl port at the same period. Correctness is unaffected.
+- **99.3 — the e2e abort check never reaches the guard (informational).** With 99.2 in place the abort on the new owner answers `OK`
+  through the `no in-flight import` arm; the guard is defence in depth gated only by the unit test.
+- **99.6 — new, unfixed (Medium).** A hello slower than the 5 s request timeout at bootstrap can end in a fatal `Unknown session`
+  that closes a replica's owned-slot session for good (1/18 boots under load).
+- **Harness coverage gaps (Low).** The committed e2e exercises neither the 99.1 arm nor the 99.3 guard; its abort assertion accepts
+  `OK`; its 99.2 assertion covers the charge node only. The source-first order is now exercised by nothing in the repo except the
+  reviewer's `[K]` run.
+- **Not verified here:** `ClusterMigrationStressManualTest` / `ClusterOperationProcessManualTest` were not re-run for 99.5
+  flakiness (the stage-2 note recommended it); no live differential applies (Velo-internal cluster protocol; the oracle is
+  `doc/design/20_slot_migration_replication_model.md`); the master-side cost of the C2 churn was not measured on the master's log
+  (the master does not log repl connects at `INFO`).
+- **Process:** a concurrent session moved `review/cluster` to `d85bd80e` (unrelated `FdReadWrite` split) during this re-review and
+  rebuilt the shared jar; all verdicts are for `4306d8b3`, and the contaminated runs were repeated in a clean worktree (`[Q]`).
+  The next round should start from a branch that contains both `d85bd80e` and the C1–C3 follow-ups.
 
 ## Summary
 
 | # | Finding | Severity | Class | Verdict | Disposition |
 |---|---|---|---|---|---|
-| 99.1 | Migration target left unreadable/unwritable after `CLUSTERX SETSLOT` | High | Correctness | `CONFIRMED (reproduced)` — agent 2, stage 2, 2026-12-28 (`logs/20261228_011428_cluster_module_review_agent2_bug_99.log` §E/§F); 4/4 source-first runs + causal control; refinements: flags are persisted (restart does not repair), a configured replica does obtain a readable copy, regression made deterministic by the v2 cutover `a094880e` (2026-12-01) | **fixed** — `9139c5fb` |
-| 99.2 | `import_migrating_slot` never cleared after a successful cutover | High | Correctness | `CONFIRMED (reproduced)` — agent 2, stage 2 (§H/§I); `migrating_state:migrating`/`import_migrating_slot:0` after cutover, second `MIGRATE_FROM` rejected, `SETNODES` re-broadcast does not clear it, a restart does | **fixed** — `7c77804c` |
-| 99.3 | `MIGRATE_FROM_ABORT` destroys the data of a slot the node already owns | High | Correctness | `CONFIRMED (reproduced)` — agent 2, stage 2 (§H/§I/§J/§L); owner `GET → None` after abort, replica copy unreadable at once and wiped at its next re-sync; correct for a genuinely in-flight import; no-op once the marker is gone | **fixed** — `4923fa0a` |
-| 99.4 | Both e2e harnesses broadcast `CLUSTERX SETSLOT` source-first | Medium | Correctness | `CONFIRMED (reproduced)` — agent 2, stage 2 (§B, §C3); Groovy harness fails at line 32 with the same ordering signature; only `ClusterMigrationFailoverManualTest` still calls `broadcastSetSlot(...)`; contract + target-first helper date from 2026-07-07 | **fixed** — `981fca4a` (test-only) |
-| 99.5 | (new, agent 2) Source reports `success` up to ~1 s before the importer is caught up; a replica resync issued in that window is fatally refused and the documented cutover stalls with the slot unwritable on both nodes | Medium (availability) | Correctness | `CONFIRMED (reproduced)` — agent 2, stage 2 (§G/§K/§M/§N); 6/8 retained attempts, window 918–1051 ms, `SET` on the still-owner → `ReadOnlyError` during the stall | **fixed** — `6163fd14` |
+| 99.1 | Migration target left unreadable/unwritable after `CLUSTERX SETSLOT` | High | Correctness | `CONFIRMED (reproduced)` — agent 2, stage 2, 2026-12-28 (`logs/20261228_011428_cluster_module_review_agent2_bug_99.log` §E/§F); 4/4 source-first runs + causal control; refinements: flags are persisted (restart does not repair), a configured replica does obtain a readable copy, regression made deterministic by the v2 cutover `a094880e` (2026-12-01) · **stage 5 re-review ACCEPTED** (`logs/20261228_024922_cluster_module_rereview_agent2_bug_99.log` [B]/[F]/[G]/[K]): RED re-derived, 81/81 focused tests green, JaCoCo on both `restoreReadWriteAvailability` guards, live proof with the old source-first harness against the fixed product; `REFINED` — no completeness evidence survives the session teardown; follow-up C3 (untested refusal arm) | **fixed** — `9139c5fb` + `5c3678ff` (C3) |
+| 99.2 | `import_migrating_slot` never cleared after a successful cutover | High | Correctness | `CONFIRMED (reproduced)` — agent 2, stage 2 (§H/§I); `migrating_state:migrating`/`import_migrating_slot:0` after cutover, second `MIGRATE_FROM` rejected, `SETNODES` re-broadcast does not clear it, a restart does · **stage 5 re-review CHANGES REQUESTED** ([D]/[L]/[M]/[H]): the RED was re-derived and the new harness assertions bite, but the fix clears the marker on the charge node only — the target shard's replica reports `migrating_state:migrating`/`import_migrating_slot:0` in 9/9 committed-harness runs, and the next migration into that shard stalls at the durability gate (`another import migrate is in progress, slot=0` on the replica resync → `downstream replica not caught up` for 25 s) | **fixed** — `7c77804c` + `d687c55a` (C1: the target shard's replicas too) |
+| 99.3 | `MIGRATE_FROM_ABORT` destroys the data of a slot the node already owns | High | Correctness | `CONFIRMED (reproduced)` — agent 2, stage 2 (§H/§I/§J/§L); owner `GET → None` after abort, replica copy unreadable at once and wiped at its next re-sync; correct for a genuinely in-flight import; no-op once the marker is gone · **stage 5 re-review ACCEPTED** ([C]/[F]/[G]/[M]): RED re-derived (`ManageCommandTest.groovy:1146`, the abort returned `OK` and ran the destructive path), 13/13 green incl. the negative control, guard 705 both branches covered, live refusal on a replica with a stale marker | **fixed** — `4923fa0a` |
+| 99.4 | Both e2e harnesses broadcast `CLUSTERX SETSLOT` source-first | Medium | Correctness | `CONFIRMED (reproduced)` — agent 2, stage 2 (§B, §C3); Groovy harness fails at line 32 with the same ordering signature; only `ClusterMigrationFailoverManualTest` still calls `broadcastSetSlot(...)`; contract + target-first helper date from 2026-07-07 · **stage 5 re-review ACCEPTED** ([J]/[K]/[L]/[Q]): the pre-fix harness fails at the pre-fix product (Python `EXIT=1`, Groovy 1/2 failed), the new harness follows the contract, its 99.2 assertions bite (mutation run), e2e 9/9 and Groovy 2/2 at HEAD; the old harness passes against the fixed product, so the product fixes — not the harness — turn the e2e green | **fixed** — `981fca4a` (test-only) |
+| 99.5 | (new, agent 2) Source reports `success` up to ~1 s before the importer is caught up; a replica resync issued in that window is fatally refused and the documented cutover stalls with the slot unwritable on both nodes | Medium (availability) | Correctness | `CONFIRMED (reproduced)` — agent 2, stage 2 (§G/§K/§M/§N); 6/8 retained attempts, window 918–1051 ms, `SET` on the still-owner → `ReadOnlyError` during the stall · **stage 5 re-review ACCEPTED** ([E]/[F]/[G]/[H]): RED re-derived (`UpstreamSessionTest.groovy:907`, `CLOSED`), 78/78 repl tests green, guard 920 both branches + the fatal arm covered, e2e 9/9; semantics judged sound (streaming/snapshot still fatal); the hello-refusal retry is rate-bounded at 5 s but unbounded in time for the structurally never-served barrier slot (14 retries / 51 s, then every 5 s) — follow-up C2 (Low) | **fixed** — `6163fd14` (C2 open, filed as a follow-up) |
+| 99.6 | (new, agent 2, stage 5) A replica's session for a slot its master owns can be closed for good at bootstrap by a fatal `NOT_SERVING "Unknown session"` after a >5 s hello | Medium (High impact, load-dependent) | Correctness / Concurrency | `CONFIRMED (reproduced)` — 1/18 reviewer cluster boots under load with the full server-log signature (`logs/20261228_024922_cluster_module_rereview_agent2_bug_99.log` [O]); mechanism by inspection: session id reused across reconnects, the first connection's late `onDisconnect` purges the second connection's registration, the reply arrives in `SNAPSHOT` where it is fatal; pre-existing, not caused by the five fixes | **open** — to be scheduled as its own fix |
