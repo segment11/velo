@@ -195,7 +195,7 @@ Transient network errors, request timeouts, or I/O failures schedule reconnect w
 
 [`DownstreamRegistry`](../../src/main/java/io/velo/repl/v2/DownstreamRegistry.java) manages all replicas connected to a slot:
 
-- **Session identity:** Stored in `Map<Long, DownstreamSession>` keyed strictly by `sessionId`.
+- **Session identity:** Stored in `Map<Long, DownstreamSession>` keyed strictly by `sessionId`. A session is bound to the `replId` of its `HELLO` (`DownstreamSession.replId()`): its `ackedLsn` is an offset in *that* stream. After a rebase the stale session is no longer a caught-up replica (`replicasAtOrAbove`, `OneSlot.downstreamAllCaughtUp()`) until it re-handshakes, and its next `FETCH` is answered `ERROR(REPLID_MISMATCH)` instead of being taken as an acknowledgement or read at a mid-record offset (bug 100.2).
 - **`HELLO` validation:** Checks `isServingSlotForDownstream()` (`NOT_SERVING`), `slotNumber` & `bucketsPerSlot` (`INCOMPATIBLE`), and chooses `HiMode.INCREMENTAL` iff `savedReplId == binlog.replId()` and `savedLsn >= binlog.earliestLsn()` and `savedLsn <= binlog.headLsn()`; otherwise returns `HiMode.FULL_SNAPSHOT` with a fresh `SnapshotReader`.
 - **Two-path `FETCH` handling (`HandleResult`):**
   1. Updates `session.ackedLsn = fromLsn` and immediately wakes any `WAIT` listeners satisfied by the new `ackedLsn`.

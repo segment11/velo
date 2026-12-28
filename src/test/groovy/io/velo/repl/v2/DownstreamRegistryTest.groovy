@@ -678,6 +678,78 @@ class DownstreamRegistryTest extends Specification {
         return chunks
     }
 
+    def 'test a downstream session is bound to the replId of its HELLO: after a rebase it is not a caught-up replica and its stale FETCH answers REPLID_MISMATCH'() {
+        given: 'a serving slot with its own binlog and registry (the production wiring), ~120 KiB of stream history, and one replica caught up on it'
+        def oneSlot = createIsolatedSlot('session_replid')
+        def binlog = oneSlot.seqBinlog
+        def registry = oneSlot.downstreamRegistry
+        long replId0 = binlog.replId()
+        registry.handleHello(7L, new HelloPayload(SLOT_NUMBER, oneSlot.bucketsPerSlot, '10.0.0.7:1', replId0, 0L))
+        for (int i in 0..<20) {
+            binlog.append(makeWalPut("k:pre:$i", 1L + i, 'p' * 6000).toRecord())
+        }
+        long head = binlog.headLsn()
+        def res = registry.handleFetch(7L, new FetchPayload(0L, 1024 * 1024, 0), new FakeTimerScheduler()) as SyncResult
+        // the replica acks the batch with its next FETCH, from nextLsn == head
+        def caughtUp = registry.handleFetch(7L, new FetchPayload(head, 4096, 0), new FakeTimerScheduler()) as SyncResult
+
+        expect: 'the session carries the replId it was created under, and counts as caught up'
+        (res.reply().payload() as FetchBatchPayload).nextLsn() == head
+        (caughtUp.reply().payload() as FetchBatchPayload).recordBytes().length == 0
+        registry.getSession(7L).replId() == replId0
+        registry.getSession(7L).ackedLsn() == head
+        registry.replicasAtOrAbove(head) == ['10.0.0.7:1'] as Set
+        oneSlot.downstreamAllCaughtUp()
+
+        when: 'the binlog is rebased (promotion / post-snapshot rebase) and a record lands on the new stream, before the replica sends anything'
+        binlog.rebase(8888L)
+        binlog.append(makeWalPut('k:2', 2L, 'v2').toRecord())
+        long newHead = binlog.headLsn()
+
+        then: 'the session is still registered with its stale ackedLsn but is bound to the old replId: not a caught-up replica, not caught up for the gate'
+        registry.getSession(7L) != null
+        registry.getSession(7L).replId() == replId0
+        registry.getSession(7L).replId() != binlog.replId()
+        registry.getSession(7L).ackedLsn() == head
+        newHead < head
+        registry.replicasAtOrAbove(newHead).isEmpty()
+        oneSlot.hasDownstream()
+        !oneSlot.downstreamAllCaughtUp()
+
+        when: 'the new stream grows past the stale ackedLsn and the stale FETCH finally arrives'
+        for (int i in 0..<20) {
+            binlog.append(makeWalPut("k:big:$i", 10L + i, 'z' * 6000).toRecord())
+        }
+        assert binlog.headLsn() > head
+        def ackFired = new AtomicInteger(0)
+        def listener = registry.registerAckListener({ ackFired.incrementAndGet() } as Runnable)
+        def stale = registry.handleFetch(7L, new FetchPayload(head, 4096, 0), new FakeTimerScheduler()) as SyncResult
+        listener.cancel()
+
+        then: 'REPLID_MISMATCH - the replica re-handshakes - with no ack of the stale LSN and the stale session dropped'
+        stale.reply().type() == ReplMessageType.ERROR
+        def staleErr = stale.reply().payload() as ErrorPayload
+        staleErr.code() == ReplErrorCode.REPLID_MISMATCH
+        ackFired.get() == 0
+        registry.getSession(7L) == null
+        registry.sessionCount() == 0
+        registry.replicasAtOrAbove(newHead).isEmpty()
+
+        when: 'the replica re-handshakes under the current replId, caught up to the new head'
+        def hi = registry.handleHello(7L, new HelloPayload(SLOT_NUMBER, oneSlot.bucketsPerSlot, '10.0.0.7:1', 8888L, binlog.headLsn()))
+
+        then: 'it is bound to the new replId and counted again'
+        (hi.payload() as HiPayload).mode() == HiMode.INCREMENTAL
+        registry.getSession(7L).replId() == 8888L
+        registry.replicasAtOrAbove(binlog.headLsn()) == ['10.0.0.7:1'] as Set
+        oneSlot.downstreamAllCaughtUp()
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
     def 'test FETCH bounds the expanded big string wire size to maxBytes and advances nextLsn over the included records only'() {
         given: 'a serving slot with its own binlog and registry (the production wiring of OneSlot.initFds) and one incremental replica session'
         def oneSlot = createIsolatedSlot('fetch_budget_burst')
@@ -1063,7 +1135,8 @@ class DownstreamRegistryTest extends Specification {
         (f4New.get().payload() as ErrorPayload).code() == ReplErrorCode.REPLID_MISMATCH
         binlog.parkedWaiterCount() == 0
 
-        when: 'park again on session 4 and call closeAll with active, cancelled, and throwing WAIT listeners'
+        when: 'session 4 re-handshakes under the new replId and parks again, then closeAll is called with active, cancelled, and throwing WAIT listeners'
+        (registry.handleHello(4L, new HelloPayload(SLOT_NUMBER, buckets, '10.0.0.4:7380', 9999L, 0L)).payload() as HiPayload).mode() == HiMode.INCREMENTAL
         def f4Final = (registry.handleFetch(4L, new FetchPayload(0L, 4096, 5000), scheduler) as DeferredResult).future()
         def t4Final = scheduler.last()
         def wokeCount = new AtomicInteger(0)

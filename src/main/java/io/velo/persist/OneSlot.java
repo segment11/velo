@@ -2869,15 +2869,19 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
-     * @return true if every downstream replica has caught up (vacuously true when there is no downstream)
+     * @return true if every downstream replica has caught up (vacuously true when there is no downstream).
+     * A replica still registered under an older {@code replId} - the binlog was rebased after its HELLO -
+     * has acknowledged nothing of the current stream and is never caught up.
      */
     public boolean downstreamAllCaughtUp() {
         if (downstreamRegistry == null || seqBinlog == null) {
             return true;
         }
         long headLsn = seqBinlog.headLsn();
+        long currentReplId = seqBinlog.replId();
         for (var session : downstreamRegistry.sessionsSnapshot()) {
-            if (session.isInSnapshot() || headLsn - session.ackedLsn() > UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES) {
+            if (session.isInSnapshot() || session.replId() != currentReplId
+                    || headLsn - session.ackedLsn() > UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES) {
                 return false;
             }
         }

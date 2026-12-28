@@ -1845,6 +1845,127 @@ class UpstreamSessionTest extends Specification {
         sourceSlot.cleanUp()
     }
 
+    def 'test an un-parked downstream session from before a rebase is not counted as caught up and its stale FETCH answers REPLID_MISMATCH'() {
+        given: 'Source <- Target (dual role, relayBinlog = its own slot binlog) <- Downstream; Target uses its REAL slot-owned registry'
+        def sourceSlot = createIsolatedSlot('stale_session_source')
+        def targetSlot = createIsolatedSlot('stale_session_target')
+        def downstreamSlot = createIsolatedSlot('stale_session_downstream')
+        def sourceBinlog = createBinlog('stale_session_source_binlog', 1024 * 1024L, 4, 3500L)
+        def targetBinlog = targetSlot.seqBinlog
+        def sourceRegistry = new DownstreamRegistry(
+                sourceSlot, sourceBinlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { 1000L } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        def targetRegistry = targetSlot.downstreamRegistry
+
+        and: 'Target has ~100 KiB of its own pre-migration binlog history'
+        for (int i = 0; i < 50; i++) {
+            targetBinlog.append(makeWalPut("pre:$i", 100L + i, 'p' * 2000).toRecord())
+        }
+        long targetReplId0 = targetBinlog.replId()
+        def srcKey = 'k:from_source'
+        def srcCv = makeStringCv(srcKey, 10L, 'source-val'.getBytes(StandardCharsets.UTF_8))
+        sourceSlot.put(srcKey, KeyHash.bucketIndex(srcCv.getKeyHash()), srcCv)
+
+        and: 'Downstream connects to Target'
+        def downstreamTransport = new InMemoryTransport()
+        def downstreamTimers = new FakeTimerScheduler()
+        def targetMasterTimers = new FakeTimerScheduler()
+        def downstream = new UpstreamSession(
+                downstreamSlot, SLOT_NUMBER, '127.0.0.1', 7380, '10.0.0.2:1',
+                downstreamTransport, new InMemoryCheckpointStore(), downstreamTimers,
+                902L, DictMap.getInstance(), null, null,
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        def link2 = new InMemoryLink(downstream, downstreamTransport, targetRegistry, targetMasterTimers)
+
+        when: 'Downstream full-snapshots, catches up, its long-poll expires and it has queued - but not yet sent - its next FETCH'
+        downstream.start()
+        link2.pumpAll()
+        targetMasterTimers.lastActive().fire()
+        link2.pumpOne()
+        long ackedBefore = targetRegistry.getSession(902L).ackedLsn()
+
+        then: 'the session is incrementally caught up on the OLD stream with NO parked waiter'
+        downstream.state() == UpstreamSession.State.STREAMING
+        downstream.isCaughtUp()
+        downstreamTransport.outbound.size() == 1
+        downstreamTransport.outbound.peek().type == ReplMessageType.FETCH
+        targetRegistry.pendingFetchCount() == 0
+        ackedBefore > 100 * 1024L
+
+        when: 'Target imports the full snapshot from Source; UpstreamSession.handleSnapshotData(done) rebases relayBinlog (= the slot binlog)'
+        def targetTransport = new InMemoryTransport()
+        def targetSlaveTimers = new FakeTimerScheduler()
+        def sourceMasterTimers = new FakeTimerScheduler()
+        def targetUpstream = new UpstreamSession(
+                targetSlot, SLOT_NUMBER, '127.0.0.1', 7379, '10.0.0.1:1',
+                targetTransport, new InMemoryCheckpointStore(), targetSlaveTimers,
+                901L, DictMap.getInstance(), targetBinlog, null,
+                128 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        def link1 = new InMemoryLink(targetUpstream, targetTransport, sourceRegistry, sourceMasterTimers)
+        targetUpstream.start()
+        link1.pumpAll()
+        targetBinlog.append(makeWalPut('k:after_rebase', 1000L, 'n' * 64).toRecord())
+        long newHead = targetBinlog.headLsn()
+
+        then: 'the binlog is rebased under a new replId while the Downstream session object is still registered with its stale ackedLsn'
+        targetUpstream.state() == UpstreamSession.State.STREAMING
+        targetBinlog.replId() != targetReplId0
+        newHead < ackedBefore
+        targetRegistry.getSession(902L) != null
+        targetRegistry.getSession(902L).isInSnapshot() == false
+        targetRegistry.getSession(902L).ackedLsn() == ackedBefore
+        link2.serverToClient.isEmpty()
+
+        when: 'a client issues WAIT / the cluster cutover gate runs (the only production consumers of the catch-up state)'
+        def replicas = targetRegistry.replicasAtOrAbove(newHead)
+        boolean allCaughtUp = targetSlot.downstreamAllCaughtUp()
+
+        then: 'the stale session - acked on the OLD replId - is neither a caught-up replica nor caught up for the gate'
+        replicas.isEmpty()
+        targetSlot.hasDownstream()
+        !allCaughtUp
+
+        when: 'the NEW stream grows past the stale fromLsn and the withheld FETCH(fromLsn = stale ackedLsn) finally arrives'
+        targetBinlog.append(makeWalPut('k:after_rebase_big', 1001L, 'y' * 200_000).toRecord())
+        long head2 = targetBinlog.headLsn()
+        def ackFired = new AtomicInteger(0)
+        def ackListener = targetRegistry.registerAckListener({ ackFired.incrementAndGet() } as Runnable)
+        link2.pumpOne()
+
+        then: 'it answers REPLID_MISMATCH - the replica re-handshakes - and neither acks the stale LSN nor reads the new binlog at a mid-record offset'
+        head2 > ackedBefore
+        link2.serverToClient.peek().type == ReplMessageType.ERROR
+        def err = ErrorPayload.decode(link2.serverToClient.peek().payloadBytes)
+        err.code() == ReplErrorCode.REPLID_MISMATCH
+        ackFired.get() == 0
+        targetRegistry.getSession(902L) == null
+        ackListener.cancel()
+
+        when: 'the reply reaches Downstream and both links are pumped to completion (REPLID_MISMATCH re-handshakes at once: no replica timer to fire)'
+        link2.pumpAll()
+        4.times {
+            link1.pumpAll()
+            link2.pumpAll()
+            [sourceMasterTimers, targetMasterTimers].each { t -> t.activeTimers()*.fire() }
+        }
+
+        then: 'Downstream converged to the new replId through a full snapshot - at the new head, with the Source key - and counts as caught up again'
+        downstream.state() == UpstreamSession.State.STREAMING
+        downstream.isCaughtUp()
+        downstream.replId() == targetBinlog.replId()
+        downstream.appliedLsn() == targetBinlog.headLsn()
+        readCvFromSlot(downstreamSlot, srcKey)?.getCompressedData() == 'source-val'.getBytes(StandardCharsets.UTF_8)
+        targetSlot.downstreamAllCaughtUp()
+
+        cleanup:
+        ackListener?.cancel()
+        downstream.cleanUp()
+        targetUpstream.cleanUp()
+        sourceRegistry.cleanUp()
+        sourceBinlog.cleanUp()
+        [sourceSlot, targetSlot, downstreamSlot]*.cleanUp()
+    }
+
     def 'test mid-batch incomplete big-string chunk before BIG_STRING_REF aborts without writing slot or relayBinlog'() {
         given:
         def slaveSlot = createIsolatedSlot('mid_batch_big_slave')

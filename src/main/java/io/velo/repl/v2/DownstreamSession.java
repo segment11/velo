@@ -15,6 +15,7 @@ import org.jetbrains.annotations.Nullable;
 public final class DownstreamSession {
     private final long sessionId;
     private final String announceAddr;
+    private final long replId;
     private volatile long ackedLsn;
     private volatile long lastActiveMs;
     private volatile boolean inSnapshot;
@@ -26,12 +27,26 @@ public final class DownstreamSession {
      *
      * @param sessionId    unique session identifier
      * @param announceAddr replica announced {@code host:port} string (must not be {@code null})
+     * @param replId       replication stream ID the session was created under, ie. the master's {@code replId}
+     *                     at {@code HELLO}; {@code ackedLsn} is an offset in that stream
      * @param nowMs        creation timestamp in epoch milliseconds
      */
-    DownstreamSession(long sessionId, @NotNull String announceAddr, long nowMs) {
+    DownstreamSession(long sessionId, @NotNull String announceAddr, long replId, long nowMs) {
         this.sessionId = sessionId;
         this.announceAddr = Objects.requireNonNull(announceAddr, "announceAddr must not be null");
+        this.replId = replId;
         this.lastActiveMs = nowMs;
+    }
+
+    /**
+     * Returns the replication stream ID this session was created under at {@code HELLO}; {@link #ackedLsn()}
+     * is an offset in that stream. It differs from the master's current {@code replId} once the master
+     * rebased its binlog, ie. when the acknowledgement is stale.
+     *
+     * @return the replication stream ID of this session
+     */
+    public long replId() {
+        return replId;
     }
 
     /**

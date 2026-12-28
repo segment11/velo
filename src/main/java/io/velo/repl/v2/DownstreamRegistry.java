@@ -336,9 +336,9 @@ public class DownstreamRegistry implements NeedCleanUp {
             existing.setSnapshotCursor(null);
         }
 
-        var session = new DownstreamSession(sessionId, req.announceAddr(), clockMs.getAsLong());
-
         long currentReplId = binlog.replId();
+        var session = new DownstreamSession(sessionId, req.announceAddr(), currentReplId, clockMs.getAsLong());
+
         long earliestLsn = binlog.earliestLsn();
         long headLsn = binlog.headLsn();
 
@@ -429,6 +429,13 @@ public class DownstreamRegistry implements NeedCleanUp {
             // the session was dropped (a stale disconnect of an older connection of the same slave
             // purged the registration): the slave re-handshakes instead of losing the slot
             return new SyncResult(errorReply(ReplErrorCode.RETRYABLE, "Unknown session: " + sessionId));
+        }
+
+        if (session.replId() != binlog.replId()) {
+            // the binlog was rebased since this session's HELLO: fromLsn is an offset in the old stream, so it
+            // is neither an acknowledgement of this one nor a position to read from - the slave re-handshakes
+            onDisconnect(sessionId);
+            return new SyncResult(errorReply(ReplErrorCode.REPLID_MISMATCH, "Replication ID changed"));
         }
 
         session.touch(clockMs.getAsLong());
@@ -555,6 +562,8 @@ public class DownstreamRegistry implements NeedCleanUp {
      * Returns the identities of the connected replicas that have acknowledged at least {@code targetLsn}.
      * <p>
      * The identity is the announced {@code host:port}, so a replica with more than one session counts once.
+     * A session from before a rebase (another {@code replId}) has not acknowledged anything of the current
+     * stream, whatever its {@code ackedLsn} says, and is not counted.
      * The immutable session snapshot is read, so the call is safe from any thread.
      *
      * @param targetLsn minimum acknowledged LSN required
@@ -562,8 +571,9 @@ public class DownstreamRegistry implements NeedCleanUp {
      */
     public @NotNull Set<String> replicasAtOrAbove(long targetLsn) {
         var identities = new HashSet<String>();
+        long currentReplId = binlog.replId();
         for (var session : sessionsSnapshotCache) {
-            if (!session.isInSnapshot() && session.ackedLsn() >= targetLsn) {
+            if (!session.isInSnapshot() && session.replId() == currentReplId && session.ackedLsn() >= targetLsn) {
                 identities.add(replicaIdentity(session));
             }
         }
