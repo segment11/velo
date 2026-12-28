@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 
+import org.jetbrains.annotations.NotNull
 import spock.lang.Specification
 import spock.lang.TempDir
 
@@ -113,7 +114,7 @@ class RoleControllerTest extends Specification {
         }
 
         @Override
-        boolean isSlaveOf(short slot, String host, int port) {
+        boolean isSlaveOf(short slot, @NotNull String host, int port) {
             def st = states[slot]
             return host == st.upstreamHost && port == st.upstreamPort && st.readonly && !st.hasDownstream
         }
@@ -127,7 +128,7 @@ class RoleControllerTest extends Specification {
         }
 
         @Override
-        void runOnSlot(short slot, Runnable task) {
+        void runOnSlot(short slot, @NotNull Runnable task) {
             if (errorDispatchSlot != null && errorDispatchSlot == slot) {
                 throw new AssertionError("dispatch error on slot ${slot}")
             }
@@ -201,7 +202,7 @@ class RoleControllerTest extends Specification {
         }
 
         @Override
-        void commitSlotAsSlave(short slot, String host, int port) {
+        void commitSlotAsSlave(short slot, @NotNull String host, int port) {
             events.add("commitSlave:${slot}:${host}:${port}".toString())
             if (failCommitSlot != null && failCommitSlot == slot) {
                 throw new RuntimeException("commit slave failed on slot ${slot}")
@@ -215,7 +216,7 @@ class RoleControllerTest extends Specification {
         }
 
         @Override
-        void attachSlotUpstream(short slot, String host, int port) {
+        void attachSlotUpstream(short slot, @NotNull String host, int port) {
             events.add("attachUpstream:${slot}:${host}:${port}".toString())
             if (failAttachSlot != null && failAttachSlot == slot) {
                 throw new RuntimeException("attach upstream failed on slot ${slot}")
@@ -241,7 +242,7 @@ class RoleControllerTest extends Specification {
         }
 
         @Override
-        void rollbackSlotOnAbort(short slot, RoleTransitionState.TargetRole failedTargetRole) {
+        void rollbackSlotOnAbort(short slot, @NotNull RoleTransitionState.TargetRole failedTargetRole) {
             events.add("rollback:${slot}:${failedTargetRole}".toString())
             if (failRollbackSlot != null && failRollbackSlot == slot) {
                 throw new RuntimeException("rollback failed on slot ${slot}")
@@ -252,11 +253,12 @@ class RoleControllerTest extends Specification {
         }
 
         @Override
-        boolean isSelfAddress(String host, int port) {
+        boolean isSelfAddress(@NotNull String host, int port) {
             return selfAddresses.contains("${host}:${port}".toString())
         }
 
         @Override
+        @NotNull
         File persistDir() {
             return dir
         }

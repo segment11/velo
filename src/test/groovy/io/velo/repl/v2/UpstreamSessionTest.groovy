@@ -1,28 +1,8 @@
 package io.velo.repl.v2
 
-import java.io.File
-import java.io.IOException
-import java.lang.reflect.Modifier
-import java.nio.charset.StandardCharsets
-import java.nio.file.Path
-import java.util.ArrayDeque
-import java.util.Queue
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.function.BooleanSupplier
-import java.util.function.Consumer
-import java.util.function.LongSupplier
-
 import io.activej.bytebuf.ByteBuf
 import io.activej.config.Config
-import spock.lang.Specification
-import spock.lang.TempDir
-
-import io.velo.CompressedValue
-import io.velo.Dict
-import io.velo.DictMap
-import io.velo.KeyHash
-import io.velo.ShardOwner
-import io.velo.SnowFlake
+import io.velo.*
 import io.velo.acl.AclUsers
 import io.velo.persist.BigStringFiles
 import io.velo.persist.OneSlot
@@ -51,6 +31,17 @@ import io.velo.repl.v2.ReplPayloads.HiMode
 import io.velo.repl.v2.ReplPayloads.HiPayload
 import io.velo.repl.v2.ReplPayloads.SnapshotDataPayload
 import io.velo.repl.v2.ReplPayloads.SnapshotNextPayload
+import org.jetbrains.annotations.NotNull
+import spock.lang.Specification
+import spock.lang.TempDir
+
+import java.lang.reflect.Modifier
+import java.nio.charset.StandardCharsets
+import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.function.BooleanSupplier
+import java.util.function.Consumer
+import java.util.function.LongSupplier
 
 class UpstreamSessionTest extends Specification {
     static final short SLOT = 0
@@ -299,7 +290,7 @@ class UpstreamSessionTest extends Specification {
         RuntimeException sendFailure = null
 
         @Override
-        void connect(String host, int port, Runnable onConnected, Consumer<Throwable> onDisconnected) {
+        void connect(@NotNull String host, int port, @NotNull Runnable onConnected, @NotNull Consumer<Throwable> onDisconnected) {
             connectCalls++
             this.onConnectedCb = onConnected
             this.onDisconnectedCb = onDisconnected
@@ -316,7 +307,7 @@ class UpstreamSessionTest extends Specification {
         }
 
         @Override
-        void send(long sessionId, short slot, ReplMessageType type, ReplContent payload) {
+        void send(long sessionId, short slot, @NotNull ReplMessageType type, @NotNull ReplContent payload) {
             if (sendFailure != null) {
                 def ex = sendFailure
                 sendFailure = null
@@ -450,7 +441,7 @@ class UpstreamSessionTest extends Specification {
 
         @Override
         boolean acceptChunk(long uuid, int bucketIndex, long keyHash,
-                            int totalLength, int offset, byte[] chunkBytes) throws IOException {
+                            int totalLength, int offset, @NotNull byte[] chunkBytes) throws IOException {
             if (failOnAccept) {
                 def bucketDir = new File(files.getBigStringDir(), String.valueOf(bucketIndex))
                 bucketDir.mkdirs()

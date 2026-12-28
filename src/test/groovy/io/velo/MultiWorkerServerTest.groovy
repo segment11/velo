@@ -25,6 +25,7 @@ import io.velo.reply.IntegerReply
 import io.velo.reply.ErrorReply
 import io.velo.reply.NilReply
 import io.velo.task.TaskRunnable
+import org.jetbrains.annotations.NotNull
 import spock.lang.Specification
 
 import java.lang.reflect.Modifier
@@ -2342,7 +2343,8 @@ class MultiWorkerServerTest extends Specification {
         }
 
         @Override
-        CommandResult handle(Request request, ITcpSocket socket) {
+        @NotNull
+        CommandResult handle(@NotNull Request request, ITcpSocket socket) {
             return responder.call(request, socket)
         }
     }

@@ -4,6 +4,8 @@ import io.velo.CompressedValue
 import io.velo.ConfForSlot
 import io.velo.KeyHash
 import io.velo.SnowFlake
+import org.jetbrains.annotations.NotNull
+import org.jetbrains.annotations.Nullable
 import spock.lang.Specification
 
 class ChunkWalGroupRebuildTest extends Specification {
@@ -16,8 +18,8 @@ class ChunkWalGroupRebuildTest extends Specification {
 
         @Override
         void updatePvmListBatchAfterWriteSegments(int walGroupIndex,
-                                                  ArrayList<PersistValueMeta> pvmList,
-                                                  KeyBucketsInOneWalGroup keyBucketsInOneWalGroupGiven) {
+                                                  @NotNull ArrayList<PersistValueMeta> pvmList,
+                                                  @Nullable KeyBucketsInOneWalGroup keyBucketsInOneWalGroupGiven) {
             throw new RuntimeException('mock key bucket update failed')
         }
     }

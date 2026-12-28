@@ -163,7 +163,7 @@ public class BigStringStaging implements NeedCleanUp {
         try {
             Files.walkFileTree(root.toPath(), new SimpleFileVisitor<Path>() {
                 @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                public @NotNull FileVisitResult visitFile(@NotNull Path file, @NotNull BasicFileAttributes attrs) {
                     if (attrs.isRegularFile() && file.getFileName().toString().endsWith(TMP_SUFFIX)) {
                         try {
                             Files.deleteIfExists(file);
@@ -175,7 +175,7 @@ public class BigStringStaging implements NeedCleanUp {
                 }
 
                 @Override
-                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                public @NotNull FileVisitResult visitFileFailed(@NotNull Path file, @NotNull IOException exc) {
                     log.warn("Failed to access path during big string purgeAll: {}", file, exc);
                     return FileVisitResult.CONTINUE;
                 }
