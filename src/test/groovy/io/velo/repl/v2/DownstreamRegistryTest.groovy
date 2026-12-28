@@ -357,7 +357,7 @@ class DownstreamRegistryTest extends Specification {
 
         then:
         unknownSnap.type() == ReplMessageType.ERROR
-        (unknownSnap.payload() as ErrorPayload).code() == ReplErrorCode.NOT_SERVING
+        (unknownSnap.payload() as ErrorPayload).code() == ReplErrorCode.RETRYABLE
 
         when: 'calling SNAPSHOT_NEXT when serveSlot becomes false'
         serving.set(false)
@@ -451,13 +451,13 @@ class DownstreamRegistryTest extends Specification {
         int buckets = oneSlot.getBucketsPerSlot()
         def scheduler = new FakeTimerScheduler()
 
-        // Unknown session
+        // Unknown session -> retryable: the slave re-handshakes instead of losing the slot
         when:
         def unknownRes = registry.handleFetch(999L, new FetchPayload(0L, 4096, 0), scheduler) as SyncResult
 
         then:
         unknownRes.reply().type() == ReplMessageType.ERROR
-        (unknownRes.reply().payload() as ErrorPayload).code() == ReplErrorCode.NOT_SERVING
+        (unknownRes.reply().payload() as ErrorPayload).code() == ReplErrorCode.RETRYABLE
 
         when: 'register session and append diverse record types'
         registry.handleHello(1L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7381', 5555L, 0L))

@@ -378,7 +378,9 @@ public class DownstreamRegistry implements NeedCleanUp {
 
         var session = sessions.get(sessionId);
         if (session == null) {
-            return errorReply(ReplErrorCode.NOT_SERVING, "Unknown session: " + sessionId);
+            // the session was dropped (a stale disconnect of an older connection of the same slave
+            // purged the registration): the slave re-handshakes instead of losing the slot
+            return errorReply(ReplErrorCode.RETRYABLE, "Unknown session: " + sessionId);
         }
 
         if (!serveSlotSupplier.getAsBoolean()) {
@@ -421,7 +423,9 @@ public class DownstreamRegistry implements NeedCleanUp {
 
         var session = sessions.get(sessionId);
         if (session == null) {
-            return new SyncResult(errorReply(ReplErrorCode.NOT_SERVING, "Unknown session: " + sessionId));
+            // the session was dropped (a stale disconnect of an older connection of the same slave
+            // purged the registration): the slave re-handshakes instead of losing the slot
+            return new SyncResult(errorReply(ReplErrorCode.RETRYABLE, "Unknown session: " + sessionId));
         }
 
         session.touch(clockMs.getAsLong());
