@@ -289,4 +289,82 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
         cleanup:
         cleanUpNode(localPersist)
     }
+
+    def 'test restart after an aborted transition on a slave restores the slave role and reattaches all slots to the prior master'() {
+        given: 'a 2-slot slave of A whose retarget to B aborted in PREPARING, persisting Phase.ABORTED with priorRole=(SLAVE, A)'
+        def localPersist = prepareTwoSlotNode()
+        def failPrepareOnSlot1 = new AtomicBoolean(false)
+        def ops = new LocalPersistSlotRoleOperations(localPersist) {
+            @Override
+            void prepareSlotForSlave(short slot) {
+                if (slot == slot1 && failPrepareOnSlot1.get()) {
+                    throw new UncheckedIOException("Injected prepare failure for slot=" + slot, new IOException("disk full"))
+                }
+                super.prepareSlotForSlave(slot)
+            }
+        }
+        def controller1 = new RoleController(ops)
+        def err = new AtomicReference<Exception>()
+        int portA = freeClosedPort()
+        int portB = freeClosedPort()
+        localPersist.oneSlot(slot0).setUpstreamCheckpointForTest(66L, 2048L)
+        localPersist.oneSlot(slot1).setUpstreamCheckpointForTest(66L, 4096L)
+        controller1.demoteToSlave('127.0.0.1', portA, { e -> err.set(e) })
+        assert err.get() == null && controller1.role() == RoleController.Role.SLAVE
+        failPrepareOnSlot1.set(true)
+        controller1.demoteToSlave('127.0.0.1', portB, { e -> err.set(e) })
+        assert err.get() != null
+        assert new RoleTransitionState.Store(localPersist.persistDir).load().phase() == RoleTransitionState.Phase.ABORTED
+        // Simulate a clean process restart: close in-memory upstream sessions while keeping persisted state on disk
+        [slot0, slot1].each { s ->
+            def os = localPersist.oneSlot((short) s)
+            os.upstreamSession?.close()
+            assert !os.isAsSlave()
+        }
+
+        when: 'a fresh RoleController boots and calls resumePendingRoleTransition'
+        def controller2 = new RoleController(new LocalPersistSlotRoleOperations(localPersist))
+        err.set(null)
+        controller2.resumePendingRoleTransition({ e -> err.set(e) })
+
+        then: 'RoleController restores SLAVE of A and re-attaches both slots to Master A (bug 100.4 C2)'
+        err.get() == null
+        !controller2.isWriteFenced()
+        !controller2.isTransitionInProgress()
+        controller2.masterFailoverState() == RoleController.NO_FAILOVER
+        controller2.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
+        controller2.role() == RoleController.Role.SLAVE
+        controller2.masterHostAndPort() == new HostAndPort('127.0.0.1', portA)
+        localPersist.oneSlot(slot0).isAsSlave()
+        localPersist.oneSlot(slot0).upstreamSession.masterHost() == '127.0.0.1'
+        localPersist.oneSlot(slot0).upstreamSession.masterPort() == portA
+        localPersist.oneSlot(slot0).upstreamSession.replId() == 66L
+        localPersist.oneSlot(slot0).upstreamSession.appliedLsn() == 2048L
+        localPersist.oneSlot(slot0).isReadonly()
+        !localPersist.oneSlot(slot0).isCanRead()
+        !localPersist.oneSlot(slot0).dynConfig.isBinlogOn()
+        localPersist.oneSlot(slot1).isAsSlave()
+        localPersist.oneSlot(slot1).upstreamSession.masterHost() == '127.0.0.1'
+        localPersist.oneSlot(slot1).upstreamSession.masterPort() == portA
+        localPersist.oneSlot(slot1).upstreamSession.replId() == 66L
+        localPersist.oneSlot(slot1).upstreamSession.appliedLsn() == 4096L
+        localPersist.oneSlot(slot1).isReadonly()
+        !localPersist.oneSlot(slot1).isCanRead()
+        !localPersist.oneSlot(slot1).dynConfig.isBinlogOn()
+
+        when: 'resumePendingRoleTransition is called again when both slots are already attached to A'
+        err.set(null)
+        controller2.resumePendingRoleTransition({ e -> err.set(e) })
+
+        then: 'it completes immediately and idempotently as SLAVE of A'
+        err.get() == null
+        !controller2.isWriteFenced()
+        controller2.role() == RoleController.Role.SLAVE
+        controller2.masterHostAndPort() == new HostAndPort('127.0.0.1', portA)
+        localPersist.oneSlot(slot0).isAsSlave()
+        localPersist.oneSlot(slot1).isAsSlave()
+
+        cleanup:
+        cleanUpNode(localPersist)
+    }
 }

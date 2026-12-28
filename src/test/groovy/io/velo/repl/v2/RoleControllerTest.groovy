@@ -790,10 +790,20 @@ class RoleControllerTest extends Specification {
         def errAborted = new AtomicReference<Exception>(new RuntimeException('not-called'))
         cAborted.resumePendingRoleTransition({ ex -> errAborted.set(ex) })
 
-        then: 'all three succeed cleanly and clear fence'
+        def opsAbortedMasterPrior = newOps('resume-aborted-master-prior')
+        new RoleTransitionState.Store(opsAbortedMasterPrior.persistDir()).save(
+                RoleTransitionState.begin(23L, RoleTransitionState.TargetRole.SLAVE, '10.0.0.9', 7379, [:],
+                        new RoleTransitionState.PriorRole(RoleTransitionState.TargetRole.MASTER, '', 0))
+                        .withPhase(RoleTransitionState.Phase.ABORTED))
+        def cAbortedMasterPrior = new RoleController(opsAbortedMasterPrior)
+        def errAbortedMasterPrior = new AtomicReference<Exception>(new RuntimeException('not-called'))
+        cAbortedMasterPrior.resumePendingRoleTransition({ ex -> errAbortedMasterPrior.set(ex) })
+
+        then: 'all four succeed cleanly and clear fence'
         errNull.get() == null && !cNull.isWriteFenced() && cNull.masterFailoverState() == RoleController.NO_FAILOVER
         errStable.get() == null && !cStable.isWriteFenced() && cStable.isSlave() && cStable.masterHost() == '10.0.0.9'
         errAborted.get() == null && !cAborted.isWriteFenced() && cAborted.isMaster()
+        errAbortedMasterPrior.get() == null && !cAbortedMasterPrior.isWriteFenced() && cAbortedMasterPrior.isMaster()
 
         when: 'resuming corrupt JSON file'
         def opsCorrupt = newOps('resume-corrupt')

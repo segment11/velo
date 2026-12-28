@@ -534,6 +534,8 @@ public class RoleController implements NeedCleanUp {
         short[] allSlots = null;
         RoleTransitionState loaded = null;
         short[] slotsToReattach = null;
+        String reattachHost = null;
+        int reattachPort = 0;
         boolean immediateDone = false;
         Exception immediateError = null;
 
@@ -564,18 +566,35 @@ public class RoleController implements NeedCleanUp {
                         lastEpoch = Math.max(lastEpoch, loaded.epoch());
                     }
 
-                    if (loaded == null || loaded.phase() == RoleTransitionState.Phase.ABORTED) {
+                    if (loaded == null) {
                         applyWriteFence(slotOps, allSlots, false);
                         masterFailoverState = NO_FAILOVER;
                         immediateDone = true;
+                    } else if (loaded.phase() == RoleTransitionState.Phase.ABORTED) {
+                        var priorRole = loaded.priorRole();
+                        applyPriorRoleState(priorRole);
+                        if (priorRole != null && priorRole.role() == RoleTransitionState.TargetRole.SLAVE) {
+                            reattachHost = priorRole.upstreamHost();
+                            reattachPort = priorRole.upstreamPort();
+                            slotsToReattach = slotsNotSlaveOf(slotOps, allSlots, reattachHost, reattachPort);
+                        }
+                        if (slotsToReattach != null && slotsToReattach.length > 0) {
+                            inProgress = true;
+                            applyWriteFence(slotOps, allSlots, true);
+                        } else {
+                            applyWriteFence(slotOps, allSlots, false);
+                            masterFailoverState = NO_FAILOVER;
+                            immediateDone = true;
+                        }
                     } else if (loaded.phase() == RoleTransitionState.Phase.STABLE) {
                         applyStableRoleState(loaded);
                         if (loaded.targetRole() == RoleTransitionState.TargetRole.SLAVE
                                 && loaded.upstreamHost() != null
                                 && !loaded.upstreamHost().isBlank()
                                 && loaded.upstreamPort() > 0) {
-                            slotsToReattach = slotsNotSlaveOf(
-                                    slotOps, allSlots, loaded.upstreamHost(), loaded.upstreamPort());
+                            reattachHost = loaded.upstreamHost();
+                            reattachPort = loaded.upstreamPort();
+                            slotsToReattach = slotsNotSlaveOf(slotOps, allSlots, reattachHost, reattachPort);
                         }
                         if (slotsToReattach != null && slotsToReattach.length > 0) {
                             inProgress = true;
@@ -606,9 +625,10 @@ public class RoleController implements NeedCleanUp {
         }
 
         var loadedState = Objects.requireNonNull(loaded);
-        if (loadedState.phase() == RoleTransitionState.Phase.STABLE) {
+        if (loadedState.phase() == RoleTransitionState.Phase.STABLE
+                || loadedState.phase() == RoleTransitionState.Phase.ABORTED) {
             reattachStableSlaveSlots(slotOps, allSlots, Objects.requireNonNull(slotsToReattach),
-                    loadedState.upstreamHost(), loadedState.upstreamPort(), cb);
+                    Objects.requireNonNull(reattachHost), reattachPort, cb);
             return;
         }
         if (loadedState.phase() == RoleTransitionState.Phase.PREPARING) {
