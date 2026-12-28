@@ -53,6 +53,7 @@ class ReplPayloadsTest extends Specification {
         ReplErrorCode.REPLID_MISMATCH | (byte) 3
         ReplErrorCode.NOT_SERVING     | (byte) 4
         ReplErrorCode.INTERNAL        | (byte) 5
+        ReplErrorCode.RETRYABLE       | (byte) 6
     }
 
     def 'test ReplErrorCode rejects unknown codes'() {
@@ -63,7 +64,7 @@ class ReplPayloadsTest extends Specification {
         thrown(IllegalArgumentException)
 
         where:
-        badCode << [(byte) 0, (byte) -1, (byte) 6, (byte) 99]
+        badCode << [(byte) 0, (byte) -1, (byte) 7, (byte) 99]
     }
 
     def 'test HiMode lookup and unknown code rejection'() {

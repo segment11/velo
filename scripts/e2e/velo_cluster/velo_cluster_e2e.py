@@ -134,10 +134,33 @@ class E2E:
         for node in self.nodes:
             self.clusterx(node, "SETNODES", nodes_args, self.version, expect_ok=True)
 
-    def broadcast_setslot(self, slot: int, node_id: str) -> None:
+    def broadcast_setslot(self, slot: int, node_id: str, target: Node, source: Node) -> None:
+        """Broadcasts the ownership cutover target first, source last.
+
+        The source sheds the slot (and flushes its copy) only after the new owner has promoted it,
+        so the source must be the last node to receive the cutover.
+        """
         self.version += 1
-        for node in self.nodes:
-            self.clusterx(node, "SETSLOT", slot, "NODE", node_id, self.version, expect_ok=True)
+        ordered = [target] + [n for n in self.nodes if n is not target and n is not source] + [source]
+        for node in ordered:
+            self.setslot_with_retry(node, slot, node_id)
+
+    def setslot_with_retry(self, node: Node, slot: int, node_id: str) -> None:
+        """Issues the cutover to one node, retrying the documented 'retry setslot' refusal.
+
+        The new owner refuses the cutover until its shard replica has caught up, so the refusal is
+        retryable: the controller re-issues the cutover.
+        """
+        deadline = time.time() + self.args.timeout
+        last = None
+        while time.time() < deadline:
+            try:
+                self.clusterx(node, "SETSLOT", slot, "NODE", node_id, self.version)
+                return
+            except redis.RedisError as exc:
+                last = exc
+                time.sleep(1)
+        self.bug(f"CLUSTERX SETSLOT on {node.label} was never accepted: {last}")
 
     def assert_contains(self, where: object, needle: str, message: str) -> None:
         if needle not in str(where):
@@ -236,17 +259,45 @@ class E2E:
         self.log("=== migrate slot block 0 from node-0 to node-1 ===")
         source = self.nodes[0]
         target = self.nodes[1]
+        replica = self.nodes[3]
         self.manage(target, "SLOT", 0, "MIGRATE_FROM", source.host, source.port, "FORCE", expect_ok=True)
         self.clusterx(source, "MIGRATE", 0, target.node_id, expect_ok=True)
         self.wait_for_migration_success(source)
-        self.broadcast_setslot(0, target.node_id)
+
+        # pre-cutover downstream resync: the target shard's replica pulls the populated slot from the
+        # new owner, so the new owner has a caught-up replica when the cutover reaches it
+        self.manage(replica, "SLOT", 0, "MIGRATE_FROM", target.host, target.port, "FORCE", expect_ok=True)
+
+        # the cutover is broadcast target first, source last
+        self.broadcast_setslot(0, target.node_id, target, source)
         self.did_migrate = True
         self.assert_cluster_ok(target)
         self.expect_moved(source, "GET", slot0_key)
         got = self.raw(target, "GET", slot0_key)
         if got != "before-migrate":
             self.bug(f"Migrated key lost or stale on target: key={slot0_key} got={got!r}")
-        self.wait_for_value(self.nodes[3], slot0_key, "before-migrate")
+
+        # the new owner must not report a migration in flight any more
+        info = str(self.clusterx(target, "INFO"))
+        self.assert_contains(info, "migrating_state:success", f"{target.label} still reports a migration in flight")
+        self.assert_contains(info, "import_migrating_slot:-1", f"{target.label} still carries the import marker")
+
+        # the target shard's replica published an import marker too, for the pre-cutover resync:
+        # it must be cleared as well, or the shard can never import another slot
+        replica_info = str(self.clusterx(replica, "INFO"))
+        self.assert_contains(replica_info, "migrating_state:success", f"{replica.label} still reports a migration in flight")
+        self.assert_contains(replica_info, "import_migrating_slot:-1", f"{replica.label} still carries the import marker")
+
+        # an abort on the new owner must not destroy the migrated data
+        try:
+            self.manage(target, "SLOT", 0, "MIGRATE_FROM_ABORT")
+        except redis.RedisError as exc:
+            self.log(f"MIGRATE_FROM_ABORT on the new owner refused: {exc}")
+        got = self.raw(target, "GET", slot0_key)
+        if got != "before-migrate":
+            self.bug(f"MIGRATE_FROM_ABORT destroyed the migrated data on the new owner: got={got!r}")
+
+        self.wait_for_value(replica, slot0_key, "before-migrate")
         self.dump_metadata()
 
     def failover_replica(self, slot1_key: str) -> None:

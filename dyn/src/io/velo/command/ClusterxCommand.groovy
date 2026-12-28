@@ -1,5 +1,7 @@
 package io.velo.command
 
+import io.activej.promise.Promise
+
 import java.io.IOException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
@@ -36,6 +38,8 @@ import io.velo.reply.Reply
 import org.apache.commons.codec.digest.DigestUtils
 import org.jetbrains.annotations.VisibleForTesting
 import redis.clients.jedis.util.JedisClusterCRC16
+
+import java.util.function.UnaryOperator
 
 // act same as kvrocks clusterx commands
 /**
@@ -1409,10 +1413,20 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
         return multiShard.getTopologyService().current().clusterCurrentEpoch()
     }
 
-    private static void clearMigrationFlags(TopologyBuilder builder, int shardIndex) {
+    /**
+     * Clears the migration markers of one shard.
+     *
+     * @param builder the topology builder the markers are written to
+     * @param shardIndex the shard whose markers are cleared
+     * @param clearImport whether the import marker is cleared too: only the shard that took the slot
+     *                     over completed the import, so an unrelated in-flight import on another
+     *                     shard must survive
+     */
+    private static void clearMigrationFlags(TopologyBuilder builder, int shardIndex, boolean clearImport) {
         def current = builder.migration().shardMigration(shardIndex)
         builder.setShardMigration(new MigrationState.ShardMigration(shardIndex,
-                current.importMigratingSlot(), Shard.NO_MIGRATING_SLOT, null, 0))
+                clearImport ? Shard.NO_MIGRATING_SLOT : current.importMigratingSlot(),
+                Shard.NO_MIGRATING_SLOT, null, 0))
     }
 
     private void ensureLocalShardSlotsInitialized(Shard mySelfShard) throws IOException {
@@ -1536,18 +1550,21 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                 def toShardLive = builder.shards()[toShard.shardIndex()]
                 // add
                 toShardLive.multiSlotRange.removeOrAddSet(removeNone, addSet)
-                clearMigrationFlags(builder, toShard.shardIndex())
+                // the target shard completed the import: the charge node promoted the slot and its
+                // replicas re-synced it, so the import marker of that shard is done on every node of
+                // the shard - the replicas publish one too, for the pre-cutover resync
+                clearMigrationFlags(builder, toShard.shardIndex(), isMySelfShardChargeThisInnerSlot)
                 builder.shards().eachWithIndex { ss, shardIdx ->
                     if (shardIdx != toShard.shardIndex()) {
                         // remove
                         ss.multiSlotRange.removeOrAddSet(addSet, removeNone)
-                        clearMigrationFlags(builder, shardIdx)
+                        clearMigrationFlags(builder, shardIdx, false)
                     }
                 }
                 builder.setClusterCurrentEpoch(clusterVersion)
                 builder.setBumpMyEpochOnPersist(true)
                 builder
-            } as java.util.function.UnaryOperator<TopologyBuilder>).whenComplete { committed, e ->
+            } as UnaryOperator<TopologyBuilder>).whenComplete { committed, e ->
                 if (e != null) {
                     // persisting metadata failed after the local cutover already succeeded — return a clean error and
                     // let the controller retry setslot, rather than throwing out of the async completion callback
@@ -1563,7 +1580,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
 
         // Performs the local cutover first, then commits the metadata only on success. Split into a closure so
         // the durability gate below can defer it (leaving no half-applied state) until the replica has caught up.
-        Closure<Object> applyCutover = {
+        Closure<Promise<Object>> applyCutover = {
             if (oneSlot == null) {
                 // not owned locally and not initialized — no local state to cut over, just apply the topology
                 mutateMetadata().whenComplete { reply, e ->
@@ -1598,6 +1615,18 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                         // dual-role import cutover: drop the upstream and soft-promote, keeping downstream replicas
                         // and binlog continuity so they need no full re-fetch
                         slotOwner.detachUpstream()
+                    } else if (slotOwner.isReadonly()) {
+                        // The import upstream is already gone: the source shed the slot before this cutover reached
+                        // the target, so the importer's upstream session was torn down (NOT_SERVING) and the slot
+                        // was left in the import state (readonly, not readable). Promote it, otherwise the migrated
+                        // data stays unreachable forever (ERR cannot read / readonly replica).
+                        log.warn 'Clusterx set slot {} to node id {} promotes an imported slot whose upstream is gone, slot={}',
+                                toClientSlot, nodeId, innerSlot
+                        slotOwner.promoteImportedSlot()
+                    } else if (!slotOwner.isCanRead()) {
+                        // neither a healthy master nor an import in flight: refuse instead of claiming a slot that
+                        // cannot serve reads (the ownership metadata is not committed, the controller may retry)
+                        throw new IllegalStateException('slot is not readable and no import is in flight')
                     } else {
                         log.info 'Clusterx set slot {} to node id {} is my self node charge, is already master, do nothing, slot={}',
                                 toClientSlot, nodeId, innerSlot
@@ -1606,7 +1635,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                     def upstream = slotOwner.getUpstreamSession()
                     if (upstream != null
                             && upstream.state() != UpstreamSession.State.CLOSED
-                            && upstream.masterHost() == toMasterNode.host && upstream.masterPort() == toMasterNode.port
+                            && upstream.masterHost() == toMasterNode.host() && upstream.masterPort() == toMasterNode.port()
                             && upstream.isCaughtUp()) {
                         // already synced to the new master via the pre-cutover downstream resync — keep the session,
                         // just allow reads (become a normal readable replica) instead of a full re-fetch
@@ -1618,7 +1647,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                             slotOwner.detachUpstream()
                         }
                         slotOwner.prepareForSlaveRole()
-                        slotOwner.commitAsSlaveRole(toMasterNode.host, toMasterNode.port)
+                        slotOwner.commitAsSlaveRole(toMasterNode.host(), toMasterNode.port())
                     }
                 } else {
                     slotOwner.closeReplicationForRelease()

@@ -1,0 +1,440 @@
+E2E workspace: /tmp/velo-cluster-e2e.35jasx
+Ports: 34185 52061 41643 40787
+Started Velo node-0 on 127.0.0.1:34185 pid=59635
+Started Velo node-1 on 127.0.0.1:52061 pid=59638
+Started Velo node-2 on 127.0.0.1:41643 pid=59643
+Started Velo node-3 on 127.0.0.1:40787 pid=59658
+[23:52:46] PING ok: velo-e2e-0@127.0.0.1:34185
+[23:52:46] PING ok: velo-e2e-1@127.0.0.1:52061
+[23:52:46] PING ok: velo-e2e-2@127.0.0.1:41643
+[23:52:46] PING ok: velo-e2e-3@127.0.0.1:40787
+[23:52:46] === bootstrap cluster ===
+[23:52:46] > velo-e2e-0@127.0.0.1:34185: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 34185 master - 0-4095\nvelo-e2e-1 127.0.0.1 52061 master - 4096-8191\nvelo-e2e-2 127.0.0.1 41643 master - 8192-16383\nvelo-e2e-3 127.0.0.1 40787 slave velo-e2e-1 2
+[23:52:46] < velo-e2e-0@127.0.0.1:34185: 'OK'
+[23:52:46] > velo-e2e-1@127.0.0.1:52061: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 34185 master - 0-4095\nvelo-e2e-1 127.0.0.1 52061 master - 4096-8191\nvelo-e2e-2 127.0.0.1 41643 master - 8192-16383\nvelo-e2e-3 127.0.0.1 40787 slave velo-e2e-1 2
+[23:52:47] < velo-e2e-1@127.0.0.1:52061: 'OK'
+[23:52:47] > velo-e2e-2@127.0.0.1:41643: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 34185 master - 0-4095\nvelo-e2e-1 127.0.0.1 52061 master - 4096-8191\nvelo-e2e-2 127.0.0.1 41643 master - 8192-16383\nvelo-e2e-3 127.0.0.1 40787 slave velo-e2e-1 2
+[23:52:48] < velo-e2e-2@127.0.0.1:41643: 'OK'
+[23:52:48] > velo-e2e-3@127.0.0.1:40787: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 34185 master - 0-4095\nvelo-e2e-1 127.0.0.1 52061 master - 4096-8191\nvelo-e2e-2 127.0.0.1 41643 master - 8192-16383\nvelo-e2e-3 127.0.0.1 40787 slave velo-e2e-1 2
+[23:52:49] < velo-e2e-3@127.0.0.1:40787: 'OK'
+[23:52:49] > velo-e2e-0@127.0.0.1:34185: CLUSTERX MYID
+[23:52:49] < velo-e2e-0@127.0.0.1:34185: 'velo-e2e-0'
+[23:52:49] > velo-e2e-0@127.0.0.1:34185: CLUSTERX INFO
+[23:52:49] < velo-e2e-0@127.0.0.1:34185: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[23:52:49] > velo-e2e-1@127.0.0.1:52061: CLUSTERX MYID
+[23:52:49] < velo-e2e-1@127.0.0.1:52061: 'velo-e2e-1'
+[23:52:49] > velo-e2e-1@127.0.0.1:52061: CLUSTERX INFO
+[23:52:49] < velo-e2e-1@127.0.0.1:52061: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[23:52:49] > velo-e2e-2@127.0.0.1:41643: CLUSTERX MYID
+[23:52:51] < velo-e2e-2@127.0.0.1:41643: 'velo-e2e-2'
+[23:52:51] > velo-e2e-2@127.0.0.1:41643: CLUSTERX INFO
+[23:52:51] < velo-e2e-2@127.0.0.1:41643: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[23:52:51] > velo-e2e-3@127.0.0.1:40787: CLUSTERX MYID
+[23:52:51] < velo-e2e-3@127.0.0.1:40787: 'velo-e2e-3'
+[23:52:51] > velo-e2e-3@127.0.0.1:40787: CLUSTERX INFO
+[23:52:51] < velo-e2e-3@127.0.0.1:40787: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[23:52:51] > velo-e2e-0@127.0.0.1:34185: CLUSTERX MYID
+[23:52:51] < velo-e2e-0@127.0.0.1:34185: 'velo-e2e-0'
+[23:52:51] > velo-e2e-0@127.0.0.1:34185: CLUSTERX NODES
+[23:52:51] < velo-e2e-0@127.0.0.1:34185: 'velo-e2e-0 127.0.0.1:34185 myself,master - 0-4095\r\nvelo-e2e-1 127.0.0.1:52061 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:40787 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:41643 master - 8192-16383\r\n'
+[23:52:51] > velo-e2e-0@127.0.0.1:34185: CLUSTERX SLOTS
+[23:52:51] < velo-e2e-0@127.0.0.1:34185: [[0, 4095, ['127.0.0.1', 34185, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 52061, 'velo-e2e-1'], ['127.0.0.1', 40787, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 41643, 'velo-e2e-2']]]
+[23:52:51] > velo-e2e-0@127.0.0.1:34185: CLUSTERX SHARDS
+[23:52:51] < velo-e2e-0@127.0.0.1:34185: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 34185, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 52061, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 40787, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 41643, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[23:52:51] > velo-e2e-0@127.0.0.1:34185: CLUSTERX INFO
+[23:52:51] < velo-e2e-0@127.0.0.1:34185: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[23:52:51] > velo-e2e-1@127.0.0.1:52061: CLUSTERX MYID
+[23:52:51] < velo-e2e-1@127.0.0.1:52061: 'velo-e2e-1'
+[23:52:51] > velo-e2e-1@127.0.0.1:52061: CLUSTERX NODES
+[23:52:51] < velo-e2e-1@127.0.0.1:52061: 'velo-e2e-0 127.0.0.1:34185 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:52061 myself,master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:40787 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:41643 master - 8192-16383\r\n'
+[23:52:51] > velo-e2e-1@127.0.0.1:52061: CLUSTERX SLOTS
+[23:52:51] < velo-e2e-1@127.0.0.1:52061: [[0, 4095, ['127.0.0.1', 34185, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 52061, 'velo-e2e-1'], ['127.0.0.1', 40787, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 41643, 'velo-e2e-2']]]
+[23:52:51] > velo-e2e-1@127.0.0.1:52061: CLUSTERX SHARDS
+[23:52:51] < velo-e2e-1@127.0.0.1:52061: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 34185, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 52061, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 40787, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 41643, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[23:52:51] > velo-e2e-1@127.0.0.1:52061: CLUSTERX INFO
+[23:52:51] < velo-e2e-1@127.0.0.1:52061: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[23:52:51] > velo-e2e-2@127.0.0.1:41643: CLUSTERX MYID
+[23:52:51] < velo-e2e-2@127.0.0.1:41643: 'velo-e2e-2'
+[23:52:51] > velo-e2e-2@127.0.0.1:41643: CLUSTERX NODES
+[23:52:51] < velo-e2e-2@127.0.0.1:41643: 'velo-e2e-0 127.0.0.1:34185 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:52061 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:40787 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:41643 myself,master - 8192-16383\r\n'
+[23:52:51] > velo-e2e-2@127.0.0.1:41643: CLUSTERX SLOTS
+[23:52:51] < velo-e2e-2@127.0.0.1:41643: [[0, 4095, ['127.0.0.1', 34185, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 52061, 'velo-e2e-1'], ['127.0.0.1', 40787, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 41643, 'velo-e2e-2']]]
+[23:52:51] > velo-e2e-2@127.0.0.1:41643: CLUSTERX SHARDS
+[23:52:51] < velo-e2e-2@127.0.0.1:41643: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 34185, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 52061, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 40787, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 41643, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[23:52:51] > velo-e2e-2@127.0.0.1:41643: CLUSTERX INFO
+[23:52:51] < velo-e2e-2@127.0.0.1:41643: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[23:52:51] > velo-e2e-3@127.0.0.1:40787: CLUSTERX MYID
+[23:52:51] < velo-e2e-3@127.0.0.1:40787: 'velo-e2e-3'
+[23:52:51] > velo-e2e-3@127.0.0.1:40787: CLUSTERX NODES
+[23:52:51] < velo-e2e-3@127.0.0.1:40787: 'velo-e2e-0 127.0.0.1:34185 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:52061 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:40787 myself,slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:41643 master - 8192-16383\r\n'
+[23:52:51] > velo-e2e-3@127.0.0.1:40787: CLUSTERX SLOTS
+[23:52:51] < velo-e2e-3@127.0.0.1:40787: [[0, 4095, ['127.0.0.1', 34185, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 52061, 'velo-e2e-1'], ['127.0.0.1', 40787, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 41643, 'velo-e2e-2']]]
+[23:52:51] > velo-e2e-3@127.0.0.1:40787: CLUSTERX SHARDS
+[23:52:51] < velo-e2e-3@127.0.0.1:40787: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 34185, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 52061, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 40787, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 41643, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[23:52:51] > velo-e2e-3@127.0.0.1:40787: CLUSTERX INFO
+[23:52:51] < velo-e2e-3@127.0.0.1:40787: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[23:52:51] === routing smoke ===
+[23:52:51] > velo-e2e-0@127.0.0.1:34185: CLUSTERX KEYSLOT velo-e2e:slot-0:3632
+[23:52:51] < velo-e2e-0@127.0.0.1:34185: 0
+[23:52:51] > velo-e2e-1@127.0.0.1:52061: CLUSTERX KEYSLOT velo-e2e:slot-4096:1409
+[23:52:51] < velo-e2e-1@127.0.0.1:52061: 4096
+[23:52:51] > velo-e2e-0@127.0.0.1:34185: SET velo-e2e:slot-0:3632 before-migrate
+[23:52:51] < velo-e2e-0@127.0.0.1:34185: True
+[23:52:51] > velo-e2e-0@127.0.0.1:34185: GET velo-e2e:slot-0:3632
+[23:52:51] < velo-e2e-0@127.0.0.1:34185: 'before-migrate'
+[23:52:51] > velo-e2e-0@127.0.0.1:34185: SET velo-e2e:slot-4096:1409 wrong-owner
+[23:52:51] < velo-e2e-0@127.0.0.1:34185: ERROR 4096 127.0.0.1:52061
+[23:52:51] > velo-e2e-1@127.0.0.1:52061: SET velo-e2e:slot-4096:1409 before-failover
+[23:52:51] < velo-e2e-1@127.0.0.1:52061: True
+[23:52:51] === migrate slot block 0 from node-0 to node-1 ===
+[23:52:51] > velo-e2e-1@127.0.0.1:52061: MANAGE SLOT 0 MIGRATE_FROM 127.0.0.1 34185 FORCE
+[23:52:51] < velo-e2e-1@127.0.0.1:52061: 'OK'
+[23:52:51] > velo-e2e-0@127.0.0.1:34185: CLUSTERX MIGRATE 0 velo-e2e-1
+[23:52:51] < velo-e2e-0@127.0.0.1:34185: 'OK'
+[23:52:51] > velo-e2e-0@127.0.0.1:34185: CLUSTERX INFO
+[23:52:51] < velo-e2e-0@127.0.0.1:34185: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:migrating\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:0\r\n'
+[23:52:52] > velo-e2e-0@127.0.0.1:34185: CLUSTERX INFO
+[23:52:52] < velo-e2e-0@127.0.0.1:34185: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:0\r\n'
+[23:52:52] > velo-e2e-0@127.0.0.1:34185: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[23:52:52] < velo-e2e-0@127.0.0.1:34185: 'OK'
+[23:52:52] > velo-e2e-1@127.0.0.1:52061: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[23:52:52] < velo-e2e-1@127.0.0.1:52061: 'OK'
+[23:52:52] > velo-e2e-2@127.0.0.1:41643: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[23:52:52] < velo-e2e-2@127.0.0.1:41643: 'OK'
+[23:52:52] > velo-e2e-3@127.0.0.1:40787: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[23:52:52] < velo-e2e-3@127.0.0.1:40787: 'OK'
+[23:52:52] > velo-e2e-1@127.0.0.1:52061: CLUSTERX INFO
+[23:52:52] < velo-e2e-1@127.0.0.1:52061: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:migrating\r\nimport_migrating_slot:0\r\nexport_migrating_slot:-1\r\n'
+[23:52:53] > velo-e2e-0@127.0.0.1:34185: GET velo-e2e:slot-0:3632
+[23:52:53] < velo-e2e-0@127.0.0.1:34185: ERROR 0 127.0.0.1:52061
+[23:52:53] > velo-e2e-1@127.0.0.1:52061: GET velo-e2e:slot-0:3632
+[23:52:53] < velo-e2e-1@127.0.0.1:52061: ERROR cannot read
+[23:52:53] BUG CANDIDATE: Unhandled e2e exception: ResponseError: cannot read
+[23:52:53] === server log tails ===
+--- /tmp/velo-cluster-e2e.35jasx/node-0/server.log ---
+# replicaPriority = 100
+
+# request.dictSize = 1024
+# request.trainSampleListMaxSize = 1000
+# request.trainSampleMinBodyLength = 4096
+
+# sentinelMasterName = mymaster
+
+# sentinelModeEnabled = false
+
+# slotNumber = 4
+
+# slotWorkers = 1
+
+# targetAvailableZone = 
+
+# toCompressMinDataLength = 64
+
+# toTrainDictWhenKeyPrefixEndIndex = 5
+
+# wal.atLeastDoPersistOnceIntervalMs = 2
+# wal.checkAtLeastDoPersistOnceSizeRate = 0.8
+# wal.onceScanMaxLoopCount = 
+# wal.oneChargeBucketNumber = 32
+# wal.shortValueSizeTrigger = 200
+# wal.valueSizeTrigger = 200
+
+23:52:46.195 [main] [1;32mINFO [m [io.velo.MultiWorkerServer(166)] - === RUNNING APPLICATION
+23:52:46.560 [net-worker-0] [1;32mINFO [m [io.velo.BaseCommand(1240)] - --- setnodes ---
+23:52:46.561 [net-worker-0] [1;32mINFO [m [io.velo.BaseCommand(1242)] - velo-e2e-0 127.0.0.1 34185 master - 0-4095
+23:52:46.561 [net-worker-0] [1;32mINFO [m [io.velo.BaseCommand(1242)] - velo-e2e-1 127.0.0.1 52061 master - 4096-8191
+23:52:46.561 [net-worker-0] [1;32mINFO [m [io.velo.BaseCommand(1242)] - velo-e2e-2 127.0.0.1 41643 master - 8192-16383
+23:52:46.561 [net-worker-0] [1;32mINFO [m [io.velo.BaseCommand(1242)] - velo-e2e-3 127.0.0.1 40787 slave velo-e2e-1
+23:52:46.590 [topology-writer] [1;33mWARN [m [io.velo.repl.cluster.MultiShard(407)] - Repl clusterx meta saved, shards size=3
+23:52:46.591 [topology-writer] [1;33mWARN [m [io.velo.BaseCommand(1363)] - Reset as master success
+23:52:46.591 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2879)] - Init global metrics collect, slot=0
+23:52:46.914 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(1250)] - Task repl downstream maintenance run, slot=0, loop count=0
+23:52:46.916 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(1277)] - Slot health no warn, slot=0
+23:52:46.918 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ConfigCommand.groovy
+23:52:47.183 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ConfigCommand.groovy
+23:52:47.184 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh InfoCommand.groovy
+23:52:47.998 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh InfoCommand.groovy
+23:52:47.999 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh CommandCommand.groovy
+23:52:48.194 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh CommandCommand.groovy
+23:52:48.194 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ClusterxCommand.groovy
+23:52:49.731 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ClusterxCommand.groovy
+23:52:49.732 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ExtendCommand.groovy
+23:52:49.761 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ExtendCommand.groovy
+23:52:49.761 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ManageCommand.groovy
+23:52:50.979 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ManageCommand.groovy
+23:52:50.980 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ManageCommandHandle.groovy
+23:52:51.007 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ManageCommandHandle.groovy
+23:52:51.007 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ExtendCommandHandle.groovy
+23:52:51.023 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ExtendCommandHandle.groovy
+23:52:51.024 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ClusterxCommandHandle.groovy
+23:52:51.033 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ClusterxCommandHandle.groovy
+23:52:51.034 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ManageCommandParseSlots.groovy
+23:52:51.044 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ManageCommandParseSlots.groovy
+23:52:51.044 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh CommandCommandHandle.groovy
+23:52:51.067 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh CommandCommandHandle.groovy
+23:52:51.067 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ExtendCommandParseSlots.groovy
+23:52:51.078 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ExtendCommandParseSlots.groovy
+23:52:51.078 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh InfoCommandHandle.groovy
+23:52:51.098 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh InfoCommandHandle.groovy
+23:52:51.099 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ConfigCommandHandle.groovy
+23:52:51.109 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ConfigCommandHandle.groovy
+23:52:51.813 [net-worker-0] [1;32mINFO [m [io.velo.SocketInspector(947)] - Inspector on connect, remote address=/127.0.0.1:53016, clientId=2
+23:52:51.818 [net-worker-0] [1;33mWARN [m [io.velo.BaseCommand(844)] - Clusterx set my self shard export migrating slot 0 to node id velo-e2e-1
+23:52:52.845 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=readonly, value=true, slot=0
+23:52:52.864 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2282)] - One slot flush, s=0
+23:52:52.864 [net-worker-0] [1;32mINFO [m [io.velo.persist.Wal(697)] - Clear wal, slot=0, group index=0
+23:52:52.864 [net-worker-0] [1;32mINFO [m [io.velo.persist.Wal(697)] - Clear wal, slot=0, group index=1024
+23:52:52.869 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaChunkSegmentFlagSeq(722)] - Meta chunk segment flag seq clear done, set init flags.
+23:52:52.869 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaChunkSegmentIndex(158)] - Meta chunk segment index clear done, set 0 from the beginning. Clear upstream checkpoint.
+23:52:52.871 [net-worker-0] [1;33mWARN [m [io.velo.persist.BigStringFiles(626)] - Delete all big string files, count=0, slot=0
+23:52:52.871 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(835)] - Truncate raf, name=key_bucket_split_0_slot_0
+23:52:52.872 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(844)] - LRU cache clear, name=key_bucket_split_0_slot_0
+23:52:52.888 [net-worker-0] [1;32mINFO [m [io.velo.SocketInspector(1139)] - Inspector on disconnect, remote address=/127.0.0.1:53016
+23:52:52.892 [topology-writer] [1;33mWARN [m [io.velo.repl.cluster.MultiShard(407)] - Repl clusterx meta saved, shards size=3
+23:52:52.892 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2879)] - Init global metrics collect, slot=0
+--- /tmp/velo-cluster-e2e.35jasx/node-1/server.log ---
+23:52:46.945 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(255)] - LRU prepare, type=kv_write_in_wal, short value, MB=0, slot=1
+23:52:46.946 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(267)] - Static memory init, type=wal_cache_init, MB=0, slot=1
+23:52:46.946 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(320)] - LRU max size for each wal group=48, all wal group number=2048, maybe one compressed value encoded length is 200B, memory require=19MB, slot=1
+23:52:46.946 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(326)] - LRU prepare, type=kv_read_group_by_wal_group, MB=19, slot=1
+23:52:46.954 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaChunkSegmentFlagSeq(177)] - Static memory init, type=meta_chunk_segment_flag_seq, MB=3, slot=1
+23:52:46.959 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ConfigCommand.groovy
+23:52:46.962 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaKeyBucketSplitNumber(40)] - Meta key bucket initial split number=1
+23:52:46.964 [net-worker-0] [1;32mINFO [m [io.velo.persist.StatKeyCountInBuckets(83)] - Key count in buckets=0, slot=1
+23:52:46.966 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(47)] - Opened name=key_bucket_split_0_slot_1, file length=0MB
+23:52:46.967 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(397)] - Key bucket lru max size for one key bucket fd=65536, one inner length=4096， compress ratio maybe=0.25, memory require=64.0MB, name=key_bucket_split_0_slot_1
+23:52:46.967 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(399)] - LRU prepare, type=fd_key_bucket, MB=64.0, fd=key_bucket_split_0_slot_1, key buckets
+23:52:46.967 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(347)] - Static memory init, type=fd_read_write_buffer, MB=0, name=key_bucket_split_0_slot_1
+23:52:46.967 [net-worker-0] [1;32mINFO [m [io.velo.persist.KeyLoader(331)] - Persist key bucket files fd opened, split number=1, slot=1
+23:52:46.967 [net-worker-0] [1;32mINFO [m [io.velo.persist.Chunk(112)] - Chunk init slot=1, segment number per fd=262144, fd per chunk=1, max segment index=262143, half segment number=131072
+23:52:46.968 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(47)] - Opened name=chunk_data_index_0_slot_1, file length=0MB
+23:52:46.968 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(386)] - Chunk lru max size for one chunk fd=0, one inner length=4096, memory require=0MB, name=chunk_data_index_0_slot_1
+23:52:46.968 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(388)] - LRU prepare, type=fd_chunk_data, MB=0, fd=chunk_data_index_0_slot_1, chunk
+23:52:46.968 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(347)] - Static memory init, type=fd_read_write_buffer, MB=0, name=chunk_data_index_0_slot_1
+23:52:46.993 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(1250)] - Task repl downstream maintenance run, slot=0, loop count=0
+23:52:46.994 [topology-writer] [1;33mWARN [m [io.velo.repl.cluster.MultiShard(407)] - Repl clusterx meta saved, shards size=3
+23:52:46.996 [topology-writer] [1;33mWARN [m [io.velo.BaseCommand(1363)] - Reset as master success
+23:52:46.997 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(1277)] - Slot health no warn, slot=0
+23:52:46.998 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(1250)] - Task repl downstream maintenance run, slot=1, loop count=0
+23:52:47.000 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(1277)] - Slot health no warn, slot=1
+23:52:47.002 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2879)] - Init global metrics collect, slot=0
+23:52:47.310 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ConfigCommand.groovy
+23:52:47.310 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh InfoCommand.groovy
+23:52:48.044 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh InfoCommand.groovy
+23:52:48.045 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh CommandCommand.groovy
+23:52:48.312 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh CommandCommand.groovy
+23:52:48.313 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ClusterxCommand.groovy
+23:52:49.867 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ClusterxCommand.groovy
+23:52:49.867 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ExtendCommand.groovy
+23:52:49.897 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ExtendCommand.groovy
+23:52:49.897 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ManageCommand.groovy
+23:52:51.165 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ManageCommand.groovy
+23:52:51.166 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ManageCommandHandle.groovy
+23:52:51.178 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ManageCommandHandle.groovy
+23:52:51.178 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ExtendCommandHandle.groovy
+23:52:51.191 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ExtendCommandHandle.groovy
+23:52:51.191 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ClusterxCommandHandle.groovy
+23:52:51.199 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ClusterxCommandHandle.groovy
+23:52:51.199 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ManageCommandParseSlots.groovy
+23:52:51.208 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ManageCommandParseSlots.groovy
+23:52:51.208 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh CommandCommandHandle.groovy
+23:52:51.218 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh CommandCommandHandle.groovy
+23:52:51.219 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ExtendCommandParseSlots.groovy
+23:52:51.228 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ExtendCommandParseSlots.groovy
+23:52:51.228 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh InfoCommandHandle.groovy
+23:52:51.238 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh InfoCommandHandle.groovy
+23:52:51.238 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ConfigCommandHandle.groovy
+23:52:51.248 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ConfigCommandHandle.groovy
+23:52:51.248 [net-worker-0] [1;32mINFO [m [io.velo.SocketInspector(947)] - Inspector on connect, remote address=/127.0.0.1:47664, clientId=2
+23:52:51.249 [net-worker-0] [1;32mINFO [m [io.velo.SocketInspector(947)] - Inspector on connect, remote address=/127.0.0.1:47676, clientId=3
+23:52:51.500 [net-worker-0] [1;32mINFO [m [io.velo.SocketInspector(1139)] - Inspector on disconnect, remote address=/127.0.0.1:47664
+23:52:51.796 [net-worker-0] [1;33mWARN [m [io.velo.BaseCommand(633)] - Manage migrate_from, set import migrating slot=0, slot=0
+23:52:51.797 [net-worker-0] [1;33mWARN [m [io.velo.persist.MetaChunkSegmentIndex(102)] - Repl meta chunk segment index clear upstream checkpoint done, slot=0
+23:52:51.803 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=readonly, value=true, slot=0
+23:52:51.809 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=canRead, value=false, slot=0
+23:52:51.814 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(530)] - Repl attached upstream session, host=127.0.0.1, port=34185, slot=0, sessionId=8711297667812648372
+23:52:51.814 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2807)] - Repl add upstream: readonly true, not readable, downstream and binlog kept, slot=0
+23:52:51.814 [net-worker-0] [1;32mINFO [m [io.velo.repl.TcpClient(92)] - Connected to upstream master at 127.0.0.1:34185, slot=0
+23:52:51.814 [net-worker-0] [1;32mINFO [m [io.velo.SocketInspector(929)] - Inspector on repl connect, remote address=/127.0.0.1:34185, slot=0
+23:52:51.835 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2282)] - One slot flush, s=0
+23:52:51.835 [net-worker-0] [1;32mINFO [m [io.velo.persist.Wal(697)] - Clear wal, slot=0, group index=0
+23:52:51.835 [net-worker-0] [1;32mINFO [m [io.velo.persist.Wal(697)] - Clear wal, slot=0, group index=1024
+23:52:51.839 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaChunkSegmentFlagSeq(722)] - Meta chunk segment flag seq clear done, set init flags.
+23:52:51.839 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaChunkSegmentIndex(158)] - Meta chunk segment index clear done, set 0 from the beginning. Clear upstream checkpoint.
+23:52:51.841 [net-worker-0] [1;33mWARN [m [io.velo.persist.BigStringFiles(626)] - Delete all big string files, count=0, slot=0
+23:52:51.841 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(835)] - Truncate raf, name=key_bucket_split_0_slot_0
+23:52:51.842 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(844)] - LRU cache clear, name=key_bucket_split_0_slot_0
+23:52:51.842 [net-worker-0] [1;33mWARN [m [io.velo.persist.MetaChunkSegmentIndex(102)] - Repl meta chunk segment index clear upstream checkpoint done, slot=0
+23:52:52.728 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=canRead, value=true, slot=0
+23:52:52.880 [net-worker-0] [1;31mERROR[m [io.velo.repl.v2.UpstreamSession(920)] - Received fatal NOT_SERVING from master (127.0.0.1:34185) for slot 0, sessionId=8711297667812648372: Fetch cancelled; closing session
+23:52:52.886 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=canRead, value=false, slot=0
+23:52:52.887 [net-worker-0] [1;32mINFO [m [io.velo.SocketInspector(1118)] - Inspector on repl disconnect, remote address=/127.0.0.1:34185, slot=0, sessionId=8711297667812648372
+23:52:52.901 [net-worker-0] [1;32mINFO [m [io.velo.BaseCommand(1602)] - Clusterx set slot 0 to node id velo-e2e-1 is my self node charge, is already master, do nothing, slot=0
+23:52:52.917 [topology-writer] [1;33mWARN [m [io.velo.repl.cluster.MultiShard(407)] - Repl clusterx meta saved, shards size=3
+23:52:52.917 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2879)] - Init global metrics collect, slot=0
+23:52:52.972 [net-worker-0] [1;32mINFO [m [io.velo.SocketInspector(947)] - Inspector on connect, remote address=/127.0.0.1:45480, clientId=4
+--- /tmp/velo-cluster-e2e.35jasx/node-2/server.log ---
+23:52:48.145 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(255)] - LRU prepare, type=kv_write_in_wal, short value, MB=0, slot=2
+23:52:48.148 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(267)] - Static memory init, type=wal_cache_init, MB=0, slot=2
+23:52:48.148 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(320)] - LRU max size for each wal group=48, all wal group number=2048, maybe one compressed value encoded length is 200B, memory require=19MB, slot=2
+23:52:48.148 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(326)] - LRU prepare, type=kv_read_group_by_wal_group, MB=19, slot=2
+23:52:48.156 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaChunkSegmentFlagSeq(177)] - Static memory init, type=meta_chunk_segment_flag_seq, MB=3, slot=2
+23:52:48.165 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaKeyBucketSplitNumber(40)] - Meta key bucket initial split number=1
+23:52:48.166 [net-worker-0] [1;32mINFO [m [io.velo.persist.StatKeyCountInBuckets(83)] - Key count in buckets=0, slot=2
+23:52:48.168 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(47)] - Opened name=key_bucket_split_0_slot_2, file length=0MB
+23:52:48.169 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(397)] - Key bucket lru max size for one key bucket fd=65536, one inner length=4096， compress ratio maybe=0.25, memory require=64.0MB, name=key_bucket_split_0_slot_2
+23:52:48.170 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(399)] - LRU prepare, type=fd_key_bucket, MB=64.0, fd=key_bucket_split_0_slot_2, key buckets
+23:52:48.170 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(347)] - Static memory init, type=fd_read_write_buffer, MB=0, name=key_bucket_split_0_slot_2
+23:52:48.170 [net-worker-0] [1;32mINFO [m [io.velo.persist.KeyLoader(331)] - Persist key bucket files fd opened, split number=1, slot=2
+23:52:48.170 [net-worker-0] [1;32mINFO [m [io.velo.persist.Chunk(112)] - Chunk init slot=2, segment number per fd=262144, fd per chunk=1, max segment index=262143, half segment number=131072
+23:52:48.170 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(47)] - Opened name=chunk_data_index_0_slot_2, file length=0MB
+23:52:48.171 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(386)] - Chunk lru max size for one chunk fd=0, one inner length=4096, memory require=0MB, name=chunk_data_index_0_slot_2
+23:52:48.171 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(388)] - LRU prepare, type=fd_chunk_data, MB=0, fd=chunk_data_index_0_slot_2, chunk
+23:52:48.171 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(347)] - Static memory init, type=fd_read_write_buffer, MB=0, name=chunk_data_index_0_slot_2
+23:52:48.171 [net-worker-0] [1;32mINFO [m [io.velo.persist.BigStringFiles(318)] - LRU max size for big string=1000, maybe one big string bytes length is 4096B, memory require=3MB, slot=3
+23:52:48.172 [net-worker-0] [1;32mINFO [m [io.velo.persist.BigStringFiles(323)] - LRU prepare, type=big_string, MB=3, slot=3
+23:52:48.182 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(431)] - Init dyn config, data={}, slot=3
+23:52:48.191 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=masterUuid, value=407225982513053696, slot=3
+23:52:48.199 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=binlogOn, value=true, slot=3
+23:52:48.199 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(233)] - Binlog on=true
+23:52:48.199 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(237)] - One slot wal group number=2048, slot=3
+23:52:48.199 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(245)] - LRU prepare, type=kv_write_in_wal, MB=0, slot=3
+23:52:48.199 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(255)] - LRU prepare, type=kv_write_in_wal, short value, MB=0, slot=3
+23:52:48.200 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(267)] - Static memory init, type=wal_cache_init, MB=0, slot=3
+23:52:48.202 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(320)] - LRU max size for each wal group=48, all wal group number=2048, maybe one compressed value encoded length is 200B, memory require=19MB, slot=3
+23:52:48.202 [net-worker-0] [1;32mINFO [m [io.velo.persist.OneSlot(326)] - LRU prepare, type=kv_read_group_by_wal_group, MB=19, slot=3
+23:52:48.212 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaChunkSegmentFlagSeq(177)] - Static memory init, type=meta_chunk_segment_flag_seq, MB=3, slot=3
+23:52:48.220 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaKeyBucketSplitNumber(40)] - Meta key bucket initial split number=1
+23:52:48.222 [net-worker-0] [1;32mINFO [m [io.velo.persist.StatKeyCountInBuckets(83)] - Key count in buckets=0, slot=3
+23:52:48.226 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(47)] - Opened name=key_bucket_split_0_slot_3, file length=0MB
+23:52:48.226 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(397)] - Key bucket lru max size for one key bucket fd=65536, one inner length=4096， compress ratio maybe=0.25, memory require=64.0MB, name=key_bucket_split_0_slot_3
+23:52:48.227 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(399)] - LRU prepare, type=fd_key_bucket, MB=64.0, fd=key_bucket_split_0_slot_3, key buckets
+23:52:48.229 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(347)] - Static memory init, type=fd_read_write_buffer, MB=0, name=key_bucket_split_0_slot_3
+23:52:48.229 [net-worker-0] [1;32mINFO [m [io.velo.persist.KeyLoader(331)] - Persist key bucket files fd opened, split number=1, slot=3
+23:52:48.229 [net-worker-0] [1;32mINFO [m [io.velo.persist.Chunk(112)] - Chunk init slot=3, segment number per fd=262144, fd per chunk=1, max segment index=262143, half segment number=131072
+23:52:48.230 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(47)] - Opened name=chunk_data_index_0_slot_3, file length=0MB
+23:52:48.230 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(386)] - Chunk lru max size for one chunk fd=0, one inner length=4096, memory require=0MB, name=chunk_data_index_0_slot_3
+23:52:48.232 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(388)] - LRU prepare, type=fd_chunk_data, MB=0, fd=chunk_data_index_0_slot_3, chunk
+23:52:48.232 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(347)] - Static memory init, type=fd_read_write_buffer, MB=0, name=chunk_data_index_0_slot_3
+23:52:48.261 [topology-writer] [1;33mWARN [m [io.velo.repl.cluster.MultiShard(407)] - Repl clusterx meta saved, shards size=3
+23:52:48.263 [topology-writer] [1;33mWARN [m [io.velo.BaseCommand(1363)] - Reset as master success
+23:52:48.263 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2879)] - Init global metrics collect, slot=0
+23:52:48.825 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh InfoCommand.groovy
+23:52:48.825 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh CommandCommand.groovy
+23:52:49.058 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh CommandCommand.groovy
+23:52:49.058 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ClusterxCommand.groovy
+23:52:50.982 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ClusterxCommand.groovy
+23:52:50.982 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ExtendCommand.groovy
+23:52:51.022 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ExtendCommand.groovy
+23:52:51.022 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ManageCommand.groovy
+23:52:51.687 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ManageCommand.groovy
+23:52:51.687 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ManageCommandHandle.groovy
+23:52:51.696 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ManageCommandHandle.groovy
+23:52:51.696 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ExtendCommandHandle.groovy
+23:52:51.701 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ExtendCommandHandle.groovy
+23:52:51.701 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ClusterxCommandHandle.groovy
+23:52:51.710 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ClusterxCommandHandle.groovy
+23:52:51.710 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ManageCommandParseSlots.groovy
+23:52:51.714 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ManageCommandParseSlots.groovy
+23:52:51.715 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh CommandCommandHandle.groovy
+23:52:51.718 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh CommandCommandHandle.groovy
+23:52:51.718 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ExtendCommandParseSlots.groovy
+23:52:51.724 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ExtendCommandParseSlots.groovy
+23:52:51.725 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh InfoCommandHandle.groovy
+23:52:51.728 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh InfoCommandHandle.groovy
+23:52:51.728 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ConfigCommandHandle.groovy
+23:52:51.735 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ConfigCommandHandle.groovy
+23:52:52.933 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2282)] - One slot flush, s=0
+23:52:52.933 [net-worker-0] [1;32mINFO [m [io.velo.persist.Wal(697)] - Clear wal, slot=0, group index=0
+23:52:52.933 [net-worker-0] [1;32mINFO [m [io.velo.persist.Wal(697)] - Clear wal, slot=0, group index=1024
+23:52:52.937 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaChunkSegmentFlagSeq(722)] - Meta chunk segment flag seq clear done, set init flags.
+23:52:52.937 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaChunkSegmentIndex(158)] - Meta chunk segment index clear done, set 0 from the beginning. Clear upstream checkpoint.
+23:52:52.939 [net-worker-0] [1;33mWARN [m [io.velo.persist.BigStringFiles(626)] - Delete all big string files, count=0, slot=0
+23:52:52.939 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(835)] - Truncate raf, name=key_bucket_split_0_slot_0
+23:52:52.940 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(844)] - LRU cache clear, name=key_bucket_split_0_slot_0
+23:52:52.959 [topology-writer] [1;33mWARN [m [io.velo.repl.cluster.MultiShard(407)] - Repl clusterx meta saved, shards size=3
+23:52:52.959 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2879)] - Init global metrics collect, slot=0
+--- /tmp/velo-cluster-e2e.35jasx/node-3/server.log ---
+23:52:48.931 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(397)] - Key bucket lru max size for one key bucket fd=65536, one inner length=4096， compress ratio maybe=0.25, memory require=64.0MB, name=key_bucket_split_0_slot_1
+23:52:48.931 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(399)] - LRU prepare, type=fd_key_bucket, MB=64.0, fd=key_bucket_split_0_slot_1, key buckets
+23:52:48.931 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(347)] - Static memory init, type=fd_read_write_buffer, MB=0, name=key_bucket_split_0_slot_1
+23:52:48.931 [net-worker-0] [1;32mINFO [m [io.velo.persist.KeyLoader(331)] - Persist key bucket files fd opened, split number=1, slot=1
+23:52:48.931 [net-worker-0] [1;32mINFO [m [io.velo.persist.Chunk(112)] - Chunk init slot=1, segment number per fd=262144, fd per chunk=1, max segment index=262143, half segment number=131072
+23:52:48.931 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(47)] - Opened name=chunk_data_index_0_slot_1, file length=0MB
+23:52:48.932 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(386)] - Chunk lru max size for one chunk fd=0, one inner length=4096, memory require=0MB, name=chunk_data_index_0_slot_1
+23:52:48.932 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(388)] - LRU prepare, type=fd_chunk_data, MB=0, fd=chunk_data_index_0_slot_1, chunk
+23:52:48.932 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(347)] - Static memory init, type=fd_read_write_buffer, MB=0, name=chunk_data_index_0_slot_1
+23:52:48.966 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=readonly, value=true, slot=0
+23:52:48.973 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=canRead, value=false, slot=0
+23:52:48.978 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh CommandCommand.groovy
+23:52:48.978 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ClusterxCommand.groovy
+23:52:48.984 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=binlogOn, value=false, slot=0
+23:52:48.984 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2747)] - Repl prepare for slave role, slot=0
+23:52:49.004 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=readonly, value=true, slot=1
+23:52:49.011 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=canRead, value=false, slot=1
+23:52:49.019 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=binlogOn, value=false, slot=1
+23:52:49.020 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2747)] - Repl prepare for slave role, slot=1
+23:52:49.059 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(530)] - Repl attached upstream session, host=127.0.0.1, port=52061, slot=0, sessionId=468844656703012390
+23:52:49.059 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2779)] - Repl commit as slave role, host=127.0.0.1, port=52061, slot=0
+23:52:49.081 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(530)] - Repl attached upstream session, host=127.0.0.1, port=52061, slot=1, sessionId=-1648465094178273692
+23:52:49.082 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2779)] - Repl commit as slave role, host=127.0.0.1, port=52061, slot=1
+23:52:49.106 [net-worker-0] [1;32mINFO [m [io.velo.repl.v2.RoleController(979)] - Repl role transition converged to SLAVE epoch=1
+23:52:49.134 [net-worker-0] [1;32mINFO [m [io.velo.repl.TcpClient(92)] - Connected to upstream master at 127.0.0.1:52061, slot=0
+23:52:49.135 [net-worker-0] [1;32mINFO [m [io.velo.SocketInspector(929)] - Inspector on repl connect, remote address=/127.0.0.1:52061, slot=0
+23:52:49.138 [topology-writer] [1;33mWARN [m [io.velo.repl.cluster.MultiShard(407)] - Repl clusterx meta saved, shards size=3
+23:52:49.140 [topology-writer] [1;33mWARN [m [io.velo.BaseCommand(1396)] - Reset as slave success
+23:52:49.145 [net-worker-0] [1;32mINFO [m [io.velo.repl.TcpClient(92)] - Connected to upstream master at 127.0.0.1:52061, slot=1
+23:52:49.145 [net-worker-0] [1;32mINFO [m [io.velo.SocketInspector(929)] - Inspector on repl connect, remote address=/127.0.0.1:52061, slot=1
+23:52:49.148 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2879)] - Init global metrics collect, slot=0
+23:52:50.605 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ClusterxCommand.groovy
+23:52:50.605 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ExtendCommand.groovy
+23:52:50.632 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ExtendCommand.groovy
+23:52:50.633 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ManageCommand.groovy
+23:52:51.478 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ManageCommand.groovy
+23:52:51.478 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ManageCommandHandle.groovy
+23:52:51.497 [net-worker-0] [1;31mERROR[m [io.velo.repl.v2.UpstreamSession(920)] - Received fatal NOT_SERVING from master (127.0.0.1:52061) for slot 0, sessionId=468844656703012390: Slot 0 is not serving; closing session
+23:52:51.498 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ManageCommandHandle.groovy
+23:52:51.498 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ExtendCommandHandle.groovy
+23:52:51.498 [net-worker-0] [1;32mINFO [m [io.velo.SocketInspector(1118)] - Inspector on repl disconnect, remote address=/127.0.0.1:52061, slot=0, sessionId=468844656703012390
+23:52:51.500 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2282)] - One slot flush, s=1
+23:52:51.500 [net-worker-0] [1;32mINFO [m [io.velo.persist.Wal(697)] - Clear wal, slot=1, group index=0
+23:52:51.500 [net-worker-0] [1;32mINFO [m [io.velo.persist.Wal(697)] - Clear wal, slot=1, group index=1024
+23:52:51.507 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaChunkSegmentFlagSeq(722)] - Meta chunk segment flag seq clear done, set init flags.
+23:52:51.507 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaChunkSegmentIndex(158)] - Meta chunk segment index clear done, set 0 from the beginning. Clear upstream checkpoint.
+23:52:51.508 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ExtendCommandHandle.groovy
+23:52:51.508 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ClusterxCommandHandle.groovy
+23:52:51.509 [net-worker-0] [1;33mWARN [m [io.velo.persist.BigStringFiles(626)] - Delete all big string files, count=0, slot=1
+23:52:51.509 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(835)] - Truncate raf, name=key_bucket_split_0_slot_1
+23:52:51.510 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(844)] - LRU cache clear, name=key_bucket_split_0_slot_1
+23:52:51.510 [net-worker-0] [1;33mWARN [m [io.velo.persist.MetaChunkSegmentIndex(102)] - Repl meta chunk segment index clear upstream checkpoint done, slot=1
+23:52:51.516 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ClusterxCommandHandle.groovy
+23:52:51.516 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ManageCommandParseSlots.groovy
+23:52:51.532 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ManageCommandParseSlots.groovy
+23:52:51.533 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh CommandCommandHandle.groovy
+23:52:51.541 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh CommandCommandHandle.groovy
+23:52:51.542 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ExtendCommandParseSlots.groovy
+23:52:51.550 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ExtendCommandParseSlots.groovy
+23:52:51.550 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh InfoCommandHandle.groovy
+23:52:51.559 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh InfoCommandHandle.groovy
+23:52:51.560 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(118)] - begin refresh ConfigCommandHandle.groovy
+23:52:51.565 [primary] [1;32mINFO [m [io.velo.dyn.RefreshLoader(122)] - done refresh ConfigCommandHandle.groovy
+23:52:51.786 [net-worker-0] [1;32mINFO [m [io.velo.persist.DynConfig(482)] - Update dyn config, key=canRead, value=true, slot=1
+23:52:52.972 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2747)] - Repl prepare for slave role, slot=0
+23:52:52.972 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(530)] - Repl attached upstream session, host=127.0.0.1, port=52061, slot=0, sessionId=-7483494832078774359
+23:52:52.972 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2779)] - Repl commit as slave role, host=127.0.0.1, port=52061, slot=0
+23:52:52.976 [net-worker-0] [1;32mINFO [m [io.velo.repl.TcpClient(92)] - Connected to upstream master at 127.0.0.1:52061, slot=0
+23:52:52.976 [net-worker-0] [1;32mINFO [m [io.velo.SocketInspector(929)] - Inspector on repl connect, remote address=/127.0.0.1:52061, slot=0
+23:52:52.977 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2282)] - One slot flush, s=0
+23:52:52.977 [net-worker-0] [1;32mINFO [m [io.velo.persist.Wal(697)] - Clear wal, slot=0, group index=0
+23:52:52.977 [net-worker-0] [1;32mINFO [m [io.velo.persist.Wal(697)] - Clear wal, slot=0, group index=1024
+23:52:52.981 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaChunkSegmentFlagSeq(722)] - Meta chunk segment flag seq clear done, set init flags.
+23:52:52.981 [net-worker-0] [1;32mINFO [m [io.velo.persist.MetaChunkSegmentIndex(158)] - Meta chunk segment index clear done, set 0 from the beginning. Clear upstream checkpoint.
+23:52:52.981 [net-worker-0] [1;33mWARN [m [io.velo.persist.BigStringFiles(626)] - Delete all big string files, count=0, slot=0
+23:52:52.981 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(835)] - Truncate raf, name=key_bucket_split_0_slot_0
+23:52:52.982 [net-worker-0] [1;32mINFO [m [io.velo.persist.FdReadWrite(844)] - LRU cache clear, name=key_bucket_split_0_slot_0
+23:52:52.982 [net-worker-0] [1;33mWARN [m [io.velo.persist.MetaChunkSegmentIndex(102)] - Repl meta chunk segment index clear upstream checkpoint done, slot=0
+23:52:52.987 [topology-writer] [1;33mWARN [m [io.velo.repl.cluster.MultiShard(407)] - Repl clusterx meta saved, shards size=3
+23:52:52.988 [net-worker-0] [1;33mWARN [m [io.velo.persist.OneSlot(2879)] - Init global metrics collect, slot=0
+[23:52:53] === bug candidates ===
+- Unhandled e2e exception: ResponseError: cannot read
+Keeping e2e data under: /tmp/velo-cluster-e2e.35jasx

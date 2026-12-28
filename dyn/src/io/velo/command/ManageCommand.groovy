@@ -700,6 +700,14 @@ class ManageCommand extends BaseCommand {
             return ClusterxCommand.OK
         }
 
+        // The cutover already handed the slot to this shard, so the import is over: the abort must not run.
+        // It would flush the slot this node now owns and destroy the migrated data.
+        if (importShard.contains(toClientSlot)) {
+            log.warn 'Manage migrate_from_abort refused, slot={} is already owned by this node, inner slot={}',
+                    toClientSlot, innerSlot
+            return new ErrorReply('slot is already owned by this node, migrate_from_abort refused, slot=' + toClientSlot)
+        }
+
         def topologyServiceForAbort = localPersist.multiShard.getTopologyService()
         if (!localPersist.isOneSlotInitialized(innerSlot as short)) {
             topologyServiceForAbort.updateMigration({ MigrationState state ->

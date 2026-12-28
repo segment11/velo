@@ -68,7 +68,7 @@ import java.util.concurrent.CompletableFuture;
 
 import static io.activej.config.converter.ConfigConverters.ofBoolean;
 import static io.velo.persist.Chunk.SegmentFlag;
-import static io.velo.persist.FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_FOR_MERGE;
+import static io.velo.persist.ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_FOR_MERGE;
 import static io.velo.persist.SegmentBatch2.SEGMENT_HEADER_LENGTH;
 
 /**
@@ -548,6 +548,34 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         if (metaChunkSegmentIndex != null) {
             metaChunkSegmentIndex.clearUpstreamCheckpoint();
         }
+        restoreReadWriteAvailability();
+    }
+
+    /**
+     * Promotes this slot to a readable/writable master without touching the replication sessions.
+     * <p>
+     * Used by the cluster slot cutover when the migration import upstream session is already gone —
+     * the source shed the slot before the cutover reached the target, so the importer's upstream was
+     * torn down ({@code NOT_SERVING}) and the slot was left in the import state
+     * ({@code readonly=true}, {@code canRead=false}). Without this the migrated data would stay
+     * unreachable forever: the cutover would see "no upstream" and skip the promotion.
+     * <p>
+     * Keeps the binlog and the connected downstream replica sessions, so the promoted slot keeps
+     * serving its replicas without a full re-fetch.
+     *
+     * @throws IOException if dynamic config persistence fails
+     */
+    public void promoteImportedSlot() throws IOException {
+        checkOwner();
+        restoreReadWriteAvailability();
+    }
+
+    /**
+     * Restores read/write availability on this slot, leaving the replication sessions untouched.
+     *
+     * @throws IOException if dynamic config persistence fails
+     */
+    private void restoreReadWriteAvailability() throws IOException {
         if (dynConfig != null) {
             if (isReadonly()) {
                 setReadonly(false);

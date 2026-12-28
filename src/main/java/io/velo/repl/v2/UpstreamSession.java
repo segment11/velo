@@ -916,7 +916,20 @@ public class UpstreamSession implements NeedCleanUp {
                 clearCheckpoint();
                 transitionTo(State.HANDSHAKING);
             }
-            case INCOMPATIBLE, NOT_SERVING -> {
+            case NOT_SERVING -> {
+                log.error("Received fatal {} from master ({}:{}) for slot {}, sessionId={}: {}; closing session",
+                        err.code(), masterHost, masterPort, slot, sessionId, err.message());
+                transitionTo(State.CLOSED);
+            }
+            case RETRYABLE -> {
+                // The master is not serving the slot yet (a migration target that has not caught up),
+                // or it does not know this session (a registration race between two connections of the
+                // same slave). Both are transient: re-handshake instead of losing the slot for good.
+                log.warn("Received {} from master ({}:{}) for slot {}, sessionId={}: {}; re-handshaking",
+                        err.code(), masterHost, masterPort, slot, sessionId, err.message());
+                scheduleReconnect();
+            }
+            case INCOMPATIBLE -> {
                 log.error("Received fatal {} from master ({}:{}) for slot {}, sessionId={}: {}; closing session",
                         err.code(), masterHost, masterPort, slot, sessionId, err.message());
                 transitionTo(State.CLOSED);

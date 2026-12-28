@@ -245,7 +245,7 @@ class KeyLoaderTest extends Specification {
         def k0 = keyLoader.readKeyBucketForSingleKey(0, splitIndex, (byte) 1, false)
         k0.splitNumber = (byte) 2
         def bytes = k0.encode(true)
-        keyLoader.fdReadWriteArray[0].writeOneInner(0, bytes, false)
+        keyLoader.fdReadWriteArray[0].writeOneBucket(0, bytes)
         keyLoader.setMetaKeyBucketSplitNumber(0, (byte) 2)
         keyLoader.putValueByKey(0, 'b', 11L, 0L, 1L, 'b'.bytes)
         def keyBuckets = keyLoader.readKeyBuckets(0)
@@ -306,7 +306,7 @@ class KeyLoaderTest extends Specification {
         when:
         keyLoader.fdReadWriteArray[0] = rawFdReadWrite
         def keyBucket = new KeyBucket(slot, 0, splitIndex, (byte) 1, null, keyLoader.snowFlake)
-        rawFdReadWrite.writeOneInner(0, keyBucket.encode(true), false)
+        rawFdReadWrite.writeOneBucket(0, keyBucket.encode(true))
         def encodeAsShortStringA = Mock.prepareShortStringCvEncoded('a', 'a')
         keyLoader.putValueByKey(0, 'a', 10L, 0L, 1L, encodeAsShortStringA)
         def valueBytesWithExpireAt = keyLoader.getValueXByKey(0, 'a', 10L)
@@ -320,7 +320,7 @@ class KeyLoaderTest extends Specification {
         !isRemoved2
 
         when:
-        keyLoader.fdReadWriteArray = new FdReadWrite[2]
+        keyLoader.fdReadWriteArray = new KeyBucketFdReadWrite[2]
         keyLoader.fdReadWriteArray[0] = rawFdReadWrite
         def sharedBytesListBySplitIndex = new byte[3][]
         def sharedBytes0 = new byte[oneChargeBucketNumber * oneKeyBucketLength]

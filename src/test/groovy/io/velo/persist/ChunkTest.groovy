@@ -243,7 +243,7 @@ class ChunkTest extends Specification {
         when:
         boolean exception = false
         try {
-            chunk.readForMerge(0, FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_FOR_MERGE + 1)
+            chunk.readForMerge(0, ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_FOR_MERGE + 1)
         } catch (IllegalArgumentException e) {
             println e.message
             exception = true
@@ -304,11 +304,11 @@ class ChunkTest extends Specification {
         }
         chunk.persist(0, vListManyCount, null)
         then:
-        chunk.segmentIndex > FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE
+        chunk.segmentIndex > ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE
 
         when:
         List<Long> reusableSeqListWithBatchRemainder = []
-        (FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE + 1).times {
+        (ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE + 1).times {
             reusableSeqListWithBatchRemainder << 0L
         }
         oneSlot.metaChunkSegmentFlagSeq.setSegmentMergeFlagBatch(0, reusableSeqListWithBatchRemainder.size(),
@@ -321,13 +321,13 @@ class ChunkTest extends Specification {
             def candidate = Mock.prepareValueList(n)
             def pvmList = []
             def segmentCount = segmentBatch.split(candidate, pvmList).size()
-            segmentCount == FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE + 1 ? candidate : null
+            segmentCount == ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE + 1 ? candidate : null
         }
         assert vListWithBatchRemainder != null
         chunk.persist(0, vListWithBatchRemainder, null)
         then:
-        chunk.segmentIndex == FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE + 1
-        (0..FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE).every {
+        chunk.segmentIndex == ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE + 1
+        (0..ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE).every {
             oneSlot.metaChunkSegmentFlagSeq.getSegmentMergeFlag(it).flagByte() == Chunk.SEGMENT_FLAG_HAS_DATA
         }
 
@@ -342,7 +342,7 @@ class ChunkTest extends Specification {
         chunk.segmentIndex = 0
         chunk.persist(0, vListManyCount, null)
         then:
-        chunk.segmentIndex > FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE
+        chunk.segmentIndex > ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE
 
         when:
         chunk.fdLengths[0] = 0

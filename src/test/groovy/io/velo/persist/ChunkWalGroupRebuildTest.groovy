@@ -211,7 +211,7 @@ class ChunkWalGroupRebuildTest extends Specification {
                 new SegmentBatch(new SnowFlake(1, 1)) :
                 new SegmentBatch2(new SnowFlake(1, 1))).split(vList, pvmListProbe).size()
         assert segmentCount == 1
-        assert segmentCount < FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE
+        assert segmentCount < ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE
 
         when:
         chunk.persist(0, vList, null)
@@ -259,12 +259,12 @@ class ChunkWalGroupRebuildTest extends Specification {
             def candidate = prepareWalGroup0ValueList(n)
             def pvmListProbe = [] as ArrayList<PersistValueMeta>
             def cnt = segmentBatch.split(candidate, pvmListProbe).size()
-            cnt >= FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE + 1 ? [candidate, cnt] : null
+            cnt >= ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE + 1 ? [candidate, cnt] : null
         }
         assert vList != null
         def values = vList[0] as ArrayList<Wal.V>
         def expectedSegmentCount = (int) vList[1]
-        assert expectedSegmentCount >= FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE + 1
+        assert expectedSegmentCount >= ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE + 1
 
         when:
         chunk.persist(0, values, null)

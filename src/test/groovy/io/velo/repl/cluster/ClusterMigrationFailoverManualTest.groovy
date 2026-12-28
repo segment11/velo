@@ -22,17 +22,36 @@ class ClusterMigrationFailoverManualTest extends ClusterxBase {
         assert nodes[0].jedis.get(key) == 'before-migrate'
 
         when:
-        assert status(manage(nodes[1], 'slot', '0', 'migrate_from', HOST, nodes[0].port.toString(), 'force')) == 'OK'
-        assert status(clusterx(nodes[0], 'migrate', '0', nodes[1].nodeId)) == 'OK'
-        waitForInfo(nodes[0], 'migrating_state:success')
-        broadcastSetSlot(0, nodes[1].nodeId)
+        // the documented sequence: import on the target, export on the source, wait for the catch-up,
+        // resync the target shard's replica, then cut over with the target first and the source last
+        migrateSlot(0, nodes[0], nodes[1], [nodes[3]])
 
         then:
         movedFrom(nodes[0], key)
         nodes[1].jedis.get(key) == 'before-migrate'
-        // node3 is node1's replica; velo routes by shard (MultiWorkerServer.checkMoved), so a replica
-        // in the owning shard serves reads locally without READONLY. A move to master-only reads would
-        // turn this into a MOVED and time out here.
+
+        and: 'the new owner does not report a migration in flight any more'
+        clusterInfo(nodes[1]).contains('migrating_state:success')
+        clusterInfo(nodes[1]).contains('import_migrating_slot:-1')
+
+        and: 'the target shard replica published an import marker too, for the pre-cutover resync, and it is cleared as well'
+        clusterInfo(nodes[3]).contains('migrating_state:success')
+        clusterInfo(nodes[3]).contains('import_migrating_slot:-1')
+
+        when: 'an abort is issued on the new owner'
+        def abortReply = {
+            try {
+                status(manage(nodes[1], 'slot', '0', 'migrate_from_abort'))
+            } catch (Exception e) {
+                "ERR: ${e.message}"
+            }
+        }()
+
+        then: 'the abort does not destroy the migrated data'
+        abortReply == 'OK' || abortReply.startsWith('ERR')
+        nodes[1].jedis.get(key) == 'before-migrate'
+
+        and: 'node3 is node1\'s replica; velo routes by shard (MultiWorkerServer.checkMoved), so a replica in the owning shard serves reads locally without READONLY'
         waitForValue(nodes[3], key, 'before-migrate')
     }
 
