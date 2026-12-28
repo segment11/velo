@@ -1005,6 +1005,17 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     MetaChunkSegmentIndex metaChunkSegmentIndex;
 
     /**
+     * Seeds the persisted upstream replication checkpoint. Test only.
+     *
+     * @param replId     replication stream ID
+     * @param appliedLsn last fully applied LSN
+     */
+    @TestOnly
+    public void setUpstreamCheckpointForTest(long replId, long appliedLsn) {
+        metaChunkSegmentIndex.setUpstreamCheckpoint(replId, appliedLsn);
+    }
+
+    /**
      * Returns the current chunk write segment index. Visible for testing.
      *
      * @return the current write segment index

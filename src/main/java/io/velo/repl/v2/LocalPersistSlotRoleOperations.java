@@ -7,6 +7,7 @@ import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -154,11 +155,21 @@ public class LocalPersistSlotRoleOperations implements RoleController.SlotRoleOp
     }
 
     @Override
-    public void rollbackSlotOnAbort(short slot, @NotNull RoleTransitionState.TargetRole failedTargetRole) {
+    public void rollbackSlotOnAbort(short slot, @NotNull RoleTransitionState.TargetRole failedTargetRole,
+                                    @Nullable RoleTransitionState.PriorRole priorRole) {
         var oneSlot = requireSlot(slot);
         try {
+            if (priorRole != null && priorRole.role() == RoleTransitionState.TargetRole.SLAVE) {
+                // The node was a slave of priorRole before the transition, so the slot is again - whether the
+                // transition retargeted it (SLAVE -> SLAVE) or promoted it (SLAVE -> MASTER). An open session to
+                // that same upstream is kept; one the prepare closed is re-attached with its checkpoint intact,
+                // so it resumes incrementally.
+                oneSlot.commitAsSlaveRole(priorRole.upstreamHost(), priorRole.upstreamPort());
+                return;
+            }
             if (failedTargetRole == RoleTransitionState.TargetRole.SLAVE) {
-                // Demotion aborted before commit: restore master writability/readability/binlog
+                // Demotion aborted before commit, the node was a master (or its prior role is unrecorded):
+                // restore master writability/readability/binlog
                 var dynConfig = oneSlot.getDynConfig();
                 if (dynConfig != null) {
                     if (!dynConfig.isBinlogOn()) {
@@ -171,15 +182,11 @@ public class LocalPersistSlotRoleOperations implements RoleController.SlotRoleOp
                         oneSlot.setCanRead(true);
                     }
                 }
-            } else {
-                // Promotion aborted before commit: if still configured as a slave, reconnect to previous upstream
-                var masterHp = RoleController.getInstance().masterHostAndPort();
-                if (masterHp != null && oneSlot.getUpstreamSession() == null) {
-                    oneSlot.commitAsSlaveRole(masterHp.host, masterHp.port);
-                }
             }
+            // Promotion aborted before commit with a master (or unrecorded) prior: nothing to restore
         } catch (IOException e) {
-            log.error("rollbackSlotOnAbort failed for slot={}, failedTargetRole={}", slot, failedTargetRole, e);
+            log.error("rollbackSlotOnAbort failed for slot={}, failedTargetRole={}, priorRole={}",
+                    slot, failedTargetRole, priorRole, e);
             throw new UncheckedIOException("rollbackSlotOnAbort failed for slot=" + slot, e);
         }
     }

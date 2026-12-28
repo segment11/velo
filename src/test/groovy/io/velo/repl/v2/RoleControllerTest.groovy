@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 
 import org.jetbrains.annotations.NotNull
+import org.jetbrains.annotations.Nullable
 import spock.lang.Specification
 import spock.lang.TempDir
 
@@ -41,6 +42,7 @@ class RoleControllerTest extends Specification {
         int detachUpstreamCount
         int rollbackCount
         RoleTransitionState.TargetRole lastRollbackTargetRole
+        RoleTransitionState.PriorRole lastRollbackPriorRole
     }
 
     static class FakeSlotRoleOperations implements RoleController.SlotRoleOperations {
@@ -242,7 +244,8 @@ class RoleControllerTest extends Specification {
         }
 
         @Override
-        void rollbackSlotOnAbort(short slot, @NotNull RoleTransitionState.TargetRole failedTargetRole) {
+        void rollbackSlotOnAbort(short slot, @NotNull RoleTransitionState.TargetRole failedTargetRole,
+                                 @Nullable RoleTransitionState.PriorRole priorRole) {
             events.add("rollback:${slot}:${failedTargetRole}".toString())
             if (failRollbackSlot != null && failRollbackSlot == slot) {
                 throw new RuntimeException("rollback failed on slot ${slot}")
@@ -250,6 +253,7 @@ class RoleControllerTest extends Specification {
             def st = states[slot]
             st.rollbackCount++
             st.lastRollbackTargetRole = failedTargetRole
+            st.lastRollbackPriorRole = priorRole
         }
 
         @Override
@@ -456,6 +460,34 @@ class RoleControllerTest extends Specification {
 
         def persisted = new RoleTransitionState.Store(ops.persistDir()).load()
         persisted.phase() == RoleTransitionState.Phase.ABORTED
+    }
+
+    def 'test begin records the prior role and a prepare abort hands it to every rollbackSlotOnAbort'() {
+        given: 'a node that converged to STABLE as a slave of 10.0.0.10:7379'
+        def ops = newOps('abort-prior-role')
+        def controller = new RoleController(ops)
+        def cbErr = new AtomicReference<Exception>(new RuntimeException('not-called'))
+        controller.demoteToSlave('10.0.0.10', 7379, { ex -> cbErr.set(ex) })
+        assert cbErr.get() == null
+        assert controller.role() == RoleController.Role.SLAVE
+        ops.failPrepareSlot = (short) 2
+
+        when: 'REPLICAOF NO ONE aborts in prepare on slot 2'
+        cbErr.set(null)
+        controller.promoteToMaster(false, { ex -> cbErr.set(ex) })
+
+        then: 'the transition recorded SLAVE of 10.0.0.10:7379 as what it started from, and every rolled-back slot received it'
+        cbErr.get() != null
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
+        def prior = new RoleTransitionState.PriorRole(RoleTransitionState.TargetRole.SLAVE, '10.0.0.10', 7379)
+        controller.currentTransitionState().priorRole() == prior
+        [0, 1, 3].every { ops.slotState(it).lastRollbackPriorRole == prior }
+        ops.slotState(2).rollbackCount == 0
+        and: 'the aborted transition is persisted with its prior role, and the node role is untouched'
+        new RoleTransitionState.Store(ops.persistDir()).load().priorRole() == prior
+        controller.role() == RoleController.Role.SLAVE
+        controller.masterHostAndPort() == new HostAndPort('10.0.0.10', 7379)
+        !controller.isWriteFenced()
     }
 
     def 'test rollback failure during prepare abort marks FAILED_FENCED and keeps write fence'() {
