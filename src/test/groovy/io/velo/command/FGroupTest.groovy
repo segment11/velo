@@ -225,6 +225,46 @@ class FGroupTest extends Specification {
         localPersist.cleanUp()
     }
 
+    def 'test failover refuses a replica still registered under an old replication id'() {
+        given: 'two writable slots, each with a replica caught up on its current stream'
+        def fGroup = new FGroup('failover', new byte[1][], null)
+        fGroup.from(BaseCommand.mockAGroup())
+        def localPersist = LocalPersist.instance
+        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        localPersist.fixSlotThreadId(slot1, Thread.currentThread().threadId())
+        def oneSlot0 = localPersist.oneSlot(slot)
+        def oneSlot1 = localPersist.oneSlot(slot1)
+        oneSlot0.setReadonly(false)
+        oneSlot1.setReadonly(false)
+        def bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot
+        oneSlot0.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(1L, 0L).toRecord())
+        oneSlot0.downstreamRegistry.handleHello(11L,
+                new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, 'localhost:6380', oneSlot0.seqBinlog.replId(), oneSlot0.seqBinlog.headLsn()))
+        oneSlot1.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(1L, 0L).toRecord())
+        oneSlot1.downstreamRegistry.handleHello(12L,
+                new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, 'localhost:6381', oneSlot1.seqBinlog.replId(), oneSlot1.seqBinlog.headLsn()))
+
+        when: 'slot 0 is rebased under a new replId (promotion / post-snapshot rebase) and a record lands on the new stream, before its replica re-handshakes'
+        oneSlot0.seqBinlog.rebase(4242L)
+        oneSlot0.seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(2L, 0L).toRecord())
+        def reply = fGroup.failover()
+
+        then: 'the failover is refused: the stale session has acknowledged nothing of the new stream, whatever its old ackedLsn says'
+        resolveReply(reply) instanceof ErrorReply
+        (resolveReply(reply) as ErrorReply).message.contains('slave not catch up=localhost:6380')
+        !oneSlot0.isReadonly()
+        !oneSlot1.isReadonly()
+        oneSlot0.isHasDownstreamReplicas()
+        RoleController.instance.masterFailoverState() != RoleController.FAILOVER_WAITING_FOR_PROMOTION
+
+        cleanup:
+        RoleController.resetForTest()
+        oneSlot0.setReadonly(false)
+        oneSlot1.setReadonly(false)
+        localPersist.cleanUp()
+    }
+
     def 'test flushdb'() {
         given:
         def data1 = new byte[1][]
