@@ -1618,7 +1618,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                     def upstream = slotOwner.getUpstreamSession()
                     if (upstream != null
                             && upstream.state() != UpstreamSession.State.CLOSED
-                            && upstream.masterHost() == toMasterNode.host && upstream.masterPort() == toMasterNode.port
+                            && upstream.masterHost() == toMasterNode.host() && upstream.masterPort() == toMasterNode.port()
                             && upstream.isCaughtUp()) {
                         // already synced to the new master via the pre-cutover downstream resync — keep the session,
                         // just allow reads (become a normal readable replica) instead of a full re-fetch
@@ -1630,7 +1630,7 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                             slotOwner.detachUpstream()
                         }
                         slotOwner.prepareForSlaveRole()
-                        slotOwner.commitAsSlaveRole(toMasterNode.host, toMasterNode.port)
+                        slotOwner.commitAsSlaveRole(toMasterNode.host(), toMasterNode.port())
                     }
                 } else {
                     slotOwner.closeReplicationForRelease()
