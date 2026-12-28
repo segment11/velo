@@ -21,8 +21,10 @@ public enum ReplErrorCode {
 
     /**
      * The request may succeed if the slave re-handshakes: the master is not serving the slot yet
-     * (a migration target that has not caught up), or the master does not know the session
-     * (a registration race between two connections of the same slave).
+     * (a migration target that has not caught up), the master does not know the session (a registration race
+     * between two connections of the same slave), or the parked fetch was cancelled (the registry was closed
+     * by a failover, a demotion prepare or a slot release, or the session was evicted while idle). A cancelled
+     * fetch is never the terminal answer: whether the slot is still served is decided at the next handshake.
      */
     RETRYABLE((byte) 6);
 

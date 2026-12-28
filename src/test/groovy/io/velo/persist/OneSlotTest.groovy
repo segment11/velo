@@ -9,6 +9,7 @@ import io.velo.monitor.BigKeyTopK
 import io.velo.repl.v2.BinlogPayloadCodec
 import io.velo.repl.v2.ReplPayloads
 import io.velo.repl.v2.SeqBinlog
+import io.velo.repl.v2.UpstreamSession
 import io.velo.repl.v2.UpstreamTransport
 import org.jetbrains.annotations.NotNull
 import org.jetbrains.annotations.Nullable
@@ -2271,6 +2272,58 @@ class OneSlotTest extends Specification {
 
         then: 'the live session is cleaned up with the slot'
         !oneSlot.hasUpstream()
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test prepareForSlaveRole closes the upstream and a same-target commit re-attaches incrementally'() {
+        given: 'a slot bound to this thread with a loop, a slave of A through the production attachUpstream, with a replication checkpoint'
+        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+        oneSlot.setSlotWorkerEventloop(Eventloop.builder().withCurrentThread().build())
+        def closedPort = freeClosedPort()
+        oneSlot.setUpstreamCheckpointForTest(55L, 2048L)
+        oneSlot.commitAsSlaveRole('127.0.0.1', closedPort)
+        def upstreamToA = oneSlot.upstreamSession
+
+        expect: 'a slave of A'
+        oneSlot.isAsSlave()
+        oneSlot.upstreamSession.is(upstreamToA)
+        oneSlot.isReadonly()
+        upstreamToA.replId() == 55L
+
+        when: 'REPLICAOF B prepares the slot for the slave role'
+        oneSlot.prepareForSlaveRole()
+
+        then: 'the upstream to A is closed and cleared, mirroring prepareForMasterRole - the slot no longer follows anything'
+        !oneSlot.isAsSlave()
+        oneSlot.upstreamSession == null
+        upstreamToA.state() == UpstreamSession.State.CLOSED
+        oneSlot.isReadonly()
+        !oneSlot.isCanRead()
+        !oneSlot.dynConfig.isBinlogOn()
+
+        when: 'the transition aborts and the slot is committed back as a slave of the same master A'
+        oneSlot.commitAsSlaveRole('127.0.0.1', closedPort)
+        def reattached = oneSlot.upstreamSession
+
+        then: 'a new session is attached that carries the untouched checkpoint, so it handshakes with it and resumes incrementally'
+        reattached != null
+        !reattached.is(upstreamToA)
+        reattached.state() == UpstreamSession.State.HANDSHAKING
+        reattached.replId() == 55L
+        reattached.appliedLsn() == 2048L
+        oneSlot.isAsSlave()
+
+        when: 'the same target is committed again while that session is open'
+        oneSlot.commitAsSlaveRole('127.0.0.1', closedPort)
+
+        then: 'the open session is reused'
+        oneSlot.upstreamSession.is(reattached)
 
         cleanup:
         localPersist.cleanUp()

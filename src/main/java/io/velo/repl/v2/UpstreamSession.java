@@ -595,7 +595,7 @@ public class UpstreamSession implements NeedCleanUp {
         if (state == State.CLOSED || gen != connectGeneration) {
             return;
         }
-        log.warn("Upstream transport disconnected for slot {}, sessionId={}, state={}, master={}:{}",
+        log.warn("Upstream transport disconnected for slot {}, sessionId={}, state={}, master={}:{}, cause={}",
                 slot, sessionId, state, masterHost, masterPort, cause);
         scheduleReconnect();
     }
@@ -922,9 +922,11 @@ public class UpstreamSession implements NeedCleanUp {
                 transitionTo(State.CLOSED);
             }
             case RETRYABLE -> {
-                // The master is not serving the slot yet (a migration target that has not caught up),
-                // or it does not know this session (a registration race between two connections of the
-                // same slave). Both are transient: re-handshake instead of losing the slot for good.
+                // The master is not serving the slot yet (a migration target that has not caught up), it does
+                // not know this session (a registration race between two connections of the same slave), or it
+                // cancelled a parked fetch (a failover, a demotion prepare or a slot release closed the registry,
+                // or the session was evicted while idle). All are transient: re-handshake instead of losing the
+                // slot for good; a master that stopped serving the slot says so at the next HELLO.
                 log.warn("Received {} from master ({}:{}) for slot {}, sessionId={}: {}; re-handshaking",
                         err.code(), masterHost, masterPort, slot, sessionId, err.message());
                 scheduleReconnect();

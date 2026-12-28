@@ -25,16 +25,19 @@ import java.util.Set;
  * @param preparedSlots slots durably recorded as prepared
  * @param committedSlots slots durably recorded as committed
  * @param error last transition error, or null when no error has been recorded
+ * @param priorRole the node role and upstream the transition started from, so that an abort restores them;
+ *                  null for a state written before the prior role was recorded
  */
 public record RoleTransitionState(long epoch,
-                                  @NotNull TargetRole targetRole,
-                                  @NotNull Phase phase,
-                                  @NotNull String upstreamHost,
-                                  int upstreamPort,
-                                  @NotNull Map<Short, BinlogTarget> binlogTargets,
-                                  @NotNull Set<Short> preparedSlots,
-                                  @NotNull Set<Short> committedSlots,
-                                  @Nullable String error) {
+                                   @NotNull TargetRole targetRole,
+                                   @NotNull Phase phase,
+                                   @NotNull String upstreamHost,
+                                   int upstreamPort,
+                                   @NotNull Map<Short, BinlogTarget> binlogTargets,
+                                   @NotNull Set<Short> preparedSlots,
+                                   @NotNull Set<Short> committedSlots,
+                                   @Nullable String error,
+                                   @Nullable PriorRole priorRole) {
     public RoleTransitionState {
         binlogTargets = Map.copyOf(binlogTargets);
         preparedSlots = Set.copyOf(preparedSlots);
@@ -58,12 +61,40 @@ public record RoleTransitionState(long epoch,
     }
 
     /**
+     * The node role a transition started from, so that an abort restores it.
+     *
+     * @param role role before the transition
+     * @param upstreamHost upstream master host when the role was {@link TargetRole#SLAVE}, or an empty string
+     * @param upstreamPort upstream master port when the role was {@link TargetRole#SLAVE}, or zero
+     */
+    public record PriorRole(@NotNull TargetRole role, @NotNull String upstreamHost, int upstreamPort) {
+    }
+
+    /**
      * Immutable promotion rebase position captured when the transition epoch begins.
      *
      * @param fileIndex binlog file index
      * @param offset binlog byte offset
      */
     public record BinlogTarget(int fileIndex, long offset) {
+    }
+
+    /**
+     * Creates a transition in the {@link Phase#PREPARING} phase without a recorded prior role.
+     *
+     * @param epoch transition identifier
+     * @param targetRole desired node role
+     * @param upstreamHost upstream host for demotion
+     * @param upstreamPort upstream port for demotion
+     * @param binlogTargets immutable promotion target by slot
+     * @return the initial transition state
+     */
+    public static @NotNull RoleTransitionState begin(long epoch,
+                                                       @NotNull TargetRole targetRole,
+                                                       @NotNull String upstreamHost,
+                                                       int upstreamPort,
+                                                       @NotNull Map<Short, BinlogTarget> binlogTargets) {
+        return begin(epoch, targetRole, upstreamHost, upstreamPort, binlogTargets, null);
     }
 
     /**
@@ -74,15 +105,17 @@ public record RoleTransitionState(long epoch,
      * @param upstreamHost upstream host for demotion
      * @param upstreamPort upstream port for demotion
      * @param binlogTargets immutable promotion target by slot
+     * @param priorRole the node role and upstream the transition starts from
      * @return the initial transition state
      */
     public static @NotNull RoleTransitionState begin(long epoch,
-                                                      @NotNull TargetRole targetRole,
-                                                      @NotNull String upstreamHost,
-                                                      int upstreamPort,
-                                                      @NotNull Map<Short, BinlogTarget> binlogTargets) {
+                                                       @NotNull TargetRole targetRole,
+                                                       @NotNull String upstreamHost,
+                                                       int upstreamPort,
+                                                       @NotNull Map<Short, BinlogTarget> binlogTargets,
+                                                       @Nullable PriorRole priorRole) {
         return new RoleTransitionState(epoch, targetRole, Phase.PREPARING, upstreamHost, upstreamPort,
-                binlogTargets, Set.of(), Set.of(), null);
+                binlogTargets, Set.of(), Set.of(), null, priorRole);
     }
 
     /**
@@ -91,7 +124,7 @@ public record RoleTransitionState(long epoch,
      */
     public @NotNull RoleTransitionState withPhase(@NotNull Phase nextPhase) {
         return new RoleTransitionState(epoch, targetRole, nextPhase, upstreamHost, upstreamPort,
-                binlogTargets, preparedSlots, committedSlots, error);
+                binlogTargets, preparedSlots, committedSlots, error, priorRole);
     }
 
     /**
@@ -102,7 +135,7 @@ public record RoleTransitionState(long epoch,
         var updated = new HashSet<>(preparedSlots);
         updated.add(slot);
         return new RoleTransitionState(epoch, targetRole, phase, upstreamHost, upstreamPort,
-                binlogTargets, updated, committedSlots, error);
+                binlogTargets, updated, committedSlots, error, priorRole);
     }
 
     /**
@@ -113,7 +146,7 @@ public record RoleTransitionState(long epoch,
         var updated = new HashSet<>(committedSlots);
         updated.add(slot);
         return new RoleTransitionState(epoch, targetRole, phase, upstreamHost, upstreamPort,
-                binlogTargets, preparedSlots, updated, error);
+                binlogTargets, preparedSlots, updated, error, priorRole);
     }
 
     /**
@@ -123,7 +156,7 @@ public record RoleTransitionState(long epoch,
      */
     public @NotNull RoleTransitionState withError(@NotNull Phase failedPhase, @NotNull String message) {
         return new RoleTransitionState(epoch, targetRole, failedPhase, upstreamHost, upstreamPort,
-                binlogTargets, preparedSlots, committedSlots, message);
+                binlogTargets, preparedSlots, committedSlots, message, priorRole);
     }
 
     /** Atomic JSON store rooted in the persistence directory. */

@@ -2,9 +2,13 @@ package io.velo.repl.v2
 
 import io.activej.bytebuf.ByteBuf
 import io.activej.config.Config
+import io.activej.eventloop.Eventloop
 import io.velo.*
 import io.velo.acl.AclUsers
 import io.velo.persist.BigStringFiles
+import io.velo.persist.Consts
+import io.velo.persist.LocalPersist
+import io.velo.persist.LocalPersistTest
 import io.velo.persist.OneSlot
 import io.velo.persist.Wal
 import io.velo.repl.ReplContent
@@ -172,6 +176,14 @@ class UpstreamSessionTest extends Specification {
         }
         dir.mkdirs()
         dictMap.initDictMap(dir)
+    }
+
+    /** A TCP port nothing listens on: reserved, then released. */
+    private static int freeClosedPort() {
+        def ss = new ServerSocket(0)
+        int port = ss.getLocalPort()
+        ss.close()
+        return port
     }
 
     static class InMemoryCheckpointStore implements UpstreamSession.CheckpointStore {
@@ -960,6 +972,258 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
+    def 'test a cancelled parked FETCH is RETRYABLE: idle eviction, an aborted failover and a slot release re-handshake, a completed demotion ends in NOT_SERVING'() {
+        given: 'a real master slot (the production registry wiring) and one caught-up replica long-polling on it'
+        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId((short) 0, Thread.currentThread().threadId())
+        def masterSlot = localPersist.oneSlot((short) 0)
+        masterSlot.setSlotWorkerEventloop(Eventloop.builder().withCurrentThread().build())
+        def registry = masterSlot.downstreamRegistry
+        def masterTimers = new FakeTimerScheduler()
+        def closedCount = new AtomicInteger(0)
+        def slaveSlot = createIsolatedSlot('cancelled_fetch_slave')
+        def transport = new InMemoryTransport()
+        def timers = new FakeTimerScheduler()
+        def replica = new UpstreamSession(
+                slaveSlot, (short) 2, '127.0.0.1', 7379, '127.0.0.1:7380',
+                transport, new InMemoryCheckpointStore(), timers,
+                501L, DictMap.getInstance(), null, { closedCount.incrementAndGet() },
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        def link = new InMemoryLink(replica, transport, registry, masterTimers)
+        replica.start()
+        link.pumpAll()
+        assert replica.state() == UpstreamSession.State.STREAMING
+        assert registry.pendingFetchCount() == 1
+
+        when: '1. the replica stalls past the 30 s idle timeout (OneSlot doTask -> evictStaleSessions) with its FETCH parked and its TCP connection open'
+        Thread.sleep(5)
+        int evicted = registry.evictStaleSessions(0)
+
+        then: 'the parked FETCH is answered with the retryable code, not the fatal one: the slot is still served'
+        evicted == 1
+        registry.sessionCount() == 0
+        link.serverToClient.peek().type == ReplMessageType.ERROR
+        def evictErr = ErrorPayload.decode(link.serverToClient.peek().payloadBytes)
+        evictErr.code() == ReplErrorCode.RETRYABLE
+        evictErr.message() == 'Fetch cancelled'
+        masterSlot.isServingSlotForDownstream()
+
+        when: 'the stalled replica resumes and reads the reply'
+        link.pumpAll()
+
+        then: 'it is not closed for good: one reconnect is scheduled and the close callback did not fire'
+        replica.state() == UpstreamSession.State.STREAMING
+        timers.activeTimers().size() == 1
+        closedCount.get() == 0
+        !slaveSlot.isCanRead()
+
+        when: 'the reconnect fires and the link is pumped'
+        timers.activeTimers().last().fire()
+        link.pumpAll()
+
+        then: 'the replica re-handshakes incrementally and long-polls again'
+        replica.state() == UpstreamSession.State.STREAMING
+        registry.pendingFetchCount() == 1
+        replica.replId() == masterSlot.seqBinlog.replId()
+
+        when: 'a write lands on the master'
+        masterSlot.seqBinlog.append(makeWalPut('k:after_eviction', 1L, 'v1').toRecord())
+        link.pumpAll()
+
+        then: 'it wakes the parked FETCH and is applied - the link resumed, no resync'
+        readCvFromSlot(slaveSlot, 'k:after_eviction')?.getCompressedData() == 'v1'.getBytes(StandardCharsets.UTF_8)
+        replica.isCaughtUp()
+        slaveSlot.isCanRead()
+
+        when: '2. FAILOVER demotes this caught-up slot (fence, binlog off, closeAll - FGroup.failover) and then aborts on another slot (fence lifted, binlog back on)'
+        masterSlot.setReadonly(true)
+        masterSlot.dynConfig.setBinlogOn(false)
+        registry.closeAll()
+        def failoverErr = ErrorPayload.decode(link.serverToClient.peek().payloadBytes)
+        masterSlot.setReadonly(false)
+        masterSlot.dynConfig.setBinlogOn(true)
+
+        then: 'the parked FETCH got the retryable code while the slot keeps being served'
+        link.serverToClient.peek().type == ReplMessageType.ERROR
+        failoverErr.code() == ReplErrorCode.RETRYABLE
+        failoverErr.message() == 'Fetch cancelled'
+        masterSlot.isServingSlotForDownstream()
+
+        when: 'the reply reaches the replica, then the reconnect fires'
+        link.pumpAll()
+        timers.activeTimers().last().fire()
+        link.pumpAll()
+
+        then: 'it re-handshakes and is served again - not CLOSED with the slot orphaned'
+        replica.state() == UpstreamSession.State.STREAMING
+        closedCount.get() == 0
+        registry.pendingFetchCount() == 1
+
+        when: '4. the slot is released (LocalPersist.releaseOneSlot -> closeReplicationForRelease) while the replica is parked'
+        masterSlot.closeReplicationForRelease()
+        def releaseErr = ErrorPayload.decode(link.serverToClient.peek().payloadBytes)
+
+        then: 'retryable as well: the terminal answer is the next HELLO\'s to give, not a cancelled fetch\'s'
+        link.serverToClient.peek().type == ReplMessageType.ERROR
+        releaseErr.code() == ReplErrorCode.RETRYABLE
+        releaseErr.message() == 'Fetch cancelled'
+        registry.sessionCount() == 0
+
+        when: 'the replica reads it and the reconnect fires'
+        link.pumpAll()
+        timers.activeTimers().last().fire()
+
+        then: 'it re-handshakes (the released slot\'s router answers the HELLO; here the cluster is disabled, so the registry object still serves)'
+        replica.state() == UpstreamSession.State.HANDSHAKING
+        closedCount.get() == 0
+        link.pumpAll()
+        replica.state() == UpstreamSession.State.STREAMING
+        registry.pendingFetchCount() == 1
+
+        when: '3. REPLICAOF demotes the node: prepareForSlaveRole fences the slot and closes its replicas, commitAsSlaveRole attaches the new upstream'
+        masterSlot.prepareForSlaveRole()
+        def demoteErr = ErrorPayload.decode(link.serverToClient.peek().payloadBytes)
+        masterSlot.commitAsSlaveRole('127.0.0.1', freeClosedPort())
+        link.pumpAll()
+        timers.activeTimers().last().fire()
+        link.pumpOne()
+
+        then: 'the parked FETCH was retryable; the replica re-handshakes and the demoted node - still catching up with its own new master - asks it to wait, not to go away'
+        demoteErr.code() == ReplErrorCode.RETRYABLE
+        demoteErr.message() == 'Fetch cancelled'
+        !masterSlot.isServingSlotForDownstream()
+        link.serverToClient.peek().type == ReplMessageType.ERROR
+        def waitErr = ErrorPayload.decode(link.serverToClient.peek().payloadBytes)
+        waitErr.code() == ReplErrorCode.RETRYABLE
+        waitErr.message() == 'Slot 0 is not serving yet'
+
+        when: 'the reply reaches the replica'
+        link.pumpAll()
+
+        then: 'it waits for the demoted node - still handshaking, not closed'
+        replica.state() == UpstreamSession.State.HANDSHAKING
+        closedCount.get() == 0
+        timers.activeTimers().size() == 1
+
+        when: 'the demoted node catches up with its new master (a caught-up upstream is attached) and the replica retries its HELLO'
+        masterSlot.getUpstreamSession().close()
+        def upstreamSlot = createIsolatedSlot('demoted_upstream_fixture')
+        def upstreamTimers = new FakeTimerScheduler()
+        def caughtUpUpstream = new UpstreamSession(
+                upstreamSlot, (short) 2, '127.0.0.1', 7379, '127.0.0.1:7381',
+                new InMemoryTransport(), new InMemoryCheckpointStore(), upstreamTimers,
+                502L, DictMap.getInstance(), null, null,
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        caughtUpUpstream.start()
+        caughtUpUpstream.onMessage(502L, ReplMessageType.HI,
+                new HiPayload(HiMode.INCREMENTAL, 77L, 10L, 10L, false, true).encode())
+        caughtUpUpstream.onMessage(502L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(77L, 10L, 10L, false, true, new byte[0]).encode())
+        assert caughtUpUpstream.isCaughtUp()
+        masterSlot.setUpstreamSession(caughtUpUpstream)
+        timers.activeTimers().last().fire()
+        link.pumpOne()
+
+        then: 'the demoted node no longer serves the slot, so the HELLO gets the designed terminal answer'
+        !masterSlot.isServingSlotForDownstream()
+        link.serverToClient.peek().type == ReplMessageType.ERROR
+        def terminalErr = ErrorPayload.decode(link.serverToClient.peek().payloadBytes)
+        terminalErr.code() == ReplErrorCode.NOT_SERVING
+        terminalErr.message() == 'Slot 0 is not serving'
+
+        when: 'the terminal answer reaches the replica'
+        link.pumpAll()
+
+        then: 'it closes for good - no reconnect, the close callback fired once, reads are closed'
+        replica.state() == UpstreamSession.State.CLOSED
+        timers.activeTimers().isEmpty()
+        closedCount.get() == 1
+        !slaveSlot.isCanRead()
+
+        cleanup:
+        replica.cleanUp()
+        caughtUpUpstream?.cleanUp()
+        upstreamSlot?.cleanUp()
+        slaveSlot.cleanUp()
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test prepareForSlaveRole closes the upstream so late frames from the old master can neither reopen reads nor re-enter a snapshot'() {
+        given: 'a slot that is a caught-up, readable slave of A through a fixture-driven upstream session installed like attachUpstream installs one'
+        def slaveSlot = createIsolatedSlot('prepare_closes_upstream')
+        def transport = new InMemoryTransport()
+        def timers = new FakeTimerScheduler()
+        def closedCount = new AtomicInteger(0)
+        def session = new UpstreamSession(
+                slaveSlot, SLOT_NUMBER, '127.0.0.1', 7379, '127.0.0.1:7380',
+                transport, new InMemoryCheckpointStore(), timers,
+                555L, DictMap.getInstance(), null, { closedCount.incrementAndGet() },
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        slaveSlot.setUpstreamSession(session)
+        session.start()
+        session.onMessage(555L, ReplMessageType.HI,
+                new HiPayload(HiMode.INCREMENTAL, 777L, 10L, 10L, false, true).encode())
+        session.onMessage(555L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(777L, 10L, 10L, false, true, new byte[0]).encode())
+        def kept = makeStringCv('k:kept', 1L, 'kept'.getBytes(StandardCharsets.UTF_8))
+        slaveSlot.put('k:kept', KeyHash.bucketIndex(kept.getKeyHash()), kept)
+
+        expect: 'STREAMING, caught up, readable'
+        session.state() == UpstreamSession.State.STREAMING
+        session.isCaughtUp()
+        slaveSlot.isAsSlave()
+        slaveSlot.isCanRead()
+        readCvFromSlot(slaveSlot, 'k:kept') != null
+
+        when: 'REPLICAOF B prepares the slot for the slave role'
+        slaveSlot.prepareForSlaveRole()
+        int outboundAfterPrepare = transport.outbound.size()
+
+        then: 'the upstream to A is closed and cleared, mirroring prepareForMasterRole, and reads are closed'
+        !slaveSlot.isAsSlave()
+        slaveSlot.upstreamSession == null
+        session.state() == UpstreamSession.State.CLOSED
+        closedCount.get() == 1
+        slaveSlot.isReadonly()
+        !slaveSlot.isCanRead()
+
+        when: 'a late idle-heartbeat FETCH_BATCH from A arrives on the old session'
+        session.onMessage(555L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(777L, 10L, 10L, false, true, new byte[0]).encode())
+
+        then: 'it is ignored: reads stay closed on the slot being handed over, and the dead session sends nothing'
+        !slaveSlot.isCanRead()
+        session.state() == UpstreamSession.State.CLOSED
+        transport.outbound.size() == outboundAfterPrepare
+
+        when: 'the old master is also mid-handshake with a replacing session of this slot (HELLO in flight) when the prepare runs'
+        def transport2 = new InMemoryTransport()
+        def session2 = new UpstreamSession(
+                slaveSlot, SLOT_NUMBER, '127.0.0.1', 7379, '127.0.0.1:7380',
+                transport2, new InMemoryCheckpointStore(), new FakeTimerScheduler(),
+                556L, DictMap.getInstance(), null, null,
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        slaveSlot.setUpstreamSession(session2)
+        session2.start()
+        assert session2.state() == UpstreamSession.State.HANDSHAKING && session2.isInFlightRequest()
+        slaveSlot.prepareForSlaveRole()
+        session2.onMessage(556L, ReplMessageType.HI,
+                new HiPayload(HiMode.FULL_SNAPSHOT, 777L, 10L, 10L, false, true).encode())
+
+        then: 'that session was closed by the prepare too, so the late HI cannot re-enter SNAPSHOT and flush the slot mid-transition'
+        session2.state() == UpstreamSession.State.CLOSED
+        !slaveSlot.isAsSlave()
+        readCvFromSlot(slaveSlot, 'k:kept') != null
+        transport2.outbound.count { it.type == ReplMessageType.SNAPSHOT_NEXT } == 0
+
+        cleanup:
+        session.cleanUp()
+        session2.cleanUp()
+        slaveSlot.cleanUp()
+    }
+
     def 'test big string IOException and incomplete chunk during FETCH_BATCH abort cleanly without advancing LSN'() {
         given:
         def slaveSlot = createIsolatedSlot('big_err_slave')
@@ -1653,6 +1917,127 @@ class UpstreamSessionTest extends Specification {
         downstreamSlot.cleanUp()
         targetSlot.cleanUp()
         sourceSlot.cleanUp()
+    }
+
+    def 'test an un-parked downstream session from before a rebase is not counted as caught up and its stale FETCH answers REPLID_MISMATCH'() {
+        given: 'Source <- Target (dual role, relayBinlog = its own slot binlog) <- Downstream; Target uses its REAL slot-owned registry'
+        def sourceSlot = createIsolatedSlot('stale_session_source')
+        def targetSlot = createIsolatedSlot('stale_session_target')
+        def downstreamSlot = createIsolatedSlot('stale_session_downstream')
+        def sourceBinlog = createBinlog('stale_session_source_binlog', 1024 * 1024L, 4, 3500L)
+        def targetBinlog = targetSlot.seqBinlog
+        def sourceRegistry = new DownstreamRegistry(
+                sourceSlot, sourceBinlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { 1000L } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        def targetRegistry = targetSlot.downstreamRegistry
+
+        and: 'Target has ~100 KiB of its own pre-migration binlog history'
+        for (int i = 0; i < 50; i++) {
+            targetBinlog.append(makeWalPut("pre:$i", 100L + i, 'p' * 2000).toRecord())
+        }
+        long targetReplId0 = targetBinlog.replId()
+        def srcKey = 'k:from_source'
+        def srcCv = makeStringCv(srcKey, 10L, 'source-val'.getBytes(StandardCharsets.UTF_8))
+        sourceSlot.put(srcKey, KeyHash.bucketIndex(srcCv.getKeyHash()), srcCv)
+
+        and: 'Downstream connects to Target'
+        def downstreamTransport = new InMemoryTransport()
+        def downstreamTimers = new FakeTimerScheduler()
+        def targetMasterTimers = new FakeTimerScheduler()
+        def downstream = new UpstreamSession(
+                downstreamSlot, SLOT_NUMBER, '127.0.0.1', 7380, '10.0.0.2:1',
+                downstreamTransport, new InMemoryCheckpointStore(), downstreamTimers,
+                902L, DictMap.getInstance(), null, null,
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        def link2 = new InMemoryLink(downstream, downstreamTransport, targetRegistry, targetMasterTimers)
+
+        when: 'Downstream full-snapshots, catches up, its long-poll expires and it has queued - but not yet sent - its next FETCH'
+        downstream.start()
+        link2.pumpAll()
+        targetMasterTimers.lastActive().fire()
+        link2.pumpOne()
+        long ackedBefore = targetRegistry.getSession(902L).ackedLsn()
+
+        then: 'the session is incrementally caught up on the OLD stream with NO parked waiter'
+        downstream.state() == UpstreamSession.State.STREAMING
+        downstream.isCaughtUp()
+        downstreamTransport.outbound.size() == 1
+        downstreamTransport.outbound.peek().type == ReplMessageType.FETCH
+        targetRegistry.pendingFetchCount() == 0
+        ackedBefore > 100 * 1024L
+
+        when: 'Target imports the full snapshot from Source; UpstreamSession.handleSnapshotData(done) rebases relayBinlog (= the slot binlog)'
+        def targetTransport = new InMemoryTransport()
+        def targetSlaveTimers = new FakeTimerScheduler()
+        def sourceMasterTimers = new FakeTimerScheduler()
+        def targetUpstream = new UpstreamSession(
+                targetSlot, SLOT_NUMBER, '127.0.0.1', 7379, '10.0.0.1:1',
+                targetTransport, new InMemoryCheckpointStore(), targetSlaveTimers,
+                901L, DictMap.getInstance(), targetBinlog, null,
+                128 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        def link1 = new InMemoryLink(targetUpstream, targetTransport, sourceRegistry, sourceMasterTimers)
+        targetUpstream.start()
+        link1.pumpAll()
+        targetBinlog.append(makeWalPut('k:after_rebase', 1000L, 'n' * 64).toRecord())
+        long newHead = targetBinlog.headLsn()
+
+        then: 'the binlog is rebased under a new replId while the Downstream session object is still registered with its stale ackedLsn'
+        targetUpstream.state() == UpstreamSession.State.STREAMING
+        targetBinlog.replId() != targetReplId0
+        newHead < ackedBefore
+        targetRegistry.getSession(902L) != null
+        targetRegistry.getSession(902L).isInSnapshot() == false
+        targetRegistry.getSession(902L).ackedLsn() == ackedBefore
+        link2.serverToClient.isEmpty()
+
+        when: 'a client issues WAIT / the cluster cutover gate runs (the only production consumers of the catch-up state)'
+        def replicas = targetRegistry.replicasAtOrAbove(newHead)
+        boolean allCaughtUp = targetSlot.downstreamAllCaughtUp()
+
+        then: 'the stale session - acked on the OLD replId - is neither a caught-up replica nor caught up for the gate'
+        replicas.isEmpty()
+        targetSlot.hasDownstream()
+        !allCaughtUp
+
+        when: 'the NEW stream grows past the stale fromLsn and the withheld FETCH(fromLsn = stale ackedLsn) finally arrives'
+        targetBinlog.append(makeWalPut('k:after_rebase_big', 1001L, 'y' * 200_000).toRecord())
+        long head2 = targetBinlog.headLsn()
+        def ackFired = new AtomicInteger(0)
+        def ackListener = targetRegistry.registerAckListener({ ackFired.incrementAndGet() } as Runnable)
+        link2.pumpOne()
+
+        then: 'it answers REPLID_MISMATCH - the replica re-handshakes - and neither acks the stale LSN nor reads the new binlog at a mid-record offset'
+        head2 > ackedBefore
+        link2.serverToClient.peek().type == ReplMessageType.ERROR
+        def err = ErrorPayload.decode(link2.serverToClient.peek().payloadBytes)
+        err.code() == ReplErrorCode.REPLID_MISMATCH
+        ackFired.get() == 0
+        targetRegistry.getSession(902L) == null
+        ackListener.cancel()
+
+        when: 'the reply reaches Downstream and both links are pumped to completion (REPLID_MISMATCH re-handshakes at once: no replica timer to fire)'
+        link2.pumpAll()
+        4.times {
+            link1.pumpAll()
+            link2.pumpAll()
+            [sourceMasterTimers, targetMasterTimers].each { t -> t.activeTimers()*.fire() }
+        }
+
+        then: 'Downstream converged to the new replId through a full snapshot - at the new head, with the Source key - and counts as caught up again'
+        downstream.state() == UpstreamSession.State.STREAMING
+        downstream.isCaughtUp()
+        downstream.replId() == targetBinlog.replId()
+        downstream.appliedLsn() == targetBinlog.headLsn()
+        readCvFromSlot(downstreamSlot, srcKey)?.getCompressedData() == 'source-val'.getBytes(StandardCharsets.UTF_8)
+        targetSlot.downstreamAllCaughtUp()
+
+        cleanup:
+        ackListener?.cancel()
+        downstream.cleanUp()
+        targetUpstream.cleanUp()
+        sourceRegistry.cleanUp()
+        sourceBinlog.cleanUp()
+        [sourceSlot, targetSlot, downstreamSlot]*.cleanUp()
     }
 
     def 'test mid-batch incomplete big-string chunk before BIG_STRING_REF aborts without writing slot or relayBinlog'() {

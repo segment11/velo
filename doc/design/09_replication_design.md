@@ -83,6 +83,7 @@ Every physical [`OneSlot`](../../src/main/java/io/velo/persist/OneSlot.java) is 
 | `3` | `REPLID_MISMATCH` | Master `replId` changed (e.g., promotion or post-snapshot rebase) | Clear saved checkpoint → `HANDSHAKING` → `FULL_SNAPSHOT`. |
 | `4` | `NOT_SERVING` | Slot is uninitialized or `isServingSlotForDownstream() == false` | Transition to `CLOSED`. |
 | `5` | `INTERNAL` | Unexpected server-side error | Reconnect with capped exponential backoff. |
+| `6` | `RETRYABLE` | Transient: the slot is not served *yet* (a migration target still catching up), the session is unknown (a registration race), or a parked `FETCH` was cancelled (the registry was closed by a failover, a demotion prepare or a slot release, or the session was evicted while idle — bug 100.3) | Re-handshake with backoff. A cancelled fetch is never the terminal answer: the next `HELLO` carries it (`NOT_SERVING`) when the slot really stopped being served. |
 
 ---
 
@@ -194,12 +195,12 @@ Transient network errors, request timeouts, or I/O failures schedule reconnect w
 
 [`DownstreamRegistry`](../../src/main/java/io/velo/repl/v2/DownstreamRegistry.java) manages all replicas connected to a slot:
 
-- **Session identity:** Stored in `Map<Long, DownstreamSession>` keyed strictly by `sessionId`.
+- **Session identity:** Stored in `Map<Long, DownstreamSession>` keyed strictly by `sessionId`. A session is bound to the `replId` of its `HELLO` (`DownstreamSession.replId()`): its `ackedLsn` is an offset in *that* stream. After a rebase the stale session is no longer a caught-up replica (`replicasAtOrAbove`, `OneSlot.downstreamAllCaughtUp()`) until it re-handshakes, and its next `FETCH` is answered `ERROR(REPLID_MISMATCH)` instead of being taken as an acknowledgement or read at a mid-record offset (bug 100.2).
 - **`HELLO` validation:** Checks `isServingSlotForDownstream()` (`NOT_SERVING`), `slotNumber` & `bucketsPerSlot` (`INCOMPATIBLE`), and chooses `HiMode.INCREMENTAL` iff `savedReplId == binlog.replId()` and `savedLsn >= binlog.earliestLsn()` and `savedLsn <= binlog.headLsn()`; otherwise returns `HiMode.FULL_SNAPSHOT` with a fresh `SnapshotReader`.
 - **Two-path `FETCH` handling (`HandleResult`):**
   1. Updates `session.ackedLsn = fromLsn` and immediately wakes any `WAIT` listeners satisfied by the new `ackedLsn`.
   2. Rejects `fromLsn < binlog.earliestLsn()` with `ERROR(LSN_EXPIRED)` or `fromLsn > binlog.headLsn()` with `ERROR(INCOMPATIBLE)`.
-  3. **Fast path (`SyncResult`):** When `fromLsn < binlog.headLsn()`, reads complete records from `SeqBinlog`, expands any `BIG_STRING_REF` records inline into `WireBigChunkItem` + `WireRecordItem`, and returns synchronously with zero `CompletableFuture` / `AsyncReply` allocation.
+  3. **Fast path (`SyncResult`):** When `fromLsn < binlog.headLsn()`, reads complete records from `SeqBinlog`, expands any `BIG_STRING_REF` records inline into `WireBigChunkItem` + `WireRecordItem`, and returns synchronously with zero `CompletableFuture` / `AsyncReply` allocation. The byte budget (`maxBytes`, 1 MiB by default) is enforced on the **expanded** wire size as well as on the on-disk read: a `BIG_STRING_REF` is ~100 B on disk but up to 1 MiB on the wire, so the batch stops before the record whose unit (one `BIG_STRING_REF` with all of its chunks) would push it past the budget, the first unit always goes in, and `nextLsn` is recomputed over the on-disk bytes of the included records only (bug 100.1 — an unbounded expansion stalled a replica behind ~50 big strings for good).
   4. **Long-poll path (`DeferredResult`):** When `fromLsn == binlog.headLsn()` and `waitMs > 0`, parks a `PendingFetch` waiter on `SeqBinlog` with a slot-eventloop timer. `SeqBinlog.append(...)` wakes it immediately; timer expiry returns an empty `FETCH_BATCH` heartbeat; `SeqBinlog.rebase(...)` completes it with `ERROR(REPLID_MISMATCH)`.
 - **Immediate teardown:** `BYE` or socket disconnect (`onDisconnect(sessionId)`) immediately cancels any parked `PendingFetch`, drops any `SnapshotReader`, and removes `sessionId` from the registry — no 60-second reaper delay.
 - **Event-driven `WAIT` ([`WGroup`](../../src/main/java/io/velo/command/WGroup.java)):** The net worker keeps a
@@ -234,10 +235,10 @@ PREPARING ──▶ PREPARED ──▶ COMMITTING ──▶ STABLE (file cleared
 ```
 
 1. **Validate & Fence:** Rejects self-address (`isSelfAddress`), concurrent transitions, or opposite-direction transitions when `FAILED_FENCED`. Sets node-wide write fencing (`localPersist.setRoleTransitionWriteFenced(true)`).
-2. **Prepare phase (`PREPARING → PREPARED`):** Executes per-slot on each slot worker thread (`prepareSlotForMaster` detaches upstream while staying readonly; `prepareSlotForSlave` closes downstream sessions and marks readonly/unreadable). Any prepare failure aborts, rolls back prepared slots (`rollbackSlotOnAbort`), lifts the write fence, and restores `masterFailoverState = "no-failover"`.
+2. **Prepare phase (`PREPARING → PREPARED`):** Executes per-slot on each slot worker thread (`prepareSlotForMaster` detaches upstream while staying readonly; `prepareSlotForSlave` closes the existing upstream session *and* the downstream sessions and marks readonly/unreadable — on a retarget (`SLAVE A → SLAVE B`) the session to A must not keep mutating the slot or flip `canRead` back on mid-transition, and its checkpoint is kept so an abort re-attaches it incrementally, bug 100.5). Any prepare failure aborts, rolls back prepared slots (`rollbackSlotOnAbort`), lifts the write fence, and restores `masterFailoverState = "no-failover"`. `begin` records what the transition started from (`RoleTransitionState.priorRole`: the node role and, for a slave, its upstream) and the rollback restores *that*: an aborted `SLAVE A → SLAVE B` retarget leaves the node a slave of A (the prepared slot is re-attached to A with its checkpoint intact, so it resumes incrementally) instead of a writable master; a state file from an older build carries no prior role and keeps the previous behaviour (bug 100.4).
 3. **Commit phase (`COMMITTING → STABLE`):** Executes per-slot (`commitSlotAsMaster` rebases `SeqBinlog` with the epoch's immutable `newReplId` and enables reads/writes; `commitSlotAsSlave` attaches the new `UpstreamSession` with `binlogOn = false`). On full convergence, clears `role-transition.json`, lifts the write fence, and sets `masterFailoverState = "no-failover"`.
 4. **Crash recovery (`recoverOnStartup`):** On restart, if `role-transition.json` exists:
-   - `PREPARING` → aborts cleanly and rolls back.
+   - `PREPARING` → aborts cleanly and rolls back — the slots *and* the node role, from the recorded `priorRole` (the node boots as `MASTER`, so without the record an interrupted promotion left `role() == MASTER` over slots that stayed readonly with no upstream, and an interrupted retarget left a master flag over slave slots).
    - `PREPARED` / `COMMITTING` → resumes and finishes committing all remaining slots idempotently using the persisted epoch targets.
    - `FAILED_FENCED` → keeps the node write-fenced until an operator or Sentinel retries the same target role.
 

@@ -1005,6 +1005,17 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     MetaChunkSegmentIndex metaChunkSegmentIndex;
 
     /**
+     * Seeds the persisted upstream replication checkpoint. Test only.
+     *
+     * @param replId     replication stream ID
+     * @param appliedLsn last fully applied LSN
+     */
+    @TestOnly
+    public void setUpstreamCheckpointForTest(long replId, long appliedLsn) {
+        metaChunkSegmentIndex.setUpstreamCheckpoint(replId, appliedLsn);
+    }
+
+    /**
      * Returns the current chunk write segment index. Visible for testing.
      *
      * @return the current write segment index
@@ -2751,13 +2762,23 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
-     * Prepares this slot for demotion to slave: closes all downstream replica sessions,
-     * disables binlog logging, and marks the slot readonly and unreadable.
+     * Prepares this slot for demotion to slave: closes any upstream session, closes all downstream replica
+     * sessions, disables binlog logging, and marks the slot readonly and unreadable.
+     * <p>
+     * The upstream is closed like {@link #prepareForMasterRole()} closes it: on a retarget ({@code SLAVE A ->
+     * SLAVE B}) the session to A must not keep mutating the slot or flip {@code canRead} back on while the slot
+     * is fenced for the hand-over. Its checkpoint is kept, so an aborted transition re-attaches it and it
+     * resumes incrementally.
      *
      * @throws IOException if config persistence fails
      */
     public void prepareForSlaveRole() throws IOException {
         checkOwner();
+        var prev = this.upstreamSession;
+        this.upstreamSession = null;
+        if (prev != null) {
+            prev.close();
+        }
         if (dynConfig != null) {
             if (!isReadonly()) {
                 setReadonly(true);
@@ -2869,15 +2890,19 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
-     * @return true if every downstream replica has caught up (vacuously true when there is no downstream)
+     * @return true if every downstream replica has caught up (vacuously true when there is no downstream).
+     * A replica still registered under an older {@code replId} - the binlog was rebased after its HELLO -
+     * has acknowledged nothing of the current stream and is never caught up.
      */
     public boolean downstreamAllCaughtUp() {
         if (downstreamRegistry == null || seqBinlog == null) {
             return true;
         }
         long headLsn = seqBinlog.headLsn();
+        long currentReplId = seqBinlog.replId();
         for (var session : downstreamRegistry.sessionsSnapshot()) {
-            if (session.isInSnapshot() || headLsn - session.ackedLsn() > UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES) {
+            if (session.isInSnapshot() || session.replId() != currentReplId
+                    || headLsn - session.ackedLsn() > UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES) {
                 return false;
             }
         }

@@ -166,12 +166,15 @@ public class RoleController implements NeedCleanUp {
         void detachSlotUpstream(short slot);
 
         /**
-         * Performs best-effort cleanup on a prepared slot when a transition aborts before commit.
+         * Performs best-effort cleanup on a prepared slot when a transition aborts before commit: restores the
+         * slot to the role the transition started from.
          *
          * @param slot             slot index
          * @param failedTargetRole target role of the aborted transition
+         * @param priorRole        role and upstream recorded when the transition began, or null when unknown
          */
-        void rollbackSlotOnAbort(short slot, @NotNull RoleTransitionState.TargetRole failedTargetRole);
+        void rollbackSlotOnAbort(short slot, @NotNull RoleTransitionState.TargetRole failedTargetRole,
+                                 @Nullable RoleTransitionState.PriorRole priorRole);
 
         /**
          * Checks whether {@code (host, port)} refers to this node's own listen or announced address.
@@ -381,7 +384,8 @@ public class RoleController implements NeedCleanUp {
                                 if (!immediateDone) {
                                     long epoch = nextEpochLocked(pending);
                                     initialState = RoleTransitionState.begin(
-                                            epoch, RoleTransitionState.TargetRole.MASTER, "", 0, binlogTargets);
+                                            epoch, RoleTransitionState.TargetRole.MASTER, "", 0, binlogTargets,
+                                            currentPriorRole());
                                 }
                             }
                         }
@@ -496,7 +500,8 @@ public class RoleController implements NeedCleanUp {
                                 } else {
                                     long epoch = nextEpochLocked(pending);
                                     initialState = RoleTransitionState.begin(
-                                            epoch, RoleTransitionState.TargetRole.SLAVE, validHost, port, Map.of());
+                                            epoch, RoleTransitionState.TargetRole.SLAVE, validHost, port, Map.of(),
+                                            currentPriorRole());
                                 }
                             }
                         }
@@ -529,6 +534,8 @@ public class RoleController implements NeedCleanUp {
         short[] allSlots = null;
         RoleTransitionState loaded = null;
         short[] slotsToReattach = null;
+        String reattachHost = null;
+        int reattachPort = 0;
         boolean immediateDone = false;
         Exception immediateError = null;
 
@@ -559,18 +566,35 @@ public class RoleController implements NeedCleanUp {
                         lastEpoch = Math.max(lastEpoch, loaded.epoch());
                     }
 
-                    if (loaded == null || loaded.phase() == RoleTransitionState.Phase.ABORTED) {
+                    if (loaded == null) {
                         applyWriteFence(slotOps, allSlots, false);
                         masterFailoverState = NO_FAILOVER;
                         immediateDone = true;
+                    } else if (loaded.phase() == RoleTransitionState.Phase.ABORTED) {
+                        var priorRole = loaded.priorRole();
+                        applyPriorRoleState(priorRole);
+                        if (priorRole != null && priorRole.role() == RoleTransitionState.TargetRole.SLAVE) {
+                            reattachHost = priorRole.upstreamHost();
+                            reattachPort = priorRole.upstreamPort();
+                            slotsToReattach = slotsNotSlaveOf(slotOps, allSlots, reattachHost, reattachPort);
+                        }
+                        if (slotsToReattach != null && slotsToReattach.length > 0) {
+                            inProgress = true;
+                            applyWriteFence(slotOps, allSlots, true);
+                        } else {
+                            applyWriteFence(slotOps, allSlots, false);
+                            masterFailoverState = NO_FAILOVER;
+                            immediateDone = true;
+                        }
                     } else if (loaded.phase() == RoleTransitionState.Phase.STABLE) {
                         applyStableRoleState(loaded);
                         if (loaded.targetRole() == RoleTransitionState.TargetRole.SLAVE
                                 && loaded.upstreamHost() != null
                                 && !loaded.upstreamHost().isBlank()
                                 && loaded.upstreamPort() > 0) {
-                            slotsToReattach = slotsNotSlaveOf(
-                                    slotOps, allSlots, loaded.upstreamHost(), loaded.upstreamPort());
+                            reattachHost = loaded.upstreamHost();
+                            reattachPort = loaded.upstreamPort();
+                            slotsToReattach = slotsNotSlaveOf(slotOps, allSlots, reattachHost, reattachPort);
                         }
                         if (slotsToReattach != null && slotsToReattach.length > 0) {
                             inProgress = true;
@@ -601,9 +625,10 @@ public class RoleController implements NeedCleanUp {
         }
 
         var loadedState = Objects.requireNonNull(loaded);
-        if (loadedState.phase() == RoleTransitionState.Phase.STABLE) {
+        if (loadedState.phase() == RoleTransitionState.Phase.STABLE
+                || loadedState.phase() == RoleTransitionState.Phase.ABORTED) {
             reattachStableSlaveSlots(slotOps, allSlots, Objects.requireNonNull(slotsToReattach),
-                    loadedState.upstreamHost(), loadedState.upstreamPort(), cb);
+                    Objects.requireNonNull(reattachHost), reattachPort, cb);
             return;
         }
         if (loadedState.phase() == RoleTransitionState.Phase.PREPARING) {
@@ -990,17 +1015,19 @@ public class RoleController implements NeedCleanUp {
                                    @Nullable Consumer<Exception> cb) {
         final short[] preparedSlots;
         final RoleTransitionState.TargetRole failedTarget;
+        final RoleTransitionState.PriorRole priorRole;
         synchronized (transitionLock) {
             var current = Objects.requireNonNull(currentTransitionState);
             var combinedPrepared = new HashSet<Short>(current.preparedSlots());
             combinedPrepared.addAll(preparedInMemory);
             preparedSlots = toSortedSlotArray(allSlots, combinedPrepared);
             failedTarget = current.targetRole();
+            priorRole = current.priorRole();
         }
 
         var rollbackError = new AtomicReference<Exception>();
         dispatchOnSlots(slotOps, preparedSlots,
-                slot -> slotOps.rollbackSlotOnAbort(slot, failedTarget),
+                slot -> slotOps.rollbackSlotOnAbort(slot, failedTarget, priorRole),
                 rollbackError,
                 () -> {
                     var rbErr = rollbackError.get();
@@ -1020,6 +1047,7 @@ public class RoleController implements NeedCleanUp {
                             var aborted = current.withError(RoleTransitionState.Phase.ABORTED, formatError(cause));
                             transitionStore.save(aborted);
                             currentTransitionState = aborted;
+                            applyPriorRoleState(priorRole);
                             applyWriteFence(slotOps, allSlots, false);
                             masterFailoverState = prevFailoverState;
                             inProgress = false;
@@ -1081,10 +1109,15 @@ public class RoleController implements NeedCleanUp {
                                                        short[] allSlots,
                                                        @NotNull RoleTransitionState loaded,
                                                        @Nullable Consumer<Exception> cb) {
-        var preparedSlots = toSortedSlotArray(allSlots, loaded.preparedSlots());
+        var priorRole = loaded.priorRole();
+        // On a slave restart no slot holds an in-memory upstream session yet, so every slot not already
+        // attached to priorRole must be re-attached (mirroring Phase.STABLE startup), not only preparedSlots.
+        var slotsToRollback = priorRole != null && priorRole.role() == RoleTransitionState.TargetRole.SLAVE
+                ? slotsNotSlaveOf(slotOps, allSlots, priorRole.upstreamHost(), priorRole.upstreamPort())
+                : toSortedSlotArray(allSlots, loaded.preparedSlots());
         var rollbackError = new AtomicReference<Exception>();
-        dispatchOnSlots(slotOps, preparedSlots,
-                slot -> slotOps.rollbackSlotOnAbort(slot, loaded.targetRole()),
+        dispatchOnSlots(slotOps, slotsToRollback,
+                slot -> slotOps.rollbackSlotOnAbort(slot, loaded.targetRole(), priorRole),
                 rollbackError,
                 () -> {
                     var rbErr = rollbackError.get();
@@ -1099,6 +1132,8 @@ public class RoleController implements NeedCleanUp {
                                     "Aborted interrupted PREPARING transition on startup");
                             transitionStore.save(aborted);
                             currentTransitionState = aborted;
+                            // the node boots as MASTER: the role it had before the crash is only the recorded one
+                            applyPriorRoleState(priorRole);
                             applyWriteFence(slotOps, allSlots, false);
                             masterFailoverState = NO_FAILOVER;
                             inProgress = false;
@@ -1240,6 +1275,34 @@ public class RoleController implements NeedCleanUp {
         }
     }
 
+    /**
+     * The role a transition starts from, recorded so that an abort can restore it: the current node role
+     * and, for a slave, its upstream (a slave snapshot always carries its endpoint).
+     */
+    private @NotNull RoleTransitionState.PriorRole currentPriorRole() {
+        var snapshot = roleSnapshot;
+        var master = snapshot.masterEndpoint();
+        if (snapshot.role() == Role.SLAVE && master != null) {
+            return new RoleTransitionState.PriorRole(RoleTransitionState.TargetRole.SLAVE, master.host, master.port);
+        }
+        return new RoleTransitionState.PriorRole(RoleTransitionState.TargetRole.MASTER, "", 0);
+    }
+
+    /**
+     * Restores the node role a transition started from, after the transition aborted. Nothing to restore
+     * for a state written before the prior role was recorded.
+     */
+    private void applyPriorRoleState(@Nullable RoleTransitionState.PriorRole priorRole) {
+        if (priorRole == null) {
+            return;
+        }
+        if (priorRole.role() == RoleTransitionState.TargetRole.MASTER) {
+            roleSnapshot = new RoleSnapshot(Role.MASTER, null);
+        } else {
+            roleSnapshot = new RoleSnapshot(Role.SLAVE, new HostAndPort(priorRole.upstreamHost(), priorRole.upstreamPort()));
+        }
+    }
+
     private @Nullable RoleTransitionState loadPendingStateLocked(@NotNull RoleTransitionState.Store transitionStore)
             throws IOException {
         if (currentTransitionState == null) {
@@ -1367,7 +1430,8 @@ public class RoleController implements NeedCleanUp {
                 state.binlogTargets(),
                 Set.of(),
                 state.committedSlots(),
-                state.error());
+                state.error(),
+                state.priorRole());
     }
 
     private static @NotNull RoleTransitionState clearErrorAndSetPhase(@NotNull RoleTransitionState state,
@@ -1381,7 +1445,8 @@ public class RoleController implements NeedCleanUp {
                 state.binlogTargets(),
                 state.preparedSlots(),
                 state.committedSlots(),
-                null);
+                null,
+                state.priorRole());
     }
 
     private static @NotNull String formatError(@NotNull Exception error) {

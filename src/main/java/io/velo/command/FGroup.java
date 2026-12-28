@@ -133,9 +133,13 @@ public class FGroup extends BaseCommand {
                         return new FailoverSlotResult(wasReadonly, "no slave");
                     }
 
-                    long headLsn = oneSlot.getSeqBinlog() != null ? oneSlot.getSeqBinlog().headLsn() : 0L;
+                    var binlog = oneSlot.getSeqBinlog();
+                    long headLsn = binlog != null ? binlog.headLsn() : 0L;
                     for (var ds : sessions) {
-                        if (ds.isInSnapshot() || ds.ackedLsn() < headLsn) {
+                        // a session registered before a rebase acknowledged nothing of the current stream,
+                        // whatever its ackedLsn (an offset of the old one) says
+                        boolean onOldStream = binlog != null && ds.replId() != binlog.replId();
+                        if (ds.isInSnapshot() || onOldStream || ds.ackedLsn() < headLsn) {
                             return new FailoverSlotResult(wasReadonly,
                                     "slave not catch up=" + ds.announceAddr() + ", headLsn=" + headLsn + ", ackedLsn=" + ds.ackedLsn());
                         }

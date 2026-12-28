@@ -65,4 +65,36 @@ class RoleTransitionStateTest extends Specification {
         cleanup:
         dir.deleteDir()
     }
+
+    def 'test the prior role is persisted with the transition, survives every update, and an older state file without it still loads'() {
+        given:
+        def dir = File.createTempDir('velo-role-transition-', '')
+        def store = new RoleTransitionState.Store(dir)
+        def prior = new RoleTransitionState.PriorRole(RoleTransitionState.TargetRole.SLAVE, '10.0.0.10', 7379)
+        def state = RoleTransitionState.begin(3L, RoleTransitionState.TargetRole.MASTER, '', 0, [:], prior)
+
+        when:
+        def updated = state.withPreparedSlot((short) 1).withCommittedSlot((short) 1).withPhase(RoleTransitionState.Phase.COMMITTING)
+        store.save(updated.withError(RoleTransitionState.Phase.ABORTED, 'boom'))
+        def loaded = store.load()
+
+        then:
+        updated.priorRole() == prior
+        loaded.priorRole() == prior
+        loaded.phase() == RoleTransitionState.Phase.ABORTED
+        RoleTransitionState.begin(4L, RoleTransitionState.TargetRole.MASTER, '', 0, [:]).priorRole() == null
+
+        when: 'a state file written by an older build carries no priorRole'
+        new File(dir, RoleTransitionState.Store.FILE_NAME).text =
+                '{"epoch":9,"targetRole":"SLAVE","phase":"PREPARING","upstreamHost":"h","upstreamPort":1,"binlogTargets":{},"preparedSlots":[1],"committedSlots":[],"error":null}'
+
+        then: 'it still loads, with nothing recorded to restore'
+        def old = store.load()
+        old.epoch() == 9L
+        old.priorRole() == null
+        old.preparedSlots() == [(short) 1] as Set
+
+        cleanup:
+        dir.deleteDir()
+    }
 }
