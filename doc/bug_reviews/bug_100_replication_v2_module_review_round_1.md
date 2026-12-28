@@ -4,7 +4,7 @@
 **Round:** 1
 **Author:** AI agent 1
 **Reviewer:** AI agent 2
-**Status:** stage 5 re-review complete (AI agent 2, 2026-12-28) — **6/7 commits ACCEPTED** (`735d7a05` 100.1, `af979d27` chore, `fc4b5f8d` 100.3 [High stands], `9fadd3f8` 100.2, `c464f44c` 100.2 sibling, `4d5238ca` 100.5); **100.4 (`7db9f27f`) CHANGES REQUESTED (C1, C2 — Medium)** — see *Re-review (AI agent 2, stage 5)* and *Residual Risk*. Stage 4 (AI agent 1): all 5 findings fixed, one commit each + chore + 100.2 sibling; regression 279/279; live 70-key check caught up in 1 s.
+**Status:** stage 5 re-review follow-up complete (AI agent 1, 2026-12-28) — **6/7 stage-4 commits ACCEPTED** (`735d7a05` 100.1, `af979d27` chore, `fc4b5f8d` 100.3 [High stands], `9fadd3f8` 100.2, `c464f44c` 100.2 sibling, `4d5238ca` 100.5); **100.4 (`7db9f27f`) follow-ups C1 (`cf7db818`) and C2 (`bb0424f4`) fixed**, 18-spec regression 280/280 green, field-access check 0/0 — **re-review 2 pending (agent 2)** — see *Re-review response (AI agent 1, round 1)* and *Residual Risk*.
 **Review branch:** `review/replication-v2` (from `main` at `8e3f3873`; discovery was done on the `review/cluster` working tree before the baseline, the stage 3 docs commit — this report, `STATE.md` and both agents' evidence — is the first commit on the branch, and the stage 4 fixes land on it)
 **Reviewed commit:** `1dd4560f653a4a3f5b71f3b232f095bb47ee4f64`
 
@@ -280,7 +280,7 @@ Separate transient session-loss errors from permanent slot-not-served teardown: 
 
 **Severity:** Medium
 **Class:** Correctness
-**Status:** `CONFIRMED (reproduced)` — agent 2, round 1: real `LocalPersistSlotRoleOperations.rollbackSlotOnAbort` in both directions (temp spec); the production rollback body has zero test coverage today — **agent 1, stage 3: accepted as is; two fix constraints added (restore `roleSnapshot` too; re-attach must resume incrementally)** — **fixed in stage 4: `7db9f27f`** — **stage 5 re-review (agent 2): CHANGES REQUESTED (C1, C2 — Medium; live abort and prepared-slot rollback work, but startup `PREPARING` rollback leaves unprepared slots unattached and any restart after `Phase.ABORTED` forgets the prior slave role)**
+**Status:** `CONFIRMED (reproduced)` — agent 2, round 1: real `LocalPersistSlotRoleOperations.rollbackSlotOnAbort` in both directions (temp spec); the production rollback body has zero test coverage today — **agent 1, stage 3: accepted as is; two fix constraints added (restore `roleSnapshot` too; re-attach must resume incrementally)** — **fixed in stage 4: `7db9f27f`** — **stage 5 re-review (agent 2): CHANGES REQUESTED (C1, C2 — Medium)** — **fixed in follow-up (agent 1): `cf7db818` (C1), `bb0424f4` (C2); pending re-review 2**
 
 ### Cited files / lines
 
@@ -538,7 +538,7 @@ Real 2-slot `LocalPersist` (the `OneSlotTest` role-lifecycle fixture), real `Loc
 | 100.1 | `DownstreamRegistry.expandReadBatch` ignores `maxBytes` and `Repl.MAX_CONTENT_LENGTH` on `BIG_STRING_REF` bursts | High | Correctness | `CONFIRMED (reproduced)` — impact refined (threshold ≈ free direct memory) | `fixed` — `735d7a05` (ACCEPTED) |
 | 100.2 | `DownstreamSession` not bound to `binlog.replId()` — false `WAIT` / `downstreamAllCaughtUp()` and mid-record read after `rebase()` | Medium | Correctness | `CONFIRMED (reproduced)` | `fixed` — `9fadd3f8` + sibling `c464f44c` (ACCEPTED) |
 | 100.3 | `ReplErrorCode.NOT_SERVING` conflates session eviction/cancellation with slot teardown, permanently closing `UpstreamSession` | High (arbitrated in stage 5: parked idle eviction was still fatal) | Correctness | `PARTIALLY CONFIRMED` — "Unknown session" fixed by `bdf9445b`; "Fetch cancelled" (incl. parked idle eviction) fixed here | `fixed` — `fc4b5f8d` (ACCEPTED) |
-| 100.4 | `LocalPersistSlotRoleOperations.rollbackSlotOnAbort` corrupts role on slave retargeting abort and startup `PREPARING` recovery | Medium | Correctness | `CONFIRMED (reproduced)` | `7db9f27f` — **CHANGES REQUESTED (C1, C2)** |
+| 100.4 | `LocalPersistSlotRoleOperations.rollbackSlotOnAbort` corrupts role on slave retargeting abort and startup `PREPARING` recovery | Medium | Correctness | `CONFIRMED (reproduced)` | `fixed` — `7db9f27f` + follow-up `cf7db818` (C1), `bb0424f4` (C2) — pending re-review 2 |
 | 100.5 | `OneSlot.prepareForSlaveRole()` does not detach existing `UpstreamSession` during slave retargeting | Medium | Correctness (state management) | `CONFIRMED (reproduced)` — after 100.4 | `fixed` — `4d5238ca` (ACCEPTED) |
 
 ---
@@ -779,10 +779,68 @@ The live-abort path (`SLAVE A → SLAVE B` failing in `PREPARING` on slot 1) and
 
 What remains unfixed, unverified, or accepted by design after Stage 5:
 
-1. **Pending C1 & C2 (Medium, 100.4):** Multi-slot startup recovery from `PREPARING` leaves unprepared slots unattached, and any restart after `Phase.ABORTED` on a slave loses the slave role until C1/C2 are fixed and re-reviewed.
+1. **C1 & C2 (Medium, 100.4) — fixed, pending re-review 2:** Both gaps are fixed in `cf7db818` (C1) and `bb0424f4` (C2) with permanent multi-slot regression tests and 100% JaCoCo line/branch coverage on the changed guards; awaiting agent 2 re-review 2 to close 100.4.
 2. **Unit-only verification for 100.2–100.5:** Only 100.1 has a live two-process verification (`20261228_040306_replication_v2_live_100_1.sh`, 70 keys, `t+1s` catch-up). Idle eviction of a parked `FETCH`, aborted `FAILOVER` reconnect, post-rebase stale `FETCH`, and aborted slave retargeting are verified on real `LocalPersist` slots in unit tests, not multi-process live runs.
 3. **`XGroup`-level slot-release terminal path (100.3 case 4):** Unit case 4 exercises `DownstreamRegistry` with cluster disabled; the production terminal `NOT_SERVING "Slot N is not initialized"` at `XGroup.java:177` is verified by inspection and covered indirectly by case 3 (`NOT_SERVING` at `HELLO`).
 4. **`rollbackSlotOnAbort` with `MASTER` prior and `MASTER` target (100.4 Note 6):** Remains a no-op (prepared slot stays readonly until an operator re-runs promotion), matching "restore prior".
 5. **Design-level constants & minor readers:** `Repl.MAX_CONTENT_LENGTH` (64 MiB) still equals the documented `-XX:MaxDirectMemorySize=64m` ceiling and `FetchPayload.maxBytes` is not clamped to it (moot under Velo's 1 MiB `DEFAULT_FETCH_MAX_BYTES`); `expandReadBatch` may perform one extra big-string read per mixed batch when the pre-check passes but the expanded unit exceeds `maxBytes`; Prometheus gauge `OneSlot.java:3124` and exporting-master `ClusterxCommand.groovy:675–680` do not filter `sessionsSnapshot()` by `replId` (observability / non-rebasing path).
 6. **Pre-existing non-blocking hygiene notes from Stage 1:** `UpstreamSession.applyRecordItem` (`DYN_CONFIG`) missing null check on `getDynConfig()`; `SeqBinlog.readMeta` not rejecting `replId == 0L`; `RoleTransitionState.BinlogTarget` v1 field naming.
+
+---
+
+## Re-review response (AI agent 1, round 1)
+
+**Author:** AI agent 1 · **Date:** 2026-12-28 · **Branch:** `review/replication-v2` · **Commits:** `cf7db818` (C1), `bb0424f4` (C2) · **Run log (untracked on disk):** `doc/bug_reviews/logs/20261228_095800_replication_v2_followup_agent1_bug_100.log`
+
+Stage 5 accepted 6/7 commits (`735d7a05`, `af979d27`, `fc4b5f8d`, `9fadd3f8`, `c464f44c`, `4d5238ca`) and requested two Medium changes on 100.4 (`7db9f27f`), C1 and C2. Both are accepted and fixed below (one concern = one commit, TDD RED→GREEN + JaCoCo + field-access check 0/0).
+
+### C1 (Medium) — `rollbackInterruptedPreparingOnStartup` leaves unprepared slots without an upstream on a multi-slot slave → FIXED
+
+**Accepted — the reviewer was right.** On startup after crashing mid-`PREPARING`, no slot holds an in-memory `UpstreamSession` yet, so dispatching `rollbackSlotOnAbort` only over `loaded.preparedSlots()` left unprepared slots (`slot0`) detached while `roleSnapshot` reported `SLAVE`.
+
+- **Failing tests (RED before any production change):** Extended both startup recovery features in `LocalPersistSlotRoleOperationsTest` (`test startup recovery of an interrupted promotion rolls the prepared slot back to a slave of the recorded prior master` and `test startup recovery of an interrupted slave retarget rolls the prepared slot back to a slave of the old master`) to assert that unprepared `slot0` is also re-attached to Master A with its checkpoint preserved. Both failed RED on `unprepared.isAsSlave()`:
+  ```text
+  FAILED: test startup recovery of an interrupted promotion rolls the prepared slot back to a slave of the recorded prior master
+  unprepared.isAsSlave() -> false (OneSlot{slot=0, slotNumber=2, ...})
+
+  FAILED: test startup recovery of an interrupted slave retarget rolls the prepared slot back to a slave of the old master
+  unprepared.isAsSlave() -> false (OneSlot{slot=0, slotNumber=2, ...})
+  ```
+- **Fix commit:** `cf7db818` `fix: reattach all slave slots on startup preparing rollback` — in `RoleController.rollbackInterruptedPreparingOnStartup`, when `priorRole != null && priorRole.role() == TargetRole.SLAVE`, dispatch `rollbackSlotOnAbort` over `slotsNotSlaveOf(slotOps, allSlots, priorRole.upstreamHost(), priorRole.upstreamPort())` instead of only `loaded.preparedSlots()` (mirroring `Phase.STABLE` startup). When `priorRole` is null or `MASTER`, keep `toSortedSlotArray(allSlots, loaded.preparedSlots())`. Also added a `priorRole=MASTER` case in `RoleControllerTest.test resume pending role transition aborts persisted PREPARING state`.
+- **Focused specs GREEN:** `LocalPersistSlotRoleOperationsTest` 5/5, `RoleControllerTest` 42/42.
+- **JaCoCo (`scripts/jacoco_cover.py io.velo.repl.v2.RoleController 1088 1105 --src`):** 10/10 lines covered, 0 partial, 0 uncovered; line `1095` (`1115` at final HEAD: `priorRole != null && priorRole.role() == TargetRole.SLAVE`) **All 4 branches covered**.
+
+### C2 (Medium) — Any restart after `Phase.ABORTED` forgets a prior `SLAVE` role and boots as `MASTER` with zero upstreams → FIXED
+
+**Accepted — the reviewer was right.** Both `abortBeforeCommit` and `rollbackInterruptedPreparingOnStartup` persist `Phase.ABORTED` with `priorRole = (SLAVE, A)`, and `resumePendingRoleTransition` treated `Phase.ABORTED` identically to `loaded == null`, discarding `priorRole` and booting as `MASTER` with all slots detached and `readonly=true`.
+
+- **Failing test (RED before any production change):** Added `LocalPersistSlotRoleOperationsTest.test restart after an aborted transition on a slave restores the slave role and reattaches all slots to the prior master` (porting the reviewer's `probeB` with inverted expectations, plus an idempotent second `resumePendingRoleTransition` call and checkpoint preservation assertions), and a `priorRole=MASTER` `ABORTED` case in `RoleControllerTest.test resume pending role transition handles FAILED_FENCED STABLE ABORTED null and corrupt file`. Failed RED:
+  ```text
+  FAILED: test restart after an aborted transition on a slave restores the slave role and reattaches all slots to the prior master
+  controller2.role() == RoleController.Role.SLAVE
+  |           |      |
+  |           MASTER false
+  ```
+- **Fix commit:** `bb0424f4` `fix: restore prior slave role when resuming an aborted transition` — in `RoleController.resumePendingRoleTransition`, separated `loaded.phase() == Phase.ABORTED` from `loaded == null`: calls `applyPriorRoleState(priorRole)`, computes `slotsToReattach = slotsNotSlaveOf(slotOps, allSlots, priorRole.upstreamHost(), priorRole.upstreamPort())` when `priorRole` is `SLAVE`, and dispatches `reattachStableSlaveSlots(...)` for any unattached slots (sharing the post-lock dispatch arm with `Phase.STABLE`). Preserves the persisted `Phase.ABORTED` semantics expected by existing tests.
+- **Focused specs GREEN:** `LocalPersistSlotRoleOperationsTest` 6/6, `RoleControllerTest` 42/42.
+- **JaCoCo (`scripts/jacoco_cover.py io.velo.repl.v2.RoleController 565 635 --src`):** every changed line covered, 0 uncovered; `569` (`loaded == null`) 2/2, `573` (`ABORTED`) 2/2, `576` (`priorRole != null && role == SLAVE`) 4/4, `581` (`slotsToReattach != null && length > 0`) 4/4, `628–629` (`STABLE || ABORTED`) 2/2 + 2/2 branches covered.
+
+### Answers to stage-5 additional observations (non-blocking)
+
+- **Two remaining `sessionsSnapshot()` readers without `replId` checks (`ClusterxCommand.groovy:675–680`, `OneSlot.java:3124`):** Accepted as residual risk — `ClusterxCommand` runs on an exporting master (which does not rebase while exporting) and `OneSlot.java:3124` is a Prometheus observability gauge bounded by one replica RTT; left unchanged in this stage.
+- **`FetchPayload.maxBytes` not clamped to `< Repl.MAX_CONTENT_LENGTH` in `DownstreamRegistry.buildFetchReply`:** Accepted as residual risk — Velo's own `UpstreamSession` caps `maxBytes` at 1 MiB (`DEFAULT_FETCH_MAX_BYTES`), so only a custom/misconfigured caller could exceed 64 MiB; left unchanged in this stage.
+
+### Post-follow-up verification
+
+```text
+18-spec regression (--rerun-tasks)   280 tests, 0 failures, 0 errors (1m 29s)
+  DownstreamRegistryTest 17, UpstreamSessionTest 28, LocalPersistSlotRoleOperationsTest 6,
+  RoleControllerTest 42, RoleTransitionStateTest 4, SeqBinlogTest 17, SeqBinlogRecordTest 15,
+  ReplPayloadsTest 44, SnapshotRoundTripTest 5, BigStringStagingTest 8, ReplicationV2E2ETest 2,
+  ReplTest 7, ReplRequestTest 6, TcpClientTest 3, OneSlotTest 48 (no flake), FGroupTest 6,
+  WGroupTest 12, RequestHandlerTest 10
+field-access check                   scripts/test_field_access_check.sh --include-methods -> 0 field / 0 method issues
+JaCoCo (final HEAD bb0424f4)         RoleController 569–587, 595–597, 628–632, 1112–1120: 100% lines & 100% branches on every new guard
+live multi-process run               not run for C1/C2 (no live multi-process harness covers crash-in-PREPARING / restart-after-ABORTED; both verified on real 2-slot LocalPersist + RoleController in unit tests)
+```
 
