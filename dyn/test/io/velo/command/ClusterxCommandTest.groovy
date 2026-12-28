@@ -1290,6 +1290,59 @@ slots
         Consts.persistDir.deleteDir()
     }
 
+    def 'test setslot promotes an imported slot whose upstream session is already gone'() {
+        given:
+        def savedClusterEnabled = ConfForGlobal.clusterEnabled
+        ConfForGlobal.clusterEnabled = false // initialize the slot first
+
+        def data1 = new byte[1][]
+        def cGroup = new CGroup('cluster', data1, null)
+        cGroup.from(BaseCommand.mockAGroup())
+        def clusterx = new ClusterxCommand(cGroup)
+
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        def multiShard = localPersist.multiShard
+
+        and: 'a real slot left in the migration import state: readonly, not readable, upstream session already gone'
+        // (the source shed the slot first, so the importer upstream was torn down by NOT_SERVING)
+        def oneSlot = localPersist.ensureOneSlotInitialized(slot)
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        oneSlot.setReadonly(true)
+        oneSlot.setCanRead(false)
+        !oneSlot.hasUpstream()
+
+        and: 'single-node self shard is the target, so this node is the charge node with no configured replica'
+        ConfForGlobal.clusterEnabled = true
+        def selfShard = multiShard.shards[0]
+        def selfNode = selfShard.nodes[0]
+        selfNode.master = false
+        multiShard.syncSnapshotForTest()
+
+        def data6 = new byte[6][]
+        data6[1] = 'setslot'.bytes
+        data6[2] = '0'.bytes
+        data6[3] = 'node'.bytes
+        data6[4] = selfNode.nodeId().bytes // self node is the new owner (charge/promote path)
+        data6[5] = '9'.bytes
+        clusterx.data = data6
+
+        when:
+        def reply = clusterx.setslot()
+
+        then: 'the cutover promotes the imported slot instead of leaving it readonly and unreadable'
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) == ClusterxCommand.OK
+        !oneSlot.isReadonly()
+        oneSlot.isCanRead()
+
+        cleanup:
+        ConfForGlobal.clusterEnabled = savedClusterEnabled
+        localPersist.oneSlots()[slot] = null
+        localPersist?.cleanUp()
+        localPersist?.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+
     def 'test setslot returns a clean error when the metadata commit fails to persist'() {
         given:
         def savedClusterEnabled = ConfForGlobal.clusterEnabled

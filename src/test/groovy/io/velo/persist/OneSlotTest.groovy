@@ -506,6 +506,34 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
+    def 'test promote imported slot restores read write availability'() {
+        given:
+        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+
+        when: 'the slot is left in the migration import state (readonly, not readable)'
+        oneSlot.readonly = true
+        oneSlot.canRead = false
+        oneSlot.promoteImportedSlot()
+
+        then: 'it becomes a readable and writable master'
+        !oneSlot.readonly
+        oneSlot.canRead
+
+        when: 'promoting an already healthy master again is a no-op'
+        oneSlot.promoteImportedSlot()
+
+        then:
+        !oneSlot.readonly
+        oneSlot.canRead
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
     def 'test global metrics expose slot hub post failure and handoff counters'() {
         given:
         LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)

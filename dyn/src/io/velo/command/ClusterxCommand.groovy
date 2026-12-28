@@ -1598,6 +1598,18 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                         // dual-role import cutover: drop the upstream and soft-promote, keeping downstream replicas
                         // and binlog continuity so they need no full re-fetch
                         slotOwner.detachUpstream()
+                    } else if (slotOwner.isReadonly()) {
+                        // The import upstream is already gone: the source shed the slot before this cutover reached
+                        // the target, so the importer's upstream session was torn down (NOT_SERVING) and the slot
+                        // was left in the import state (readonly, not readable). Promote it, otherwise the migrated
+                        // data stays unreachable forever (ERR cannot read / readonly replica).
+                        log.warn 'Clusterx set slot {} to node id {} promotes an imported slot whose upstream is gone, slot={}',
+                                toClientSlot, nodeId, innerSlot
+                        slotOwner.promoteImportedSlot()
+                    } else if (!slotOwner.isCanRead()) {
+                        // neither a healthy master nor an import in flight: refuse instead of claiming a slot that
+                        // cannot serve reads (the ownership metadata is not committed, the controller may retry)
+                        throw new IllegalStateException('slot is not readable and no import is in flight')
                     } else {
                         log.info 'Clusterx set slot {} to node id {} is my self node charge, is already master, do nothing, slot={}',
                                 toClientSlot, nodeId, innerSlot
