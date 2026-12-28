@@ -481,7 +481,7 @@ public class MetaChunkSegmentFlagSeq implements InMemoryEstimate, NeedCleanUp, I
                 }
 
                 var splitFlag = (byte) (markedLong & 0xFF);
-                if (segmentCount > FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_FOR_MERGE) {
+                if (segmentCount > ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_FOR_MERGE) {
                     splitFlag = SPLIT_MARKED_RUN_ONCE_FOR_PRE_READ;
                 }
 

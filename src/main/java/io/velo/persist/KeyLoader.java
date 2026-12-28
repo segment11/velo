@@ -225,7 +225,7 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
      * The array of file descriptor read/write managers, indexed by split index.
      */
     @VisibleForTesting
-    FdReadWrite[] fdReadWriteArray;
+    KeyBucketFdReadWrite[] fdReadWriteArray;
 
     /**
      * The logger for this class.
@@ -298,7 +298,7 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
         this.metaKeyBucketSplitNumber = new MetaKeyBucketSplitNumber(slot, slotDir);
         this.statKeyCountInBuckets = new StatKeyCountInBuckets(slot, slotDir);
 
-        this.fdReadWriteArray = new FdReadWrite[MAX_SPLIT_NUMBER];
+        this.fdReadWriteArray = new KeyBucketFdReadWrite[MAX_SPLIT_NUMBER];
 
         var maxSplitNumber = metaKeyBucketSplitNumber.maxSplitNumber();
         this.initFds(maxSplitNumber);
@@ -318,13 +318,13 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
 
             // prometheus metric labels use _ instead of -
             var name = "key_bucket_split_" + splitIndex + "_slot_" + slot;
-            FdReadWrite fdReadWrite;
+            KeyBucketFdReadWrite fdReadWrite;
             try {
-                fdReadWrite = new FdReadWrite(name, file);
+                fdReadWrite = new KeyBucketFdReadWrite(name, file);
             } catch (IOException e) {
                 throw new RuntimeException(e);
             }
-            fdReadWrite.initByteBuffers(false, splitIndex);
+            fdReadWrite.initByteBuffers(splitIndex);
 
             fdReadWriteArray[splitIndex] = fdReadWrite;
         }
@@ -819,7 +819,7 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
             return null;
         }
 
-        var bytes = fdReadWrite.readOneInner(bucketIndex, isRefreshLRUCache);
+        var bytes = fdReadWrite.readOneBucket(bucketIndex, isRefreshLRUCache);
         if (!isBytesValidAsKeyBucket(bytes, 0)) {
             return null;
         }
@@ -930,7 +930,7 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
                 continue;
             }
 
-            var bytes = fdReadWrite.readOneInner(bucketIndex, false);
+            var bytes = fdReadWrite.readOneBucket(bucketIndex, false);
             if (!isBytesValidAsKeyBucket(bytes, 0)) {
                 keyBuckets.add(null);
             } else {
@@ -973,7 +973,7 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
             fdReadWrite = fdReadWriteArray[splitIndex];
         }
 
-        fdReadWrite.writeOneInner(bucketIndex, bytes, isRefreshLRUCache);
+        fdReadWrite.writeOneBucket(bucketIndex, bytes);
     }
 
     /**
@@ -1058,7 +1058,7 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
 
             if (fdReadWriteArray.length <= splitIndex) {
                 var oldFdReadWriteArray = fdReadWriteArray;
-                fdReadWriteArray = new FdReadWrite[splitIndex + 1];
+                fdReadWriteArray = new KeyBucketFdReadWrite[splitIndex + 1];
                 System.arraycopy(oldFdReadWriteArray, 0, fdReadWriteArray, 0, oldFdReadWriteArray.length);
             }
 

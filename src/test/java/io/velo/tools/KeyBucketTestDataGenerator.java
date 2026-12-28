@@ -3,7 +3,7 @@ package io.velo.tools;
 import io.velo.ConfForSlot;
 import io.velo.KeyHash;
 import io.velo.SnowFlake;
-import io.velo.persist.FdReadWrite;
+import io.velo.persist.KeyBucketFdReadWrite;
 import io.velo.persist.KeyBucket;
 import io.velo.persist.KeyLoader;
 
@@ -23,15 +23,15 @@ public class KeyBucketTestDataGenerator implements TestDataGenerator, WalVDataGe
 
         final byte splitNumber = 3;
         var sharedBytesArray = new byte[splitNumber][];
-        var fdReadWriteArray = new FdReadWrite[splitNumber];
+        var fdReadWriteArray = new KeyBucketFdReadWrite[splitNumber];
         for (int splitIndex = 0; splitIndex < splitNumber; splitIndex++) {
             sharedBytesArray[splitIndex] = new byte[confForSlot.confWal.oneChargeBucketNumber * KeyLoader.KEY_BUCKET_ONE_COST_SIZE];
             var file = new File(slotDir, "key-bucket-split-" + splitIndex + ".dat");
 
             // prometheus metric labels use _ instead of -
             var name = "key_bucket_split_" + splitIndex + "_slot_" + slot;
-            var fdReadWrite = new FdReadWrite(name, file);
-            fdReadWrite.initByteBuffers(false, splitIndex);
+            var fdReadWrite = new KeyBucketFdReadWrite(name, file);
+            fdReadWrite.initByteBuffers(splitIndex);
             fdReadWriteArray[splitIndex] = fdReadWrite;
         }
 

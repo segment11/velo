@@ -20,7 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import static io.velo.persist.FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE;
+import static io.velo.persist.ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_WRITE;
 
 /**
  * A collection of segments that store data, with multiple file descriptors.
@@ -93,7 +93,7 @@ public class Chunk implements InMemoryEstimate, InSlotMetricCollector, NeedClean
     private final SegmentBatch2 segmentBatch2;
 
     long[] fdLengths;
-    FdReadWrite[] fdReadWriteArray;
+    ChunkFdReadWrite[] fdReadWriteArray;
 
     /**
      * @param slot    the slot index this chunk belongs to
@@ -138,15 +138,15 @@ public class Chunk implements InMemoryEstimate, InSlotMetricCollector, NeedClean
     @VisibleForTesting
     void initFds() throws IOException {
         this.fdLengths = new long[fdPerChunk];
-        this.fdReadWriteArray = new FdReadWrite[fdPerChunk];
+        this.fdReadWriteArray = new ChunkFdReadWrite[fdPerChunk];
         for (int i = 0; i < fdPerChunk; i++) {
             // Prometheus metric labels use _ instead of -
             var name = "chunk_data_index_" + i + "_slot_" + slot;
             var file = new File(slotDir, "chunk-data-" + i);
             fdLengths[i] = file.length();
 
-            var fdReadWrite = new FdReadWrite(name, file);
-            fdReadWrite.initByteBuffers(true, i);
+            var fdReadWrite = new ChunkFdReadWrite(name, file);
+            fdReadWrite.initByteBuffers(i);
 
             this.fdReadWriteArray[i] = fdReadWrite;
         }
@@ -167,7 +167,7 @@ public class Chunk implements InMemoryEstimate, InSlotMetricCollector, NeedClean
      * @return the byte array containing the read segment data
      */
     byte[] readForMerge(int beginSegmentIndex, int segmentCount) {
-        if (segmentCount > FdReadWrite.BATCH_ONCE_SEGMENT_COUNT_FOR_MERGE) {
+        if (segmentCount > ChunkFdReadWrite.BATCH_ONCE_SEGMENT_COUNT_FOR_MERGE) {
             throw new IllegalArgumentException("Merge read segment count too large=" + segmentCount);
         }
 
@@ -208,7 +208,7 @@ public class Chunk implements InMemoryEstimate, InSlotMetricCollector, NeedClean
         var segmentIndexTargetFd = targetSegmentIndexTargetFd(targetSegmentIndex);
 
         var fdReadWrite = fdReadWriteArray[fdIndex];
-        return fdReadWrite.readOneInner(segmentIndexTargetFd, isRefreshLRUCache);
+        return fdReadWrite.readOneSegment(segmentIndexTargetFd, isRefreshLRUCache);
     }
 
     private int segmentIndex = 0;
@@ -519,7 +519,7 @@ public class Chunk implements InMemoryEstimate, InSlotMetricCollector, NeedClean
 
         var fdReadWrite = fdReadWriteArray[fdIndex];
         if (segmentCount == 1) {
-            fdReadWrite.writeOneInner(segmentIndexTargetFd, bytes, false);
+            fdReadWrite.writeOneSegment(segmentIndexTargetFd, bytes, false);
         } else {
             fdReadWrite.writeSegmentsBatch(segmentIndexTargetFd, bytes, false);
         }

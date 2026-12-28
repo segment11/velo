@@ -114,7 +114,7 @@ class SegmentBatchTest extends Specification {
 
         then:
         // Every tight segment must fit within chunkSegmentLength bytes
-        // (this is what FdReadWrite.writeOneInner checks)
+        // (this is what ChunkFdReadWrite.writeOneSegment checks)
         r.every { one ->
             one.tightBytesWithLength().length <= chunkSegmentLength
         }

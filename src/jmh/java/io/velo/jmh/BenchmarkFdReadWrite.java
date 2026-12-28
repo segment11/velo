@@ -1,7 +1,7 @@
 package io.velo.jmh;
 
 import io.velo.ConfForSlot;
-import io.velo.persist.FdReadWrite;
+import io.velo.persist.KeyBucketFdReadWrite;
 import org.openjdk.jmh.annotations.*;
 import org.openjdk.jmh.runner.Runner;
 import org.openjdk.jmh.runner.RunnerException;
@@ -28,7 +28,7 @@ public class BenchmarkFdReadWrite {
     @Param({"2", "4"})
     int fileNumber = 2;
 
-    ArrayList<FdReadWrite> fdReadWriteList = new ArrayList<>();
+    ArrayList<KeyBucketFdReadWrite> fdReadWriteList = new ArrayList<>();
 
     @Setup
     public void setup() throws IOException {
@@ -48,8 +48,8 @@ public class BenchmarkFdReadWrite {
             var file = new File(targetDir, "/test_fd_read_write_jmh_" + i);
             FileInit.init1GBFile(file, true);
 
-            var fdReadWrite = new FdReadWrite("test" + i, file);
-            fdReadWrite.initByteBuffers(false, i);
+            var fdReadWrite = new KeyBucketFdReadWrite("test" + i, file);
+            fdReadWrite.initByteBuffers(i);
             fdReadWriteList.add(fdReadWrite);
         }
     }
@@ -120,7 +120,7 @@ io.velo.jmh.BenchmarkFdReadWrite.write             1   avgt        0.042        
     public void read() {
         int segmentIndex = random.nextInt(FileInit.PAGE_NUMBER);
         for (var fdReadWrite : fdReadWriteList) {
-            var bytes = fdReadWrite.readOneInner(segmentIndex, false);
+            var bytes = fdReadWrite.readOneBucket(segmentIndex, false);
             var intValueInit = ByteBuffer.wrap(bytes).getInt();
             initIntValueSet.add(intValueInit);
         }
@@ -132,7 +132,7 @@ io.velo.jmh.BenchmarkFdReadWrite.write             1   avgt        0.042        
     public void write() {
         int segmentIndex = random.nextInt(FileInit.PAGE_NUMBER);
         for (var fdReadWrite : fdReadWriteList) {
-            var n = fdReadWrite.writeOneInner(segmentIndex, writeBytes, false);
+            var n = fdReadWrite.writeOneBucket(segmentIndex, writeBytes);
             if (n != FileInit.PAGE_SIZE) {
                 throw new RuntimeException("write failed");
             }
