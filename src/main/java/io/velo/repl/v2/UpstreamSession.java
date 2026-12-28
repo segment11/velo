@@ -917,19 +917,17 @@ public class UpstreamSession implements NeedCleanUp {
                 transitionTo(State.HANDSHAKING);
             }
             case NOT_SERVING -> {
-                if (state == State.HANDSHAKING) {
-                    // The master refused the hello because it is not serving this slot yet - a migration
-                    // target that has not caught up yet refuses the downstream subscriptions while it
-                    // imports. That is transient, so retry the handshake instead of giving up: the
-                    // replica connects as soon as the target can serve the slot.
-                    log.warn("Received {} from master ({}:{}) for slot {}, sessionId={}: {}; retrying the handshake",
-                            err.code(), masterHost, masterPort, slot, sessionId, err.message());
-                    scheduleReconnect();
-                } else {
-                    log.error("Received fatal {} from master ({}:{}) for slot {}, sessionId={}: {}; closing session",
-                            err.code(), masterHost, masterPort, slot, sessionId, err.message());
-                    transitionTo(State.CLOSED);
-                }
+                log.error("Received fatal {} from master ({}:{}) for slot {}, sessionId={}: {}; closing session",
+                        err.code(), masterHost, masterPort, slot, sessionId, err.message());
+                transitionTo(State.CLOSED);
+            }
+            case RETRYABLE -> {
+                // The master is not serving the slot yet (a migration target that has not caught up),
+                // or it does not know this session (a registration race between two connections of the
+                // same slave). Both are transient: re-handshake instead of losing the slot for good.
+                log.warn("Received {} from master ({}:{}) for slot {}, sessionId={}: {}; re-handshaking",
+                        err.code(), masterHost, masterPort, slot, sessionId, err.message());
+                scheduleReconnect();
             }
             case INCOMPATIBLE -> {
                 log.error("Received fatal {} from master ({}:{}) for slot {}, sessionId={}: {}; closing session",

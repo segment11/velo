@@ -173,6 +173,52 @@ class DownstreamRegistryTest extends Specification {
         oneSlot.cleanUp()
     }
 
+    def 'test HELLO for a migration target that has not caught up yet is retryable'() {
+        given:
+        def persistDir = tempDir.resolve('hello_import_pending').toFile()
+        persistDir.mkdirs()
+        // the slot is a migration target: it has an upstream that has not caught up yet, so it does not
+        // serve the slot to a downstream replica yet, but it will as soon as it catches up
+        def caughtUp = new AtomicBoolean(false)
+        def oneSlot = new OneSlot(SLOT, SLOT_NUMBER, new SnowFlake(1, 1), persistDir, Config.create()) {
+            @Override
+            boolean hasUpstream() { return true }
+
+            @Override
+            boolean hasCaughtUpUpstream() { return caughtUp.get() }
+        }
+        oneSlot.initFds()
+        oneSlot.setOwner(ShardOwner.forTestThreadId(0, Thread.currentThread().threadId()))
+        def binlog = createBinlog('hello_import_pending_binlog')
+        def serving = new AtomicBoolean(false)
+        def clock = new AtomicLong(1000L)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, (short) 4,
+                { serving.get() } as BooleanSupplier, { clock.get() } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        int buckets = oneSlot.getBucketsPerSlot()
+
+        when: 'HELLO arrives while the slot is not served and the slot is importing but not caught up'
+        def r = registry.handleHello(1L, new HelloPayload((short) 4, buckets, '127.0.0.1:7380', 0L, 0L))
+
+        then: 'the master answers retryable, so the slave re-handshakes instead of losing the slot'
+        r.type() == ReplMessageType.ERROR
+        (r.payload() as ErrorPayload).code() == ReplErrorCode.RETRYABLE
+        registry.sessionCount() == 0
+
+        when: 'the slot has a caught-up upstream but is still not served (an inconsistent master)'
+        caughtUp.set(true)
+        def r2 = registry.handleHello(2L, new HelloPayload((short) 4, buckets, '127.0.0.1:7380', 0L, 0L))
+
+        then: 'the master answers the fatal code, because the slot will not be served on a retry'
+        r2.type() == ReplMessageType.ERROR
+        (r2.payload() as ErrorPayload).code() == ReplErrorCode.NOT_SERVING
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
     def 'test wait listener cancellation is owner thread confined'() {
         given:
         def oneSlot = createIsolatedSlot('wait_listener_owner_confined')

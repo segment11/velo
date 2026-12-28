@@ -797,7 +797,7 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
-    def 'test fatal ERROR INCOMPATIBLE and serveSlot false close immediately without reconnect, NOT_SERVING only retries while handshaking'() {
+    def 'test fatal ERROR INCOMPATIBLE NOT_SERVING and serveSlot false close immediately without reconnect'() {
         given:
         def slaveSlot = createIsolatedSlot('fatal_slave')
         def checkpoint = new InMemoryCheckpointStore()
@@ -886,14 +886,14 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
-    def 'test ERROR NOT_SERVING during the handshake retries the handshake instead of closing the session'() {
+    def 'test ERROR RETRYABLE re-handshakes instead of closing the session'() {
         given:
-        def slaveSlot = createIsolatedSlot('handshake_not_serving')
+        def slaveSlot = createIsolatedSlot('retryable_slave')
         def checkpoint = new InMemoryCheckpointStore()
         def transport = new InMemoryTransport()
         def timers = new FakeTimerScheduler()
 
-        when: 'the master refuses the hello because it is not serving the slot yet'
+        when: 'the master says the slot is not served yet while the slave is handshaking'
         def s = new UpstreamSession(
                 slaveSlot, SLOT_NUMBER, '127.0.0.1', 7379, '127.0.0.1:7380',
                 transport, checkpoint, timers,
@@ -901,12 +901,59 @@ class UpstreamSessionTest extends Specification {
                 1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
         s.start()
         s.onMessage(401L, ReplMessageType.ERROR,
-                new ErrorPayload(ReplErrorCode.NOT_SERVING, 'Slot 0 is not serving').encode())
+                new ErrorPayload(ReplErrorCode.RETRYABLE, 'Slot 0 is not serving yet').encode())
 
         then: 'the session survives and schedules a reconnect, so the handshake is retried'
         s.state() == UpstreamSession.State.HANDSHAKING
         timers.activeTimers().size() == 1
         !transport.isConnected()
+        !slaveSlot.isCanRead()
+
+        when: 'the master does not know the session while the slave is streaming (a registration race)'
+        def transport2 = new InMemoryTransport()
+        def timers2 = new FakeTimerScheduler()
+        def cp2 = new InMemoryCheckpointStore()
+        def s2 = new UpstreamSession(
+                slaveSlot, SLOT_NUMBER, '127.0.0.1', 7379, '127.0.0.1:7380',
+                transport2, cp2, timers2,
+                402L, DictMap.getInstance(), null, null,
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        s2.start()
+        s2.onMessage(402L, ReplMessageType.HI,
+                new HiPayload(HiMode.INCREMENTAL, 555L, 10L, 10L, false, true).encode())
+        assert s2.state() == UpstreamSession.State.STREAMING
+        s2.onMessage(402L, ReplMessageType.ERROR,
+                new ErrorPayload(ReplErrorCode.RETRYABLE, 'Unknown session: 402').encode())
+
+        then: 'the slave re-handshakes instead of losing the slot for good'
+        s2.state() == UpstreamSession.State.STREAMING
+        timers2.activeTimers().size() == 1
+        !transport2.isConnected()
+
+        cleanup:
+        slaveSlot.cleanUp()
+    }
+
+    def 'test ERROR NOT_SERVING during the handshake closes the session'() {
+        given:
+        def slaveSlot = createIsolatedSlot('not_serving_handshake')
+        def checkpoint = new InMemoryCheckpointStore()
+        def transport = new InMemoryTransport()
+        def timers = new FakeTimerScheduler()
+
+        when: 'the master refuses the hello because it will never serve the slot'
+        def s = new UpstreamSession(
+                slaveSlot, SLOT_NUMBER, '127.0.0.1', 7379, '127.0.0.1:7380',
+                transport, checkpoint, timers,
+                403L, DictMap.getInstance(), null, null,
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        s.start()
+        s.onMessage(403L, ReplMessageType.ERROR,
+                new ErrorPayload(ReplErrorCode.NOT_SERVING, 'Slot 0 is not serving').encode())
+
+        then: 'the session closes for good, so the slave does not churn against a master that will not serve it'
+        s.state() == UpstreamSession.State.CLOSED
+        timers.activeTimers().isEmpty()
         !slaveSlot.isCanRead()
 
         cleanup:

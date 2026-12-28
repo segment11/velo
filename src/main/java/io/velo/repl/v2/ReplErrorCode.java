@@ -17,7 +17,14 @@ public enum ReplErrorCode {
     NOT_SERVING((byte) 4),
 
     /** Unexpected internal server error on the master. */
-    INTERNAL((byte) 5);
+    INTERNAL((byte) 5),
+
+    /**
+     * The request may succeed if the slave re-handshakes: the master is not serving the slot yet
+     * (a migration target that has not caught up), or the master does not know the session
+     * (a registration race between two connections of the same slave).
+     */
+    RETRYABLE((byte) 6);
 
     /** Explicit 1-byte wire error code. */
     public final byte code;
@@ -40,6 +47,7 @@ public enum ReplErrorCode {
             case 3 -> REPLID_MISMATCH;
             case 4 -> NOT_SERVING;
             case 5 -> INTERNAL;
+            case 6 -> RETRYABLE;
             default -> throw new IllegalArgumentException("Unknown X-REPL v2 error code: " + code);
         };
     }

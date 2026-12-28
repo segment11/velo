@@ -319,6 +319,11 @@ public class DownstreamRegistry implements NeedCleanUp {
         }
 
         if (!serveSlotSupplier.getAsBoolean()) {
+            if (oneSlot.hasUpstream() && !oneSlot.hasCaughtUpUpstream()) {
+                // the slot is a migration target that has not caught up yet: it will serve the slot
+                // shortly, so the slave should re-handshake instead of giving up on the slot
+                return errorReply(ReplErrorCode.RETRYABLE, "Slot " + oneSlot.slot() + " is not serving yet");
+            }
             return errorReply(ReplErrorCode.NOT_SERVING, "Slot " + oneSlot.slot() + " is not serving");
         }
 
