@@ -89,6 +89,10 @@ dependencies {
     implementation group: 'io.activej', name: 'activej-config', version: activejVersion
     implementation group: 'io.activej', name: 'activej-boot', version: activejVersion
 
+    // Nullability annotations (@NotNull / @Nullable) used across the codebase.
+    // Declared explicitly: it used to arrive only transitively via ActiveJ.
+    implementation group: 'org.jetbrains', name: 'annotations', version: '23.0.0'
+
     implementation group: 'commons-io', name: 'commons-io', version: '2.15.1'
     implementation group: 'commons-net', name: 'commons-net', version: '3.9.0'
     implementation group: 'commons-codec', name: 'commons-codec', version: '1.17.1'
