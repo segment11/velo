@@ -1110,4 +1110,84 @@ class ManageCommandTest extends Specification {
         ConfForGlobal.clusterEnabled = false
         harness.stop()
     }
+
+    def 'test migrate from abort refuses a slot this node already owns'() {
+        given: 'a harness with bound slot event loops and a cluster that already owns client slot 0'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        def manage = new ManageCommand()
+        ConfForGlobal.clusterEnabled = true
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def multiShard = localPersist.multiShard
+        multiShard.mySelfShard().multiSlotRange.addSingle(0, 16383)
+        multiShard.syncSnapshotForTest()
+        def service = multiShard.getTopologyService()
+
+        and: 'the local shard still carries the import marker for slot 0 (the marker outlives the cutover)'
+        service.updateMigration({ io.velo.repl.cluster.MigrationState state ->
+            state.withShardMigration(new io.velo.repl.cluster.MigrationState.ShardMigration(0,
+                    0, Shard.NO_MIGRATING_SLOT, null, 0))
+        })
+
+        and: 'a key in the slot that a destructive abort would flush away'
+        def key = 'velo-abort-owned-slot-key'
+        def s = BaseCommand.slot(key, (short) 4)
+        def cv = Mock.prepareCompressedValueList(1)[0]
+        cv.keyHash = s.keyHash()
+        harness.runOnWorker(0) {
+            localPersist.oneSlot((short) 0).put(key, s.bucketIndex(), cv)
+        }
+
+        when: 'the abort is issued for the slot this node already owns'
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { manage.execute('manage slot 0 migrate_from_abort') })
+
+        then: 'the abort is refused instead of running the destructive revert'
+        reply instanceof ErrorReply
+
+        and: 'the migrated data is still there'
+        harness.runOnWorker(0) {
+            localPersist.oneSlot((short) 0).get(key, s.bucketIndex(), s.keyHash()) != null
+        }
+
+        and: 'the import marker was not cleared either'
+        service.current().migration().shardMigration(0).importMigratingSlot() == 0
+
+        cleanup:
+        ConfForGlobal.clusterEnabled = false
+        harness.stop()
+    }
+
+    def 'test migrate from abort reverts an in flight import this node does not own'() {
+        given: 'a harness with bound slot event loops and a cluster that does NOT own client slot 0'
+        def harness = new MultiWorkerTestHarness(2, (short) 4)
+        def localPersist = LocalPersist.instance
+        def manage = new ManageCommand()
+        ConfForGlobal.clusterEnabled = true
+        ConfForGlobal.netListenAddress = 'localhost:7379'
+        def multiShard = localPersist.multiShard
+        multiShard.mySelfShard().multiSlotRange.addSingle(4096, 8191)
+        multiShard.syncSnapshotForTest()
+        def service = multiShard.getTopologyService()
+
+        and: 'the local shard carries the import marker for slot 0'
+        service.updateMigration({ io.velo.repl.cluster.MigrationState state ->
+            state.withShardMigration(new io.velo.repl.cluster.MigrationState.ShardMigration(0,
+                    0, Shard.NO_MIGRATING_SLOT, null, 0))
+        })
+
+        when: 'the abort is issued for the in-flight import'
+        def reply = MultiWorkerTestHarness.awaitReply(
+                harness.runOnWorker(0) { manage.execute('manage slot 0 migrate_from_abort') })
+
+        then: 'the abort reverts the import'
+        reply == ClusterxCommand.OK
+
+        and: 'the import marker is cleared, so the shard can import again'
+        service.current().migration().shardMigration(0).importMigratingSlot() == Shard.NO_MIGRATING_SLOT
+
+        cleanup:
+        ConfForGlobal.clusterEnabled = false
+        harness.stop()
+    }
 }
