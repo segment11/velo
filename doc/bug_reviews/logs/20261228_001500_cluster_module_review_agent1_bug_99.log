@@ -1,0 +1,785 @@
+########## probe ##########
+[00:11:23] PING ok: velo-e2e-0@127.0.0.1:58931
+[00:11:23] PING ok: velo-e2e-1@127.0.0.1:44123
+[00:11:23] PING ok: velo-e2e-2@127.0.0.1:55471
+[00:11:23] PING ok: velo-e2e-3@127.0.0.1:50437
+[00:11:23] === bootstrap cluster ===
+[00:11:23] > velo-e2e-0@127.0.0.1:58931: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 58931 master - 0-4095\nvelo-e2e-1 127.0.0.1 44123 master - 4096-8191\nvelo-e2e-2 127.0.0.1 55471 master - 8192-16383\nvelo-e2e-3 127.0.0.1 50437 slave velo-e2e-1 2
+[00:11:23] < velo-e2e-0@127.0.0.1:58931: 'OK'
+[00:11:23] > velo-e2e-1@127.0.0.1:44123: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 58931 master - 0-4095\nvelo-e2e-1 127.0.0.1 44123 master - 4096-8191\nvelo-e2e-2 127.0.0.1 55471 master - 8192-16383\nvelo-e2e-3 127.0.0.1 50437 slave velo-e2e-1 2
+[00:11:24] < velo-e2e-1@127.0.0.1:44123: 'OK'
+[00:11:24] > velo-e2e-2@127.0.0.1:55471: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 58931 master - 0-4095\nvelo-e2e-1 127.0.0.1 44123 master - 4096-8191\nvelo-e2e-2 127.0.0.1 55471 master - 8192-16383\nvelo-e2e-3 127.0.0.1 50437 slave velo-e2e-1 2
+[00:11:25] < velo-e2e-2@127.0.0.1:55471: 'OK'
+[00:11:25] > velo-e2e-3@127.0.0.1:50437: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 58931 master - 0-4095\nvelo-e2e-1 127.0.0.1 44123 master - 4096-8191\nvelo-e2e-2 127.0.0.1 55471 master - 8192-16383\nvelo-e2e-3 127.0.0.1 50437 slave velo-e2e-1 2
+[00:11:25] < velo-e2e-3@127.0.0.1:50437: 'OK'
+[00:11:25] > velo-e2e-0@127.0.0.1:58931: CLUSTERX MYID
+[00:11:27] < velo-e2e-0@127.0.0.1:58931: 'velo-e2e-0'
+[00:11:27] > velo-e2e-0@127.0.0.1:58931: CLUSTERX INFO
+[00:11:27] < velo-e2e-0@127.0.0.1:58931: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:27] > velo-e2e-1@127.0.0.1:44123: CLUSTERX MYID
+[00:11:27] < velo-e2e-1@127.0.0.1:44123: 'velo-e2e-1'
+[00:11:27] > velo-e2e-1@127.0.0.1:44123: CLUSTERX INFO
+[00:11:27] < velo-e2e-1@127.0.0.1:44123: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:27] > velo-e2e-2@127.0.0.1:55471: CLUSTERX MYID
+[00:11:28] < velo-e2e-2@127.0.0.1:55471: 'velo-e2e-2'
+[00:11:28] > velo-e2e-2@127.0.0.1:55471: CLUSTERX INFO
+[00:11:28] < velo-e2e-2@127.0.0.1:55471: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:28] > velo-e2e-3@127.0.0.1:50437: CLUSTERX MYID
+[00:11:29] < velo-e2e-3@127.0.0.1:50437: 'velo-e2e-3'
+[00:11:29] > velo-e2e-3@127.0.0.1:50437: CLUSTERX INFO
+[00:11:29] < velo-e2e-3@127.0.0.1:50437: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:29] > velo-e2e-0@127.0.0.1:58931: CLUSTERX MYID
+[00:11:29] < velo-e2e-0@127.0.0.1:58931: 'velo-e2e-0'
+[00:11:29] > velo-e2e-0@127.0.0.1:58931: CLUSTERX NODES
+[00:11:29] < velo-e2e-0@127.0.0.1:58931: 'velo-e2e-0 127.0.0.1:58931 myself,master - 0-4095\r\nvelo-e2e-1 127.0.0.1:44123 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:50437 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:55471 master - 8192-16383\r\n'
+[00:11:29] > velo-e2e-0@127.0.0.1:58931: CLUSTERX SLOTS
+[00:11:29] < velo-e2e-0@127.0.0.1:58931: [[0, 4095, ['127.0.0.1', 58931, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 44123, 'velo-e2e-1'], ['127.0.0.1', 50437, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 55471, 'velo-e2e-2']]]
+[00:11:29] > velo-e2e-0@127.0.0.1:58931: CLUSTERX SHARDS
+[00:11:29] < velo-e2e-0@127.0.0.1:58931: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 58931, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 44123, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 50437, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 55471, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:11:29] > velo-e2e-0@127.0.0.1:58931: CLUSTERX INFO
+[00:11:29] < velo-e2e-0@127.0.0.1:58931: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:29] > velo-e2e-1@127.0.0.1:44123: CLUSTERX MYID
+[00:11:29] < velo-e2e-1@127.0.0.1:44123: 'velo-e2e-1'
+[00:11:29] > velo-e2e-1@127.0.0.1:44123: CLUSTERX NODES
+[00:11:29] < velo-e2e-1@127.0.0.1:44123: 'velo-e2e-0 127.0.0.1:58931 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:44123 myself,master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:50437 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:55471 master - 8192-16383\r\n'
+[00:11:29] > velo-e2e-1@127.0.0.1:44123: CLUSTERX SLOTS
+[00:11:29] < velo-e2e-1@127.0.0.1:44123: [[0, 4095, ['127.0.0.1', 58931, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 44123, 'velo-e2e-1'], ['127.0.0.1', 50437, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 55471, 'velo-e2e-2']]]
+[00:11:29] > velo-e2e-1@127.0.0.1:44123: CLUSTERX SHARDS
+[00:11:29] < velo-e2e-1@127.0.0.1:44123: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 58931, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 44123, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 50437, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 55471, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:11:29] > velo-e2e-1@127.0.0.1:44123: CLUSTERX INFO
+[00:11:29] < velo-e2e-1@127.0.0.1:44123: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:29] > velo-e2e-2@127.0.0.1:55471: CLUSTERX MYID
+[00:11:29] < velo-e2e-2@127.0.0.1:55471: 'velo-e2e-2'
+[00:11:29] > velo-e2e-2@127.0.0.1:55471: CLUSTERX NODES
+[00:11:29] < velo-e2e-2@127.0.0.1:55471: 'velo-e2e-0 127.0.0.1:58931 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:44123 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:50437 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:55471 myself,master - 8192-16383\r\n'
+[00:11:29] > velo-e2e-2@127.0.0.1:55471: CLUSTERX SLOTS
+[00:11:29] < velo-e2e-2@127.0.0.1:55471: [[0, 4095, ['127.0.0.1', 58931, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 44123, 'velo-e2e-1'], ['127.0.0.1', 50437, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 55471, 'velo-e2e-2']]]
+[00:11:29] > velo-e2e-2@127.0.0.1:55471: CLUSTERX SHARDS
+[00:11:29] < velo-e2e-2@127.0.0.1:55471: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 58931, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 44123, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 50437, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 55471, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:11:29] > velo-e2e-2@127.0.0.1:55471: CLUSTERX INFO
+[00:11:29] < velo-e2e-2@127.0.0.1:55471: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:29] > velo-e2e-3@127.0.0.1:50437: CLUSTERX MYID
+[00:11:29] < velo-e2e-3@127.0.0.1:50437: 'velo-e2e-3'
+[00:11:29] > velo-e2e-3@127.0.0.1:50437: CLUSTERX NODES
+[00:11:29] < velo-e2e-3@127.0.0.1:50437: 'velo-e2e-0 127.0.0.1:58931 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:44123 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:50437 myself,slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:55471 master - 8192-16383\r\n'
+[00:11:29] > velo-e2e-3@127.0.0.1:50437: CLUSTERX SLOTS
+[00:11:29] < velo-e2e-3@127.0.0.1:50437: [[0, 4095, ['127.0.0.1', 58931, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 44123, 'velo-e2e-1'], ['127.0.0.1', 50437, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 55471, 'velo-e2e-2']]]
+[00:11:29] > velo-e2e-3@127.0.0.1:50437: CLUSTERX SHARDS
+[00:11:29] < velo-e2e-3@127.0.0.1:50437: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 58931, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 44123, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 50437, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 55471, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:11:29] > velo-e2e-3@127.0.0.1:50437: CLUSTERX INFO
+[00:11:29] < velo-e2e-3@127.0.0.1:50437: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:29] === routing smoke ===
+[00:11:29] > velo-e2e-0@127.0.0.1:58931: CLUSTERX KEYSLOT velo-e2e:slot-0:3632
+[00:11:29] < velo-e2e-0@127.0.0.1:58931: 0
+[00:11:29] > velo-e2e-1@127.0.0.1:44123: CLUSTERX KEYSLOT velo-e2e:slot-4096:1409
+[00:11:29] < velo-e2e-1@127.0.0.1:44123: 4096
+[00:11:29] > velo-e2e-0@127.0.0.1:58931: SET velo-e2e:slot-0:3632 before-migrate
+[00:11:29] < velo-e2e-0@127.0.0.1:58931: True
+[00:11:29] > velo-e2e-0@127.0.0.1:58931: GET velo-e2e:slot-0:3632
+[00:11:29] < velo-e2e-0@127.0.0.1:58931: 'before-migrate'
+[00:11:29] > velo-e2e-0@127.0.0.1:58931: SET velo-e2e:slot-4096:1409 wrong-owner
+[00:11:29] < velo-e2e-0@127.0.0.1:58931: ERROR 4096 127.0.0.1:44123
+[00:11:29] > velo-e2e-1@127.0.0.1:44123: SET velo-e2e:slot-4096:1409 before-failover
+[00:11:29] < velo-e2e-1@127.0.0.1:44123: True
+[00:11:29] === migration ===
+[00:11:29] > velo-e2e-1@127.0.0.1:44123: MANAGE SLOT 0 MIGRATE_FROM 127.0.0.1 58931 FORCE
+[00:11:29] < velo-e2e-1@127.0.0.1:44123: 'OK'
+[00:11:29] > velo-e2e-0@127.0.0.1:58931: CLUSTERX MIGRATE 0 velo-e2e-1
+[00:11:29] < velo-e2e-0@127.0.0.1:58931: 'OK'
+[00:11:29] > velo-e2e-0@127.0.0.1:58931: CLUSTERX INFO
+[00:11:29] < velo-e2e-0@127.0.0.1:58931: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:migrating\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:0\r\n'
+[00:11:30] > velo-e2e-0@127.0.0.1:58931: CLUSTERX INFO
+[00:11:30] < velo-e2e-0@127.0.0.1:58931: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:0\r\n'
+[00:11:30] > velo-e2e-0@127.0.0.1:58931: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:11:30] < velo-e2e-0@127.0.0.1:58931: 'OK'
+[00:11:30] > velo-e2e-1@127.0.0.1:44123: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:11:30] < velo-e2e-1@127.0.0.1:44123: 'OK'
+[00:11:30] > velo-e2e-2@127.0.0.1:55471: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:11:30] < velo-e2e-2@127.0.0.1:55471: 'OK'
+[00:11:30] > velo-e2e-3@127.0.0.1:50437: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:11:30] < velo-e2e-3@127.0.0.1:50437: 'OK'
+[00:11:30] > velo-e2e-1@127.0.0.1:44123: GET velo-e2e:slot-0:3632
+[00:11:30] < velo-e2e-1@127.0.0.1:44123: ERROR cannot read
+PROBE GET on target: ERROR cannot read
+[00:11:30] > velo-e2e-1@127.0.0.1:44123: SET velo-e2e:slot-0:3632 after
+[00:11:30] < velo-e2e-1@127.0.0.1:44123: ERROR You can't write against a read only replica.
+PROBE SET on target: ERROR You can't write against a read only replica.
+[00:11:30] > velo-e2e-1@127.0.0.1:44123: EXISTS velo-e2e:slot-0:3632
+[00:11:30] < velo-e2e-1@127.0.0.1:44123: ERROR cannot read
+PROBE EXISTS on target: ERROR cannot read
+[00:11:30] > velo-e2e-1@127.0.0.1:44123: CLUSTERX INFO
+[00:11:30] < velo-e2e-1@127.0.0.1:44123: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:migrating\r\nimport_migrating_slot:0\r\nexport_migrating_slot:-1\r\n'
+PROBE INFO on target: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:migrating\r\nimport_migrating_slot:0\r\nexport_migrating_slot:-1\r\n'
+[00:11:30] > velo-e2e-0@127.0.0.1:58931: CLUSTERX INFO
+[00:11:30] < velo-e2e-0@127.0.0.1:58931: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+PROBE INFO on source: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:30] > velo-e2e-3@127.0.0.1:50437: CLUSTERX INFO
+[00:11:30] < velo-e2e-3@127.0.0.1:50437: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+PROBE INFO on replica: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:30] > velo-e2e-1@127.0.0.1:44123: MANAGE SLOT 4096 MIGRATE_FROM 127.0.0.1 58931 FORCE
+[00:11:30] < velo-e2e-1@127.0.0.1:44123: ERROR another import migrate is in progress, slot=0
+PROBE second MIGRATE_FROM on target (other slot): ERROR another import migrate is in progress, slot=0
+[00:11:30] > velo-e2e-1@127.0.0.1:44123: CLUSTERX SETSLOT 0 NODE velo-e2e-1 99
+[00:11:30] < velo-e2e-1@127.0.0.1:44123: 'OK'
+PROBE retry SETSLOT on target: 'OK'
+[00:11:30] > velo-e2e-1@127.0.0.1:44123: GET velo-e2e:slot-0:3632
+[00:11:30] < velo-e2e-1@127.0.0.1:44123: ERROR cannot read
+PROBE GET on target after retry SETSLOT: ERROR cannot read
+########## probe3 ##########
+[00:11:32] PING ok: velo-e2e-0@127.0.0.1:37777
+[00:11:32] PING ok: velo-e2e-1@127.0.0.1:56979
+[00:11:32] PING ok: velo-e2e-2@127.0.0.1:36743
+[00:11:32] PING ok: velo-e2e-3@127.0.0.1:45027
+[00:11:32] === bootstrap cluster ===
+[00:11:32] > velo-e2e-0@127.0.0.1:37777: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 37777 master - 0-4095\nvelo-e2e-1 127.0.0.1 56979 master - 4096-8191\nvelo-e2e-2 127.0.0.1 36743 master - 8192-16383\nvelo-e2e-3 127.0.0.1 45027 slave velo-e2e-1 2
+[00:11:32] < velo-e2e-0@127.0.0.1:37777: 'OK'
+[00:11:32] > velo-e2e-1@127.0.0.1:56979: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 37777 master - 0-4095\nvelo-e2e-1 127.0.0.1 56979 master - 4096-8191\nvelo-e2e-2 127.0.0.1 36743 master - 8192-16383\nvelo-e2e-3 127.0.0.1 45027 slave velo-e2e-1 2
+[00:11:33] < velo-e2e-1@127.0.0.1:56979: 'OK'
+[00:11:33] > velo-e2e-2@127.0.0.1:36743: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 37777 master - 0-4095\nvelo-e2e-1 127.0.0.1 56979 master - 4096-8191\nvelo-e2e-2 127.0.0.1 36743 master - 8192-16383\nvelo-e2e-3 127.0.0.1 45027 slave velo-e2e-1 2
+[00:11:34] < velo-e2e-2@127.0.0.1:36743: 'OK'
+[00:11:34] > velo-e2e-3@127.0.0.1:45027: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 37777 master - 0-4095\nvelo-e2e-1 127.0.0.1 56979 master - 4096-8191\nvelo-e2e-2 127.0.0.1 36743 master - 8192-16383\nvelo-e2e-3 127.0.0.1 45027 slave velo-e2e-1 2
+[00:11:35] < velo-e2e-3@127.0.0.1:45027: 'OK'
+[00:11:35] > velo-e2e-0@127.0.0.1:37777: CLUSTERX MYID
+[00:11:36] < velo-e2e-0@127.0.0.1:37777: 'velo-e2e-0'
+[00:11:36] > velo-e2e-0@127.0.0.1:37777: CLUSTERX INFO
+[00:11:36] < velo-e2e-0@127.0.0.1:37777: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:36] > velo-e2e-1@127.0.0.1:56979: CLUSTERX MYID
+[00:11:36] < velo-e2e-1@127.0.0.1:56979: 'velo-e2e-1'
+[00:11:36] > velo-e2e-1@127.0.0.1:56979: CLUSTERX INFO
+[00:11:36] < velo-e2e-1@127.0.0.1:56979: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:36] > velo-e2e-2@127.0.0.1:36743: CLUSTERX MYID
+[00:11:37] < velo-e2e-2@127.0.0.1:36743: 'velo-e2e-2'
+[00:11:37] > velo-e2e-2@127.0.0.1:36743: CLUSTERX INFO
+[00:11:37] < velo-e2e-2@127.0.0.1:36743: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:37] > velo-e2e-3@127.0.0.1:45027: CLUSTERX MYID
+[00:11:38] < velo-e2e-3@127.0.0.1:45027: 'velo-e2e-3'
+[00:11:38] > velo-e2e-3@127.0.0.1:45027: CLUSTERX INFO
+[00:11:38] < velo-e2e-3@127.0.0.1:45027: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:38] > velo-e2e-0@127.0.0.1:37777: CLUSTERX MYID
+[00:11:38] < velo-e2e-0@127.0.0.1:37777: 'velo-e2e-0'
+[00:11:38] > velo-e2e-0@127.0.0.1:37777: CLUSTERX NODES
+[00:11:38] < velo-e2e-0@127.0.0.1:37777: 'velo-e2e-0 127.0.0.1:37777 myself,master - 0-4095\r\nvelo-e2e-1 127.0.0.1:56979 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:45027 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:36743 master - 8192-16383\r\n'
+[00:11:38] > velo-e2e-0@127.0.0.1:37777: CLUSTERX SLOTS
+[00:11:38] < velo-e2e-0@127.0.0.1:37777: [[0, 4095, ['127.0.0.1', 37777, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 56979, 'velo-e2e-1'], ['127.0.0.1', 45027, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 36743, 'velo-e2e-2']]]
+[00:11:38] > velo-e2e-0@127.0.0.1:37777: CLUSTERX SHARDS
+[00:11:38] < velo-e2e-0@127.0.0.1:37777: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 37777, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 56979, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 45027, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 36743, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:11:38] > velo-e2e-0@127.0.0.1:37777: CLUSTERX INFO
+[00:11:38] < velo-e2e-0@127.0.0.1:37777: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:38] > velo-e2e-1@127.0.0.1:56979: CLUSTERX MYID
+[00:11:38] < velo-e2e-1@127.0.0.1:56979: 'velo-e2e-1'
+[00:11:38] > velo-e2e-1@127.0.0.1:56979: CLUSTERX NODES
+[00:11:38] < velo-e2e-1@127.0.0.1:56979: 'velo-e2e-0 127.0.0.1:37777 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:56979 myself,master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:45027 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:36743 master - 8192-16383\r\n'
+[00:11:38] > velo-e2e-1@127.0.0.1:56979: CLUSTERX SLOTS
+[00:11:38] < velo-e2e-1@127.0.0.1:56979: [[0, 4095, ['127.0.0.1', 37777, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 56979, 'velo-e2e-1'], ['127.0.0.1', 45027, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 36743, 'velo-e2e-2']]]
+[00:11:38] > velo-e2e-1@127.0.0.1:56979: CLUSTERX SHARDS
+[00:11:38] < velo-e2e-1@127.0.0.1:56979: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 37777, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 56979, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 45027, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 36743, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:11:38] > velo-e2e-1@127.0.0.1:56979: CLUSTERX INFO
+[00:11:38] < velo-e2e-1@127.0.0.1:56979: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:38] > velo-e2e-2@127.0.0.1:36743: CLUSTERX MYID
+[00:11:38] < velo-e2e-2@127.0.0.1:36743: 'velo-e2e-2'
+[00:11:38] > velo-e2e-2@127.0.0.1:36743: CLUSTERX NODES
+[00:11:38] < velo-e2e-2@127.0.0.1:36743: 'velo-e2e-0 127.0.0.1:37777 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:56979 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:45027 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:36743 myself,master - 8192-16383\r\n'
+[00:11:38] > velo-e2e-2@127.0.0.1:36743: CLUSTERX SLOTS
+[00:11:38] < velo-e2e-2@127.0.0.1:36743: [[0, 4095, ['127.0.0.1', 37777, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 56979, 'velo-e2e-1'], ['127.0.0.1', 45027, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 36743, 'velo-e2e-2']]]
+[00:11:38] > velo-e2e-2@127.0.0.1:36743: CLUSTERX SHARDS
+[00:11:38] < velo-e2e-2@127.0.0.1:36743: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 37777, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 56979, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 45027, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 36743, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:11:38] > velo-e2e-2@127.0.0.1:36743: CLUSTERX INFO
+[00:11:38] < velo-e2e-2@127.0.0.1:36743: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:38] > velo-e2e-3@127.0.0.1:45027: CLUSTERX MYID
+[00:11:38] < velo-e2e-3@127.0.0.1:45027: 'velo-e2e-3'
+[00:11:38] > velo-e2e-3@127.0.0.1:45027: CLUSTERX NODES
+[00:11:38] < velo-e2e-3@127.0.0.1:45027: 'velo-e2e-0 127.0.0.1:37777 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:56979 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:45027 myself,slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:36743 master - 8192-16383\r\n'
+[00:11:38] > velo-e2e-3@127.0.0.1:45027: CLUSTERX SLOTS
+[00:11:38] < velo-e2e-3@127.0.0.1:45027: [[0, 4095, ['127.0.0.1', 37777, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 56979, 'velo-e2e-1'], ['127.0.0.1', 45027, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 36743, 'velo-e2e-2']]]
+[00:11:38] > velo-e2e-3@127.0.0.1:45027: CLUSTERX SHARDS
+[00:11:38] < velo-e2e-3@127.0.0.1:45027: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 37777, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 56979, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 45027, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 36743, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:11:38] > velo-e2e-3@127.0.0.1:45027: CLUSTERX INFO
+[00:11:38] < velo-e2e-3@127.0.0.1:45027: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:11:38] === routing smoke ===
+[00:11:38] > velo-e2e-0@127.0.0.1:37777: CLUSTERX KEYSLOT velo-e2e:slot-0:3632
+[00:11:38] < velo-e2e-0@127.0.0.1:37777: 0
+[00:11:38] > velo-e2e-1@127.0.0.1:56979: CLUSTERX KEYSLOT velo-e2e:slot-4096:1409
+[00:11:38] < velo-e2e-1@127.0.0.1:56979: 4096
+[00:11:38] > velo-e2e-0@127.0.0.1:37777: SET velo-e2e:slot-0:3632 before-migrate
+[00:11:38] < velo-e2e-0@127.0.0.1:37777: True
+[00:11:38] > velo-e2e-0@127.0.0.1:37777: GET velo-e2e:slot-0:3632
+[00:11:38] < velo-e2e-0@127.0.0.1:37777: 'before-migrate'
+[00:11:38] > velo-e2e-0@127.0.0.1:37777: SET velo-e2e:slot-4096:1409 wrong-owner
+[00:11:38] < velo-e2e-0@127.0.0.1:37777: ERROR 4096 127.0.0.1:56979
+[00:11:38] > velo-e2e-1@127.0.0.1:56979: SET velo-e2e:slot-4096:1409 before-failover
+[00:11:38] < velo-e2e-1@127.0.0.1:56979: True
+[00:11:38] === migration import/export ===
+[00:11:38] > velo-e2e-1@127.0.0.1:56979: MANAGE SLOT 0 MIGRATE_FROM 127.0.0.1 37777 FORCE
+[00:11:38] < velo-e2e-1@127.0.0.1:56979: 'OK'
+[00:11:38] > velo-e2e-0@127.0.0.1:37777: CLUSTERX MIGRATE 0 velo-e2e-1
+[00:11:38] < velo-e2e-0@127.0.0.1:37777: 'OK'
+[00:11:38] > velo-e2e-0@127.0.0.1:37777: CLUSTERX INFO
+[00:11:38] < velo-e2e-0@127.0.0.1:37777: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:migrating\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:0\r\n'
+[00:11:39] > velo-e2e-0@127.0.0.1:37777: CLUSTERX INFO
+[00:11:39] < velo-e2e-0@127.0.0.1:37777: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:0\r\n'
+[00:11:39] === pre-cutover downstream resync (target shard replica pulls slot 0 from the target) ===
+[00:11:39] > velo-e2e-3@127.0.0.1:45027: MANAGE SLOT 0 MIGRATE_FROM 127.0.0.1 56979 FORCE
+[00:11:39] < velo-e2e-3@127.0.0.1:45027: 'OK'
+[00:11:39] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:39] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:40] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:40] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:41] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:41] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:42] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:42] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:43] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:43] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:44] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:44] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:45] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:45] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:46] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:46] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:47] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:47] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:48] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:48] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:49] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:49] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:50] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:50] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:51] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:51] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:52] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:52] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:53] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:53] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:54] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:54] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:55] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:55] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:56] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:56] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:57] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:57] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:58] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:58] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:11:59] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:11:59] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:00] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:00] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:01] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:01] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:02] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:02] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:03] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:03] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:04] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:04] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:05] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:05] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:06] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:06] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:07] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:07] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:08] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:08] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:09] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:09] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:10] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:10] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:11] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:11] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:12] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:12] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:13] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:13] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:14] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:14] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:15] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:15] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:16] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:16] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:17] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:17] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:18] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:18] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:19] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:19] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:20] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:20] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:21] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:21] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:22] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:22] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:23] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:23] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:24] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:24] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:25] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:25] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:26] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:26] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:27] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:27] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:28] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:28] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:29] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:29] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:30] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:30] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:31] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:31] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:32] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:32] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:33] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:33] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:34] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:34] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:35] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:35] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:36] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:36] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:37] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:37] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:38] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:38] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:39] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:39] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:40] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:40] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:41] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:41] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:42] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:42] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:43] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:43] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:44] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:44] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:45] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:45] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:46] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:46] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:47] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:47] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:48] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:48] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:49] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:49] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:50] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:50] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:51] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:51] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:52] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:52] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:53] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:53] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:54] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:54] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:55] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:55] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:56] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:56] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:57] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:57] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:58] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:58] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:12:59] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:12:59] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:13:00] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:13:00] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:13:01] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:13:01] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:13:02] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:13:02] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:13:03] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:13:03] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:13:04] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:13:04] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:13:05] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:13:05] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:13:06] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:13:06] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:13:07] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:13:07] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+[00:13:08] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:13:08] < velo-e2e-3@127.0.0.1:45027: ERROR 0 127.0.0.1:37777
+PROBE replica value after resync: 'ERROR 0 127.0.0.1:37777'
+[00:13:09] === setslot: target first, source last ===
+[00:13:09] > velo-e2e-1@127.0.0.1:56979: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:09] < velo-e2e-1@127.0.0.1:56979: 'OK'
+PROBE setslot velo-e2e-1@127.0.0.1:56979 attempt 0: 'OK'
+[00:13:09] > velo-e2e-2@127.0.0.1:36743: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:09] < velo-e2e-2@127.0.0.1:36743: 'OK'
+PROBE setslot velo-e2e-2@127.0.0.1:36743 attempt 0: 'OK'
+[00:13:09] > velo-e2e-3@127.0.0.1:45027: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:09] < velo-e2e-3@127.0.0.1:45027: 'OK'
+PROBE setslot velo-e2e-3@127.0.0.1:45027 attempt 0: 'OK'
+[00:13:09] > velo-e2e-0@127.0.0.1:37777: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:09] < velo-e2e-0@127.0.0.1:37777: 'OK'
+PROBE setslot velo-e2e-0@127.0.0.1:37777 attempt 0: 'OK'
+[00:13:09] > velo-e2e-1@127.0.0.1:56979: GET velo-e2e:slot-0:3632
+[00:13:09] < velo-e2e-1@127.0.0.1:56979: 'before-migrate'
+PROBE GET on target: 'before-migrate'
+[00:13:09] > velo-e2e-3@127.0.0.1:45027: GET velo-e2e:slot-0:3632
+[00:13:09] < velo-e2e-3@127.0.0.1:45027: ERROR cannot read
+PROBE GET on replica: ERROR cannot read
+[00:13:09] > velo-e2e-1@127.0.0.1:56979: CLUSTERX INFO
+[00:13:09] < velo-e2e-1@127.0.0.1:56979: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:migrating\r\nimport_migrating_slot:0\r\nexport_migrating_slot:-1\r\n'
+PROBE INFO on target: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:migrating\r\nimport_migrating_slot:0\r\nexport_migrating_slot:-1\r\n'
+[00:13:09] > velo-e2e-0@127.0.0.1:37777: CLUSTERX INFO
+[00:13:09] < velo-e2e-0@127.0.0.1:37777: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+PROBE INFO on source: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+########## probe4 ##########
+[00:13:11] PING ok: velo-e2e-0@127.0.0.1:34395
+[00:13:11] PING ok: velo-e2e-1@127.0.0.1:59633
+[00:13:11] PING ok: velo-e2e-2@127.0.0.1:43515
+[00:13:11] PING ok: velo-e2e-3@127.0.0.1:44767
+[00:13:11] === bootstrap cluster ===
+[00:13:11] > velo-e2e-0@127.0.0.1:34395: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 34395 master - 0-4095\nvelo-e2e-1 127.0.0.1 59633 master - 4096-8191\nvelo-e2e-2 127.0.0.1 43515 master - 8192-16383\nvelo-e2e-3 127.0.0.1 44767 slave velo-e2e-1 2
+[00:13:12] < velo-e2e-0@127.0.0.1:34395: 'OK'
+[00:13:12] > velo-e2e-1@127.0.0.1:59633: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 34395 master - 0-4095\nvelo-e2e-1 127.0.0.1 59633 master - 4096-8191\nvelo-e2e-2 127.0.0.1 43515 master - 8192-16383\nvelo-e2e-3 127.0.0.1 44767 slave velo-e2e-1 2
+[00:13:12] < velo-e2e-1@127.0.0.1:59633: 'OK'
+[00:13:12] > velo-e2e-2@127.0.0.1:43515: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 34395 master - 0-4095\nvelo-e2e-1 127.0.0.1 59633 master - 4096-8191\nvelo-e2e-2 127.0.0.1 43515 master - 8192-16383\nvelo-e2e-3 127.0.0.1 44767 slave velo-e2e-1 2
+[00:13:13] < velo-e2e-2@127.0.0.1:43515: 'OK'
+[00:13:13] > velo-e2e-3@127.0.0.1:44767: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 34395 master - 0-4095\nvelo-e2e-1 127.0.0.1 59633 master - 4096-8191\nvelo-e2e-2 127.0.0.1 43515 master - 8192-16383\nvelo-e2e-3 127.0.0.1 44767 slave velo-e2e-1 2
+[00:13:14] < velo-e2e-3@127.0.0.1:44767: 'OK'
+[00:13:14] > velo-e2e-0@127.0.0.1:34395: CLUSTERX MYID
+[00:13:15] < velo-e2e-0@127.0.0.1:34395: 'velo-e2e-0'
+[00:13:15] > velo-e2e-0@127.0.0.1:34395: CLUSTERX INFO
+[00:13:15] < velo-e2e-0@127.0.0.1:34395: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:15] > velo-e2e-1@127.0.0.1:59633: CLUSTERX MYID
+[00:13:15] < velo-e2e-1@127.0.0.1:59633: 'velo-e2e-1'
+[00:13:15] > velo-e2e-1@127.0.0.1:59633: CLUSTERX INFO
+[00:13:15] < velo-e2e-1@127.0.0.1:59633: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:15] > velo-e2e-2@127.0.0.1:43515: CLUSTERX MYID
+[00:13:16] < velo-e2e-2@127.0.0.1:43515: 'velo-e2e-2'
+[00:13:16] > velo-e2e-2@127.0.0.1:43515: CLUSTERX INFO
+[00:13:16] < velo-e2e-2@127.0.0.1:43515: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:16] > velo-e2e-3@127.0.0.1:44767: CLUSTERX MYID
+[00:13:17] < velo-e2e-3@127.0.0.1:44767: 'velo-e2e-3'
+[00:13:17] > velo-e2e-3@127.0.0.1:44767: CLUSTERX INFO
+[00:13:17] < velo-e2e-3@127.0.0.1:44767: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:17] > velo-e2e-0@127.0.0.1:34395: CLUSTERX MYID
+[00:13:17] < velo-e2e-0@127.0.0.1:34395: 'velo-e2e-0'
+[00:13:17] > velo-e2e-0@127.0.0.1:34395: CLUSTERX NODES
+[00:13:17] < velo-e2e-0@127.0.0.1:34395: 'velo-e2e-0 127.0.0.1:34395 myself,master - 0-4095\r\nvelo-e2e-1 127.0.0.1:59633 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:44767 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:43515 master - 8192-16383\r\n'
+[00:13:17] > velo-e2e-0@127.0.0.1:34395: CLUSTERX SLOTS
+[00:13:17] < velo-e2e-0@127.0.0.1:34395: [[0, 4095, ['127.0.0.1', 34395, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 59633, 'velo-e2e-1'], ['127.0.0.1', 44767, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 43515, 'velo-e2e-2']]]
+[00:13:17] > velo-e2e-0@127.0.0.1:34395: CLUSTERX SHARDS
+[00:13:17] < velo-e2e-0@127.0.0.1:34395: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 34395, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 59633, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 44767, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 43515, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:13:17] > velo-e2e-0@127.0.0.1:34395: CLUSTERX INFO
+[00:13:17] < velo-e2e-0@127.0.0.1:34395: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:17] > velo-e2e-1@127.0.0.1:59633: CLUSTERX MYID
+[00:13:17] < velo-e2e-1@127.0.0.1:59633: 'velo-e2e-1'
+[00:13:17] > velo-e2e-1@127.0.0.1:59633: CLUSTERX NODES
+[00:13:17] < velo-e2e-1@127.0.0.1:59633: 'velo-e2e-0 127.0.0.1:34395 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:59633 myself,master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:44767 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:43515 master - 8192-16383\r\n'
+[00:13:17] > velo-e2e-1@127.0.0.1:59633: CLUSTERX SLOTS
+[00:13:17] < velo-e2e-1@127.0.0.1:59633: [[0, 4095, ['127.0.0.1', 34395, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 59633, 'velo-e2e-1'], ['127.0.0.1', 44767, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 43515, 'velo-e2e-2']]]
+[00:13:17] > velo-e2e-1@127.0.0.1:59633: CLUSTERX SHARDS
+[00:13:17] < velo-e2e-1@127.0.0.1:59633: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 34395, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 59633, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 44767, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 43515, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:13:17] > velo-e2e-1@127.0.0.1:59633: CLUSTERX INFO
+[00:13:17] < velo-e2e-1@127.0.0.1:59633: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:17] > velo-e2e-2@127.0.0.1:43515: CLUSTERX MYID
+[00:13:17] < velo-e2e-2@127.0.0.1:43515: 'velo-e2e-2'
+[00:13:17] > velo-e2e-2@127.0.0.1:43515: CLUSTERX NODES
+[00:13:17] < velo-e2e-2@127.0.0.1:43515: 'velo-e2e-0 127.0.0.1:34395 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:59633 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:44767 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:43515 myself,master - 8192-16383\r\n'
+[00:13:17] > velo-e2e-2@127.0.0.1:43515: CLUSTERX SLOTS
+[00:13:17] < velo-e2e-2@127.0.0.1:43515: [[0, 4095, ['127.0.0.1', 34395, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 59633, 'velo-e2e-1'], ['127.0.0.1', 44767, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 43515, 'velo-e2e-2']]]
+[00:13:17] > velo-e2e-2@127.0.0.1:43515: CLUSTERX SHARDS
+[00:13:17] < velo-e2e-2@127.0.0.1:43515: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 34395, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 59633, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 44767, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 43515, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:13:17] > velo-e2e-2@127.0.0.1:43515: CLUSTERX INFO
+[00:13:17] < velo-e2e-2@127.0.0.1:43515: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:17] > velo-e2e-3@127.0.0.1:44767: CLUSTERX MYID
+[00:13:17] < velo-e2e-3@127.0.0.1:44767: 'velo-e2e-3'
+[00:13:17] > velo-e2e-3@127.0.0.1:44767: CLUSTERX NODES
+[00:13:17] < velo-e2e-3@127.0.0.1:44767: 'velo-e2e-0 127.0.0.1:34395 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:59633 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:44767 myself,slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:43515 master - 8192-16383\r\n'
+[00:13:17] > velo-e2e-3@127.0.0.1:44767: CLUSTERX SLOTS
+[00:13:17] < velo-e2e-3@127.0.0.1:44767: [[0, 4095, ['127.0.0.1', 34395, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 59633, 'velo-e2e-1'], ['127.0.0.1', 44767, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 43515, 'velo-e2e-2']]]
+[00:13:17] > velo-e2e-3@127.0.0.1:44767: CLUSTERX SHARDS
+[00:13:17] < velo-e2e-3@127.0.0.1:44767: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 34395, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 59633, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 44767, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 43515, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:13:17] > velo-e2e-3@127.0.0.1:44767: CLUSTERX INFO
+[00:13:17] < velo-e2e-3@127.0.0.1:44767: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:17] === routing smoke ===
+[00:13:17] > velo-e2e-0@127.0.0.1:34395: CLUSTERX KEYSLOT velo-e2e:slot-0:3632
+[00:13:17] < velo-e2e-0@127.0.0.1:34395: 0
+[00:13:17] > velo-e2e-1@127.0.0.1:59633: CLUSTERX KEYSLOT velo-e2e:slot-4096:1409
+[00:13:17] < velo-e2e-1@127.0.0.1:59633: 4096
+[00:13:17] > velo-e2e-0@127.0.0.1:34395: SET velo-e2e:slot-0:3632 before-migrate
+[00:13:17] < velo-e2e-0@127.0.0.1:34395: True
+[00:13:17] > velo-e2e-0@127.0.0.1:34395: GET velo-e2e:slot-0:3632
+[00:13:17] < velo-e2e-0@127.0.0.1:34395: 'before-migrate'
+[00:13:17] > velo-e2e-0@127.0.0.1:34395: SET velo-e2e:slot-4096:1409 wrong-owner
+[00:13:17] < velo-e2e-0@127.0.0.1:34395: ERROR 4096 127.0.0.1:59633
+[00:13:17] > velo-e2e-1@127.0.0.1:59633: SET velo-e2e:slot-4096:1409 before-failover
+[00:13:17] < velo-e2e-1@127.0.0.1:59633: True
+[00:13:17] > velo-e2e-1@127.0.0.1:59633: MANAGE SLOT 0 MIGRATE_FROM 127.0.0.1 34395 FORCE
+[00:13:17] < velo-e2e-1@127.0.0.1:59633: 'OK'
+[00:13:17] > velo-e2e-0@127.0.0.1:34395: CLUSTERX MIGRATE 0 velo-e2e-1
+[00:13:17] < velo-e2e-0@127.0.0.1:34395: 'OK'
+[00:13:17] > velo-e2e-0@127.0.0.1:34395: CLUSTERX INFO
+[00:13:17] < velo-e2e-0@127.0.0.1:34395: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:migrating\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:0\r\n'
+[00:13:18] > velo-e2e-0@127.0.0.1:34395: CLUSTERX INFO
+[00:13:18] < velo-e2e-0@127.0.0.1:34395: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:0\r\n'
+[00:13:18] > velo-e2e-3@127.0.0.1:44767: MANAGE SLOT 0 MIGRATE_FROM 127.0.0.1 59633 FORCE
+[00:13:18] < velo-e2e-3@127.0.0.1:44767: 'OK'
+[00:13:18] > velo-e2e-1@127.0.0.1:59633: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:18] < velo-e2e-1@127.0.0.1:59633: ERROR downstream replica not caught up, retry setslot
+PROBE setslot velo-e2e-1@127.0.0.1:59633 attempt 0: ERROR downstream replica not caught up, retry setslot
+[00:13:19] > velo-e2e-1@127.0.0.1:59633: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:19] < velo-e2e-1@127.0.0.1:59633: 'OK'
+[00:13:19] > velo-e2e-2@127.0.0.1:43515: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:20] < velo-e2e-2@127.0.0.1:43515: 'OK'
+[00:13:20] > velo-e2e-3@127.0.0.1:44767: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:20] < velo-e2e-3@127.0.0.1:44767: 'OK'
+[00:13:20] > velo-e2e-0@127.0.0.1:34395: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:20] < velo-e2e-0@127.0.0.1:34395: 'OK'
+[00:13:20] > velo-e2e-1@127.0.0.1:59633: GET velo-e2e:slot-0:3632
+[00:13:20] < velo-e2e-1@127.0.0.1:59633: 'before-migrate'
+PROBE GET on target: 'before-migrate'
+[00:13:20] > velo-e2e-3@127.0.0.1:44767: GET velo-e2e:slot-0:3632
+[00:13:20] < velo-e2e-3@127.0.0.1:44767: ERROR cannot read
+[00:13:21] > velo-e2e-3@127.0.0.1:44767: GET velo-e2e:slot-0:3632
+[00:13:21] < velo-e2e-3@127.0.0.1:44767: 'before-migrate'
+PROBE replica value after cutover: 'before-migrate'
+[00:13:21] > velo-e2e-1@127.0.0.1:59633: CLUSTERX INFO
+[00:13:21] < velo-e2e-1@127.0.0.1:59633: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:migrating\r\nimport_migrating_slot:0\r\nexport_migrating_slot:-1\r\n'
+PROBE INFO on target: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:migrating\r\nimport_migrating_slot:0\r\nexport_migrating_slot:-1\r\n'
+[00:13:21] > velo-e2e-1@127.0.0.1:59633: MANAGE SLOT 4096 MIGRATE_FROM 127.0.0.1 34395 FORCE
+[00:13:21] < velo-e2e-1@127.0.0.1:59633: ERROR another import migrate is in progress, slot=0
+PROBE second MIGRATE_FROM for slot 4096 on the target shard: ERROR another import migrate is in progress, slot=0
+[00:13:21] > velo-e2e-1@127.0.0.1:59633: MANAGE SLOT 0 MIGRATE_FROM_ABORT
+[00:13:21] < velo-e2e-1@127.0.0.1:59633: 'OK'
+PROBE MIGRATE_FROM abort for slot 0 on the target shard: 'OK'
+[00:13:21] > velo-e2e-1@127.0.0.1:59633: CLUSTERX INFO
+[00:13:21] < velo-e2e-1@127.0.0.1:59633: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+PROBE INFO on target after abort: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+########## probe5 ##########
+[00:13:23] PING ok: velo-e2e-0@127.0.0.1:55859
+[00:13:23] PING ok: velo-e2e-1@127.0.0.1:49231
+[00:13:23] PING ok: velo-e2e-2@127.0.0.1:48231
+[00:13:23] PING ok: velo-e2e-3@127.0.0.1:60419
+[00:13:23] === bootstrap cluster ===
+[00:13:23] > velo-e2e-0@127.0.0.1:55859: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 55859 master - 0-4095\nvelo-e2e-1 127.0.0.1 49231 master - 4096-8191\nvelo-e2e-2 127.0.0.1 48231 master - 8192-16383\nvelo-e2e-3 127.0.0.1 60419 slave velo-e2e-1 2
+[00:13:23] < velo-e2e-0@127.0.0.1:55859: 'OK'
+[00:13:23] > velo-e2e-1@127.0.0.1:49231: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 55859 master - 0-4095\nvelo-e2e-1 127.0.0.1 49231 master - 4096-8191\nvelo-e2e-2 127.0.0.1 48231 master - 8192-16383\nvelo-e2e-3 127.0.0.1 60419 slave velo-e2e-1 2
+[00:13:24] < velo-e2e-1@127.0.0.1:49231: 'OK'
+[00:13:24] > velo-e2e-2@127.0.0.1:48231: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 55859 master - 0-4095\nvelo-e2e-1 127.0.0.1 49231 master - 4096-8191\nvelo-e2e-2 127.0.0.1 48231 master - 8192-16383\nvelo-e2e-3 127.0.0.1 60419 slave velo-e2e-1 2
+[00:13:25] < velo-e2e-2@127.0.0.1:48231: 'OK'
+[00:13:25] > velo-e2e-3@127.0.0.1:60419: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 55859 master - 0-4095\nvelo-e2e-1 127.0.0.1 49231 master - 4096-8191\nvelo-e2e-2 127.0.0.1 48231 master - 8192-16383\nvelo-e2e-3 127.0.0.1 60419 slave velo-e2e-1 2
+[00:13:26] < velo-e2e-3@127.0.0.1:60419: 'OK'
+[00:13:26] > velo-e2e-0@127.0.0.1:55859: CLUSTERX MYID
+[00:13:27] < velo-e2e-0@127.0.0.1:55859: 'velo-e2e-0'
+[00:13:27] > velo-e2e-0@127.0.0.1:55859: CLUSTERX INFO
+[00:13:27] < velo-e2e-0@127.0.0.1:55859: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:27] > velo-e2e-1@127.0.0.1:49231: CLUSTERX MYID
+[00:13:28] < velo-e2e-1@127.0.0.1:49231: 'velo-e2e-1'
+[00:13:28] > velo-e2e-1@127.0.0.1:49231: CLUSTERX INFO
+[00:13:28] < velo-e2e-1@127.0.0.1:49231: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:28] > velo-e2e-2@127.0.0.1:48231: CLUSTERX MYID
+[00:13:29] < velo-e2e-2@127.0.0.1:48231: 'velo-e2e-2'
+[00:13:29] > velo-e2e-2@127.0.0.1:48231: CLUSTERX INFO
+[00:13:29] < velo-e2e-2@127.0.0.1:48231: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:29] > velo-e2e-3@127.0.0.1:60419: CLUSTERX MYID
+[00:13:29] < velo-e2e-3@127.0.0.1:60419: 'velo-e2e-3'
+[00:13:29] > velo-e2e-3@127.0.0.1:60419: CLUSTERX INFO
+[00:13:29] < velo-e2e-3@127.0.0.1:60419: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:29] > velo-e2e-0@127.0.0.1:55859: CLUSTERX MYID
+[00:13:29] < velo-e2e-0@127.0.0.1:55859: 'velo-e2e-0'
+[00:13:29] > velo-e2e-0@127.0.0.1:55859: CLUSTERX NODES
+[00:13:29] < velo-e2e-0@127.0.0.1:55859: 'velo-e2e-0 127.0.0.1:55859 myself,master - 0-4095\r\nvelo-e2e-1 127.0.0.1:49231 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:60419 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:48231 master - 8192-16383\r\n'
+[00:13:29] > velo-e2e-0@127.0.0.1:55859: CLUSTERX SLOTS
+[00:13:29] < velo-e2e-0@127.0.0.1:55859: [[0, 4095, ['127.0.0.1', 55859, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 49231, 'velo-e2e-1'], ['127.0.0.1', 60419, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 48231, 'velo-e2e-2']]]
+[00:13:29] > velo-e2e-0@127.0.0.1:55859: CLUSTERX SHARDS
+[00:13:29] < velo-e2e-0@127.0.0.1:55859: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 55859, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 49231, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 60419, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 48231, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:13:29] > velo-e2e-0@127.0.0.1:55859: CLUSTERX INFO
+[00:13:29] < velo-e2e-0@127.0.0.1:55859: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:29] > velo-e2e-1@127.0.0.1:49231: CLUSTERX MYID
+[00:13:29] < velo-e2e-1@127.0.0.1:49231: 'velo-e2e-1'
+[00:13:29] > velo-e2e-1@127.0.0.1:49231: CLUSTERX NODES
+[00:13:29] < velo-e2e-1@127.0.0.1:49231: 'velo-e2e-0 127.0.0.1:55859 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:49231 myself,master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:60419 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:48231 master - 8192-16383\r\n'
+[00:13:29] > velo-e2e-1@127.0.0.1:49231: CLUSTERX SLOTS
+[00:13:29] < velo-e2e-1@127.0.0.1:49231: [[0, 4095, ['127.0.0.1', 55859, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 49231, 'velo-e2e-1'], ['127.0.0.1', 60419, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 48231, 'velo-e2e-2']]]
+[00:13:29] > velo-e2e-1@127.0.0.1:49231: CLUSTERX SHARDS
+[00:13:29] < velo-e2e-1@127.0.0.1:49231: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 55859, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 49231, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 60419, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 48231, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:13:29] > velo-e2e-1@127.0.0.1:49231: CLUSTERX INFO
+[00:13:29] < velo-e2e-1@127.0.0.1:49231: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:29] > velo-e2e-2@127.0.0.1:48231: CLUSTERX MYID
+[00:13:29] < velo-e2e-2@127.0.0.1:48231: 'velo-e2e-2'
+[00:13:29] > velo-e2e-2@127.0.0.1:48231: CLUSTERX NODES
+[00:13:29] < velo-e2e-2@127.0.0.1:48231: 'velo-e2e-0 127.0.0.1:55859 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:49231 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:60419 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:48231 myself,master - 8192-16383\r\n'
+[00:13:29] > velo-e2e-2@127.0.0.1:48231: CLUSTERX SLOTS
+[00:13:29] < velo-e2e-2@127.0.0.1:48231: [[0, 4095, ['127.0.0.1', 55859, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 49231, 'velo-e2e-1'], ['127.0.0.1', 60419, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 48231, 'velo-e2e-2']]]
+[00:13:29] > velo-e2e-2@127.0.0.1:48231: CLUSTERX SHARDS
+[00:13:29] < velo-e2e-2@127.0.0.1:48231: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 55859, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 49231, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 60419, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 48231, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:13:29] > velo-e2e-2@127.0.0.1:48231: CLUSTERX INFO
+[00:13:29] < velo-e2e-2@127.0.0.1:48231: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:29] > velo-e2e-3@127.0.0.1:60419: CLUSTERX MYID
+[00:13:29] < velo-e2e-3@127.0.0.1:60419: 'velo-e2e-3'
+[00:13:29] > velo-e2e-3@127.0.0.1:60419: CLUSTERX NODES
+[00:13:29] < velo-e2e-3@127.0.0.1:60419: 'velo-e2e-0 127.0.0.1:55859 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:49231 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:60419 myself,slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:48231 master - 8192-16383\r\n'
+[00:13:29] > velo-e2e-3@127.0.0.1:60419: CLUSTERX SLOTS
+[00:13:29] < velo-e2e-3@127.0.0.1:60419: [[0, 4095, ['127.0.0.1', 55859, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 49231, 'velo-e2e-1'], ['127.0.0.1', 60419, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 48231, 'velo-e2e-2']]]
+[00:13:29] > velo-e2e-3@127.0.0.1:60419: CLUSTERX SHARDS
+[00:13:29] < velo-e2e-3@127.0.0.1:60419: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 55859, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 49231, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 60419, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 48231, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:13:29] > velo-e2e-3@127.0.0.1:60419: CLUSTERX INFO
+[00:13:29] < velo-e2e-3@127.0.0.1:60419: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:13:29] === routing smoke ===
+[00:13:29] > velo-e2e-0@127.0.0.1:55859: CLUSTERX KEYSLOT velo-e2e:slot-0:3632
+[00:13:29] < velo-e2e-0@127.0.0.1:55859: 0
+[00:13:29] > velo-e2e-1@127.0.0.1:49231: CLUSTERX KEYSLOT velo-e2e:slot-4096:1409
+[00:13:29] < velo-e2e-1@127.0.0.1:49231: 4096
+[00:13:29] > velo-e2e-0@127.0.0.1:55859: SET velo-e2e:slot-0:3632 before-migrate
+[00:13:29] < velo-e2e-0@127.0.0.1:55859: True
+[00:13:29] > velo-e2e-0@127.0.0.1:55859: GET velo-e2e:slot-0:3632
+[00:13:29] < velo-e2e-0@127.0.0.1:55859: 'before-migrate'
+[00:13:29] > velo-e2e-0@127.0.0.1:55859: SET velo-e2e:slot-4096:1409 wrong-owner
+[00:13:29] < velo-e2e-0@127.0.0.1:55859: ERROR 4096 127.0.0.1:49231
+[00:13:29] > velo-e2e-1@127.0.0.1:49231: SET velo-e2e:slot-4096:1409 before-failover
+[00:13:29] < velo-e2e-1@127.0.0.1:49231: True
+[00:13:29] > velo-e2e-1@127.0.0.1:49231: MANAGE SLOT 0 MIGRATE_FROM 127.0.0.1 55859 FORCE
+[00:13:29] < velo-e2e-1@127.0.0.1:49231: 'OK'
+[00:13:29] > velo-e2e-0@127.0.0.1:55859: CLUSTERX MIGRATE 0 velo-e2e-1
+[00:13:29] < velo-e2e-0@127.0.0.1:55859: 'OK'
+[00:13:29] > velo-e2e-0@127.0.0.1:55859: CLUSTERX INFO
+[00:13:29] < velo-e2e-0@127.0.0.1:55859: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:migrating\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:0\r\n'
+[00:13:30] > velo-e2e-0@127.0.0.1:55859: CLUSTERX INFO
+[00:13:30] < velo-e2e-0@127.0.0.1:55859: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:0\r\n'
+[00:13:30] > velo-e2e-3@127.0.0.1:60419: MANAGE SLOT 0 MIGRATE_FROM 127.0.0.1 49231 FORCE
+[00:13:30] < velo-e2e-3@127.0.0.1:60419: 'OK'
+[00:13:30] > velo-e2e-1@127.0.0.1:49231: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:30] < velo-e2e-1@127.0.0.1:49231: ERROR downstream replica not caught up, retry setslot
+PROBE setslot velo-e2e-1@127.0.0.1:49231 attempt 0: ERROR downstream replica not caught up, retry setslot
+[00:13:31] > velo-e2e-1@127.0.0.1:49231: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:31] < velo-e2e-1@127.0.0.1:49231: 'OK'
+[00:13:31] > velo-e2e-2@127.0.0.1:48231: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:31] < velo-e2e-2@127.0.0.1:48231: 'OK'
+[00:13:31] > velo-e2e-3@127.0.0.1:60419: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:31] < velo-e2e-3@127.0.0.1:60419: 'OK'
+[00:13:31] > velo-e2e-0@127.0.0.1:55859: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:13:31] < velo-e2e-0@127.0.0.1:55859: 'OK'
+[00:13:31] > velo-e2e-1@127.0.0.1:49231: GET velo-e2e:slot-0:3632
+[00:13:31] < velo-e2e-1@127.0.0.1:49231: 'before-migrate'
+PROBE GET on target BEFORE abort: 'before-migrate'
+[00:13:31] > velo-e2e-3@127.0.0.1:60419: GET velo-e2e:slot-0:3632
+[00:13:31] < velo-e2e-3@127.0.0.1:60419: ERROR cannot read
+PROBE GET on replica BEFORE abort: ERROR cannot read
+[00:13:31] > velo-e2e-1@127.0.0.1:49231: MANAGE SLOT 0 MIGRATE_FROM_ABORT
+[00:13:31] < velo-e2e-1@127.0.0.1:49231: 'OK'
+PROBE MIGRATE_FROM_ABORT on target (already the owner!): 'OK'
+[00:13:32] > velo-e2e-1@127.0.0.1:49231: GET velo-e2e:slot-0:3632
+[00:13:32] < velo-e2e-1@127.0.0.1:49231: None
+PROBE GET on target AFTER abort: None
+[00:13:32] > velo-e2e-3@127.0.0.1:60419: GET velo-e2e:slot-0:3632
+[00:13:32] < velo-e2e-3@127.0.0.1:60419: ERROR cannot read
+PROBE GET on replica AFTER abort: ERROR cannot read
+[00:13:32] > velo-e2e-1@127.0.0.1:49231: CLUSTERX INFO
+[00:13:32] < velo-e2e-1@127.0.0.1:49231: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+PROBE INFO on target AFTER abort: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+########## probe6 (abort cannot recover the broken slot) ##########
+[00:16:21] PING ok: velo-e2e-0@127.0.0.1:51749
+[00:16:21] PING ok: velo-e2e-1@127.0.0.1:57485
+[00:16:21] PING ok: velo-e2e-2@127.0.0.1:43209
+[00:16:21] PING ok: velo-e2e-3@127.0.0.1:57253
+[00:16:21] === bootstrap cluster ===
+[00:16:21] > velo-e2e-0@127.0.0.1:51749: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 51749 master - 0-4095\nvelo-e2e-1 127.0.0.1 57485 master - 4096-8191\nvelo-e2e-2 127.0.0.1 43209 master - 8192-16383\nvelo-e2e-3 127.0.0.1 57253 slave velo-e2e-1 2
+[00:16:22] < velo-e2e-0@127.0.0.1:51749: 'OK'
+[00:16:22] > velo-e2e-1@127.0.0.1:57485: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 51749 master - 0-4095\nvelo-e2e-1 127.0.0.1 57485 master - 4096-8191\nvelo-e2e-2 127.0.0.1 43209 master - 8192-16383\nvelo-e2e-3 127.0.0.1 57253 slave velo-e2e-1 2
+[00:16:22] < velo-e2e-1@127.0.0.1:57485: 'OK'
+[00:16:22] > velo-e2e-2@127.0.0.1:43209: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 51749 master - 0-4095\nvelo-e2e-1 127.0.0.1 57485 master - 4096-8191\nvelo-e2e-2 127.0.0.1 43209 master - 8192-16383\nvelo-e2e-3 127.0.0.1 57253 slave velo-e2e-1 2
+[00:16:23] < velo-e2e-2@127.0.0.1:43209: 'OK'
+[00:16:23] > velo-e2e-3@127.0.0.1:57253: CLUSTERX SETNODES velo-e2e-0 127.0.0.1 51749 master - 0-4095\nvelo-e2e-1 127.0.0.1 57485 master - 4096-8191\nvelo-e2e-2 127.0.0.1 43209 master - 8192-16383\nvelo-e2e-3 127.0.0.1 57253 slave velo-e2e-1 2
+[00:16:24] < velo-e2e-3@127.0.0.1:57253: 'OK'
+[00:16:24] > velo-e2e-0@127.0.0.1:51749: CLUSTERX MYID
+[00:16:25] < velo-e2e-0@127.0.0.1:51749: 'velo-e2e-0'
+[00:16:25] > velo-e2e-0@127.0.0.1:51749: CLUSTERX INFO
+[00:16:25] < velo-e2e-0@127.0.0.1:51749: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:16:25] > velo-e2e-1@127.0.0.1:57485: CLUSTERX MYID
+[00:16:26] < velo-e2e-1@127.0.0.1:57485: 'velo-e2e-1'
+[00:16:26] > velo-e2e-1@127.0.0.1:57485: CLUSTERX INFO
+[00:16:26] < velo-e2e-1@127.0.0.1:57485: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:16:26] > velo-e2e-2@127.0.0.1:43209: CLUSTERX MYID
+[00:16:27] < velo-e2e-2@127.0.0.1:43209: 'velo-e2e-2'
+[00:16:27] > velo-e2e-2@127.0.0.1:43209: CLUSTERX INFO
+[00:16:27] < velo-e2e-2@127.0.0.1:43209: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:16:27] > velo-e2e-3@127.0.0.1:57253: CLUSTERX MYID
+[00:16:27] < velo-e2e-3@127.0.0.1:57253: 'velo-e2e-3'
+[00:16:27] > velo-e2e-3@127.0.0.1:57253: CLUSTERX INFO
+[00:16:27] < velo-e2e-3@127.0.0.1:57253: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:16:27] > velo-e2e-0@127.0.0.1:51749: CLUSTERX MYID
+[00:16:27] < velo-e2e-0@127.0.0.1:51749: 'velo-e2e-0'
+[00:16:27] > velo-e2e-0@127.0.0.1:51749: CLUSTERX NODES
+[00:16:27] < velo-e2e-0@127.0.0.1:51749: 'velo-e2e-0 127.0.0.1:51749 myself,master - 0-4095\r\nvelo-e2e-1 127.0.0.1:57485 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:57253 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:43209 master - 8192-16383\r\n'
+[00:16:27] > velo-e2e-0@127.0.0.1:51749: CLUSTERX SLOTS
+[00:16:27] < velo-e2e-0@127.0.0.1:51749: [[0, 4095, ['127.0.0.1', 51749, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 57485, 'velo-e2e-1'], ['127.0.0.1', 57253, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 43209, 'velo-e2e-2']]]
+[00:16:27] > velo-e2e-0@127.0.0.1:51749: CLUSTERX SHARDS
+[00:16:27] < velo-e2e-0@127.0.0.1:51749: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 51749, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 57485, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 57253, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 43209, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:16:27] > velo-e2e-0@127.0.0.1:51749: CLUSTERX INFO
+[00:16:27] < velo-e2e-0@127.0.0.1:51749: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:16:27] > velo-e2e-1@127.0.0.1:57485: CLUSTERX MYID
+[00:16:27] < velo-e2e-1@127.0.0.1:57485: 'velo-e2e-1'
+[00:16:27] > velo-e2e-1@127.0.0.1:57485: CLUSTERX NODES
+[00:16:27] < velo-e2e-1@127.0.0.1:57485: 'velo-e2e-0 127.0.0.1:51749 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:57485 myself,master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:57253 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:43209 master - 8192-16383\r\n'
+[00:16:27] > velo-e2e-1@127.0.0.1:57485: CLUSTERX SLOTS
+[00:16:27] < velo-e2e-1@127.0.0.1:57485: [[0, 4095, ['127.0.0.1', 51749, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 57485, 'velo-e2e-1'], ['127.0.0.1', 57253, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 43209, 'velo-e2e-2']]]
+[00:16:27] > velo-e2e-1@127.0.0.1:57485: CLUSTERX SHARDS
+[00:16:27] < velo-e2e-1@127.0.0.1:57485: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 51749, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 57485, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 57253, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 43209, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:16:27] > velo-e2e-1@127.0.0.1:57485: CLUSTERX INFO
+[00:16:27] < velo-e2e-1@127.0.0.1:57485: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:16:27] > velo-e2e-2@127.0.0.1:43209: CLUSTERX MYID
+[00:16:27] < velo-e2e-2@127.0.0.1:43209: 'velo-e2e-2'
+[00:16:27] > velo-e2e-2@127.0.0.1:43209: CLUSTERX NODES
+[00:16:27] < velo-e2e-2@127.0.0.1:43209: 'velo-e2e-0 127.0.0.1:51749 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:57485 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:57253 slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:43209 myself,master - 8192-16383\r\n'
+[00:16:27] > velo-e2e-2@127.0.0.1:43209: CLUSTERX SLOTS
+[00:16:27] < velo-e2e-2@127.0.0.1:43209: [[0, 4095, ['127.0.0.1', 51749, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 57485, 'velo-e2e-1'], ['127.0.0.1', 57253, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 43209, 'velo-e2e-2']]]
+[00:16:27] > velo-e2e-2@127.0.0.1:43209: CLUSTERX SHARDS
+[00:16:27] < velo-e2e-2@127.0.0.1:43209: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 51749, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 57485, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 57253, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 43209, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:16:27] > velo-e2e-2@127.0.0.1:43209: CLUSTERX INFO
+[00:16:27] < velo-e2e-2@127.0.0.1:43209: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:16:27] > velo-e2e-3@127.0.0.1:57253: CLUSTERX MYID
+[00:16:27] < velo-e2e-3@127.0.0.1:57253: 'velo-e2e-3'
+[00:16:27] > velo-e2e-3@127.0.0.1:57253: CLUSTERX NODES
+[00:16:27] < velo-e2e-3@127.0.0.1:57253: 'velo-e2e-0 127.0.0.1:51749 master - 0-4095\r\nvelo-e2e-1 127.0.0.1:57485 master - 4096-8191\r\nvelo-e2e-3 127.0.0.1:57253 myself,slave velo-e2e-1 - 4096-8191\r\nvelo-e2e-2 127.0.0.1:43209 master - 8192-16383\r\n'
+[00:16:27] > velo-e2e-3@127.0.0.1:57253: CLUSTERX SLOTS
+[00:16:27] < velo-e2e-3@127.0.0.1:57253: [[0, 4095, ['127.0.0.1', 51749, 'velo-e2e-0']], [4096, 8191, ['127.0.0.1', 57485, 'velo-e2e-1'], ['127.0.0.1', 57253, 'velo-e2e-3']], [8192, 16383, ['127.0.0.1', 43209, 'velo-e2e-2']]]
+[00:16:27] > velo-e2e-3@127.0.0.1:57253: CLUSTERX SHARDS
+[00:16:27] < velo-e2e-3@127.0.0.1:57253: [['slots', [0, 4095], 'nodes', [['id', 'velo-e2e-0', 'port', 51749, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]], ['slots', [4096, 8191], 'nodes', [['id', 'velo-e2e-1', 'port', 57485, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online'], ['id', 'velo-e2e-3', 'port', 57253, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'slave', 'replication-offset', 0, 'health', 'online']]], ['slots', [8192, 16383], 'nodes', [['id', 'velo-e2e-2', 'port', 43209, 'ip', '127.0.0.1', 'endpoint', '127.0.0.1', 'role', 'master', 'replication-offset', 0, 'health', 'online']]]]
+[00:16:27] > velo-e2e-3@127.0.0.1:57253: CLUSTERX INFO
+[00:16:27] < velo-e2e-3@127.0.0.1:57253: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+[00:16:27] === routing smoke ===
+[00:16:27] > velo-e2e-0@127.0.0.1:51749: CLUSTERX KEYSLOT velo-e2e:slot-0:3632
+[00:16:27] < velo-e2e-0@127.0.0.1:51749: 0
+[00:16:27] > velo-e2e-1@127.0.0.1:57485: CLUSTERX KEYSLOT velo-e2e:slot-4096:1409
+[00:16:27] < velo-e2e-1@127.0.0.1:57485: 4096
+[00:16:27] > velo-e2e-0@127.0.0.1:51749: SET velo-e2e:slot-0:3632 before-migrate
+[00:16:27] < velo-e2e-0@127.0.0.1:51749: True
+[00:16:27] > velo-e2e-0@127.0.0.1:51749: GET velo-e2e:slot-0:3632
+[00:16:27] < velo-e2e-0@127.0.0.1:51749: 'before-migrate'
+[00:16:27] > velo-e2e-0@127.0.0.1:51749: SET velo-e2e:slot-4096:1409 wrong-owner
+[00:16:27] < velo-e2e-0@127.0.0.1:51749: ERROR 4096 127.0.0.1:57485
+[00:16:27] > velo-e2e-1@127.0.0.1:57485: SET velo-e2e:slot-4096:1409 before-failover
+[00:16:27] < velo-e2e-1@127.0.0.1:57485: True
+[00:16:27] > velo-e2e-1@127.0.0.1:57485: MANAGE SLOT 0 MIGRATE_FROM 127.0.0.1 51749 FORCE
+[00:16:27] < velo-e2e-1@127.0.0.1:57485: 'OK'
+[00:16:27] > velo-e2e-0@127.0.0.1:51749: CLUSTERX MIGRATE 0 velo-e2e-1
+[00:16:27] < velo-e2e-0@127.0.0.1:51749: 'OK'
+[00:16:27] > velo-e2e-0@127.0.0.1:51749: CLUSTERX INFO
+[00:16:27] < velo-e2e-0@127.0.0.1:51749: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:migrating\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:0\r\n'
+[00:16:28] > velo-e2e-0@127.0.0.1:51749: CLUSTERX INFO
+[00:16:28] < velo-e2e-0@127.0.0.1:51749: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:2\r\ncluster_my_epoch:2\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:0\r\n'
+[00:16:28] > velo-e2e-0@127.0.0.1:51749: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:16:28] < velo-e2e-0@127.0.0.1:51749: 'OK'
+[00:16:28] > velo-e2e-1@127.0.0.1:57485: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:16:28] < velo-e2e-1@127.0.0.1:57485: 'OK'
+[00:16:28] > velo-e2e-2@127.0.0.1:43209: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:16:28] < velo-e2e-2@127.0.0.1:43209: 'OK'
+[00:16:28] > velo-e2e-3@127.0.0.1:57253: CLUSTERX SETSLOT 0 NODE velo-e2e-1 3
+[00:16:28] < velo-e2e-3@127.0.0.1:57253: 'OK'
+[00:16:28] > velo-e2e-1@127.0.0.1:57485: GET velo-e2e:slot-0:3632
+[00:16:28] < velo-e2e-1@127.0.0.1:57485: ERROR cannot read
+PROBE GET on target (broken state): ERROR cannot read
+[00:16:28] > velo-e2e-1@127.0.0.1:57485: MANAGE SLOT 0 MIGRATE_FROM_ABORT
+[00:16:28] < velo-e2e-1@127.0.0.1:57485: 'OK'
+PROBE MIGRATE_FROM_ABORT on broken target: 'OK'
+[00:16:29] > velo-e2e-1@127.0.0.1:57485: GET velo-e2e:slot-0:3632
+[00:16:29] < velo-e2e-1@127.0.0.1:57485: ERROR cannot read
+PROBE GET on target after abort: ERROR cannot read
+[00:16:29] > velo-e2e-1@127.0.0.1:57485: CLUSTERX INFO
+[00:16:29] < velo-e2e-1@127.0.0.1:57485: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'
+PROBE INFO on target after abort: 'cluster_state:ok\r\ncluster_known_nodes:4\r\ncluster_current_epoch:3\r\ncluster_my_epoch:3\r\nmigrating_state:success\r\nimport_migrating_slot:-1\r\nexport_migrating_slot:-1\r\n'

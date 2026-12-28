@@ -569,3 +569,37 @@ KEEP_DATA=true scripts/e2e/velo_cluster/e2e_velo_cluster.sh
 E2E workspace: /tmp/velo-cluster-e2e.7kZ5aI
 All Velo cluster e2e checks passed
 ```
+
+## Review Follow-up: 2026-12-28
+
+The e2e suites above **no longer pass**. Full findings, evidence and fix direction are in
+[`doc/bug_reviews/bug_99_cluster_module_review_round_1.md`](../../../doc/bug_reviews/bug_99_cluster_module_review_round_1.md);
+evidence logs are in
+[`doc/bug_reviews/logs/20261228_001500_cluster_module_review_agent1_bug_99.log`](../../../doc/bug_reviews/logs/20261228_001500_cluster_module_review_agent1_bug_99.log)
+and
+[`doc/bug_reviews/logs/20261228_011428_cluster_module_review_agent2_bug_99.log`](../../../doc/bug_reviews/logs/20261228_011428_cluster_module_review_agent2_bug_99.log).
+
+Summary of the new findings (99.1-99.4 by the author, 99.5 by the stage-2 reviewer; all
+`CONFIRMED (reproduced)`):
+
+| # | Severity | Finding |
+| --- | --- | --- |
+| 99.1 | High | After `CLUSTERX SETSLOT` promotes a migration target, the slot is left `readonly=true, canRead=false` when the import upstream session was already torn down — `GET` returns `ERR cannot read`, `SET` returns `ERR You can't write against a read only replica.`, and a `SETSLOT` retry does not repair it. |
+| 99.2 | High | `import_migrating_slot` is never cleared after a successful cutover, so the target shard permanently reports `migrating_state:migrating` and rejects any later `MANAGE SLOT ... MIGRATE_FROM` with `ERR another import migrate is in progress`. |
+| 99.3 | High (data loss) | `MANAGE SLOT ... MIGRATE_FROM_ABORT` fires on a node that already owns the migrated slot (it only checks the never-cleared import marker) and flushes the slot — the migrated data is lost. |
+| 99.4 | Medium | Both e2e harnesses broadcast `CLUSTERX SETSLOT` source-first, contradicting the documented "target first, source last" contract in `doc/design/20_slot_migration_replication_model.md:159`, and omit the pre-cutover downstream resync the durability gate requires. This is what trips 99.1. |
+| 99.5 | Medium (availability) | The source reports `migrating_state:success` up to ~1 s before the importer itself is caught up, so a replica resync issued in that window is fatally refused (`NOT_SERVING`, no reconnect) and the documented cutover stalls with the slot unwritable on both nodes until the resync is re-issued or the migration is cancelled. |
+
+Observed baseline:
+
+```text
+KEEP_DATA=true scripts/e2e/velo_cluster/e2e_velo_cluster.sh
+BUG CANDIDATE: Unhandled e2e exception: ResponseError: cannot read
+
+VELO_CLUSTER_MANUAL=true ./gradlew :test --tests "io.velo.repl.cluster.ClusterMigrationFailoverManualTest" --rerun-tasks
+nodes[1].jedis.get(key) == 'before-migrate'
+redis.clients.jedis.exceptions.JedisDataException: ERR cannot read
+```
+
+The failover-only paths (`RUN_MIGRATION=false`, and the failover case of the Groovy test)
+still pass; only the migration path is broken.
