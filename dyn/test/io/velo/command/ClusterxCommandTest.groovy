@@ -1462,6 +1462,59 @@ slots
         harness.stop()
     }
 
+    def 'test setslot refuses a slot that is neither a healthy master nor an import in flight'() {
+        given:
+        def savedClusterEnabled = ConfForGlobal.clusterEnabled
+        ConfForGlobal.clusterEnabled = false
+
+        def data1 = new byte[1][]
+        def cGroup = new CGroup('cluster', data1, null)
+        cGroup.from(BaseCommand.mockAGroup())
+        def clusterx = new ClusterxCommand(cGroup)
+
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def multiShard = localPersist.multiShard
+
+        and: 'a slot that is not readonly but cannot serve reads (the operator override can do that)'
+        def oneSlot = localPersist.ensureOneSlotInitialized(slot)
+        oneSlot.setReadonly(false)
+        oneSlot.setCanRead(false)
+        !oneSlot.hasUpstream()
+
+        and: 'this node is the charge node of the target shard'
+        ConfForGlobal.clusterEnabled = true
+        def selfShard = multiShard.shards[0]
+        def selfNode = selfShard.nodes[0]
+        selfNode.master = false
+        multiShard.syncSnapshotForTest()
+
+        def data6 = new byte[6][]
+        data6[1] = 'setslot'.bytes
+        data6[2] = '0'.bytes
+        data6[3] = 'node'.bytes
+        data6[4] = selfNode.nodeId().bytes
+        data6[5] = '9'.bytes
+        clusterx.data = data6
+
+        when:
+        def reply = clusterx.setslot()
+
+        then: 'the cutover is refused instead of claiming a slot that cannot serve reads'
+        (reply as AsyncReply).future.get(5, TimeUnit.SECONDS) instanceof ErrorReply
+
+        and: 'the ownership is not committed'
+        !selfShard.multiSlotRange.contains(0)
+
+        cleanup:
+        ConfForGlobal.clusterEnabled = savedClusterEnabled
+        localPersist.oneSlots()[slot] = null
+        localPersist?.cleanUp()
+        localPersist?.resetForTest()
+        Consts.persistDir.deleteDir()
+    }
+
     def 'test setslot returns a clean error when the metadata commit fails to persist'() {
         given:
         def savedClusterEnabled = ConfForGlobal.clusterEnabled
