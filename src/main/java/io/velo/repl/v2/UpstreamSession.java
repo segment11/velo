@@ -916,7 +916,22 @@ public class UpstreamSession implements NeedCleanUp {
                 clearCheckpoint();
                 transitionTo(State.HANDSHAKING);
             }
-            case INCOMPATIBLE, NOT_SERVING -> {
+            case NOT_SERVING -> {
+                if (state == State.HANDSHAKING) {
+                    // The master refused the hello because it is not serving this slot yet - a migration
+                    // target that has not caught up yet refuses the downstream subscriptions while it
+                    // imports. That is transient, so retry the handshake instead of giving up: the
+                    // replica connects as soon as the target can serve the slot.
+                    log.warn("Received {} from master ({}:{}) for slot {}, sessionId={}: {}; retrying the handshake",
+                            err.code(), masterHost, masterPort, slot, sessionId, err.message());
+                    scheduleReconnect();
+                } else {
+                    log.error("Received fatal {} from master ({}:{}) for slot {}, sessionId={}: {}; closing session",
+                            err.code(), masterHost, masterPort, slot, sessionId, err.message());
+                    transitionTo(State.CLOSED);
+                }
+            }
+            case INCOMPATIBLE -> {
                 log.error("Received fatal {} from master ({}:{}) for slot {}, sessionId={}: {}; closing session",
                         err.code(), masterHost, masterPort, slot, sessionId, err.message());
                 transitionTo(State.CLOSED);
