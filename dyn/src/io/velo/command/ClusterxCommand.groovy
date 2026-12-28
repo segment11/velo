@@ -1550,8 +1550,10 @@ ${nodeId} ${ip} ${port} slave ${primaryNodeId}
                 def toShardLive = builder.shards()[toShard.shardIndex()]
                 // add
                 toShardLive.multiSlotRange.removeOrAddSet(removeNone, addSet)
-                // the charge node completed the import of the slot it now owns: its import marker is done
-                clearMigrationFlags(builder, toShard.shardIndex(), isMySelfNodeChargeThisInnerSlot)
+                // the target shard completed the import: the charge node promoted the slot and its
+                // replicas re-synced it, so the import marker of that shard is done on every node of
+                // the shard - the replicas publish one too, for the pre-cutover resync
+                clearMigrationFlags(builder, toShard.shardIndex(), isMySelfShardChargeThisInnerSlot)
                 builder.shards().eachWithIndex { ss, shardIdx ->
                     if (shardIdx != toShard.shardIndex()) {
                         // remove

@@ -34,6 +34,10 @@ class ClusterMigrationFailoverManualTest extends ClusterxBase {
         clusterInfo(nodes[1]).contains('migrating_state:success')
         clusterInfo(nodes[1]).contains('import_migrating_slot:-1')
 
+        and: 'the target shard replica published an import marker too, for the pre-cutover resync, and it is cleared as well'
+        clusterInfo(nodes[3]).contains('migrating_state:success')
+        clusterInfo(nodes[3]).contains('import_migrating_slot:-1')
+
         when: 'an abort is issued on the new owner'
         def abortReply = {
             try {

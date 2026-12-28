@@ -282,6 +282,12 @@ class E2E:
         self.assert_contains(info, "migrating_state:success", f"{target.label} still reports a migration in flight")
         self.assert_contains(info, "import_migrating_slot:-1", f"{target.label} still carries the import marker")
 
+        # the target shard's replica published an import marker too, for the pre-cutover resync:
+        # it must be cleared as well, or the shard can never import another slot
+        replica_info = str(self.clusterx(replica, "INFO"))
+        self.assert_contains(replica_info, "migrating_state:success", f"{replica.label} still reports a migration in flight")
+        self.assert_contains(replica_info, "import_migrating_slot:-1", f"{replica.label} still carries the import marker")
+
         # an abort on the new owner must not destroy the migrated data
         try:
             self.manage(target, "SLOT", 0, "MIGRATE_FROM_ABORT")
