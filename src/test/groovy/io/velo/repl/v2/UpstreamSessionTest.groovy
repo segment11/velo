@@ -1150,6 +1150,80 @@ class UpstreamSessionTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
+    def 'test prepareForSlaveRole closes the upstream so late frames from the old master can neither reopen reads nor re-enter a snapshot'() {
+        given: 'a slot that is a caught-up, readable slave of A through a fixture-driven upstream session installed like attachUpstream installs one'
+        def slaveSlot = createIsolatedSlot('prepare_closes_upstream')
+        def transport = new InMemoryTransport()
+        def timers = new FakeTimerScheduler()
+        def closedCount = new AtomicInteger(0)
+        def session = new UpstreamSession(
+                slaveSlot, SLOT_NUMBER, '127.0.0.1', 7379, '127.0.0.1:7380',
+                transport, new InMemoryCheckpointStore(), timers,
+                555L, DictMap.getInstance(), null, { closedCount.incrementAndGet() },
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        slaveSlot.setUpstreamSession(session)
+        session.start()
+        session.onMessage(555L, ReplMessageType.HI,
+                new HiPayload(HiMode.INCREMENTAL, 777L, 10L, 10L, false, true).encode())
+        session.onMessage(555L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(777L, 10L, 10L, false, true, new byte[0]).encode())
+        def kept = makeStringCv('k:kept', 1L, 'kept'.getBytes(StandardCharsets.UTF_8))
+        slaveSlot.put('k:kept', KeyHash.bucketIndex(kept.getKeyHash()), kept)
+
+        expect: 'STREAMING, caught up, readable'
+        session.state() == UpstreamSession.State.STREAMING
+        session.isCaughtUp()
+        slaveSlot.isAsSlave()
+        slaveSlot.isCanRead()
+        readCvFromSlot(slaveSlot, 'k:kept') != null
+
+        when: 'REPLICAOF B prepares the slot for the slave role'
+        slaveSlot.prepareForSlaveRole()
+        int outboundAfterPrepare = transport.outbound.size()
+
+        then: 'the upstream to A is closed and cleared, mirroring prepareForMasterRole, and reads are closed'
+        !slaveSlot.isAsSlave()
+        slaveSlot.upstreamSession == null
+        session.state() == UpstreamSession.State.CLOSED
+        closedCount.get() == 1
+        slaveSlot.isReadonly()
+        !slaveSlot.isCanRead()
+
+        when: 'a late idle-heartbeat FETCH_BATCH from A arrives on the old session'
+        session.onMessage(555L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(777L, 10L, 10L, false, true, new byte[0]).encode())
+
+        then: 'it is ignored: reads stay closed on the slot being handed over, and the dead session sends nothing'
+        !slaveSlot.isCanRead()
+        session.state() == UpstreamSession.State.CLOSED
+        transport.outbound.size() == outboundAfterPrepare
+
+        when: 'the old master is also mid-handshake with a replacing session of this slot (HELLO in flight) when the prepare runs'
+        def transport2 = new InMemoryTransport()
+        def session2 = new UpstreamSession(
+                slaveSlot, SLOT_NUMBER, '127.0.0.1', 7379, '127.0.0.1:7380',
+                transport2, new InMemoryCheckpointStore(), new FakeTimerScheduler(),
+                556L, DictMap.getInstance(), null, null,
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        slaveSlot.setUpstreamSession(session2)
+        session2.start()
+        assert session2.state() == UpstreamSession.State.HANDSHAKING && session2.isInFlightRequest()
+        slaveSlot.prepareForSlaveRole()
+        session2.onMessage(556L, ReplMessageType.HI,
+                new HiPayload(HiMode.FULL_SNAPSHOT, 777L, 10L, 10L, false, true).encode())
+
+        then: 'that session was closed by the prepare too, so the late HI cannot re-enter SNAPSHOT and flush the slot mid-transition'
+        session2.state() == UpstreamSession.State.CLOSED
+        !slaveSlot.isAsSlave()
+        readCvFromSlot(slaveSlot, 'k:kept') != null
+        transport2.outbound.count { it.type == ReplMessageType.SNAPSHOT_NEXT } == 0
+
+        cleanup:
+        session.cleanUp()
+        session2.cleanUp()
+        slaveSlot.cleanUp()
+    }
+
     def 'test big string IOException and incomplete chunk during FETCH_BATCH abort cleanly without advancing LSN'() {
         given:
         def slaveSlot = createIsolatedSlot('big_err_slave')

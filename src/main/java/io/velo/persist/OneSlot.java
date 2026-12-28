@@ -2762,13 +2762,23 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
-     * Prepares this slot for demotion to slave: closes all downstream replica sessions,
-     * disables binlog logging, and marks the slot readonly and unreadable.
+     * Prepares this slot for demotion to slave: closes any upstream session, closes all downstream replica
+     * sessions, disables binlog logging, and marks the slot readonly and unreadable.
+     * <p>
+     * The upstream is closed like {@link #prepareForMasterRole()} closes it: on a retarget ({@code SLAVE A ->
+     * SLAVE B}) the session to A must not keep mutating the slot or flip {@code canRead} back on while the slot
+     * is fenced for the hand-over. Its checkpoint is kept, so an aborted transition re-attaches it and it
+     * resumes incrementally.
      *
      * @throws IOException if config persistence fails
      */
     public void prepareForSlaveRole() throws IOException {
         checkOwner();
+        var prev = this.upstreamSession;
+        this.upstreamSession = null;
+        if (prev != null) {
+            prev.close();
+        }
         if (dynConfig != null) {
             if (!isReadonly()) {
                 setReadonly(true);
