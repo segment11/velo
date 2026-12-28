@@ -595,7 +595,7 @@ public class UpstreamSession implements NeedCleanUp {
         if (state == State.CLOSED || gen != connectGeneration) {
             return;
         }
-        log.warn("Upstream transport disconnected for slot {}, sessionId={}, state={}, master={}:{}",
+        log.warn("Upstream transport disconnected for slot {}, sessionId={}, state={}, master={}:{}, cause={}",
                 slot, sessionId, state, masterHost, masterPort, cause);
         scheduleReconnect();
     }
