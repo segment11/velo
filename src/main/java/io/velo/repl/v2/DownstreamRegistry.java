@@ -767,54 +767,100 @@ public class DownstreamRegistry implements NeedCleanUp {
                 return errorReply(ReplErrorCode.LSN_EXPIRED,
                         "Requested LSN " + fromLsn + " is older than earliestLsn " + binlog.earliestLsn());
             }
-            byte[] wireBytes = expandReadBatch(readResult.bytes());
+            var expanded = expandReadBatch(fromLsn, readResult.bytes(), maxBytes);
             return new WireReply(ReplMessageType.FETCH_BATCH,
-                    new FetchBatchPayload(binlog.replId(), binlog.headLsn(), readResult.nextLsn(),
-                            oneSlot.isReadonly(), serveSlotSupplier.getAsBoolean(), wireBytes));
+                    new FetchBatchPayload(binlog.replId(), binlog.headLsn(), expanded.nextLsn(),
+                            oneSlot.isReadonly(), serveSlotSupplier.getAsBoolean(), expanded.wireBytes()));
         } catch (IOException | RuntimeException e) {
             log.error("Failed to read/expand binlog batch for slot {}, fromLsn={}", oneSlot.slot(), fromLsn, e);
             return errorReply(ReplErrorCode.INTERNAL, "Failed to read binlog batch: " + e.getMessage());
         }
     }
 
-    private byte[] expandReadBatch(byte[] framedRecords) {
-        if (framedRecords.length == 0) {
-            return new byte[0];
-        }
+    /**
+     * The body of one {@code FETCH_BATCH}: the encoded wire items, and the LSN that follows the last
+     * on-disk record they stand for.
+     */
+    private record ExpandedBatch(byte[] wireBytes, long nextLsn) {
+    }
 
+    /**
+     * Expands the framed records of one {@link SeqBinlog#readBatch} into the wire item stream of a
+     * {@code FETCH_BATCH}, every {@code BIG_STRING_REF} preceded by the inline chunks of its value.
+     *
+     * <p>The read is already bounded by {@code maxBytes} on disk, but a {@code BIG_STRING_REF} is about a
+     * hundred bytes of metadata on disk while its value is up to 1 MiB on the wire, so the budget is enforced
+     * again on the expanded size: a record is left to the next {@code FETCH}, together with everything after
+     * it, when its unit would push the batch past {@code maxBytes}. The unit of inclusion is one record with
+     * all of its chunks (the slave rejects a batch that ends with an incomplete big-string transfer), and the
+     * first unit is always included so a replica always progresses; a batch is therefore at most one big
+     * string plus framing. {@code nextLsn} is recomputed over the on-disk bytes of the included records, a
+     * stale reference that puts nothing on the wire included.
+     */
+    private ExpandedBatch expandReadBatch(long fromLsn, byte[] framedRecords, int maxBytes) {
         var buf = ByteBuffer.wrap(framedRecords);
         var wireItems = new ArrayList<WireItem>();
+        long wireBytes = 0L;
+        long nextLsn = fromLsn;
 
         while (buf.hasRemaining()) {
             var rec = SeqBinlogRecord.decode(buf);
-            if (rec.type() == SeqBinlogRecord.Type.BIG_STRING_REF) {
-                var ref = BigStringRefPayload.decode(rec.payload());
-                var bigStringFiles = oneSlot.getBigStringFiles();
-                byte[] data = bigStringFiles == null
-                        ? null
-                        : bigStringFiles.getBigStringBytes(ref.uuid(), ref.bucketIndex(), ref.keyHash(), false);
-                if (data == null) {
-                    log.debug("Skip stale BIG_STRING_REF in FETCH_BATCH: file missing, slot={}, key={}, uuid={}, bucketIndex={}",
-                            oneSlot.slot(), ref.key(), ref.uuid(), ref.bucketIndex());
-                    continue;
-                }
-                if (data.length == 0) {
-                    wireItems.add(new WireBigChunkItem(ref.uuid(), ref.bucketIndex(), ref.keyHash(), 0, 0, new byte[0]));
-                } else {
-                    for (int offset = 0; offset < data.length; offset += bigStringChunkSize) {
-                        int len = Math.min(bigStringChunkSize, data.length - offset);
-                        byte[] chunk = Arrays.copyOfRange(data, offset, offset + len);
-                        wireItems.add(new WireBigChunkItem(
-                                ref.uuid(), ref.bucketIndex(), ref.keyHash(), data.length, offset, chunk));
-                    }
-                }
-                wireItems.add(WireRecordItem.fromRecord(rec));
-            } else {
-                wireItems.add(WireRecordItem.fromRecord(rec));
+            if (wireBytes > 0
+                    && wireBytes + BinlogPayloadCodec.WIRE_ITEM_HEADER_LENGTH + rec.payload().length > maxBytes) {
+                // not even the bare record fits: do not read a big string that cannot be sent either
+                break;
             }
+
+            var unit = expandRecord(rec);
+            long unitBytes = 0L;
+            for (var item : unit) {
+                unitBytes += BinlogPayloadCodec.wireItemEncodedLength(item);
+            }
+            if (wireBytes > 0 && wireBytes + unitBytes > maxBytes) {
+                break;
+            }
+
+            wireItems.addAll(unit);
+            wireBytes += unitBytes;
+            nextLsn += rec.encodedLength();
         }
 
-        return BinlogPayloadCodec.encodeWireItems(wireItems);
+        return new ExpandedBatch(BinlogPayloadCodec.encodeWireItems(wireItems), nextLsn);
+    }
+
+    /**
+     * The wire items of one binlog record: the inline chunks of its big string when it is a
+     * {@code BIG_STRING_REF} whose file still exists, then the record itself.
+     */
+    private List<WireItem> expandRecord(SeqBinlogRecord rec) {
+        if (rec.type() != SeqBinlogRecord.Type.BIG_STRING_REF) {
+            return List.of(WireRecordItem.fromRecord(rec));
+        }
+
+        var ref = BigStringRefPayload.decode(rec.payload());
+        var bigStringFiles = oneSlot.getBigStringFiles();
+        byte[] data = bigStringFiles == null
+                ? null
+                : bigStringFiles.getBigStringBytes(ref.uuid(), ref.bucketIndex(), ref.keyHash(), false);
+        if (data == null) {
+            log.debug("Skip stale BIG_STRING_REF in FETCH_BATCH: file missing, slot={}, key={}, uuid={}, bucketIndex={}",
+                    oneSlot.slot(), ref.key(), ref.uuid(), ref.bucketIndex());
+            return List.of();
+        }
+
+        var items = new ArrayList<WireItem>();
+        if (data.length == 0) {
+            items.add(new WireBigChunkItem(ref.uuid(), ref.bucketIndex(), ref.keyHash(), 0, 0, new byte[0]));
+        } else {
+            for (int offset = 0; offset < data.length; offset += bigStringChunkSize) {
+                int len = Math.min(bigStringChunkSize, data.length - offset);
+                byte[] chunk = Arrays.copyOfRange(data, offset, offset + len);
+                items.add(new WireBigChunkItem(
+                        ref.uuid(), ref.bucketIndex(), ref.keyHash(), data.length, offset, chunk));
+            }
+        }
+        items.add(WireRecordItem.fromRecord(rec));
+        return items;
     }
 
     private void cancelPendingFetch(long sessionId) {

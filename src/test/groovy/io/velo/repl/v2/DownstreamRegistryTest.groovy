@@ -23,6 +23,7 @@ import io.velo.SnowFlake
 import io.velo.VeloUserDataInSocket
 import io.velo.persist.OneSlot
 import io.velo.persist.Wal
+import io.velo.repl.Repl
 import io.velo.repl.v2.BinlogPayloadCodec.AclUpdatePayload
 import io.velo.repl.v2.BinlogPayloadCodec.BigStringRefPayload
 import io.velo.repl.v2.BinlogPayloadCodec.DictPayload
@@ -637,6 +638,201 @@ class DownstreamRegistryTest extends Specification {
         registry.cleanUp()
         binlog.cleanUp()
         oneSlot.cleanUp()
+    }
+
+    /** Writes a big-string file and appends its {@code BIG_STRING_REF} record; returns the appended record. */
+    private static SeqBinlogRecord appendBigStringRef(OneSlot oneSlot, SeqBinlog binlog, String key, long uuid, byte[] bytes) {
+        def keyBytes = Wal.keyBytes(key)
+        def keyHash = KeyHash.hash(keyBytes)
+        def bucketIndex = KeyHash.bucketIndex(keyHash)
+        assert oneSlot.getBigStringFiles().writeBigStringBytes(uuid, bucketIndex, keyHash, bytes)
+        def ref = new BigStringRefPayload(uuid, 1L, bucketIndex, keyHash,
+                CompressedValue.NO_EXPIRE, CompressedValue.SP_TYPE_BIG_STRING, key,
+                'cv-meta'.getBytes(StandardCharsets.UTF_8))
+        binlog.append(ref.toRecord())
+        return ref.toRecord()
+    }
+
+    /** The {@code BIG_STRING_REF} record items of a batch, in wire order. */
+    private static List<WireRecordItem> bigStringRefItems(FetchBatchPayload batch) {
+        def refs = []
+        for (def item : BinlogPayloadCodec.decodeWireItems(batch.recordBytes())) {
+            if (item instanceof WireRecordItem) {
+                def rec = (WireRecordItem) item
+                if (rec.type() == SeqBinlogRecord.Type.BIG_STRING_REF) {
+                    refs.add(rec)
+                }
+            }
+        }
+        return refs
+    }
+
+    /** The big-string chunk items of a batch, in wire order. */
+    private static List<WireBigChunkItem> bigChunkItems(FetchBatchPayload batch) {
+        def chunks = []
+        for (def item : BinlogPayloadCodec.decodeWireItems(batch.recordBytes())) {
+            if (item instanceof WireBigChunkItem) {
+                chunks.add((WireBigChunkItem) item)
+            }
+        }
+        return chunks
+    }
+
+    def 'test FETCH bounds the expanded big string wire size to maxBytes and advances nextLsn over the included records only'() {
+        given: 'a serving slot with its own binlog and registry (the production wiring of OneSlot.initFds) and one incremental replica session'
+        def oneSlot = createIsolatedSlot('fetch_budget_burst')
+        def binlog = oneSlot.seqBinlog
+        def registry = oneSlot.downstreamRegistry
+        int maxBytes = UpstreamSession.DEFAULT_FETCH_MAX_BYTES
+        int bigLen = CompressedValue.VALUE_MAX_LENGTH
+        // one whole big-string unit on the wire = the value in chunks + the ref record + a few hundred bytes of framing
+        int unitOverhead = 1024
+        registry.handleHello(1L, new HelloPayload(SLOT_NUMBER, oneSlot.bucketsPerSlot, '127.0.0.1:7382', binlog.replId(), 0L))
+
+        when: '70 keys of 1 MiB (the largest value SET accepts) are written while the replica is not fetching - a few KiB of BIG_STRING_REF on disk'
+        def records = (0..<70).collect { int i -> appendBigStringRef(oneSlot, binlog, "big:$i", 20_000L + i, new byte[bigLen]) }
+        long onDisk = binlog.headLsn()
+        def res = registry.handleFetch(1L, new FetchPayload(0L, maxBytes, 0), null) as SyncResult
+        def batch = res.reply().payload() as FetchBatchPayload
+
+        then: 'one batch carries one whole big string, not 70 MiB, and the frame is legal'
+        res.reply().type() == ReplMessageType.FETCH_BATCH
+        onDisk < 16 * 1024L
+        batch.recordBytes().length > bigLen
+        batch.recordBytes().length <= maxBytes + unitOverhead
+        Repl.reply(1L, SLOT, res.reply().type(), res.reply().payload()).buffer() != null
+        bigStringRefItems(batch)*.payload() == [records[0].payload()]
+        and: 'nextLsn advanced over the on-disk bytes of that one record only'
+        batch.nextLsn() == records[0].encodedLength()
+        batch.headLsn() == onDisk
+
+        when: 'the replica keeps fetching from nextLsn until it reaches the head'
+        def wireSizes = [batch.recordBytes().length]
+        def refCounts = [bigStringRefItems(batch).size()]
+        def uuids = [BigStringRefPayload.decode(records[0].payload()).uuid()]
+        long from = batch.nextLsn()
+        int batches = 1
+        while (from < onDisk) {
+            def next = registry.handleFetch(1L, new FetchPayload(from, maxBytes, 0), null) as SyncResult
+            def b = next.reply().payload() as FetchBatchPayload
+            Repl.reply(1L, SLOT, next.reply().type(), next.reply().payload()).buffer()
+            def refs = bigStringRefItems(b)
+            wireSizes << b.recordBytes().length
+            refCounts << refs.size()
+            uuids << BigStringRefPayload.decode(refs[0].payload()).uuid()
+            from = b.nextLsn()
+            batches++
+        }
+
+        then: 'every big string arrives whole in its own batch, in order, each frame legal - no stall'
+        batches == 70
+        from == onDisk
+        refCounts.every { it == 1 }
+        uuids == (0..<70).collect { int i -> 20_000L + i }
+        wireSizes.every { it > bigLen && it <= maxBytes + unitOverhead }
+
+        when: 'the replica reconnects with its unchanged checkpoint: HELLO INCREMENTAL, then FETCH from the same LSN'
+        def hi = registry.handleHello(1L, new HelloPayload(SLOT_NUMBER, oneSlot.bucketsPerSlot, '127.0.0.1:7382', binlog.replId(), 0L))
+        def again = registry.handleFetch(1L, new FetchPayload(0L, maxBytes, 0), null) as SyncResult
+
+        then: 'the same bounded, serialisable batch again'
+        (hi.payload() as HiPayload).mode() == HiMode.INCREMENTAL
+        int wireAgain = ((again.reply().payload() as FetchBatchPayload).recordBytes().length)
+        wireAgain == wireSizes[0]
+        Repl.reply(1L, SLOT, again.reply().type(), again.reply().payload()).buffer() != null
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
+
+    def 'test FETCH budget keeps a big string unit whole, never splits its chunks, and consumes stale refs'() {
+        given: 'a serving slot with 300 KiB big strings (256K + 44K = 2 chunks each) and a 500 KiB budget'
+        def oneSlot = createIsolatedSlot('fetch_budget_mixed')
+        def binlog = oneSlot.seqBinlog
+        def registry = oneSlot.downstreamRegistry
+        int maxBytes = 500 * 1024
+        int bigLen = 300 * 1024
+        registry.handleHello(1L, new HelloPayload(SLOT_NUMBER, oneSlot.bucketsPerSlot, '127.0.0.1:7382', binlog.replId(), 0L))
+
+        when: 'the binlog holds [small put, big 1, big 2, small put]'
+        binlog.append(makeWalPut('k:a', 1L, 'a').toRecord())
+        def big1 = appendBigStringRef(oneSlot, binlog, 'big:1', 30_001L, new byte[bigLen])
+        long lsnAfterBig1 = binlog.headLsn()
+        def big2 = appendBigStringRef(oneSlot, binlog, 'big:2', 30_002L, new byte[bigLen])
+        binlog.append(makeWalPut('k:b', 2L, 'b').toRecord())
+        long head = binlog.headLsn()
+
+        then: 'on disk all four records fit the budget many times over'
+        head < maxBytes
+
+        when: 'FETCH from 0'
+        def first = (registry.handleFetch(1L, new FetchPayload(0L, maxBytes, 0), null) as SyncResult).reply().payload() as FetchBatchPayload
+
+        then: 'the batch stops before big 2 - [small put, big 1] - and nextLsn is the on-disk LSN after big 1'
+        first.headLsn() == head
+        first.nextLsn() == lsnAfterBig1
+        def items1 = BinlogPayloadCodec.decodeWireItems(first.recordBytes())
+        items1.size() == 4
+        (items1[0] as WireRecordItem).type() == SeqBinlogRecord.Type.WAL_PUT
+        def chunks1 = bigChunkItems(first)
+        chunks1*.offset() == [0, 256 * 1024]
+        chunks1*.bytes().length == [256 * 1024, 44 * 1024]
+        chunks1*.uuid() == [30_001L, 30_001L]
+        BigStringRefPayload.decode((items1[3] as WireRecordItem).payload()).uuid() == 30_001L
+
+        when: 'FETCH from nextLsn'
+        def second = (registry.handleFetch(1L, new FetchPayload(first.nextLsn(), maxBytes, 0), null) as SyncResult).reply().payload() as FetchBatchPayload
+
+        then: 'the batch is [big 2, small put] and reaches the head'
+        second.nextLsn() == head
+        def items2 = BinlogPayloadCodec.decodeWireItems(second.recordBytes())
+        items2.size() == 4
+        (items2[2] as WireRecordItem).payload() == big2.payload()
+        BigStringRefPayload.decode(big2.payload()).uuid() == 30_002L
+        (items2[3] as WireRecordItem).type() == SeqBinlogRecord.Type.WAL_PUT
+
+        when: 'a new binlog holds [big 1, stale ref (file gone), big 2] with 1 MiB values, the budget leaves room for one more record but not for one more big string, and the stale file is deleted'
+        def oneSlot2 = createIsolatedSlot('fetch_budget_stale')
+        def binlog2 = oneSlot2.seqBinlog
+        def registry2 = oneSlot2.downstreamRegistry
+        int budget = UpstreamSession.DEFAULT_FETCH_MAX_BYTES + 1024
+        int big = CompressedValue.VALUE_MAX_LENGTH
+        registry2.handleHello(1L, new HelloPayload(SLOT_NUMBER, oneSlot2.bucketsPerSlot, '127.0.0.1:7382', binlog2.replId(), 0L))
+        def sBig1 = appendBigStringRef(oneSlot2, binlog2, 'sbig:1', 40_001L, new byte[big])
+        long lsnAfterSBig1 = binlog2.headLsn()
+        def stale = appendBigStringRef(oneSlot2, binlog2, 'sbig:stale', 40_002L, new byte[16])
+        assert oneSlot2.getBigStringFiles().deleteBigStringFileIfExist(40_002L,
+                KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes('sbig:stale'))), KeyHash.hash(Wal.keyBytes('sbig:stale')))
+        long lsnAfterStale = binlog2.headLsn()
+        appendBigStringRef(oneSlot2, binlog2, 'sbig:2', 40_003L, new byte[big])
+        long head2 = binlog2.headLsn()
+        def sFirst = (registry2.handleFetch(1L, new FetchPayload(0L, budget, 0), null) as SyncResult).reply().payload() as FetchBatchPayload
+
+        then: 'the first batch is big 1 whole, the stale ref is consumed (nothing on the wire for it), and it stops before big 2'
+        sFirst.nextLsn() == lsnAfterStale
+        sFirst.recordBytes().length <= budget + 1024
+        bigStringRefItems(sFirst)*.payload() == [sBig1.payload()]
+        bigChunkItems(sFirst)*.bytes().length == [256 * 1024] * 4
+
+        when: 'FETCH from nextLsn: big 2 follows whole'
+        def sSecond = (registry2.handleFetch(1L, new FetchPayload(sFirst.nextLsn(), budget, 0), null) as SyncResult).reply().payload() as FetchBatchPayload
+
+        then: 'the batch carries big 2 whole and reaches the head'
+        lsnAfterStale - lsnAfterSBig1 == stale.encodedLength()
+        sSecond.nextLsn() == head2
+        bigStringRefItems(sSecond).size() == 1
+        BigStringRefPayload.decode(bigStringRefItems(sSecond)[0].payload()).uuid() == 40_003L
+        bigChunkItems(sSecond)*.bytes().length == [256 * 1024] * 4
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+        registry2.cleanUp()
+        binlog2.cleanUp()
+        oneSlot2.cleanUp()
     }
 
     def 'test FETCH long poll parking immediate wakeup replacement and timeout'() {
