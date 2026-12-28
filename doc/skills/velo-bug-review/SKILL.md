@@ -75,6 +75,10 @@ Compliance Gate — the Fix Log table must show, per bug: failing-test evidence 
 
 Verify all four fix evidences per commit. Append `Re-review` sections as many times as needed. Close with `## Residual Risk`.
 
+## Evidence logs
+
+- Run logs (`doc/bug_reviews/logs/*.log`) stay on disk as untracked files and are **never committed**. A commit carries the report, `STATE.md` and the archived temp specs / scripts (`*_tempSpec.groovy`, `*_live_*.sh`) only.
+
 ## Status Vocabulary (ONLY these)
 
 - Verdicts: `CONFIRMED (reproduced)` / `CONFIRMED (inspection)` / `PARTIALLY CONFIRMED` / `REFINED` / `REFUTED` / `NOT A BUG` / `RETRACTED`
@@ -94,6 +98,7 @@ Verify all four fix evidences per commit. Append `Re-review` sections as many ti
 | "Scope line numbers rot anyway" | They anchor verification; pair them with `Reviewed commit:` sha |
 | "One combined commit is cleaner" | One bug one commit is what re-review parses |
 | "The doc is long, I got the idea" | Non-Negotiable Rules live at the bottom of that doc |
+| "The evidence log goes in the commit" | Logs stay on disk; the report carries the pasted evidence that matters |
 
 ## Template
 
