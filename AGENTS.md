@@ -89,11 +89,12 @@ java -Xmx8g -Xms8g -XX:+UseZGC -XX:+ZGenerational -XX:MaxDirectMemorySize=64m -j
 
 #### Imports
 
-- Use `java.*` imports first, then `javax.*`, then third-party, then project imports
+- Use `java.*` imports first, then `javax.*`, then third-party, then project (`io.velo.*`), then `import static`
+- Group imports by type with a single blank line between groups, sorted alphabetically within each group
 - Avoid wildcard imports (`import java.util.*;`)
 - Do not use fully qualified class names in code when a normal import is appropriate
-- Group imports by type with blank lines between groups
-- Remove unused imports
+- Remove unused imports, but keep imports referenced by Javadoc `{@link ...}` (verify with `./gradlew javadoc`)
+- Apply the same import ordering and cleanup rules to Groovy sources (`src/main/groovy`, `dyn/src`, and tests)
 
 #### Formatting
 
