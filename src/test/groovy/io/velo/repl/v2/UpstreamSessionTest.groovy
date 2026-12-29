@@ -1568,10 +1568,10 @@ class UpstreamSessionTest extends Specification {
         session.onMessage(701L, ReplMessageType.FETCH_BATCH,
                 new FetchBatchPayload(9999L, 500L, 450L, false, true, new byte[0]).encode())
 
-        then: 'clears checkpoint and re-handshakes'
+        then: 'preserves checkpoint for PSYNC2 HELLO negotiation and re-handshakes'
         session.state() == UpstreamSession.State.HANDSHAKING
-        checkpoint.replId == 0L
-        checkpoint.appliedLsn == 0L
+        checkpoint.replId == 4444L
+        checkpoint.appliedLsn == 450L
         !slaveSlot.isCanRead()
 
         when: 'receiving ERROR(INTERNAL) triggers reconnect with backoff'
@@ -2493,6 +2493,80 @@ class UpstreamSessionTest extends Specification {
         slotA.cleanUp()
         slotB.cleanUp()
         slotC.cleanUp()
+    }
+
+    def 'test REPLID_MISMATCH preserves checkpoint on re-handshake so PSYNC2 shiftReplId resumes incrementally'() {
+        given: 'a master and slave synced at (oldReplId, syncedLsn) with a parked FETCH'
+        def masterSlot = createIsolatedSlot('bug102_3_master')
+        def slaveSlot = createIsolatedSlot('bug102_3_slave')
+        masterSlot.getDynConfig().setBinlogOn(true)
+        assert !slaveSlot.getDynConfig().isBinlogOn()
+
+        def masterBinlog = masterSlot.getSeqBinlog()
+        long oldReplId = masterBinlog.replId()
+        def r1 = new BinlogPayloadCodec.UpdateSeqPayload(1L, 1001L).toRecord()
+        long syncedLsn = masterBinlog.append(r1)
+        slaveSlot.getSeqBinlog().resetTo(oldReplId, 0L)
+        slaveSlot.getSeqBinlog().append(r1)
+
+        def masterRegistry = new DownstreamRegistry(
+                masterSlot, masterBinlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { 1000L } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        def masterTimers = new FakeTimerScheduler()
+        def slaveTimers = new FakeTimerScheduler()
+        def checkpoint = new InMemoryCheckpointStore()
+        checkpoint.save(oldReplId, syncedLsn)
+        def transport = new InMemoryTransport()
+
+        def session = new UpstreamSession(
+                slaveSlot, SLOT_NUMBER, '127.0.0.1', 7379, '127.0.0.1:7380',
+                transport, checkpoint, slaveTimers,
+                901L, DictMap.getInstance(), null, null,
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+        def link = new InMemoryLink(session, transport, masterRegistry, masterTimers)
+
+        session.start()
+        link.pumpAll()
+        assert session.state() == UpstreamSession.State.STREAMING
+        assert masterRegistry.pendingFetchCount() == 1
+
+        when: 'master shifts replId (PSYNC2 promotion), cancelling the parked FETCH with REPLID_MISMATCH, and appends r2'
+        long newReplId = oldReplId + 77L
+        masterBinlog.shiftReplId(newReplId)
+        def r2 = new BinlogPayloadCodec.UpdateSeqPayload(2L, 1002L).toRecord()
+        long headAfterShift = masterBinlog.append(r2)
+        link.pumpAll()
+
+        then: 'slave preserved its checkpoint on HELLO, resumed via HI(INCREMENTAL) without FULL_SNAPSHOT, and applied r2'
+        session.state() == UpstreamSession.State.STREAMING
+        session.replId() == newReplId
+        session.appliedLsn() == headAfterShift
+        session.lastMasterSeq() == 2L
+        slaveSlot.getSeqBinlog().earliestLsn() == 0L
+        slaveSlot.getSeqBinlog().replId2() == oldReplId
+
+        when: 'a second shiftReplId happens while FETCH is in-flight (not parked), so handleFetch returns unparked REPLID_MISMATCH'
+        long newReplId2 = newReplId + 88L
+        masterTimers.lastActive().fire()
+        // Deliver the empty idle heartbeat to slave -> slave enqueues next FETCH into transport.outbound (not yet at master)
+        assert link.pumpOne()
+        assert transport.outbound.peek().type == ReplMessageType.FETCH
+        masterBinlog.shiftReplId(newReplId2)
+        // Now pump the queued FETCH -> master sees session.replId() != binlog.replId() -> unparked REPLID_MISMATCH
+        link.pumpAll()
+
+        then: 'slave again preserves checkpoint and resumes incrementally without FULL_SNAPSHOT'
+        session.state() == UpstreamSession.State.STREAMING
+        session.replId() == newReplId2
+        session.appliedLsn() == headAfterShift
+        slaveSlot.getSeqBinlog().earliestLsn() == 0L
+        slaveSlot.getSeqBinlog().replId2() == newReplId
+
+        cleanup:
+        session.cleanUp()
+        masterRegistry.cleanUp()
+        masterSlot.cleanUp()
+        slaveSlot.cleanUp()
     }
 
 }

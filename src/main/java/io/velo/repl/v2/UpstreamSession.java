@@ -754,7 +754,6 @@ public class UpstreamSession implements NeedCleanUp {
         if (batch.replId() != this.savedReplId) {
             log.warn("FETCH_BATCH replId mismatch for slot {}, sessionId={}: expected={}, got={}; re-handshaking",
                     slot, sessionId, savedReplId, batch.replId());
-            clearCheckpoint();
             transitionTo(State.HANDSHAKING);
             return;
         }
@@ -974,10 +973,17 @@ public class UpstreamSession implements NeedCleanUp {
         }
 
         switch (err.code()) {
-            case LSN_EXPIRED, REPLID_MISMATCH -> {
+            case LSN_EXPIRED -> {
                 log.warn("Received {} from master ({}:{}) for slot {}, sessionId={}: {}; resetting checkpoint",
                         err.code(), masterHost, masterPort, slot, sessionId, err.message());
                 clearCheckpoint();
+                transitionTo(State.HANDSHAKING);
+            }
+            case REPLID_MISMATCH -> {
+                // Keep saved (replId, appliedLsn) for the re-handshake so HELLO can match PSYNC2 replId2
+                // after SeqBinlog.shiftReplId(); if the master truly rebased, HI(FULL_SNAPSHOT) clears it.
+                log.warn("Received {} from master ({}:{}) for slot {}, sessionId={}: {}; re-handshaking",
+                        err.code(), masterHost, masterPort, slot, sessionId, err.message());
                 transitionTo(State.HANDSHAKING);
             }
             case NOT_SERVING -> {
