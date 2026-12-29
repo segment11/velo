@@ -1294,25 +1294,23 @@ class SeqBinlogTest extends Specification {
         binlog?.cleanUp()
     }
 
-    def 'test PSYNC2 replId2 metadata, resetTo, shiftReplId, and legacy 16-byte meta compatibility'() {
+    def 'test PSYNC2 replId2 metadata, resetTo, and shiftReplId'() {
         expect: 'PSYNC2 fields read by INFO/ROLE are volatile'
         Modifier.isVolatile(SeqBinlog.getDeclaredField('replId2').modifiers)
         Modifier.isVolatile(SeqBinlog.getDeclaredField('secondReplOffset').modifiers)
 
-        when: 'a legacy 16-byte binlog.meta file is opened'
-        def legacySlotDir = new File(tempDir, 'slot-legacy-meta')
-        def legacyBinlogDir = new File(legacySlotDir, SeqBinlog.DIR_NAME)
-        legacyBinlogDir.mkdirs()
-        def legacyBytes = new byte[16]
-        System.arraycopy('VBINLOG2'.getBytes(StandardCharsets.US_ASCII), 0, legacyBytes, 0, 8)
-        ByteBuffer.wrap(legacyBytes, 8, 8).putLong(777L)
-        Files.write(new File(legacyBinlogDir, SeqBinlog.META_FILE_NAME).toPath(), legacyBytes)
-        def legacyBinlog = new SeqBinlog((short) 0, legacySlotDir, 4096L, 5, 0L)
+        when: 'a truncated 16-byte binlog.meta file is opened'
+        def shortMetaSlotDir = new File(tempDir, 'slot-short-meta')
+        def shortMetaBinlogDir = new File(shortMetaSlotDir, SeqBinlog.DIR_NAME)
+        shortMetaBinlogDir.mkdirs()
+        def shortBytes = new byte[16]
+        System.arraycopy('VBINLOG2'.getBytes(StandardCharsets.US_ASCII), 0, shortBytes, 0, 8)
+        ByteBuffer.wrap(shortBytes, 8, 8).putLong(777L)
+        Files.write(new File(shortMetaBinlogDir, SeqBinlog.META_FILE_NAME).toPath(), shortBytes)
+        new SeqBinlog((short) 0, shortMetaSlotDir, 4096L, 5, 0L)
 
-        then:
-        legacyBinlog.replId() == 777L
-        legacyBinlog.replId2() == 0L
-        legacyBinlog.secondReplOffset() == -1L
+        then: 'rejected with IOException'
+        thrown(IOException)
 
         when: 'resetTo initializes a stream at a non-zero startLsn and appends records'
         def resetSlotDir = new File(tempDir, 'slot-reset-to')
@@ -1412,7 +1410,6 @@ class SeqBinlogTest extends Specification {
         reopenedShift.headLsn() == 0L
 
         cleanup:
-        legacyBinlog?.cleanUp()
         resetBinlog?.cleanUp()
         reopenedReset?.cleanUp()
         shiftBinlog?.cleanUp()

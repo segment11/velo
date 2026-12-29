@@ -50,8 +50,7 @@ public class SeqBinlog implements NeedCleanUp {
     public static final int READ_CHANNEL_CACHE_MAX = 16;
 
     private static final byte[] META_MAGIC = "VBINLOG2".getBytes(StandardCharsets.US_ASCII);
-    private static final int META_LENGTH_V2 = META_MAGIC.length + Long.BYTES;
-    private static final int META_LENGTH_V2_EXT = META_MAGIC.length + 3 * Long.BYTES;
+    private static final int META_LENGTH = META_MAGIC.length + 3 * Long.BYTES;
     private static final String FILE_PREFIX = "binlog-";
     private static final String FILE_SUFFIX = ".log";
     private static final int FILE_LSN_DIGITS = 20;
@@ -885,25 +884,21 @@ public class SeqBinlog implements NeedCleanUp {
 
     private static MetaData readMeta(File metaFile) throws IOException {
         byte[] bytes = Files.readAllBytes(metaFile.toPath());
-        if (bytes.length != META_LENGTH_V2 && bytes.length != META_LENGTH_V2_EXT) {
-            throw new IOException("Invalid binlog.meta length: expected " + META_LENGTH_V2
-                    + " or " + META_LENGTH_V2_EXT + ", actual " + bytes.length);
+        if (bytes.length != META_LENGTH) {
+            throw new IOException("Invalid binlog.meta length: expected " + META_LENGTH + ", actual " + bytes.length);
         }
         if (!Arrays.equals(bytes, 0, META_MAGIC.length, META_MAGIC, 0, META_MAGIC.length)) {
             throw new IOException("Invalid binlog.meta magic header");
         }
-        var buf = ByteBuffer.wrap(bytes, META_MAGIC.length, bytes.length - META_MAGIC.length);
+        var buf = ByteBuffer.wrap(bytes, META_MAGIC.length, 3 * Long.BYTES);
         long id = buf.getLong();
-        if (bytes.length == META_LENGTH_V2) {
-            return new MetaData(id, 0L, -1L);
-        }
         long id2 = buf.getLong();
         long secondOffset = buf.getLong();
         return new MetaData(id, id2, secondOffset);
     }
 
     private void writeMeta(long id, long id2, long secondOffset) throws IOException {
-        var metaBytes = new byte[META_LENGTH_V2_EXT];
+        var metaBytes = new byte[META_LENGTH];
         System.arraycopy(META_MAGIC, 0, metaBytes, 0, META_MAGIC.length);
         var buf = ByteBuffer.wrap(metaBytes, META_MAGIC.length, 3 * Long.BYTES);
         buf.putLong(id);

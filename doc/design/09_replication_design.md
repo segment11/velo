@@ -91,7 +91,7 @@ Every physical [`OneSlot`](../../src/main/java/io/velo/persist/OneSlot.java) is 
 
 Each `OneSlot` owns a [`SeqBinlog`](../../src/main/java/io/velo/repl/v2/SeqBinlog.java) stored under `<slotDir>/binlog/`:
 
-- **Metadata file (`binlog.meta`):** 32 bytes `[8B "VBINLOG2"][8B big-endian replId][8B big-endian replId2][8B big-endian secondReplOffset]` (backward-compatible with legacy 16-byte files, which default to `replId2 = 0, secondReplOffset = -1`), written atomically via temp-file rename.
+- **Metadata file (`binlog.meta`):** 32 bytes `[8B "VBINLOG2"][8B big-endian replId][8B big-endian replId2][8B big-endian secondReplOffset]`, written atomically via temp-file rename.
 - **Log files:** Zero-padded `binlog-<20-digit startLsn>.log`. A logical sequence number (`lsn`) is the exact monotonic byte offset within `replId`.
 - **Self-framed on-disk record ([`SeqBinlogRecord`](../../src/main/java/io/velo/repl/v2/SeqBinlogRecord.java)):**
   ```text
