@@ -23,7 +23,7 @@ class KeyBucketsInOneWalGroupTest extends Specification {
             if (v.seq() == KeyBucket.INIT_CAPACITY - 1) {
                 // last one set expire time
                 def v2 = new Wal.V(v.seq(), 0, v.keyHash(), System.currentTimeMillis() + 1000, CompressedValue.NULL_DICT_SEQ,
-                        v.key(), v.cvEncoded(), false)
+                        v.key(), v.cvEncoded())
                 return v2
             } else if (v.seq() == KeyBucket.INIT_CAPACITY - 2) {
                 def pvm = new PersistValueMeta()
@@ -32,7 +32,7 @@ class KeyBucketsInOneWalGroupTest extends Specification {
                 pvm.segmentIndex = 10
                 pvm.segmentOffset = 10
                 def v2 = new Wal.V(v.seq(), 0, v.keyHash(), System.currentTimeMillis() + 1000, CompressedValue.NULL_DICT_SEQ,
-                        v.key(), pvm.encode(), false)
+                        v.key(), pvm.encode())
                 return v2
             } else {
                 return v
@@ -78,12 +78,12 @@ class KeyBucketsInOneWalGroupTest extends Specification {
         // set the first key to delete
         def v0 = shortValueList[0]
         def vDel = new Wal.V(v0.seq(), v0.bucketIndex(), v0.keyHash(), CompressedValue.EXPIRE_NOW,
-                CompressedValue.NULL_DICT_SEQ, v0.key(), v0.cvEncoded(), false)
+                CompressedValue.NULL_DICT_SEQ, v0.key(), v0.cvEncoded())
         shortValueList[0] = vDel
         // set the second key seq changed
         def v1 = shortValueList[1]
         def v11 = new Wal.V(v1.seq() + 1, 0, v1.keyHash(), v1.seq(), v1.spType(),
-                v1.key(), v1.cvEncoded(), false)
+                v1.key(), v1.cvEncoded())
         shortValueList[1] = v11
         // put again
         inner2.putAll(shortValueList)
@@ -124,7 +124,7 @@ class KeyBucketsInOneWalGroupTest extends Specification {
             if (v.seq() == 0L) {
                 return new Wal.V(v.seq(), v.bucketIndex(), v.keyHash(),
                         System.currentTimeMillis() - 1, CompressedValue.NULL_DICT_SEQ,
-                        v.key(), v.cvEncoded(), false)
+                        v.key(), v.cvEncoded())
             }
             return v
         }
@@ -180,7 +180,7 @@ class KeyBucketsInOneWalGroupTest extends Specification {
             cv.compressedData = ('value' + i).bytes
             def cvEncoded = cv.encodeAsShortString()
             longKeyList << new Wal.V(i, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                    key, cvEncoded, false)
+                    key, cvEncoded)
         }
 
         when:
@@ -213,7 +213,7 @@ class KeyBucketsInOneWalGroupTest extends Specification {
             if (v.seq() == 0L) {
                 return new Wal.V(v.seq(), v.bucketIndex(), v.keyHash(),
                         expiredTime, CompressedValue.NULL_DICT_SEQ,
-                        v.key(), v.cvEncoded(), false)
+                        v.key(), v.cvEncoded())
             }
             return v
         }
@@ -344,7 +344,7 @@ class KeyBucketsInOneWalGroupTest extends Specification {
             def cvEncoded = cv.encodeAsShortString()
             def keyHash = upperBits[i % upperBits.size()] << 32
             longKeyList << new Wal.V(i, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                    key, cvEncoded, false)
+                    key, cvEncoded)
         }
 
         when:

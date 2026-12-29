@@ -1445,7 +1445,7 @@ class OneSlotTest extends Specification {
         cv1.seq = oneSlot.snowFlake.nextId()
         wal.delayToKeyBucketValues.put('marker-fail-key',
                 new Wal.V(cv1.seq, bucketIndex, cv1.getKeyHash(), cv1.getExpireAt(),
-                        cv1.getDictSeqOrSpType(), 'marker-fail-key', cv1.encode(), false))
+                        cv1.getDictSeqOrSpType(), 'marker-fail-key', cv1.encode()))
 
         boolean persistThrew = false
         try {
@@ -1852,7 +1852,7 @@ class OneSlotTest extends Specification {
         def expiredV = new Wal.V(cv.seq, bucketIndex, keyHash,
                 System.currentTimeMillis() - 60_000L,
                 CompressedValue.SP_TYPE_BIG_STRING,
-                key, cv.encode(), false)
+                key, cv.encode())
         def wal = oneSlot.getWalByGroupIndex(0)
         wal.delayToKeyBucketShortValues.put(key, expiredV)
         oneSlot.bigStringFiles.bigStringUuidByKey.put(key, bigStringUuid)
@@ -1918,7 +1918,7 @@ class OneSlotTest extends Specification {
         def expiredV = new Wal.V(cv.seq, bucketIndex, keyHash,
                 System.currentTimeMillis() - 60_000L,
                 CompressedValue.SP_TYPE_BIG_STRING,
-                key, cv.encode(), false)
+                key, cv.encode())
         def walGroup1 = oneSlot.getWalByGroupIndex(1)
         walGroup1.delayToKeyBucketShortValues.put(key, expiredV)
         oneSlot.bigStringFiles.bigStringUuidByKey.put(key, bigStringUuid)
@@ -2514,7 +2514,7 @@ class OneSlotTest extends Specification {
             cvTtl.seq = v.seq()
             cvTtl.expireAt = expireAtSoon
             new Wal.V(v.seq(), v.bucketIndex(), sTtl.keyHash(), expireAtSoon,
-                    v.spType(), ttlKey, cvTtl.encode(), v.isFromMerge())
+                    v.spType(), ttlKey, cvTtl.encode())
         }
         oneSlot.keyLoader.persistShortValueListBatchInOneWalGroup(Wal.calcWalGroupIndex(sTtl.bucketIndex()), ttlList)
         def cached = oneSlot.get(ttlKey, sTtl.bucketIndex(), sTtl.keyHash())

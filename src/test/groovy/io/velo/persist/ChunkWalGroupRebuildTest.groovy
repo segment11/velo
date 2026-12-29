@@ -37,7 +37,7 @@ class ChunkWalGroupRebuildTest extends Specification {
                 cv.keyHash = keyHash
                 cv.compressedData = ('value:' + i).bytes
                 r << new Wal.V(cv.seq, bucketIndex, keyHash, CompressedValue.NO_EXPIRE,
-                        CompressedValue.NULL_DICT_SEQ, key, cv.encode(), false)
+                        CompressedValue.NULL_DICT_SEQ, key, cv.encode())
             }
             i++
         }
@@ -53,7 +53,7 @@ class ChunkWalGroupRebuildTest extends Specification {
         cv.keyHash = keyHash
         cv.compressedData = valueBytes
         new Wal.V(seq, bucketIndex, keyHash, CompressedValue.NO_EXPIRE,
-                CompressedValue.NULL_DICT_SEQ, key, cv.encode(), false)
+                CompressedValue.NULL_DICT_SEQ, key, cv.encode())
     }
 
     private static Wal.V prepareWalGroup0ShortValue(String key, long seq, byte[] valueBytes) {
@@ -65,7 +65,7 @@ class ChunkWalGroupRebuildTest extends Specification {
         cv.expireAt = CompressedValue.NO_EXPIRE
         cv.compressedData = valueBytes
         new Wal.V(seq, bucketIndex, keyHash, CompressedValue.NO_EXPIRE,
-                CompressedValue.SP_TYPE_SHORT_STRING, key, cv.encodeAsShortString(), false)
+                CompressedValue.SP_TYPE_SHORT_STRING, key, cv.encodeAsShortString())
     }
 
     def 'preview scans chunk without mutating key buckets and apply rebuilds from chunk'() {

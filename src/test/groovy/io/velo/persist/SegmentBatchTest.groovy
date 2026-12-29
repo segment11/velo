@@ -105,7 +105,7 @@ class SegmentBatchTest extends Specification {
         random.nextBytes(data)
         cv.compressedData = data
         list << new Wal.V(cv.seq, 0, keyHash, CompressedValue.NO_EXPIRE,
-                CompressedValue.NULL_DICT_SEQ, key, cv.encode(), false)
+                CompressedValue.NULL_DICT_SEQ, key, cv.encode())
 
         ArrayList<PersistValueMeta> returnPvmList = []
 

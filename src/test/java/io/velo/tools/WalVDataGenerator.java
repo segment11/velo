@@ -40,7 +40,7 @@ public interface WalVDataGenerator {
         var dataBytes = new byte[10];
         var cvEncoded = CompressedValue.encodeAsShortString(seq, 0, dataBytes);
         return new Wal.V(nextId(), bucketIndex, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                key, cvEncoded, false);
+                key, cvEncoded);
     }
 
     default Map<Integer, List<Wal.V>> generateVListByWalGroupIndex(int oneChargeBucketNumber, int keyLength, String keyPrefix) {

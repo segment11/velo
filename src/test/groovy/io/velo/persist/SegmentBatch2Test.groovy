@@ -129,7 +129,7 @@ class SegmentBatch2Test extends Specification {
         cv.compressedData = new byte[targetCvEncodedLength - CompressedValue.VALUE_HEADER_LENGTH]
 
         def v = new Wal.V(1L, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                key, cv.encode(), false)
+                key, cv.encode())
         assert v.persistLength() == exactFitValueLength
         assert cv.encode().length == targetCvEncodedLength
 
@@ -172,7 +172,7 @@ class SegmentBatch2Test extends Specification {
         firstCv.compressedData = new byte[10]
 
         def firstV = new Wal.V(1L, 0, firstKeyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                firstKey, firstCv.encode(), false)
+                firstKey, firstCv.encode())
 
         def firstPersistLength = firstV.persistLength()
         def secondPersistLength = exactFitValueLength - firstPersistLength
@@ -188,7 +188,7 @@ class SegmentBatch2Test extends Specification {
         secondCv.compressedData = new byte[secondCvEncodedLength - CompressedValue.VALUE_HEADER_LENGTH]
 
         def secondV = new Wal.V(2L, 0, secondKeyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                secondKey, secondCv.encode(), false)
+                secondKey, secondCv.encode())
         assert secondV.persistLength() == secondPersistLength
 
         def list = [firstV, secondV] as ArrayList<Wal.V>
@@ -228,7 +228,7 @@ class SegmentBatch2Test extends Specification {
         cv.dictSeqOrSpType = 1
         cv.compressedData = new byte[10]
         def list = [new Wal.V(1L, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                key, cv.encode(), false)] as ArrayList<Wal.V>
+                key, cv.encode())] as ArrayList<Wal.V>
         ArrayList<PersistValueMeta> returnPvmList = []
 
         when:

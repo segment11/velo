@@ -32,7 +32,7 @@ class Mock {
             def keyHash = KeyHash.hash(keyBytes)
 
             def v = new Wal.V(it, bucketIndex, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                    key, cvEncoded, false)
+                    key, cvEncoded)
             if (transfer != null) {
                 v = transfer.apply(v)
             }
@@ -61,7 +61,7 @@ class Mock {
             cv.compressedData = new byte[10]
 
             def v = new Wal.V(it, bucketIndex, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                    key, cv.encode(), false)
+                    key, cv.encode())
             if (transfer != null) {
                 v = transfer.apply(v)
             }

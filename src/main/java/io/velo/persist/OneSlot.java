@@ -1939,7 +1939,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
         byte[] encoded = {CompressedValue.SP_FLAG_DELETE_TMP};
         var v = new Wal.V(seq, bucketIndex, keyHash, CompressedValue.EXPIRE_NOW,
-                CompressedValue.NULL_DICT_SEQ, key, encoded, false);
+                CompressedValue.NULL_DICT_SEQ, key, encoded);
         var putResult = targetWal.put(true, key, v, lastPersistTimeMs);
 
         boolean isBinlogAppended = !appendToBinlog;
@@ -2009,7 +2009,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @param cv          the compressed value
      */
     public void put(@NotNull String key, int bucketIndex, @NotNull CompressedValue cv) {
-        put(key, bucketIndex, cv, false, false);
+        put(key, bucketIndex, cv, false);
     }
 
     /**
@@ -2021,7 +2021,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @param ignoreReadonly whether to bypass the readonly check
      */
     public void put(@NotNull String key, int bucketIndex, @NotNull CompressedValue cv, boolean ignoreReadonly) {
-        put(key, bucketIndex, cv, false, ignoreReadonly);
+        put(key, bucketIndex, cv, ignoreReadonly, true);
     }
 
     /**
@@ -2068,25 +2068,12 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             return false;
         }
 
-        put(key, bucketIndex, cv, false, ignoreReadonly, appendToBinlog);
+        put(key, bucketIndex, cv, ignoreReadonly, appendToBinlog);
         return true;
     }
 
-    /**
-     * Puts a compressed value, marking it as merge-originated and optionally bypassing readonly.
-     *
-     * @param key            the key
-     * @param bucketIndex    the bucket index
-     * @param cv             the compressed value
-     * @param isFromMerge    whether this put originates from a background merge
-     * @param ignoreReadonly whether to bypass the readonly check
-     */
-    public void put(@NotNull String key, int bucketIndex, @NotNull CompressedValue cv, boolean isFromMerge, boolean ignoreReadonly) {
-        put(key, bucketIndex, cv, isFromMerge, ignoreReadonly, true);
-    }
-
     private void put(@NotNull String key, int bucketIndex, @NotNull CompressedValue cv,
-                     boolean isFromMerge, boolean ignoreReadonly, boolean appendToBinlog) {
+                     boolean ignoreReadonly, boolean appendToBinlog) {
         checkOwner();
 
         // before put check for better performance, todo
@@ -2123,7 +2110,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             }
 
             v = new Wal.V(cv.getSeq(), bucketIndex, cv.getKeyHash(), cv.getExpireAt(), cv.getDictSeqOrSpType(),
-                    key, cvEncoded, isFromMerge);
+                    key, cvEncoded);
 
             // for metrics update
             if (walShortValueWriteIndex < targetWal.fileToWriteIndex) {
@@ -2159,7 +2146,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                 newlyWrittenBigStringFile = true;
 
                 v = new Wal.V(cv.getSeq(), bucketIndex, cv.getKeyHash(), cv.getExpireAt(), CompressedValue.SP_TYPE_BIG_STRING,
-                        key, cvBigStringEncoded, isFromMerge);
+                        key, cvBigStringEncoded);
 
                 isValueShort = true;
 
@@ -2171,7 +2158,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                 overwrittenBigStringUuid = getCurrentBigStringUuid(targetWal, key, bucketIndex, cv.getKeyHash());
                 var cvEncoded = cv.encode();
                 v = new Wal.V(cv.getSeq(), bucketIndex, cv.getKeyHash(), cv.getExpireAt(), cv.getDictSeqOrSpType(),
-                        key, cvEncoded, isFromMerge);
+                        key, cvEncoded);
 
                 // for metrics update
                 if (walWriteIndex < targetWal.fileToWriteIndex) {
@@ -2625,7 +2612,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                     }
 
                     list.add(new Wal.V(cv.getSeq(), bucketIndex, cv.getKeyHash(), cv.getExpireAt(), cv.getDictSeqOrSpType(),
-                            one.key(), cv.encode(), true));
+                            one.key(), cv.encode()));
                     validCount++;
                 }
             }

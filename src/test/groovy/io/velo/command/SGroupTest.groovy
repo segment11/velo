@@ -495,7 +495,7 @@ sunionstore
         def shortValueListForLastGroupWal = Mock.prepareShortValueList(10,
                 lastGroupIndex * ConfForSlot.global.confWal.oneChargeBucketNumber) { v ->
             new Wal.V(v.seq(), v.bucketIndex(), v.keyHash(), v.expireAt(), v.spType(),
-                    'key:w' + v.key().substring(4), v.cvEncoded(), v.isFromMerge())
+                    'key:w' + v.key().substring(4), v.cvEncoded())
         }
         for (shortV in shortValueListForLastGroupWal) {
             lastGroupWal.put(true, shortV.key(), shortV)
@@ -544,12 +544,12 @@ sunionstore
         def targetKeys0 = Mock.prepareTargetBucketIndexKeyList(10, 0)
         def keysForBucket0 = Mock.prepareShortValueList(10, 0) { v ->
             def targetKey = targetKeys0[(int) v.seq()]
-            new Wal.V(v.seq(), 0, KeyHash.hash(targetKey.bytes), v.expireAt(), v.spType(), targetKey, v.cvEncoded(), v.isFromMerge())
+            new Wal.V(v.seq(), 0, KeyHash.hash(targetKey.bytes), v.expireAt(), v.spType(), targetKey, v.cvEncoded())
         }
         def targetKeys1 = Mock.prepareTargetBucketIndexKeyList(10, 1)
         def keysForBucket1 = Mock.prepareShortValueList(10, 1) { v ->
             def targetKey = targetKeys1[(int) v.seq()]
-            new Wal.V(v.seq(), 1, KeyHash.hash(targetKey.bytes), v.expireAt(), v.spType(), targetKey, v.cvEncoded(), v.isFromMerge())
+            new Wal.V(v.seq(), 1, KeyHash.hash(targetKey.bytes), v.expireAt(), v.spType(), targetKey, v.cvEncoded())
         }
         keyLoader.persistShortValueListBatchInOneWalGroup(0, keysForBucket0 + keysForBucket1)
         veloUserData.lastScanAssignCursor = 0L

@@ -750,7 +750,7 @@ public final class ShardStorage {
         if ((oneSlot.isReadonly() || localPersist.isRoleTransitionWriteFenced()) && !ignoreReadonly) {
             throw new ReadonlyException();
         }
-        oneSlot.put(s.rawKey(), s.bucketIndex(), cv, false, ignoreReadonly);
+        oneSlot.put(s.rawKey(), s.bucketIndex(), cv, ignoreReadonly);
         return headLsnOrZero(oneSlot);
     }
 

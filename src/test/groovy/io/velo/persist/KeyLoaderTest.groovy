@@ -416,7 +416,7 @@ class KeyLoaderTest extends Specification {
                 def bigStringCvEncoded = bigStringCv.encode()
 
                 def v2 = new Wal.V(v.seq(), 0, v.keyHash(), bigStringCv.expireAt, bigStringCv.dictSeqOrSpType,
-                        v.key(), bigStringCvEncoded, false)
+                        v.key(), bigStringCvEncoded)
                 return v2
             }
         })
@@ -850,7 +850,7 @@ class KeyLoaderTest extends Specification {
             def cvEncoded = cv.encodeAsShortString()
             def keyHash = upperBits[i % upperBits.size()] << 32
             longKeyList << new Wal.V(i, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                    key, cvEncoded, false)
+                    key, cvEncoded)
         }
         inner.putAll(longKeyList)
 
@@ -925,7 +925,7 @@ class KeyLoaderTest extends Specification {
             def cvEncoded = cv.encodeAsShortString()
             def keyHash = upperBits[i % upperBits.size()] << 32
             longKeyList << new Wal.V(i, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                    key, cvEncoded, false)
+                    key, cvEncoded)
         }
         inner.putAll(longKeyList)
         def sharedBytesList = inner.encodeAfterPutBatch()
@@ -996,7 +996,7 @@ class KeyLoaderTest extends Specification {
             def cvEncoded = cv.encodeAsShortString()
             def keyHash = (3L + i) << 32
             longKeyList << new Wal.V(i, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                    key, cvEncoded, false)
+                    key, cvEncoded)
         }
         inner.putAll(longKeyList)
         def sharedBytesList = inner.encodeAfterPutBatch()
@@ -1046,7 +1046,7 @@ class KeyLoaderTest extends Specification {
             def cvEncoded = cv.encodeAsShortString()
             def keyHash = (100L + i) << 32
             putList << new Wal.V(i, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                    key, cvEncoded, false)
+                    key, cvEncoded)
         }
         inner2.putAll(putList)
         def sharedBytesListAfterWrite = inner2.encodeAfterPutBatch()

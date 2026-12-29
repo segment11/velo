@@ -252,7 +252,7 @@ class RGroupTest extends Specification {
         def expireAtSoon = System.currentTimeMillis() + 300
         def expiredList = Mock.prepareShortValueList(1, 0, { v ->
             new Wal.V(v.seq(), v.bucketIndex(), expiredKeyHash, expireAtSoon,
-                    v.spType(), expiredKey, v.cvEncoded(), v.isFromMerge())
+                    v.spType(), expiredKey, v.cvEncoded())
         })
         localPersist.oneSlot(slot).keyLoader
                 .persistShortValueListBatchInOneWalGroup(Wal.calcWalGroupIndex(0), expiredList)

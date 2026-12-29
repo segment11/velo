@@ -116,7 +116,7 @@ class UpstreamSessionTest extends Specification {
 
     private static void persistWalGroup(OneSlot slot, int walGroupIndex, boolean isShortValue) {
         def dummyV = new Wal.V(1L, 0, 1L, CompressedValue.NO_EXPIRE,
-                CompressedValue.NULL_DICT_SEQ, 'dummy', new byte[1], false)
+                CompressedValue.NULL_DICT_SEQ, 'dummy', new byte[1])
         slot.doPersist(walGroupIndex, 'dummy', new Wal.PutResult(true, isShortValue, dummyV, null, 0))
     }
 

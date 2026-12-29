@@ -535,7 +535,7 @@ class ManageCommand extends BaseCommand {
                 cv.compressedData = mockValueBytes
                 vList.add(new Wal.V(seq, s.bucketIndex(), s.keyHash(),
                         CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                        s.rawKey(), cv.encode(), false))
+                        s.rawKey(), cv.encode()))
             }
 
             oneSlot.chunk.persist(walGroupIndex, vList, null)

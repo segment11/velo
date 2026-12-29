@@ -63,10 +63,9 @@ public class Wal implements InMemoryEstimate {
      * @param spType      the sub-type/flag packed int
      * @param key         the key string
      * @param cvEncoded   the encoded compressed value bytes
-     * @param isFromMerge whether this entry was produced by a background merge
      */
     public record V(long seq, int bucketIndex, long keyHash, long expireAt, int spType,
-                    String key, byte[] cvEncoded, boolean isFromMerge) implements Comparable<V> {
+                    String key, byte[] cvEncoded) implements Comparable<V> {
         public byte[] keyBytes() {
             return Wal.keyBytes(key);
         }
@@ -216,7 +215,7 @@ public class Wal implements InMemoryEstimate {
                 throw new IllegalStateException("Invalid length=" + vLength);
             }
 
-            return new V(seq, bucketIndex, keyHash, expireAt, spType, keyString(keyBytes), cvEncoded, false);
+            return new V(seq, bucketIndex, keyHash, expireAt, spType, keyString(keyBytes), cvEncoded);
         }
 
         @Override
@@ -770,7 +769,7 @@ public class Wal implements InMemoryEstimate {
     PutResult removeDelay(@NotNull String key, int bucketIndex, long keyHash, long lastPersistTimeMs) {
         byte[] encoded = {CompressedValue.SP_FLAG_DELETE_TMP};
         var v = new V(snowFlake.nextId(), bucketIndex, keyHash, CompressedValue.EXPIRE_NOW,
-                CompressedValue.NULL_DICT_SEQ, key, encoded, false);
+                CompressedValue.NULL_DICT_SEQ, key, encoded);
 
         return put(true, key, v, lastPersistTimeMs);
     }

@@ -12,9 +12,9 @@ class WalTest extends Specification {
 
     def 'test base'() {
         given:
-        def a = new Wal.V(1, 0, 0, 0, 0, 'a', 'a'.bytes, false)
-        def b = new Wal.V(2, 0, 0, 0, 0, 'b', 'b'.bytes, false)
-        def bb = new Wal.V(2, 0, 0, 0, 0, 'b', 'b'.bytes, false)
+        def a = new Wal.V(1, 0, 0, 0, 0, 'a', 'a'.bytes)
+        def b = new Wal.V(2, 0, 0, 0, 0, 'b', 'b'.bytes)
+        def bb = new Wal.V(2, 0, 0, 0, 0, 'b', 'b'.bytes)
 
         expect:
         a < b
@@ -25,19 +25,19 @@ class WalTest extends Specification {
 
         when:
         byte[] encoded = [CompressedValue.SP_FLAG_DELETE_TMP]
-        def vRemoved = new Wal.V(1, 0, 0, 0, 0, 'a', encoded, false)
+        def vRemoved = new Wal.V(1, 0, 0, 0, 0, 'a', encoded)
         then:
         vRemoved.isRemove()
         !vRemoved.isExpired()
 
         when:
-        def vExpired = new Wal.V(1, 0, 0, System.currentTimeMillis() - 1000, 0, 'a', 'a'.bytes, true)
+        def vExpired = new Wal.V(1, 0, 0, System.currentTimeMillis() - 1000, 0, 'a', 'a'.bytes)
         then:
         vExpired.isExpired()
         !vExpired.isRemove()
 
         when:
-        def vNotExpired = new Wal.V(1, 0, 0, System.currentTimeMillis() + 1000, 0, 'a', 'a'.bytes, true)
+        def vNotExpired = new Wal.V(1, 0, 0, System.currentTimeMillis() + 1000, 0, 'a', 'a'.bytes)
         then:
         !vNotExpired.isExpired()
     }
@@ -51,7 +51,7 @@ class WalTest extends Specification {
         cv.keyHash = KeyHash.hash(keyBytes)
         cv.compressedData = 'value'.bytes
         def v = new Wal.V(1L, 0, cv.keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                key, cv.encode(), false)
+                key, cv.encode())
 
         when:
         def decoded = Wal.V.decode(new DataInputStream(new ByteArrayInputStream(v.encode(false))))
@@ -115,7 +115,7 @@ class WalTest extends Specification {
                 cv.setCompressedDataAsBigString(1234L, CompressedValue.NULL_DICT_SEQ)
                 def bigStringEncoded = cv.encode()
                 def v2 = new Wal.V(v.seq(), v.bucketIndex(), v.keyHash(), CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                        v.key(), bigStringEncoded, false)
+                        v.key(), bigStringEncoded)
                 return v2
             }
 
@@ -315,7 +315,7 @@ class WalTest extends Specification {
         bigStringCv.dictSeqOrSpType = CompressedValue.SP_TYPE_BIG_STRING
         bigStringCv.setCompressedDataAsBigString(5678L, CompressedValue.NULL_DICT_SEQ)
         def bigStringV = new Wal.V(100L, 0, bigStringKeyHash, CompressedValue.NO_EXPIRE, CompressedValue.SP_TYPE_BIG_STRING,
-                bigStringKey, bigStringCv.encode(), false)
+                bigStringKey, bigStringCv.encode())
 
         when:
         wal.put(true, bigStringKey, bigStringV)
@@ -333,7 +333,7 @@ class WalTest extends Specification {
         when:
         def normalShortCvEncoded = Mock.prepareShortStringCvEncoded(bigStringKey, 'normal-short')
         def normalShortV = new Wal.V(101L, 0, bigStringKeyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                bigStringKey, normalShortCvEncoded, false)
+                bigStringKey, normalShortCvEncoded)
         wal.put(true, bigStringKey, normalShortV)
 
         then:
@@ -352,7 +352,7 @@ class WalTest extends Specification {
         normalCv.dictSeqOrSpType = CompressedValue.NULL_DICT_SEQ
         normalCv.compressedData = 'normal-long'.bytes
         def normalV = new Wal.V(102L, 0, bigStringKeyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                bigStringKey, normalCv.encode(), false)
+                bigStringKey, normalCv.encode())
         wal.put(false, bigStringKey, normalV)
 
         then:
@@ -417,9 +417,9 @@ class WalTest extends Specification {
         def wal = new Wal(slot, null, 0, raf, rafShortValue, snowFlake)
 
         def key = 'test-key'
-        def shortV = new Wal.V(1, 0, 0, 0, 0, key, 'short-value'.bytes, false)
-        def v = new Wal.V(2, 0, 0, 0, 0, key, 'value'.bytes, false)
-        def shortV2 = new Wal.V(3, 0, 0, 0, 0, key, 'short-value-x'.bytes, false)
+        def shortV = new Wal.V(1, 0, 0, 0, 0, key, 'short-value'.bytes)
+        def v = new Wal.V(2, 0, 0, 0, 0, key, 'value'.bytes)
+        def shortV2 = new Wal.V(3, 0, 0, 0, 0, key, 'short-value-x'.bytes)
 
         expect:
         wal.get(key) == null
@@ -472,7 +472,7 @@ class WalTest extends Specification {
         wal.hasKey(key)
 
         when:
-        def longV = new Wal.V(4, 0, 0, 0, 0, key, ('long-value' * 100).bytes, false)
+        def longV = new Wal.V(4, 0, 0, 0, 0, key, ('long-value' * 100).bytes)
         def longKey = 'long-key'
         List<Wal.PutResult> putResultList = []
         100.times {
@@ -604,12 +604,12 @@ class WalTest extends Specification {
             if (v.seq() == 9) {
                 byte[] encoded = [CompressedValue.SP_FLAG_DELETE_TMP]
                 return new Wal.V(v.seq(), 0, v.keyHash(), 0L, 0,
-                        v.key(), encoded, false)
+                        v.key(), encoded)
             }
 
             // mock some expired
             def v2 = new Wal.V(v.seq(), 0, v.keyHash(), v.seq() % 2 == 0 ? System.currentTimeMillis() - 1000 : 0L, 0,
-                    v.key(), v.cvEncoded(), false)
+                    v.key(), v.cvEncoded())
             return v2
         }
         for (shortV in shortValueList2) {
@@ -639,7 +639,7 @@ class WalTest extends Specification {
             def cv = new CompressedValue()
             cv.compressedData = ('value' + i).bytes
             new Wal.V(i + 1L, 0, KeyHash.hash(key.bytes), CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                    key, cv.encodeAsShortString(), false)
+                    key, cv.encodeAsShortString())
         }
         for (shortV in shortValueList3) {
             wal.put(true, shortV.key(), shortV)
@@ -653,7 +653,7 @@ class WalTest extends Specification {
         def cvNew = new CompressedValue()
         cvNew.compressedData = 'value new'.bytes
         def vNew = new Wal.V(200L, 0, KeyHash.hash('k0'.bytes), CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                'k0', cvNew.encodeAsShortString(), false)
+                'k0', cvNew.encodeAsShortString())
         wal.put(true, vNew.key(), vNew)
         r = wal.scan((short) 2, KeyLoader.typeAsByteIgnore, null, 2, 100L)
         then:
@@ -668,13 +668,13 @@ class WalTest extends Specification {
         cvExpired.compressedData = 'value expired'.bytes
         def shortValueList4 = [
                 new Wal.V(1L, 0, KeyHash.hash('m1'.bytes), CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                        'm1', cvPlain.encodeAsShortString(), false),
+                        'm1', cvPlain.encodeAsShortString()),
                 new Wal.V(2L, 0, KeyHash.hash('m2'.bytes), System.currentTimeMillis() - 1000, CompressedValue.NULL_DICT_SEQ,
-                        'm2', cvExpired.encodeAsShortString(), false),
+                        'm2', cvExpired.encodeAsShortString()),
                 new Wal.V(3L, 0, KeyHash.hash('m3'.bytes), CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                        'm3', cvPlain.encodeAsShortString(), false),
+                        'm3', cvPlain.encodeAsShortString()),
                 new Wal.V(4L, 0, KeyHash.hash('m4'.bytes), 0L, 0,
-                        'm4', [CompressedValue.SP_FLAG_DELETE_TMP] as byte[], false)
+                        'm4', [CompressedValue.SP_FLAG_DELETE_TMP] as byte[])
         ]
         for (shortV in shortValueList4) {
             wal.put(true, shortV.key(), shortV)
@@ -728,11 +728,11 @@ class WalTest extends Specification {
 
         when: 'write normal value first, then overwrite with short value (higher seq)'
         def normalV = new Wal.V(1L, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                key, ('normal-value').bytes, false)
+                key, ('normal-value').bytes)
         wal.put(false, key, normalV)
 
         def shortV = new Wal.V(2L, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                key, ('short-value').bytes, false)
+                key, ('short-value').bytes)
         wal.put(true, key, shortV)
 
         then: 'at runtime, only short map has the key'
@@ -753,11 +753,11 @@ class WalTest extends Specification {
         wal.clear()
         wal.clear(false)
         def shortV2 = new Wal.V(5L, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                key, ('short-value-2').bytes, false)
+                key, ('short-value-2').bytes)
         wal.put(true, key, shortV2)
 
         def normalV2 = new Wal.V(10L, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                key, ('normal-value-2').bytes, false)
+                key, ('normal-value-2').bytes)
         wal.put(false, key, normalV2)
 
         wal.delayToKeyBucketValues.clear()
@@ -857,7 +857,7 @@ class WalTest extends Specification {
         cv.keyHash = KeyHash.hash('a'.bytes)
         cv.dictSeqOrSpType = CompressedValue.SP_TYPE_BIG_STRING
         cv.setCompressedDataAsBigString(1234L, Dict.SELF_ZSTD_DICT_SEQ)
-        def v = new Wal.V(1, 0, cv.keyHash, System.currentTimeMillis() - 1000, 0, 'a', cv.encode(), false)
+        def v = new Wal.V(1, 0, cv.keyHash, System.currentTimeMillis() - 1000, 0, 'a', cv.encode())
         wal.put(true, 'xxxx', v)
         count = wal.intervalDeleteExpiredBigStringFiles()
         then:
@@ -960,7 +960,7 @@ class WalTest extends Specification {
             cv.compressedData = new byte[40]
             Arrays.fill(cv.compressedData, (byte) 'f')
             def v = new Wal.V(cv.seq, 0, fillerKeyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                    fillerKey, cv.encode(), false)
+                    fillerKey, cv.encode())
             wal.put(true, fillerKey, v)
         }
 
@@ -973,7 +973,7 @@ class WalTest extends Specification {
         overflowCv.compressedData = new byte[40]
         Arrays.fill(overflowCv.compressedData, (byte) 'x')
         def overflowV = new Wal.V(100L, 0, overflowKeyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                overflowKey, overflowCv.encode(), false)
+                overflowKey, overflowCv.encode())
 
         def result = wal.put(true, overflowKey, overflowV)
         def positionAfterOverflow = wal.writePositionShortValue
@@ -1024,10 +1024,10 @@ class WalTest extends Specification {
         def key = 'high-group-key'
         def keyHash = KeyHash.hash(key.bytes)
         def v = new Wal.V(1L, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                key, 'high-group-val'.bytes, false)
+                key, 'high-group-val'.bytes)
         wal.put(false, key, v)
         wal.put(true, key + ':short', new Wal.V(2L, 0, keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ,
-                key + ':short', 's'.bytes, false))
+                key + ':short', 's'.bytes))
 
         def walReload = new Wal(slot, oneSlot, highGroupIndex, raf, rafShortValue, snowFlake)
         walReload.lazyReadFromFile()
