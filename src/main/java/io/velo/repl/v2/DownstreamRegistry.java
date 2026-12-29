@@ -423,6 +423,7 @@ public class DownstreamRegistry implements NeedCleanUp {
         var existing = sessions.get(sessionId);
         if (existing != null) {
             cancelPendingFetch(sessionId);
+            cancelPendingThrottle(sessionId);
             existing.setSnapshotCursor(null);
         }
 
@@ -518,7 +519,8 @@ public class DownstreamRegistry implements NeedCleanUp {
             int allowed = flowMonitor.acquireBudget(req.maxBytes());
             if (allowed == 0 && timerScheduler != null) {
                 long delayMs = flowMonitor.millisUntilNextWindow();
-                return scheduleThrottled(sessionId, delayMs, timerScheduler, () -> executeDeferredSnapshotNext(sessionId, req.maxBytes()));
+                return scheduleThrottled(sessionId, delayMs, timerScheduler,
+                        () -> executeDeferredSnapshotNext(sessionId, session, req.maxBytes()));
             }
             int effectiveMax = allowed > 0 ? allowed : req.maxBytes();
             var reply = readSnapshotBatch(session, cursor, effectiveMax);
@@ -538,9 +540,10 @@ public class DownstreamRegistry implements NeedCleanUp {
         return new SyncResult(reply);
     }
 
-    private WireReply executeDeferredSnapshotNext(long sessionId, int requestedMaxBytes) {
+    private WireReply executeDeferredSnapshotNext(long sessionId, DownstreamSession expectedSession,
+                                                  int requestedMaxBytes) {
         var session = sessions.get(sessionId);
-        if (session == null) {
+        if (session == null || session != expectedSession) {
             return errorReply(ReplErrorCode.RETRYABLE, "Unknown session: " + sessionId);
         }
         if (!serveSlotSupplier.getAsBoolean()) {
@@ -662,7 +665,7 @@ public class DownstreamRegistry implements NeedCleanUp {
                     long delayMs = flowMonitor.millisUntilNextWindow();
                     long expectedReplId = binlog.replId();
                     return scheduleThrottled(sessionId, delayMs, timerScheduler,
-                            () -> executeDeferredFetch(sessionId, req.fromLsn(), req.maxBytes(), expectedReplId));
+                            () -> executeDeferredFetch(sessionId, session, req.fromLsn(), req.maxBytes(), expectedReplId));
                 }
                 int effectiveMax = allowed > 0 ? allowed : req.maxBytes();
                 var reply = buildFetchReply(req.fromLsn(), effectiveMax);
@@ -1088,9 +1091,10 @@ public class DownstreamRegistry implements NeedCleanUp {
         return new DeferredResult(pending.future);
     }
 
-    private WireReply executeDeferredFetch(long sessionId, long fromLsn, int requestedMaxBytes, long expectedReplId) {
+    private WireReply executeDeferredFetch(long sessionId, DownstreamSession expectedSession,
+                                           long fromLsn, int requestedMaxBytes, long expectedReplId) {
         var session = sessions.get(sessionId);
-        if (session == null) {
+        if (session == null || session != expectedSession) {
             return errorReply(ReplErrorCode.RETRYABLE, "Unknown session: " + sessionId);
         }
         if (binlog.replId() != expectedReplId || session.replId() != binlog.replId()) {

@@ -1651,4 +1651,94 @@ class DownstreamRegistryTest extends Specification {
         slot0.cleanUp()
         slot1.cleanUp()
     }
+
+    def 'test handleHello cancels active PendingThrottle so stale timer cannot steal snapshot batch or kill new session'() {
+        given: 'a slot with 5 keys and a ReplFlowMonitor capped at 100 B/s'
+        def oneSlot = createIsolatedSlot('bug102_1_slot')
+        oneSlot.dynConfig.binlogOn = true
+        for (int i = 0; i < 5; i++) {
+            def key = "k${i}"
+            def kh = KeyHash.hash(key.bytes)
+            def bi = (int) (Math.abs(kh) % oneSlot.getBucketsPerSlot())
+            def cv = new CompressedValue()
+            cv.seq = i + 1L
+            cv.keyHash = kh
+            cv.compressedData = ("value-${i}-" + ('x' * 200)).bytes
+            oneSlot.putIfSeqBigger(key, bi, cv, true)
+        }
+
+        def clock = new AtomicLong(10_000L)
+        def monitor = new ReplFlowMonitor({ 100L } as LongSupplier, { clock.get() } as LongSupplier)
+        def timers = new FakeTimerScheduler()
+        def registry = new DownstreamRegistry(
+                oneSlot, oneSlot.seqBinlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { clock.get() } as LongSupplier,
+                BigStringStaging.DEFAULT_CHUNK_SIZE, monitor, 0L)
+
+        long sessionId = 42L
+        def hello = new HelloPayload(SLOT_NUMBER, oneSlot.getBucketsPerSlot(), '127.0.0.1:7380', 0L, 0L)
+
+        when: 'connection 1 handshakes and gets throttled on SNAPSHOT_NEXT'
+        def hi1 = registry.handleHello(sessionId, hello)
+        assert hi1.type() == ReplMessageType.HI
+        assert monitor.acquireBudget(100) == 100
+        def deferredSnap = registry.handleSnapshotNext(sessionId, new SnapshotNextPayload(300), timers)
+        assert deferredSnap instanceof DeferredResult
+        def staleTimer = timers.last()
+
+        and: 'connection 2 reconnects with the same sessionId and sends a fresh HELLO before the stale timer fires'
+        def hi2 = registry.handleHello(sessionId, hello)
+        assert hi2.type() == ReplMessageType.HI
+
+        and: 'clock advances and stale timer callback is invoked (simulating already-queued timer)'
+        clock.addAndGet(1000L)
+        staleTimer.fire()
+
+        and: 'connection 2 drains all snapshot batches'
+        int keysReceived = 0
+        while (true) {
+            clock.addAndGet(1000L)
+            def r = registry.handleSnapshotNext(sessionId, new SnapshotNextPayload(300), timers)
+            assert r instanceof SyncResult
+            def dataPayload = (r as SyncResult).reply().payload() as SnapshotDataPayload
+            def batch = SnapshotItem.SnapshotBatch.decode(dataPayload.batchBytes())
+            keysReceived += batch.items().count { it instanceof SnapshotItem.KvEntryItem }
+            if (dataPayload.done()) {
+                break
+            }
+        }
+
+        then: 'stale throttle was cancelled on handleHello and connection 2 receives all 5 keys'
+        staleTimer.cancelled
+        (deferredSnap as DeferredResult).future().isDone()
+        def cancelledReply = (deferredSnap as DeferredResult).future().get(1, TimeUnit.SECONDS)
+        cancelledReply.type() == ReplMessageType.ERROR
+        (cancelledReply.payload() as ErrorPayload).code() == ReplErrorCode.RETRYABLE
+        keysReceived == 5
+
+        when: 'a catch-up FETCH is throttled, binlog shifts replId, and client re-handshakes with same sessionId'
+        long oldReplId = oneSlot.seqBinlog.replId()
+        def hi3 = registry.handleHello(sessionId, new HelloPayload(SLOT_NUMBER, oneSlot.getBucketsPerSlot(), '127.0.0.1:7380', oldReplId, 0L))
+        assert hi3.type() == ReplMessageType.HI
+        clock.addAndGet(1000L)
+        assert monitor.acquireBudget(100) == 100
+        def deferredFetch = registry.handleFetch(sessionId, new FetchPayload(0L, 1024, 0), timers)
+        assert deferredFetch instanceof DeferredResult
+        def staleFetchTimer = timers.last()
+
+        oneSlot.seqBinlog.shiftReplId(oldReplId + 1L)
+        def hi4 = registry.handleHello(sessionId, new HelloPayload(SLOT_NUMBER, oneSlot.getBucketsPerSlot(), '127.0.0.1:7380', oldReplId, 0L))
+        assert hi4.type() == ReplMessageType.HI
+        clock.addAndGet(1000L)
+        staleFetchTimer.fire()
+
+        then: 'stale deferred FETCH timer was cancelled and does NOT disconnect the new session'
+        staleFetchTimer.cancelled
+        registry.getSession(sessionId) != null
+        registry.getSession(sessionId).replId() == oldReplId + 1L
+
+        cleanup:
+        registry.cleanUp()
+        oneSlot.cleanUp()
+    }
 }
