@@ -120,16 +120,6 @@ public class ConfForGlobal {
     public static int eventloopIdleMillis = 10;
 
     /**
-     * When {@code true}, this instance is managed by an external Redis Sentinel process.
-     */
-    public static boolean sentinelModeEnabled = false;
-
-    /**
-     * Master name advertised to an external Redis Sentinel.
-     */
-    public static String sentinelMasterName = "mymaster";
-
-    /**
      * IP address that this instance advertises to Redis Sentinel as the reachable host.
      * Defaults to {@code null}, which falls back to {@link #netListenAddress}.
      */
@@ -146,16 +136,6 @@ public class ConfForGlobal {
      * Higher value wins Sentinel election; default 100 matches Redis.
      */
     public static int sentinelReplicaPriority = 100;
-
-    /**
-     * Flag to indicate if this instance is a slave of a slave.
-     */
-    public static boolean isAsSlaveOfSlave = false;
-
-    /**
-     * Wait time in seconds for a slave to become a leader during failover (default is 5 seconds).
-     */
-    public static final int REPL_FAILOVER_SLAVE_WAIT_SECONDS = 5;
 
     /**
      * Target available zone.
@@ -181,11 +161,6 @@ public class ConfForGlobal {
      * Maximum wait time in milliseconds for a connection from Jedis pool (default is 5000 ms).
      */
     public static long jedisPoolMaxWaitMillis = 5000;
-
-    /**
-     * Scale factor for double values (default is 2).
-     */
-    public static int doubleScale = 2;
 
     /**
      * Size for big strings to avoid memory copy (default is 256 KB).

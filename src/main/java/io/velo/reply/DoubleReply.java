@@ -31,8 +31,8 @@ public class DoubleReply implements Reply {
 
     /**
      * Format like redis does for incrbyfloat-family replies: the decimal value as-is,
-     * with trailing zeros stripped and no scientific notation. The number.doubleScale
-     * config is not applied here (bug 79.1).
+     * with trailing zeros stripped and no scientific notation. No fixed decimal scale
+     * quantization is applied here (bug 79.1).
      */
     private String toRedisFormat() {
         var stripped = value.stripTrailingZeros();

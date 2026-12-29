@@ -40,8 +40,6 @@ class ConfForSlotTest extends Specification {
 
         c.confRepl.binlogOneFileMaxLength == 32 * 1024 * 1024
         c.confRepl.binlogFileKeepMaxCount == (short) 100
-        c.confRepl.catchUpOffsetMinDiff == 1024 * 1024
-        c.confRepl.catchUpIntervalMillis == 100
         c.confRepl.checkIfValid()
         println c.confRepl
 
@@ -378,8 +376,6 @@ class ConfForSlotTest extends Specification {
         def repl = ConfForSlot.c1m.confRepl
         def savedFileMaxLength = repl.binlogOneFileMaxLength
         def savedKeepMaxCount = repl.binlogFileKeepMaxCount
-        def savedOffsetMinDiff = repl.catchUpOffsetMinDiff
-        def savedIntervalMs = repl.catchUpIntervalMillis
 
         when: 'file max length <= 0'
         repl.binlogOneFileMaxLength = 0
@@ -396,24 +392,8 @@ class ConfForSlotTest extends Specification {
         def e4 = thrown(IllegalArgumentException)
         e4.message.contains('file keep')
 
-        when: 'catch up offset min diff <= 0'
-        repl.binlogFileKeepMaxCount = (short) 10
-        repl.catchUpOffsetMinDiff = 0
-        repl.checkIfValid()
-        then:
-        def e5 = thrown(IllegalArgumentException)
-        e5.message.contains('offset')
-
-        when: 'catch up interval millis <= 0'
-        repl.catchUpOffsetMinDiff = 1024 * 1024
-        repl.catchUpIntervalMillis = 0
-        repl.checkIfValid()
-        then:
-        def e6 = thrown(IllegalArgumentException)
-        e6.message.contains('interval')
-
         when: 'all valid values pass'
-        repl.catchUpIntervalMillis = 100
+        repl.binlogFileKeepMaxCount = (short) 10
         repl.checkIfValid()
         then:
         noExceptionThrown()
@@ -421,7 +401,5 @@ class ConfForSlotTest extends Specification {
         cleanup:
         repl.binlogOneFileMaxLength = savedFileMaxLength
         repl.binlogFileKeepMaxCount = savedKeepMaxCount
-        repl.catchUpOffsetMinDiff = savedOffsetMinDiff
-        repl.catchUpIntervalMillis = savedIntervalMs
     }
 }

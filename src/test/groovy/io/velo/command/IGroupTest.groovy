@@ -293,7 +293,7 @@ class IGroupTest extends Specification {
 
         when: 'incrbyfloat on an empty key with a sub-cent delta, three times'
         def smallReply = iGroup.execute('incrbyfloat b 0.001')
-        then: 'the reply is not quantized to number.doubleScale, like redis 0.001'
+        then: 'the reply is not quantized to a fixed decimal scale, like redis 0.001'
         smallReply instanceof DoubleReply
         new String((smallReply as DoubleReply).buffer().asArray()) == "\$5\r\n0.001\r\n"
 

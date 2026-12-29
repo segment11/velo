@@ -10,7 +10,7 @@ import spock.lang.Specification
  *
  * <p>Topology:
  * <pre>
- *   Velo master (sentinelModeEnabled=true)
+ *   Velo master
  *   ├── Velo replica 1 (SLAVEOF master)
  *   └── Velo replica 2 (SLAVEOF master)
  *
@@ -240,8 +240,6 @@ class SentinelFailoverTest extends Specification {
         new VeloServer(name)
                 .randomPort()
                 .dir(dir)
-                .arg('sentinelModeEnabled', 'true')
-                .arg('sentinelMasterName', MASTER_NAME)
                 .arg('replicaAnnounceIp', '127.0.0.1')
                 // Use a small hash-index capacity so the initial replica sync iterates far
                 // fewer buckets and the wiring/failover windows stay tight.

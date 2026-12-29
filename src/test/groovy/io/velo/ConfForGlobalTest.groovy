@@ -24,12 +24,8 @@ class ConfForGlobalTest extends Specification {
         println ConfForGlobal.netWorkers
         println ConfForGlobal.eventloopIdleMillis
 
-        println ConfForGlobal.isAsSlaveOfSlave
-        println ConfForGlobal.sentinelModeEnabled
-        println ConfForGlobal.sentinelMasterName
         println ConfForGlobal.sentinelReplicaPriority
 
-        println ConfForGlobal.doubleScale
         println ConfForGlobal.initDynConfigItems
 
         expect:
@@ -89,8 +85,6 @@ class ConfForGlobalTest extends Specification {
     def 'test sentinel config defaults'() {
         expect:
         // Defaults documented in the plan / ConfForGlobal javadoc.
-        ConfForGlobal.sentinelModeEnabled == false
-        ConfForGlobal.sentinelMasterName == 'mymaster'
         ConfForGlobal.replicaAnnounceIp == null
         ConfForGlobal.replicaAnnouncePort == 0
         ConfForGlobal.sentinelReplicaPriority == 100
@@ -100,10 +94,8 @@ class ConfForGlobalTest extends Specification {
         given:
         // 'test all' may have left keyAnalysisNumberPercent = 101 dirty; reset for valid baseline.
         def savedPercent = ConfForGlobal.keyAnalysisNumberPercent
-        def savedSentinelEnabled = ConfForGlobal.sentinelModeEnabled
         def savedPriority = ConfForGlobal.sentinelReplicaPriority
         ConfForGlobal.keyAnalysisNumberPercent = 1
-        ConfForGlobal.sentinelModeEnabled = false
 
         boolean exception = false
         String message = null
@@ -120,11 +112,10 @@ class ConfForGlobalTest extends Specification {
         exception
         message.contains('Sentinel replica priority')
 
-        when: 'sentinel mode with valid priority is accepted'
+        when: 'valid priority is accepted'
         exception = false
         message = null
         ConfForGlobal.sentinelReplicaPriority = 100
-        ConfForGlobal.sentinelModeEnabled = true
         try {
             ConfForGlobal.checkIfValid()
         } catch (IllegalArgumentException e) {
@@ -136,7 +127,6 @@ class ConfForGlobalTest extends Specification {
 
         cleanup:
         ConfForGlobal.keyAnalysisNumberPercent = savedPercent
-        ConfForGlobal.sentinelModeEnabled = savedSentinelEnabled
         ConfForGlobal.sentinelReplicaPriority = savedPriority
     }
 

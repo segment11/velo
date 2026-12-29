@@ -1464,28 +1464,18 @@ public class MultiWorkerServer extends Launcher {
 
             ConfForGlobal.PASSWORD = config.get(ofString(), "password", null);
 
-            ConfForGlobal.sentinelModeEnabled = config.get(ofBoolean(), "sentinelModeEnabled", false);
-            log.warn("Global config, sentinelModeEnabled={}", ConfForGlobal.sentinelModeEnabled);
-
-            ConfForGlobal.isAsSlaveOfSlave = config.get(ofBoolean(), "isAsSlaveOfSlave", false);
             ConfForGlobal.targetAvailableZone = config.get(ofString(), "targetAvailableZone", null);
-            log.warn("Global config, isAsSlaveOfSlave={}", ConfForGlobal.isAsSlaveOfSlave);
             log.warn("Global config, targetAvailableZone={}", ConfForGlobal.targetAvailableZone);
 
             ConfForGlobal.clusterEnabled = config.get(ofBoolean(), "clusterEnabled", false);
             log.warn("Global config, clusterEnabled={}", ConfForGlobal.clusterEnabled);
 
-            ConfForGlobal.sentinelMasterName = config.get(ofString(), "sentinelMasterName", "mymaster");
-            log.warn("Global config, sentinelMasterName={}", ConfForGlobal.sentinelMasterName);
             ConfForGlobal.replicaAnnounceIp = config.get(ofString(), "replicaAnnounceIp", null);
             log.warn("Global config, replicaAnnounceIp={}", ConfForGlobal.replicaAnnounceIp);
             ConfForGlobal.replicaAnnouncePort = config.get(ofInteger(), "replicaAnnouncePort", 0);
             log.warn("Global config, replicaAnnouncePort={}", ConfForGlobal.replicaAnnouncePort);
             ConfForGlobal.sentinelReplicaPriority = config.get(ofInteger(), "replicaPriority", 100);
             log.warn("Global config, replicaPriority={}", ConfForGlobal.sentinelReplicaPriority);
-
-            ConfForGlobal.doubleScale = config.get(ofInteger(), "number.doubleScale", 2);
-            log.warn("Global config, doubleScale={}", ConfForGlobal.doubleScale);
 
             ConfForGlobal.bigStringNoMemoryCopySize = config.get(ofInteger(), "bigStringNoMemoryCopySize", 1024 * 256);
             log.warn("Global config, bigStringNoMemoryCopySize={}", ConfForGlobal.bigStringNoMemoryCopySize);
@@ -1601,8 +1591,6 @@ public class MultiWorkerServer extends Launcher {
                 throw new IllegalArgumentException("repl.binlogFileKeepMaxCount must be between 1 and " + Short.MAX_VALUE + ", given: " + binlogFileKeepMaxCountInt);
             }
             c.confRepl.binlogFileKeepMaxCount = (short) binlogFileKeepMaxCountInt;
-            c.confRepl.catchUpOffsetMinDiff = config.get(ofInteger(), "repl.catchUpOffsetMinDiff", 1024 * 1024);
-            c.confRepl.catchUpIntervalMillis = config.get(ofInteger(), "repl.catchUpIntervalMillis", 100);
             c.confRepl.maxReplTransferBytesPerSecond = config.get(ofLong(), "repl.maxTransferBytesPerSecond", 0L);
             c.confRepl.checkIfValid();
 

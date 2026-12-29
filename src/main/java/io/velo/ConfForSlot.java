@@ -530,16 +530,6 @@ public enum ConfForSlot {
         public short binlogFileKeepMaxCount = 100;
 
         /**
-         * Minimum difference in catch-up offset for a slave to service reads.
-         */
-        public int catchUpOffsetMinDiff = 1024 * 1024;
-
-        /**
-         * Interval in milliseconds for catch-up checks.
-         */
-        public int catchUpIntervalMillis = 100;
-
-        /**
          * Node-wide maximum replication transfer rate in bytes/sec for snapshot and catch-up fetch
          * ({@code 0} = unlimited).
          */
@@ -555,12 +545,6 @@ public enum ConfForSlot {
             if (binlogFileKeepMaxCount <= 0) {
                 throw new IllegalArgumentException("Repl binlog file keep max count must be > 0, given: " + binlogFileKeepMaxCount);
             }
-            if (catchUpOffsetMinDiff <= 0) {
-                throw new IllegalArgumentException("Repl catch up offset min diff must be > 0, given: " + catchUpOffsetMinDiff);
-            }
-            if (catchUpIntervalMillis <= 0) {
-                throw new IllegalArgumentException("Repl catch up interval millis must be > 0, given: " + catchUpIntervalMillis);
-            }
             if (maxReplTransferBytesPerSecond < 0L) {
                 throw new IllegalArgumentException("Repl max transfer bytes per second must be >= 0, given: " + maxReplTransferBytesPerSecond);
             }
@@ -571,8 +555,6 @@ public enum ConfForSlot {
             return "ConfRepl{" +
                     "binlogOneFileMaxLength=" + binlogOneFileMaxLength +
                     ", binlogFileKeepMaxCount=" + binlogFileKeepMaxCount +
-                    ", catchUpOffsetMinDiff=" + catchUpOffsetMinDiff +
-                    ", catchUpIntervalMillis=" + catchUpIntervalMillis +
                     ", maxReplTransferBytesPerSecond=" + maxReplTransferBytesPerSecond +
                     '}';
         }

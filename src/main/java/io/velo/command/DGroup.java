@@ -520,7 +520,7 @@ public class DGroup extends BaseCommand {
                 return ErrorReply.INVALID_FLOAT;
             }
             // like redis incrbyfloat, compute with the full decimal precision of the operands,
-            // do not quantize to number.doubleScale (bug 79.1); the reply formatting strips trailing zeros
+            // do not quantize to a fixed decimal scale (bug 79.1); the reply formatting strips trailing zeros
             var newValue = BigDecimal.valueOf(doubleValue).subtract(BigDecimal.valueOf(byFloat));
 
             setNumber(newValue.doubleValue(), slotWithKeyHash, numberValue.expireAt());
