@@ -125,4 +125,26 @@ class VeloUserDataInSocketTest extends Specification {
         Modifier.isFinal(VeloUserDataInSocket.getDeclaredField('lastLsnBySlot').modifiers)
         VeloUserDataInSocket.getDeclaredField('lastLsnBySlot').getType() == java.util.concurrent.ConcurrentHashMap
     }
+
+    def 'test recordLastLsn binds replId and replaces on rebase'() {
+        given:
+        def ud = new VeloUserDataInSocket()
+        short slot0 = 0
+
+        when: 'recording LSNs under the same replId keeps the maximum'
+        ud.recordLastLsn(slot0, 101L, 500L)
+        ud.recordLastLsn(slot0, 101L, 300L)
+        ud.recordLastLsn(slot0, 101L, 700L)
+
+        then:
+        ud.getLastLsnBySlot() == [(slot0): 700L]
+        ud.getLastSlotLsnBySlot() == [(slot0): new VeloUserDataInSocket.SlotLsn(101L, 700L)]
+
+        when: 'recording a lower LSN under a new replId replaces the stale entry'
+        ud.recordLastLsn(slot0, 202L, 40L)
+
+        then:
+        ud.getLastLsnBySlot() == [(slot0): 40L]
+        ud.getLastSlotLsnBySlot() == [(slot0): new VeloUserDataInSocket.SlotLsn(202L, 40L)]
+    }
 }

@@ -6,6 +6,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -63,18 +64,41 @@ public class VeloUserDataInSocket {
     volatile long sendCommandCount = 0;
 
     /**
+     * Per-slot write position bound to the slot's binlog replication stream ID.
+     *
+     * @param replId the binlog replication stream ID, or {@code 0} when unknown/unbound
+     * @param lsn    the binlog LSN after the write
+     */
+    public record SlotLsn(long replId, long lsn) {
+    }
+
+    /**
      * The last binlog LSN written by the client per slot, used by {@code WAIT}.
      * <p>
      * A cross slot write is done by several slot workers at the same time and the writes complete in
      * completion order, not in pipeline order, so the table is written concurrently and keeps the highest
      * LSN of every slot.
      */
-    private final ConcurrentHashMap<Short, Long> lastLsnBySlot = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Short, SlotLsn> lastLsnBySlot = new ConcurrentHashMap<>();
 
     /**
      * @return an immutable snapshot of the last written LSN per slot
      */
     public @NotNull Map<Short, Long> getLastLsnBySlot() {
+        if (lastLsnBySlot.isEmpty()) {
+            return Map.of();
+        }
+        var copy = new HashMap<Short, Long>(lastLsnBySlot.size());
+        for (var entry : lastLsnBySlot.entrySet()) {
+            copy.put(entry.getKey(), entry.getValue().lsn());
+        }
+        return Map.copyOf(copy);
+    }
+
+    /**
+     * @return an immutable snapshot of the last written {@link SlotLsn} per slot
+     */
+    public @NotNull Map<Short, SlotLsn> getLastSlotLsnBySlot() {
         return Map.copyOf(lastLsnBySlot);
     }
 
@@ -85,7 +109,23 @@ public class VeloUserDataInSocket {
      * @param lsn  the binlog LSN after the write
      */
     public void recordLastLsn(short slot, long lsn) {
-        lastLsnBySlot.merge(slot, lsn, Math::max);
+        recordLastLsn(slot, 0L, lsn);
+    }
+
+    /**
+     * Records the LSN written on the given slot under the given replication stream ID.
+     * Same {@code replId} keeps the maximum LSN; a different {@code replId} (after {@code SeqBinlog.rebase})
+     * replaces the superseded entry.
+     *
+     * @param slot   the slot the write happened on
+     * @param replId the binlog replication stream ID, or {@code 0} when unbound
+     * @param lsn    the binlog LSN after the write
+     */
+    public void recordLastLsn(short slot, long replId, long lsn) {
+        lastLsnBySlot.merge(slot, new SlotLsn(replId, lsn),
+                (existing, incoming) -> existing.replId() == incoming.replId()
+                        ? new SlotLsn(existing.replId(), Math.max(existing.lsn(), incoming.lsn()))
+                        : incoming);
     }
 
     /**

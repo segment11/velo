@@ -835,9 +835,11 @@ class MultiWorkerServerTest extends Specification {
             writeTables.add(SocketInspector.createUserDataIfNotSet(socket).getLastLsnBySlot())
         }
 
-        then: 'the WAIT consumed the writes of the session in every round'
+        then: 'each round recorded the preceding SET write and retained it across WAIT'
         responseTexts.every { it.startsWith('+OK\r\n') }
-        writeTables.every { it.isEmpty() }
+        writeTables.size() == rounds
+        writeTables.every { (it[(short) 0] ?: 0L) > 0L }
+        (1..<rounds).every { writeTables[it][(short) 0] > writeTables[it - 1][(short) 0] }
 
         cleanup:
         ConfForGlobal.PASSWORD = null
@@ -3209,7 +3211,7 @@ class MultiWorkerServerTest extends Specification {
         new Request((['wait'.bytes] + args.collect { it.getBytes(StandardCharsets.UTF_8) }) as byte[][], false, false)
     }
 
-    def 'test the table is cleared only when the wait reply is written'() {
+    def 'test the wait table is retained after wait replies'() {
         given:
         def rig = new AttributionRig()
         short slot0 = 0
@@ -3232,11 +3234,10 @@ class MultiWorkerServerTest extends Specification {
         when: 'a wait answers asynchronously on the multi-worker path'
         dispatchCrossWorker(rig, waitRequest('1', '0'), []) { AsyncReply ar -> ar.complete(IntegerReply.REPLY_0) }
 
-        then: 'the net worker cleared the table when it wrote the reply'
-        table().isEmpty()
+        then: 'the net worker retains the table across WAIT replies (Redis 7.2 c->woff semantics)'
+        table() == [(slot0): 10L]
 
         when: 'a wait answers synchronously on the multi-worker path'
-        seed()
         rig.stubHandler.responder = { r, s -> IntegerReply.REPLY_0 }
         def syncDone = new CountDownLatch(1)
         rig.runOnNet {
@@ -3246,10 +3247,9 @@ class MultiWorkerServerTest extends Specification {
         assert syncDone.await(5, TimeUnit.SECONDS)
 
         then:
-        table().isEmpty()
+        table() == [(slot0): 10L]
 
         when: 'a command other than wait answers'
-        seed()
         rig.stubHandler.responder = { r, s -> NilReply.INSTANCE }
         def otherDone = new CountDownLatch(1)
         rig.runOnNet {
@@ -3259,7 +3259,7 @@ class MultiWorkerServerTest extends Specification {
         }
         assert otherDone.await(5, TimeUnit.SECONDS)
 
-        then: 'only WAIT consumes the writes it waited for'
+        then:
         table() == [(slot0): 10L]
 
         when: 'a wait fails with an exception'
@@ -3273,10 +3273,9 @@ class MultiWorkerServerTest extends Specification {
         rig.server.requestHandlerArray = [rig.stubHandler] as RequestHandler[]
         dispatchSingleWorker(rig, waitRequest('1', '0')) { r -> IntegerReply.REPLY_0 }
         then:
-        table().isEmpty()
+        table() == [(slot0): 10L]
 
         when: 'a wait answers asynchronously on the single-worker path'
-        seed()
         def asyncWait = new AsyncReply()
         rig.stubHandler.responder = { r, s -> asyncWait }
         def asyncDone = new CountDownLatch(1)
@@ -3286,24 +3285,23 @@ class MultiWorkerServerTest extends Specification {
         }
         asyncWait.complete(IntegerReply.REPLY_1)
 
-        then: 'the reply was serialised on the net worker, which cleared the table'
+        then: 'the reply was serialised on the net worker and the table is still retained'
         asyncDone.await(5, TimeUnit.SECONDS)
-        table().isEmpty()
+        table() == [(slot0): 10L]
 
         when: 'a wait answers with an ErrorReply on the single-worker path'
-        seed()
         dispatchSingleWorker(rig, waitRequest('1')) { r -> ErrorReply.FORMAT }
         then:
         table() == [(slot0): 10L]
 
-        when: 'the reply mode is OFF: the wait reply is suppressed, but WAIT still consumed the writes'
+        when: 'the reply mode is OFF: the wait reply is suppressed and the table is still retained'
         rig.runOnNet { rig.userData().setReplyMode(VeloUserDataInSocket.ReplyMode.off) }
         dispatchSingleWorker(rig, waitRequest('1', '0')) { r -> IntegerReply.REPLY_0 }
         def tableAfterSuppressedWait = table()
         rig.runOnNet { rig.userData().setReplyMode(VeloUserDataInSocket.ReplyMode.on) }
 
         then:
-        tableAfterSuppressedWait.isEmpty()
+        tableAfterSuppressedWait == [(slot0): 10L]
 
         cleanup:
         rig?.stop()

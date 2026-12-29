@@ -327,6 +327,44 @@ class WGroupTest extends Specification {
         (blockedWait as AsyncReply).isDone()
         ((blockedWait as AsyncReply).future.getNow(null) as IntegerReply).integer == 0L
 
+        when: 'a client retains a high LSN from before SeqBinlog.rebase() on the same socket'
+        def ud = SocketInspector.createUserDataIfNotSet(socket)
+        ud.clearLastLsnBySlot()
+        long oldReplId = oneSlot.getSeqBinlog().replId()
+        long oldHighLsn = 0L
+        10.times { i ->
+            oldHighLsn = oneSlot.getSeqBinlog().append(new BinlogPayloadCodec.UpdateSeqPayload(100L + i, 0L).toRecord())
+        }
+        ud.recordLastLsn(slot, oldReplId, oldHighLsn)
+
+        and: 'the slot rebases to a new replId with headLsn reset to 0 and a replica connects on the new replId'
+        long newReplId = oldReplId + 777L
+        oneSlot.getSeqBinlog().rebase(newReplId)
+        oneSlot.getDownstreamRegistry().handleHello(99L,
+                new ReplPayloads.HelloPayload((short) 1, bucketsPerSlot, '127.0.0.1:6399', newReplId, 0L))
+        def afterRebaseNoNewWrite = awaitReply(wGroup.execute('wait 1 200'))
+
+        then: 'the stale old-replId entry is treated as superseded instead of stalling WAIT forever'
+        (afterRebaseNoNewWrite as IntegerReply).integer == 1L
+
+        when: 'the client writes a new smaller LSN under the new replId and the replica lags at 0'
+        long newLowLsn = oneSlot.getSeqBinlog().append(new BinlogPayloadCodec.UpdateSeqPayload(200L, 0L).toRecord())
+        assert newLowLsn < oldHighLsn
+        ud.recordLastLsn(slot, newReplId, newLowLsn)
+        def afterNewWriteLagging = wGroup.execute('wait 1 50')
+
+        then: 'WAIT blocks for the new low LSN and does not answer immediately'
+        afterNewWriteLagging instanceof AsyncReply
+        !(afterNewWriteLagging as AsyncReply).isDone()
+
+        when: 'the replica acknowledges the new low LSN'
+        oneSlot.getDownstreamRegistry().handleFetch(99L,
+                new ReplPayloads.FetchPayload(newLowLsn, 1024, 0), noOpTimer)
+
+        then: 'the entry was replaced (not clamped to oldHighLsn) and WAIT settles with 1'
+        (afterNewWriteLagging as AsyncReply).isDone()
+        ((afterNewWriteLagging as AsyncReply).future.getNow(null) as IntegerReply).integer == 1L
+
         cleanup:
         RoleController.resetForTest()
         eventloop.breakEventloop()

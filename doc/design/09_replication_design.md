@@ -211,8 +211,11 @@ Transient network errors, request timeouts, or I/O failures schedule reconnect w
   the size of the intersection) — at once when that count already reaches `numreplicas`. Otherwise it registers a
   per-ack listener and a close listener on each written slot's registry (`registerAckListener` /
   `registerCloseListener`), evaluates the intersection on one coordinator thread, arms the timeout on that thread's
-  loop, and cancels every listener on its owning slot worker once the reply settles. The net worker clears the table
-  when it writes the `WAIT` reply; the slot worker only reads it. Two rules follow Redis 7.2's `waitCommand`: a
+  loop, and cancels every listener on its owning slot worker once the reply settles. Matching Redis 7.2's
+  `c->woff` semantics, the net worker retains the table across `WAIT` replies (including timeouts), so a retried
+  `WAIT` continues waiting for the connection's last-written LSNs; each slot entry is bound to the slot's
+  `replId` so a `SeqBinlog.rebase()` supersedes stale entries and allows smaller post-rebase LSNs to replace them.
+  Two rules follow Redis 7.2's `waitCommand`: a
   written slot that was released or has no registry can never be caught up, so the reply is 0; and a session without
   recorded writes waits on offset 0 — its count is the distinct online replicas, given at once when it reaches
   `numreplicas`, otherwise the wait blocks for the timeout (no deadline when it is 0) and wakes when a replica comes
