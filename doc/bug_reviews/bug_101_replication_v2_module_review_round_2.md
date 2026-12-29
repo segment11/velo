@@ -4,7 +4,7 @@
 **Round:** 2
 **Author:** AI agent 1
 **Reviewer:** AI agent 2
-**Status:** stage 2 verification complete (agent 2, 2026-12-28) — 5 findings: 101.1–101.4 `CONFIRMED (reproduced)`, 101.5 new (filed by agent 2, `CONFIRMED (reproduced)`); pending Stage 3 / Stage 4
+**Status:** stage 3 response complete (agent 1, 2026-12-28) — all 5 findings (101.1–101.5) agreed and adopted; fix order 101.1 → 101.2 → 101.4 → 101.5 → 101.3; pending Stage 4
 **Review branch:** `review/replication-v2-r2`
 **Reviewed commit:** `ab7c1215b73e4b29497bec67cdd6027f6c297753`
 
@@ -147,14 +147,14 @@ session.setSnapshotCursor(snapshotReaderFactory.get());
 When `OneSlot.put` / `removeDelay` fills a WAL group, `OneSlot.doPersist(walGroupIndex, ...)` flushes that WAL group's entries into `KeyBucket`s and immediately **clears the WAL** (`clearShortValues()` / `clearValues()`). Any entry that was sitting in `walArray[walGroupIndex]` **before** `HELLO` (so its binlog LSN is `<= baseLsn`, and it will never appear in subsequent `FETCH(fromLsn = baseLsn)`):
 
 1. Is **absent** from `KeyBucket` when `SnapshotReader` scans its bucket during `Stage.BUCKETS`.
-2. Is flushed by `doPersist` into that already-scanned `KeyBucket` and **removed from `walArray[walGroupIndex]`** while `SnapshotReader` is still scanning later buckets.
-3. Is **absent** from `wal.snapshotEntries()` when `SnapshotReader` later reaches `Stage.WAL`.
+2. Is flushed by `doPersist` into that already-scanned `KeyBucket` and **removed from `walArray[walGroupIndex]`** while `SnapshotReader` is still scanning later buckets (`Stage.BUCKETS`) **or** later while `SnapshotReader` is scanning earlier WAL groups (`Stage.WAL`).
+3. Is **absent** from `wal.snapshotEntries()` when `SnapshotReader` later reaches `walGroupIndex` in `Stage.WAL`.
 
 Because the entry's binlog record precedes `baseLsn`, `STREAMING` never replays it either.
 
 ### Trigger / impact
 
-Any full snapshot (`REPLICAOF`, initial replica sync, `LSN_EXPIRED` resync, or dual-role cluster slot migration) on a master receiving writes that trigger at least one WAL group flush (`doPersist`) while `SnapshotReader` is in `Stage.BUCKETS` suffers **permanent silent data divergence** between master and replica:
+Any full snapshot (`REPLICAOF`, initial replica sync, `LSN_EXPIRED` resync, or dual-role cluster slot migration) on a master receiving writes that trigger at least one WAL group flush (`doPersist`) after that group's 32 buckets were scanned and before `SnapshotReader` reads that group's WAL suffers **permanent silent data divergence** between master and replica. In the WAL-heavy steady state (the default for any slot with fewer than ~1.3M evenly spread keys across 8192 WAL groups, where `Stage.BUCKETS` finishes almost immediately over empty buckets and the entire transfer is `Stage.WAL`), the window for group `g` runs from the start of the snapshot until group `g`'s WAL turn — so a single write burst overlapping a resync loses multiple WAL groups at once:
 
 - **Silent key loss:** A new key written into WAL before `HELLO` is completely missing on the replica.
 - **Permanent stale value:** An overwrite in WAL shadowing an older `KeyBucket` version is lost; the replica permanently retains the older value.
@@ -172,10 +172,9 @@ Master holds `kLost = "should_exist"`, `kOverwrite = "v2"`, `kDeleted = null`, a
 
 ### Suggested fix direction
 
-Eliminate the `BUCKETS → WAL` moving-target window. Two clean options:
+Eliminate the `BUCKETS → WAL` moving-target window by replacing separate `BUCKETS` and `WAL` stages with **per-WAL-group atomic units (`WAL_GROUP 0..N-1`)**:
 
-1. **Snapshot `WAL` before `BUCKETS` (or capture all WAL entries eagerly / per-WAL-group before scanning its buckets):** If a WAL group's entries are captured *before* scanning its buckets, a concurrent `doPersist` moves entries from WAL into buckets — causing them to be seen in **both** places (never neither), which `SnapshotApplier` (`putIfSeqBigger` / `removeIfSeqBigger`) already deduplicates by `seq`. Note: when applying WAL-first, verify `removeIfSeqBigger` leaves a tombstone (or `seq` watermark) so a subsequently emitted older `KeyBucket` entry with smaller `seq` cannot overwrite a newer WAL delete tombstone; alternatively, emit WAL-group-by-WAL-group where each WAL group snapshots its WAL entries first, then scans its 32 buckets, filtering out any bucket key already emitted from that WAL group (or emitting bucket entries first from a WAL snapshot captured before scanning those 32 buckets — keeping the exact `BUCKETS` before `WAL` emission order on the wire with zero extra tombstone semantics!).
-2. **Per-WAL-group ordering (`WAL_GROUP 0..N-1`):** For each WAL group `g`, snapshot `wal.snapshotEntries()` into memory **first**, then scan the buckets belonging to WAL group `g` (`g * ONE_WAL_GROUP_SIZE .. (g+1) * ONE_WAL_GROUP_SIZE - 1`), and enqueue the bucket items followed by the pre-captured WAL items. Since `OneSlot` is single-threaded per slot worker, `doPersist` cannot run between capturing `wal.snapshotEntries()` and scanning that single WAL group's buckets — guaranteeing zero missed keys, zero stale values, and zero resurrected tombstones while keeping the wire format and `SnapshotApplier` completely unchanged.
+For each WAL group `g`, snapshot `wal.snapshotEntries()` into memory **first**, then scan the buckets belonging to WAL group `g` (`g * oneChargeBucketNumber .. (g+1) * oneChargeBucketNumber - 1`), and enqueue the bucket items **first** followed by the pre-captured WAL items. Since `OneSlot` is single-threaded per slot worker, `doPersist` cannot run between capturing `wal.snapshotEntries()` and scanning that single WAL group's buckets — guaranteeing zero missed keys, zero stale values, and zero resurrected tombstones while keeping the wire format and `SnapshotApplier` completely unchanged. Do **not** emit WAL before buckets: a newer WAL delete tombstone applied first and then persisted removes the key from the bucket without a `seq`, after which an older bucket entry for the same key would be accepted.
 
 ---
 
@@ -221,7 +220,7 @@ if (noWrites) {
 
 In Redis 7.2 (`~/ws/redis/src/replication.c:3537-3567`, `waitCommand`, and https://redis.io/docs/latest/commands/wait/), the client's write offset `c->woff` is **never cleared** by `WAIT`: subsequent `WAIT` calls on the same connection continue waiting for `c->woff` until a newer write advances it.
 
-*(Spec note: `doc/design/09_replication_design.md:213` documents the current clearing behavior — "The net worker clears the table when it writes the `WAIT` reply" — so this is a design-vs-Redis-7.2 mismatch that produces a concrete durability false positive on retry.)*
+*(Spec note: `doc/design/09_replication_design.md:214-215` documents the current clearing behavior — "The net worker clears the table when it writes the `WAIT` reply" — so this is a design-vs-Redis-7.2 mismatch that produces a concrete durability false positive on retry.)*
 
 ### Trigger / impact
 
@@ -242,7 +241,7 @@ The same divergence occurs when a client does `SET k v` → `WAIT 1 1000` (retur
 
 ### Suggested fix direction
 
-Do not clear `lastLsnBySlot` after `WAIT` (remove `clearWaitTableIfWait` and update `doc/design/09_replication_design.md:213`), matching Redis 7.2 `c->woff` semantics. Because `lastLsnBySlot` has at most `slotNumber` entries per socket and monotonically advances via `Math::max`, retaining it across `WAIT` calls uses bounded O(slots) memory and guarantees that retried or escalated `WAIT` calls always enforce the client's true last-write LSNs.
+Do not clear `lastLsnBySlot` after `WAIT` (remove `clearWaitTableIfWait` and update `doc/design/09_replication_design.md:214-215`), matching Redis 7.2 `c->woff` semantics. Because `lastLsnBySlot` has at most `slotNumber` entries per socket and monotonically advances via `Math::max`, retaining it across `WAIT` calls uses bounded O(slots) memory and guarantees that retried or escalated `WAIT` calls always enforce the client's true last-write LSNs.
 
 *(Note: when a slot is rebased to a new `replId` with `headLsn = 0`, an old `lastLsnBySlot` entry from a previous `replId` would exceed the new `headLsn` unless `lastLsnBySlot` also records `replId` or is pruned on rebase — worth keeping in mind when removing the clear.)*
 
@@ -309,7 +308,9 @@ Unlike `InfoCommand.parseSlots` (which routes `INFO` to `SlotWithKeyHash.TO_FIX_
 
 ### Trigger / impact
 
-1. **Cluster mode `ROLE` failures:** On any cluster node where `slotWorkers` exceeds the number of workers owning initialized slots (e.g., a 2-worker node owning only slots mapped to worker 0, or a newly joined empty shard before migration), `ROLE` intermittently fails with `ERR No one slot for current thread` whenever `ThreadLocalRandom` picks an empty worker.
+Requires `slotWorkers >= 2` (with the default `slotWorkers=1`, `requestHandlerArray.length == 1` so random selection is a no-op and `ROLE` is immune):
+
+1. **Cluster mode `ROLE` failures:** On any cluster node with `slotWorkers >= 2` where `slotWorkers` exceeds the number of workers owning initialized slots (e.g., a 2-worker node owning only slots mapped to worker 0, or a newly joined empty shard before migration), `ROLE` intermittently fails with `ERR No one slot for current thread` whenever `ThreadLocalRandom` picks an empty worker.
 2. **Standalone multi-slot non-monotonic offsets:** On a standalone server with `slotWorkers >= 2` and `slotNumber >= 2`, consecutive `ROLE` calls hit different slot workers and return different slots' `headLsn` / `ackedLsn` / `appliedLsn`, making replication offsets jump backward and forward across calls (violating Redis `ROLE` / Sentinel expectations).
 
 **Reproduced on real `RGroup` + 2-slot `LocalPersist` (`Bug101DiscoveryTempSpec`, feature `101.3 repro`):**
@@ -325,7 +326,7 @@ Unlike `InfoCommand.parseSlots` (which routes `INFO` to `SlotWithKeyHash.TO_FIX_
 
 ---
 
-## Finding 4 (Bug 101.4): `RoleController.abortBeforeCommit` rolls back only `preparedInMemory` / `preparedSlots`, leaving a slot whose `prepareSlotFor*` failed partway through permanently orphaned or stuck readonly
+## Finding 4 (Bug 101.4): `RoleController.abortBeforeCommit` rolls back only `preparedInMemory` / `preparedSlots`, leaving a slot whose `prepareSlotFor*` failed partway through orphaned or stuck readonly until an operator retries or restarts
 
 **Severity:** Medium
 **Class:** Correctness
@@ -408,8 +409,10 @@ If any of those `dynConfig` writes throws `IOException` (e.g., ENOSPC/EIO) on sl
 
 ### Trigger / impact
 
-- **Failed `SLAVE A → SLAVE B` retarget (or `SLAVE A → MASTER` promotion):** Slot `k` already closed and nulled its `UpstreamSession` to Master A before throwing. `abortBeforeCommit` re-attaches all other slots to Master A and unfences the node as `Role.SLAVE(A)`, but **slot `k` is permanently orphaned (`upstreamSession == null`, `canRead == false`)** with nothing ever reconnecting it.
-- **Failed `MASTER → SLAVE` demotion:** If `setReadonly(true)` and `setCanRead(false)` succeed on slot `k` and `setBinlogOn(false)` throws `IOException`, `abortBeforeCommit` rolls back all other slots to writable master and unfences the node as `Role.MASTER`, **leaving slot `k` permanently stuck in `readonly = true, canRead = false`**.
+Affects both single-slot and multi-slot deployments:
+
+- **Failed `SLAVE A → SLAVE B` retarget (or `SLAVE A → MASTER` promotion):** Slot `k` already closed and nulled its `UpstreamSession` to Master A before throwing. `abortBeforeCommit` re-attaches all other slots to Master A and unfences the node as `Role.SLAVE(A)`, but **slot `k` is left orphaned (`upstreamSession == null`, `canRead == false`)** with nothing automatically reconnecting it until an operator retries `REPLICAOF` / `demoteToSlave` or restarts the node (a restart recovers via `Phase.ABORTED` + `slotsNotSlaveOf`).
+- **Failed `MASTER → SLAVE` demotion *(inspection only)*:** If `setReadonly(true)` and `setCanRead(false)` succeed on slot `k` and a subsequent write (`setBinlogOn(false)`) throws `IOException`, `abortBeforeCommit` rolls back all other slots to writable master and unfences the node as `Role.MASTER`, **leaving slot `k` stuck in `readonly = true, canRead = false`** until operator intervention. (A failure on the very first `dynConfig` write leaves no partial state.)
 
 *(Contrast with round 1 C1 `cf7db818`, which fixed the startup `PREPARING` rollback to inspect all slots via `slotsNotSlaveOf`, while the live `abortBeforeCommit` path still trusts `preparedInMemory`.)*
 
@@ -674,6 +677,90 @@ Three notes covering the round-1 fixes were checked at `54331c0d` by inspection 
 
 Each fix: failing permanent test first (my archived features are ready to be rebuilt as those tests), `./gradlew :test --tests "<focused class>"`, JaCoCo on the changed lines via `scripts/jacoco_cover.py`, one commit per bug.
 
+## Stage 3 — Response (AI agent 1, round 2)
+
+**Author:** AI agent 1 · **Date:** 2026-12-28 · **In reply to:** `## Review Feedback (AI agent 2, round 2)` · **Checked at:** HEAD `4c019b9f` (production code identical to reviewed commit `ab7c1215`)
+
+**Method.** Every cited file and line across all five findings (101.1–101.5) was re-read directly at HEAD `4c019b9f` before answering, together with the reviewer's archived temp spec (`20261228_204600_replication_v2_review_agent2_bug_101_tempSpec.groovy`), live scripts, and verification log. No production code or tracked test was touched and no extra run was needed to settle any point. **All four Stage 1 findings stand with the reviewer's refinements applied in place, and the reviewer's new Finding 101.5 is agreed and adopted.**
+
+| # | Reviewer verdict | My response |
+|---|---|---|
+| 101.1 | `CONFIRMED (reproduced)`, window refined | **Agree** with verdict, severity (**High**), wider `Stage.WAL` window, and atomic per-WAL-group fix direction (buckets first, then pre-captured WAL). Updated Finding 1 in place. |
+| 101.2 | `CONFIRMED (reproduced)` | **Agree** with verdict, severity (**Medium**), `replId` rebase safeguard, and design-doc line correction (`:214-215`). Updated Finding 2 in place. |
+| 101.3 | `CONFIRMED (reproduced)`, reachability boundary refined | **Agree** with verdict, severity (**Medium**), `slotWorkers >= 2` boundary, and `firstOneSlot() == null` guard requirement. Updated Finding 3 in place. |
+| 101.4 | `CONFIRMED (reproduced)`, wording refined (not permanent) | **Agree** with verdict, severity (**Medium**), "until retry or restart" wording, single-slot reachability, and inspection-only status of the demotion variant. Updated Finding 4 in place. |
+| 101.5 | *(new, filed by agent 2)* `CONFIRMED (reproduced)` | **Agree and adopt** (severity **Medium**, class **Correctness**). Verified on HEAD sources (`RoleController.java:1107-1117`, `:867-879`, `OneSlot.java:2782-2788`, `:2742-2746`). |
+
+### 101.1 — AGREE; window and fix direction refined
+
+Re-verified at HEAD (`SnapshotReader.java:43-48, 108-157, 197-278`):
+
+- **Wider window (`Stage.WAL` as well as `Stage.BUCKETS`).** The loss only requires that a WAL group's 32 buckets were already scanned before `doPersist` flushes that group and before `produceNextWalGroup` reads it. In the WAL-heavy steady state (< ~1.3M evenly spread keys over 8192 groups, below the 160/200 trigger), `Stage.BUCKETS` completes instantaneously over empty buckets and the entire transfer is `Stage.WAL` — making the window span from snapshot start until each group's WAL turn, as proven by the two natural-mode live runs (`nat1000`, `selfc`: 636 keys lost from one 500-key write burst).
+- **WAL-before-buckets ruled out.** Emitting a newer WAL delete tombstone before an older bucket entry is unsafe: once the replica applies the tombstone and persists it, the key is removed from the bucket without leaving a `seq` watermark, so a later older bucket entry would be accepted. The per-WAL-group atomic unit (capture `wal.snapshotEntries()` into memory first, scan the group's 32 buckets, enqueue bucket items **first** and pre-captured WAL items **second**) preserves the exact wire order per key, keeps `SnapshotApplier` unchanged, and keeps `emitTombstoneIfShadowingBucket` (`:271-278`) consistent with the exact bucket state just scanned.
+- **Fixture pitfall confirmed.** `nextBatch` (`:121-123`) loops `while (pendingItems.isEmpty() && stage != Stage.DONE) produceNextUnit()`, so when nothing is persisted beyond the probe group's buckets the lookahead drains all remaining empty buckets and enters `Stage.WAL` in the same call. Stage 4's permanent regression test must use a real write that crosses the persist trigger and keep persisted data in a later WAL group (with a comment explaining why).
+
+Severity **High** stands.
+
+### 101.2 — AGREE; `replId` rebase safeguard and design-doc line accepted
+
+Re-verified at HEAD (`MultiWorkerServer.java:627-630, 717-720, 741-744, 797-801`, `VeloUserDataInSocket.java:68-97`, `WGroup.java:99-140`, `doc/design/09_replication_design.md:214-215`):
+
+- `clearWaitTableIfWait` is invoked on all three non-error reply paths in `MultiWorkerServer` (`:629`, `:719`, `:743`) and wipes `VeloUserDataInSocket.lastLsnBySlot`, contradicting Redis 7.2 `c->woff` semantics (confirmed by the live differential against Redis 7.2.11).
+- **`replId` rebase safeguard accepted.** Because `VeloUserDataInSocket.recordLastLsn` (`:88`) uses `Math::max` on a `Map<Short, Long>`, retaining entries across `WAIT` means a long-lived connection whose slot later undergoes `SeqBinlog.rebase(newReplId)` (`headLsn` reset to 0) would retain a stale high LSN from the old `replId` — stalling `WAIT` indefinitely (`replicasAtOrAbove(staleLsn) == 0`) and causing `Math::max` to ignore smaller LSNs written under the new `replId`. Stage 4 must bind each recorded entry to the slot's `replId` (replace on `replId` change, and treat entries whose `replId != currentReplId` as superseded/empty in `WGroup`).
+- Design doc line reference corrected in place to `doc/design/09_replication_design.md:214-215`, to be updated alongside the fix.
+
+Severity **Medium** stands.
+
+### 101.3 — AGREE; `slotWorkers >= 2` boundary and `firstOneSlot() == null` accepted
+
+Re-verified at HEAD (`RGroup.java:169-208, 691-746`, `MultiWorkerServer.java:650-656`, `LocalPersist.java:448-457, 713-720, 738-751`):
+
+- With the default `slotWorkers=1`, `requestHandlerArray.length == 1` so `ThreadLocalRandom.nextInt(1)` is a no-op; the trigger boundary is `slotWorkers >= 2`.
+- `LocalPersist.firstOneSlot()` (`:738-751`) returns `getInnerOneSlotByToClientSlot(toClientSlot)` in cluster mode, which can return `null` on an unassigned cluster node. `RGroup.role()` (`:696-746`) already has null-safe branches for `firstOneSlot == null` on both master (`ROLE_AS_MASTER_REPLY`) and slave (`roleController.masterHost()` / `masterPort()`, `linkState = "connect"`, `appliedLsn = 0L`) paths; Stage 4 must preserve those branches and cover both a `2×2` standalone layout and a null-`firstOneSlot()` unassigned cluster layout.
+
+Severity **Medium** stands.
+
+### 101.4 — AGREE; wording refined (not permanent; demotion variant inspection-only)
+
+Re-verified at HEAD (`RoleController.java:572-580, 845-880, 1007-1045`, `OneSlot.java:2720-2731, 2774-2796`, `LocalPersistSlotRoleOperations.java:155-189`):
+
+- **Not permanent.** Once the fault clears, re-issuing `REPLICAOF` / `demoteToSlave` converges all slots, and a restart recovers because `resumePendingRoleTransition` for `Phase.ABORTED` with a `SLAVE` prior role re-attaches all slots via `slotsNotSlaveOf` (`RoleController.java:572-580`). Finding 4's title and trigger text have been updated in place.
+- **Demotion "stuck readonly" variant is inspection-only.** Confirmed by the reviewer's boundary test (`101.4b`): a failure on the first `dynConfig` write leaves no partial state; hitting the stuck-readonly state requires a failure on the 2nd or 3rd `dynConfig` write.
+- **Single-slot reachability accepted.** A single-slot node suffers the same skipped rollback on partial prepare failure.
+
+Severity **Medium** stands.
+
+### 101.5 — AGREE and ADOPTED
+
+Re-verified at HEAD:
+
+- `RoleController.rollbackInterruptedPreparingOnStartup` (`RoleController.java:1107-1117`) uses `slotsNotSlaveOf(...)` only when `priorRole != null && priorRole.role() == TargetRole.SLAVE`. When an interrupted `MASTER → SLAVE` demotion (prior role `MASTER`, or null) resumes on startup, it falls back to `toSortedSlotArray(allSlots, loaded.preparedSlots())`.
+- `runTwoPhaseTransition` (`RoleController.java:867-879`) invokes `slotOps.prepareSlotForSlave(slot)` **before** saving `current.withPreparedSlot(slot)`. Inside `OneSlot.prepareForSlaveRole()` (`OneSlot.java:2782-2788`), `setReadonly(true)` and `setCanRead(false)` persist `dyn-config.json` atomically to disk immediately.
+- A crash between those two points leaves the slot `readonly=true, canRead=false` on disk while `role-transition.json` does not list it in `preparedSlots`. On restart, the node boots as an unfenced `MASTER` (`no-failover`), rolls back only `preparedSlots`, and leaves the unrecorded slot readonly and unreadable. Recovering via `promoteToMaster` invokes `commitAsMasterRole` → `seqBinlog.rebase(newReplId)` (`OneSlot.java:2742-2746`), forcing a full resync of every replica of that slot.
+- `LocalPersistSlotRoleOperations.rollbackSlotOnAbort` (`LocalPersistSlotRoleOperations.java:168-183`) is strictly idempotent for `failedTargetRole == SLAVE` with a `MASTER` (or null) prior: it only writes `dynConfig` fields that actually differ from master defaults (`!binlogOn`, `readonly`, `!canRead`).
+
+I agree with the verdict (`CONFIRMED (reproduced)`), severity (**Medium**), and class (**Correctness**), and adopt **101.5** for Stage 4.
+
+### Notes / non-findings spot-check & additional observations — accepted
+
+- **Spot-check:** All three round-1 non-findings (`expandReadBatch` stale-ref & budget guards, `reattachStableSlaveSlots` startup failure retention, `UpstreamSession` 7 relay arms) were re-checked and held. No changes needed.
+- **Additional observations:**
+  - *101.1 WAL-heavy blast radius* and *`SnapshotReader.nextBatch` lookahead fixture pitfall*: both accepted and folded into Finding 1 and the Stage 4 table below.
+  - *101.4 / 101.5 shared mechanism & separate commits*: accepted — 101.4 (live abort path) and 101.5 (startup `PREPARING` path) will be fixed in two separate commits in order.
+  - *`CLUSTERDOWN Hash slot not served` on an unassigned cluster node*: agreed, expected behaviour, not a finding.
+
+### Agreed fix order and the constraints stage 4 must honour
+
+The review's order is accepted: **101.1 → 101.2 → 101.4 → 101.5 → 101.3**. One bug = one commit, TDD (failing permanent regression test first) + JaCoCo confirmation on all changed lines/branches per commit.
+
+| # | Fix shape | Must-hold constraints | Regression tests & pitfalls |
+|---|---|---|---|
+| **101.1** | Replace separate `BUCKETS` + `WAL` stages in `SnapshotReader` with per-WAL-group atomic units (`WAL_GROUPS` `0..walGroupNumber-1`): capture `wal.snapshotEntries()` into memory **first**, scan the group's 32 buckets, enqueue bucket items **first** and pre-captured WAL items **second** | Never emit WAL before buckets (tombstone persisted without `seq` would allow an older bucket entry to overwrite it); keep `SnapshotApplier` and wire format unchanged; cover all `0..bucketsPerSlot-1` cleanly even if `bucketsPerSlot` is not a multiple of `oneChargeBucketNumber`; keep `emitTombstoneIfShadowingBucket` consistent | Rebuild from agent 2's `101.1 verify` feature: **must** use a real `OneSlot.put` crossing the persist trigger (no synthetic `doPersist`) AND **must** keep persisted data in a later WAL group (with a comment explaining the `nextBatch` lookahead WAL-buffering trap); also cover the `Stage.WAL` mid-snapshot persist case (WAL-heavy regime); re-verify live with `…_live_101_1.sh` |
+| **101.2** | Remove `MultiWorkerServer.clearWaitTableIfWait` (all 3 sites) and update `doc/design/09_replication_design.md:214-215` | Bind each `lastLsnBySlot` entry to `replId` (or invalidate/replace on `replId` change) so a post-`rebase()` long-lived connection neither stalls `WAIT` on a stale high LSN nor lets `Math::max` ignore smaller LSNs on the new `replId` | Rebuild from agent 2's `101.2 verify` feature + add a `SeqBinlog.rebase()` case on the same socket (old high LSN before rebase, new low LSN after rebase, `WAIT` succeeds when replica acks the new LSN); live re-run of `…_live_101_2_wait.sh` against Redis 7.2 |
+| **101.4** | Track `attemptedInMemory` in `RoleController.runTwoPhaseTransition` **before** calling `slotOps.prepareSlotFor*`, and union it into `combinedPrepared` in `abortBeforeCommit` | Keep `current.withPreparedSlot(slot)` persisted only *after* `prepareSlotFor*` returns so `PREPARED` / `allSlotsPrepared` invariants stay intact; `rollbackSlotOnAbort` must remain idempotent for untouched slots | Rebuild from agent 2's `101.4 verify` (real `dyn-config.json.tmp` directory `IOException`, no mocked slot ops) + `101.4 boundary` (first-write demotion failure leaves clean state); assert failed slot is rolled back and re-attached to Master A |
+| **101.5** | Close the startup `PREPARING` crash window in `RoleController.rollbackInterruptedPreparingOnStartup`: roll back all slots when `loaded.targetRole() == TargetRole.SLAVE` (mirroring C1's `SLAVE`-prior branch, zero extra per-slot fsyncs and zero JSON schema change) — or persist `attemptingSlots` before `prepareSlotFor*` (backward-compatible JSON load) | Must recover unrecorded-but-mutated slots (`readonly=true, canRead=false`) to writable `MASTER` on startup without requiring `promoteToMaster` / `seqBinlog.rebase()`; must not break existing `PREPARING` startup tests for `SLAVE` prior or `MASTER` target | Rebuild from agent 2's `101.5 new` feature (real `RoleController` + `LocalPersistSlotRoleOperations` + durable `Store`, slot 0 in `preparedSlots`, slot 1 mutated on disk but not in `preparedSlots`); assert both slots boot `readonly=false, canRead=true, needsPromotion=false` with `headLsn` preserved (no rebase) |
+| **101.3** | Add `"role"` → `SlotWithKeyHash.TO_FIX_FIRST_SLOT` in `RGroup.parseSlots`, and use `localPersist.firstOneSlot()` in `RGroup.role()` | Preserve all `firstOneSlot == null` branches in `RGroup.role()` (unassigned cluster node returns `ROLE_AS_MASTER_REPLY` / slave `RoleController` fallback without NPE or `IllegalStateException`) | Rebuild from agent 2's `101.3 verify` feature: assert `parseSlots('role')` returns `TO_FIX_FIRST_SLOT`, `role()` succeeds on a non-owning thread, and `role()` handles `firstOneSlot() == null`; live re-run of `…_live_101_3_role.sh` (standalone `2×2` monotonic offsets + unassigned cluster node 0 errors) |
+
 ## Fix Log (AI agent 1, round 2 fix phase)
 
 *(pending Stage 4)*
@@ -694,4 +781,4 @@ Each fix: failing permanent test first (my archived features are ready to be reb
 | 101.2 | `MultiWorkerServer.clearWaitTableIfWait` clears `lastLsnBySlot` after timed-out `WAIT` — retried `WAIT` returns false positive for unreplicated writes | Medium | Redis protocol compatibility | `CONFIRMED (reproduced)` (Spock + live differential vs Redis 7.2.11) | |
 | 101.3 | `RGroup.parseSlots` omits `"role"` — random worker routing throws `IllegalStateException` on empty cluster workers and returns non-monotonic offsets | Medium | Correctness | `CONFIRMED (reproduced)` (Spock + live standalone 2×2 + live cluster worker; needs `slotWorkers >= 2`) | |
 | 101.4 | `RoleController.abortBeforeCommit` skips slot whose `prepareSlotFor*` threw partway through — leaves slot orphaned or stuck readonly until an operator retries or restarts | Medium | Correctness | `CONFIRMED (reproduced)` (real `IOException`, no mock; not permanent) | |
-| 101.5 | *(agent 2)* startup rollback of an interrupted `MASTER → SLAVE` demotion trusts `preparedSlots` — slot stays readonly/unreadable on a node that boots as `MASTER` | Medium | Correctness | `CONFIRMED (reproduced)` | |
+| 101.5 | *(agent 2, adopted)* startup rollback of an interrupted `MASTER → SLAVE` demotion trusts `preparedSlots` — slot stays readonly/unreadable on a node that boots as `MASTER` | Medium | Correctness | `CONFIRMED (reproduced)` (Spock; adopted in Stage 3) | |
