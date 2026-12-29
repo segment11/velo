@@ -171,6 +171,11 @@ public class RGroup extends BaseCommand {
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
 
+        if ("role".equals(cmd)) {
+            slotWithKeyHashList.add(SlotWithKeyHash.TO_FIX_FIRST_SLOT);
+            return slotWithKeyHashList;
+        }
+
         if ("rename".equals(cmd) || "renamenx".equals(cmd) || "rpoplpush".equals(cmd)) {
             if (data.length != 3) {
                 return slotWithKeyHashList;
@@ -693,7 +698,7 @@ public class RGroup extends BaseCommand {
             return ROLE_AS_MASTER_REPLY;
         }
 
-        var firstOneSlot = localPersist.currentThreadFirstOneSlot();
+        var firstOneSlot = localPersist.firstOneSlot();
         var roleController = RoleController.getInstance();
         var isSelfSlave = roleController.isSlave() || (firstOneSlot != null && firstOneSlot.isAsSlave());
 
