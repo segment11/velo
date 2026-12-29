@@ -21,6 +21,7 @@ import io.velo.reply.CommandResult
 import io.velo.reply.ErrorReply
 import io.velo.reply.IntegerReply
 import io.velo.reply.Reply
+import io.velo.decode.Request
 import spock.lang.Specification
 
 import java.time.Duration
@@ -472,8 +473,110 @@ class WGroupTest extends Specification {
         then: 'no replica can be caught up on the released slot, so the intersection is empty and the reply is 0'
         mixedReply == IntegerReply.REPLY_0
 
+        when: 'the same WAIT runs bound to a request, as on the server: the slot worker records the unsatisfiable slot for the net worker'
+        short s0 = 0
+        short s1 = 1
+        def waitData = ['wait'.bytes, '1'.bytes, '100'.bytes] as byte[][]
+        def request = new Request(waitData, false, false)
+        wGroup.resetContext('wait', waitData, socket, request)
+        def recordedReply = awaitReply(wGroup.handle())
+
+        then: 'the reply is the rule, the released slot is on the request, and the table is untouched — only the net worker drops'
+        recordedReply == IntegerReply.REPLY_0
+        request.waitUnsatisfiableSlots() == [s1]
+        userData.getLastLsnBySlot() == [(s0): lsn0, (s1): lsn1]
+
+        when: 'every such slot is recorded, not only the first one met: slot 0 is as slave as well'
+        oneSlot0.setUpstreamSession(new UpstreamSession(oneSlot0, (short) 2, '127.0.0.1', 6379, '127.0.0.1:6380',
+                Stub(UpstreamTransport), Stub(UpstreamSession.CheckpointStore), noOpTimer))
+        def requestBoth = new Request(waitData, false, false)
+        wGroup.resetContext('wait', waitData, socket, requestBoth)
+        def bothReply = awaitReply(wGroup.handle())
+
+        then: 'both slots are on the request, the reply is the rule reply of the first one met, the table is still untouched'
+        (requestBoth.waitUnsatisfiableSlots() as Set) == [s0, s1] as Set
+        bothReply == IntegerReply.REPLY_0 ||
+                bothReply == new ErrorReply('WAIT cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is configured to be writable (which is not the default) writes to replicas are just local and are not propagated.')
+        userData.getLastLsnBySlot() == [(s0): lsn0, (s1): lsn1]
+        oneSlot0.setUpstreamSession(null)
+
         cleanup:
         RoleController.resetForTest()
+        eventloop.breakEventloop()
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
+
+    def 'test wait records every unsatisfiable slot for the net worker whichever is met first'() {
+        given: 'four slots on one loop, binlog on; the client wrote on all of them'
+        def socket = SocketInspectorTest.mockTcpSocket()
+        def wGroup = new WGroup(null, null, socket)
+        wGroup.from(BaseCommand.mockAGroup())
+
+        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 4)
+        def localPersist = LocalPersist.instance
+        def eventloop = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(20))
+                .build()
+        eventloop.keepAlive(true)
+        def started = new CountDownLatch(1)
+        Thread.start {
+            started.countDown()
+            eventloop.run()
+        }
+        assert started.await(2, TimeUnit.SECONDS)
+        Thread.sleep(50)
+        for (short s = 0; s < 4; s++) {
+            localPersist.fixSlotThreadId(s, eventloop.eventloopThread.threadId())
+            localPersist.oneSlot(s).slotWorkerEventloop = eventloop
+            localPersist.oneSlot(s).dynConfig.setBinlogOn(true)
+        }
+        def runOnLoop = { Runnable task ->
+            def latch = new CountDownLatch(1)
+            eventloop.execute {
+                try {
+                    task.run()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            assert latch.await(2, TimeUnit.SECONDS)
+        }
+        def userData = SocketInspector.createUserDataIfNotSet(socket)
+        def noOpTimer = { long d, Runnable r -> ({ -> } as DownstreamRegistry.Cancellable) }
+        Map<Short, Long> writes = [:]
+        for (short s = 0; s < 4; s++) {
+            writes[s] = localPersist.oneSlot(s).seqBinlog.append(new BinlogPayloadCodec.UpdateSeqPayload(s + 1L, 0L).toRecord())
+        }
+
+        and: 'slots 1 and 2 are released, slots 0 and 3 are as slave'
+        runOnLoop {
+            localPersist.releaseOneSlot((short) 1)
+            localPersist.releaseOneSlot((short) 2)
+            for (short s : [(short) 0, (short) 3] as short[]) {
+                def oneSlot = localPersist.oneSlot(s)
+                oneSlot.setUpstreamSession(new UpstreamSession(oneSlot, (short) 4, '127.0.0.1', 6379, '127.0.0.1:6380',
+                        Stub(UpstreamTransport), Stub(UpstreamSession.CheckpointStore), noOpTimer))
+            }
+        }
+        writes.each { short s, long lsn -> userData.recordLastLsn(s, lsn) }
+
+        when: 'the WAIT runs bound to a request'
+        def waitData = ['wait'.bytes, '1'.bytes, '100'.bytes] as byte[][]
+        def request = new Request(waitData, false, false)
+        wGroup.resetContext('wait', waitData, socket, request)
+        def reply = awaitReply(wGroup.handle())
+
+        then: 'the reply is the rule reply of the first unsatisfiable slot met, 0 or the replica error — two of each kind, so the other kind is met after it in any order — and all four slots are recorded'
+        reply == IntegerReply.REPLY_0 ||
+                reply == new ErrorReply('WAIT cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is configured to be writable (which is not the default) writes to replicas are just local and are not propagated.')
+        (request.waitUnsatisfiableSlots() as Set) == [(short) 0, (short) 1, (short) 2, (short) 3] as Set
+        request.waitUnsatisfiableSlots().size() == 4
+
+        and: 'the table is the slot worker read-only, all four writes are still in it'
+        userData.getLastLsnBySlot() == writes
+
+        cleanup:
         eventloop.breakEventloop()
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()

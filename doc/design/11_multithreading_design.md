@@ -270,8 +270,9 @@ and `wait` (a barrier since the per-slot `WAIT` table has to be fully applied by
 runs, after the writes of the preceding pipelined commands) (`isConnectionStateCommand`,
 `MultiWorkerServer.java:810-818`). The barrier's reply is awaited before later
 requests in the pipeline run, so a connection-state change is visible to everything after it. The `WAIT`
-table is written and cleared only by the net worker (`MultiWorkerServer.clearWaitTableIfWait`); `WGroup` reads
-it but never clears it, and the multi-slot intersection is evaluated on one coordinator thread.
+table is written only by the net worker (`MultiWorkerServer.applyAttributions`; the entries a `WAIT` finds
+unsatisfiable are dropped there too, `dropUnsatisfiableWaitSlots`, from the slots `WGroup` recorded on the `Request`);
+`WGroup` reads it but never writes it, and the multi-slot intersection is evaluated on one coordinator thread.
 
 This is a narrow guarantee, not a general atomicity one. Protocol mode and reply mode remain socket-level state
 outside those barriers, so a pipeline is **not** an atomic snapshot of those fields, and replies already in flight may

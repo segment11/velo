@@ -281,6 +281,30 @@ public class Request {
         extraWrites.add(new WriteAttribution(slot, lsn));
     }
 
+    /** The slots whose {@code WAIT} table entry a {@code WAIT} found unsatisfiable; {@code null} unless it found any. */
+    private @Nullable List<Short> waitUnsatisfiableSlots;
+
+    /**
+     * Records that the {@code WAIT} table entry of {@code slot} can never be satisfied (the slot was released, or
+     * is as slave), so the net worker drops it when it produces this {@code WAIT}'s reply. Called by the slot
+     * worker that runs {@code WAIT} while producing the reply, like {@link #recordWrite(short, long)}.
+     *
+     * @param slot the written slot that can never be caught up
+     */
+    public void recordWaitUnsatisfiableSlot(short slot) {
+        if (waitUnsatisfiableSlots == null) {
+            waitUnsatisfiableSlots = new ArrayList<>(2);
+        }
+        waitUnsatisfiableSlots.add(slot);
+    }
+
+    /**
+     * @return every slot this {@code WAIT} found unsatisfiable, in the order met, or {@code null} when it found none
+     */
+    public @Nullable List<Short> waitUnsatisfiableSlots() {
+        return waitUnsatisfiableSlots;
+    }
+
     /**
      * @return the command string
      */

@@ -119,4 +119,19 @@ class RequestTest extends Specification {
         cleanup:
         Locale.setDefault(previous)
     }
+
+    def 'test recordWaitUnsatisfiableSlot collects the slots a wait found unsatisfiable'() {
+        given: 'the request of a WAIT'
+        def request = new Request(['wait'.bytes, '1'.bytes, '0'.bytes] as byte[][], false, false)
+
+        expect: 'nothing is recorded unless the WAIT found such a slot, and no list is allocated then'
+        request.waitUnsatisfiableSlots() == null
+
+        when: 'the WAIT found slot 1 released and slot 0 as slave'
+        request.recordWaitUnsatisfiableSlot((short) 1)
+        request.recordWaitUnsatisfiableSlot((short) 0)
+
+        then: 'every such slot is kept, in the order met'
+        request.waitUnsatisfiableSlots() == [(short) 1, (short) 0]
+    }
 }

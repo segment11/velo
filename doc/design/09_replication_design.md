@@ -216,10 +216,14 @@ Transient network errors, request timeouts, or I/O failures schedule reconnect w
   `WAIT` continues waiting for the connection's last-written LSNs; each slot entry is bound to the slot's
   `replId` so a `SeqBinlog.rebase()` supersedes stale entries and allows smaller post-rebase LSNs to replace them.
   Two rules follow Redis 7.2's `waitCommand`: a
-  written slot that was released or has no registry can never be caught up, so the reply is 0; and a session without
+  written slot that was released or has no registry can never be caught up, so the reply is 0 (the replica error when
+  the written slot is as slave); and a session without
   recorded writes waits on offset 0 — its count is the distinct online replicas, given at once when it reaches
   `numreplicas`, otherwise the wait blocks for the timeout (no deadline when it is 0) and wakes when a replica comes
-  online. Verified against Redis 7.2.14 with one replica attached:
+  online. Because the table is retained, the slot worker records every such unsatisfiable slot on the `Request`
+  (`recordWaitUnsatisfiableSlot`) and the net worker drops exactly those entries when it produces that reply
+  (`MultiWorkerServer.dropUnsatisfiableWaitSlots`, the replica error reply included) — never the whole table — so the
+  later `WAIT`s of the connection reflect its live slots instead of answering by that rule for good (bug 101 C1). Verified against Redis 7.2.14 with one replica attached:
   `doc/bug_reviews/logs/20261222_224910_wgroup_differential_redis72_bug_97_wait_replica.log`.
 
 ---

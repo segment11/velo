@@ -26,6 +26,7 @@ import io.velo.reply.AsyncReply;
 import io.velo.reply.CommandResult;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.IntegerReply;
+import io.velo.reply.Reply;
 
 /**
  * Handles Redis commands starting with letter 'W'.
@@ -103,18 +104,31 @@ public class WGroup extends BaseCommand {
         int requiredReplicas = numReplicas <= 0L ? 0 : (int) Math.min(numReplicas, Integer.MAX_VALUE);
 
         var targets = new ArrayList<SlotTarget>();
+        // The written slots that can never be caught up answer by rule — 0, or the replica error — and that reply is
+        // the one of the first such slot met. Every such slot is recorded on the request: the table is retained
+        // across WAIT replies, so an entry left here would answer every later WAIT of the connection by the same
+        // rule for good. The net worker drops them when it produces this reply; this worker never writes the table.
+        Reply unsatisfiableReply = null;
         for (var entry : lastLsnBySlot.entrySet()) {
             short slot = entry.getKey();
             var slotLsn = entry.getValue();
             var oneSlot = localPersist.oneSlot(slot);
             if (oneSlot != null && oneSlot.isAsSlave()) {
-                return WAIT_REPLICA_ERROR;
+                if (unsatisfiableReply == null) {
+                    unsatisfiableReply = WAIT_REPLICA_ERROR;
+                }
+                recordWaitUnsatisfiableSlot(slot);
+                continue;
             }
             var registry = oneSlot == null ? null : oneSlot.getDownstreamRegistry();
             if (registry == null) {
                 // a released slot or a slot without a registry can never be caught up, so the intersection of
                 // the replicas caught up on every written slot is empty
-                return IntegerReply.REPLY_0;
+                if (unsatisfiableReply == null) {
+                    unsatisfiableReply = IntegerReply.REPLY_0;
+                }
+                recordWaitUnsatisfiableSlot(slot);
+                continue;
             }
             var seqBinlog = oneSlot.getSeqBinlog();
             long currentReplId = seqBinlog == null ? 0L : seqBinlog.replId();
@@ -123,6 +137,9 @@ public class WGroup extends BaseCommand {
                 continue;
             }
             targets.add(new SlotTarget(slot, oneSlot, registry, slotLsn.lsn()));
+        }
+        if (unsatisfiableReply != null) {
+            return unsatisfiableReply;
         }
 
         // A session without active writes waits on offset 0, which every online replica acknowledged: the
@@ -264,6 +281,18 @@ public class WGroup extends BaseCommand {
         }
 
         return asyncReply.isDone() ? asyncReply.getFuture().join() : asyncReply;
+    }
+
+    /**
+     * Records on the request that the {@code WAIT} table entry of {@code slot} can never be satisfied, for the net
+     * worker to drop when it produces the reply. A no-op without a request (a spec driving {@code execute}).
+     *
+     * @param slot the written slot that can never be caught up
+     */
+    private void recordWaitUnsatisfiableSlot(short slot) {
+        if (request != null) {
+            request.recordWaitUnsatisfiableSlot(slot);
+        }
     }
 
     /**

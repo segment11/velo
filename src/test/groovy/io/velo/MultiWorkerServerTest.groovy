@@ -11,7 +11,11 @@ import io.velo.acl.U
 import io.velo.decode.Request
 import io.velo.persist.*
 import io.velo.repl.ReplRequest
+import io.velo.repl.v2.DownstreamRegistry
 import io.velo.repl.v2.ReplMessageType
+import io.velo.repl.v2.ReplPayloads
+import io.velo.repl.v2.UpstreamSession
+import io.velo.repl.v2.UpstreamTransport
 import io.velo.repl.cluster.MultiSlotRange
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
@@ -840,6 +844,201 @@ class MultiWorkerServerTest extends Specification {
         writeTables.size() == rounds
         writeTables.every { (it[(short) 0] ?: 0L) > 0L }
         (1..<rounds).every { writeTables[it][(short) 0] > writeTables[it - 1][(short) 0] }
+
+        cleanup:
+        ConfForGlobal.PASSWORD = null
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector
+        if (m?.primaryScheduleRunnable != null) {
+            m.onStop()
+        }
+        eventloop0.breakEventloop()
+        eventloop1.breakEventloop()
+    }
+
+    /**
+     * Bug 101 C1: the WAIT table is retained across replies, so an entry that can never be satisfied (its slot was
+     * released, or is as slave) must not stay in it for good. The WAIT that observes such a slot answers by the
+     * rule (0, or the replica error) and the net worker, which owns the table, drops that entry with the reply, so
+     * the later WAITs of the same connection reflect its live slots. Runs the real commands on the real
+     * multi-worker path: one net worker, two slot workers, the real WGroup on a slot worker.
+     */
+    def 'test wait drops the entries of released or replica slots on the net worker so later waits reflect the live slots'() {
+        given: 'a real two-slot server on two slot workers behind one net worker, binlog on'
+        def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
+        def config = Config.create()
+                .with('doFileLock', "false")
+                .with('slotNumber', '2')
+                .with('slotWorkers', '2')
+                .with('netWorkers', '1')
+                .with("net.listenAddresses", "localhost:7379")
+
+        def eventloop0 = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        eventloop0.keepAlive(true)
+        def eventloop1 = Eventloop.builder()
+                .withIdleInterval(Duration.ofMillis(100))
+                .build()
+        eventloop1.keepAlive(true)
+        Thread.start {
+            eventloop0.run()
+        }
+        Thread.start {
+            eventloop1.run()
+        }
+        Thread.sleep(100)
+
+        def socket = SocketInspectorTest.mockTcpSocket(eventloop0)
+        def inspector = new SocketInspector()
+        inspector.initByNetWorkerEventloopArray([eventloop0] as Eventloop[], [eventloop0, eventloop1] as Eventloop[])
+        MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = inspector
+
+        LocalPersistTest.prepareLocalPersist((byte) 2, (short) 2)
+        def localPersist = LocalPersist.instance
+        localPersist.initSlotRuntimeBindings([eventloop0, eventloop1] as Eventloop[], null,
+                [ShardOwner.forTestThreadId(0, eventloop0.eventloopThread.threadId()),
+                 ShardOwner.forTestThreadId(1, eventloop1.eventloopThread.threadId())] as ShardOwner[])
+        // the write attribution of WAIT is the per slot lsn table, so the binlog has to be on
+        localPersist.oneSlot((short) 0).dynConfig.setBinlogOn(true)
+        localPersist.oneSlot((short) 1).dynConfig.setBinlogOn(true)
+
+        def m = new MultiWorkerServer()
+        m.configInject = config
+        m.primaryReactor(config)
+        m.netWorkerEventloopArray = [eventloop0] as Eventloop[]
+        m.slotWorkerEventloopArray = [eventloop0, eventloop1] as Eventloop[]
+        m.isReuseNetWorkerEventloop = false
+        m.requestHandlerArray = new RequestHandler[2]
+        m.requestHandlerArray[0] = new RequestHandler((byte) 0, (byte) 2, (short) 2, new SnowFlake(1, 1), config)
+        m.requestHandlerArray[1] = new RequestHandler((byte) 1, (byte) 2, (short) 2, new SnowFlake(2, 1), config)
+        m.scheduleRunnableArray = new TaskRunnable[2]
+        m.scheduleRunnableArray[0] = new TaskRunnable((byte) 0, (byte) 2)
+        m.scheduleRunnableArray[1] = new TaskRunnable((byte) 1, (byte) 2)
+        m.socketInspector = inspector
+        m.onStart()
+
+        AclUsers.instance.initForTest()
+        ConfForGlobal.PASSWORD = null
+
+        and: 'one replica, online on both slots; a slot is only touched on the slot worker that owns it'
+        def oneSlot0 = localPersist.oneSlot(slot0)
+        def oneSlot1 = localPersist.oneSlot(slot1)
+        def bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot
+        def noOpTimer = { long d, Runnable r -> ({ -> } as DownstreamRegistry.Cancellable) } as DownstreamRegistry.TimerScheduler
+        def onWorker = { Eventloop loop, Closure task ->
+            def done = new CountDownLatch(1)
+            loop.execute {
+                try {
+                    task.call()
+                } finally {
+                    done.countDown()
+                }
+            }
+            assert done.await(5, TimeUnit.SECONDS)
+        }
+        // onStart() bound every slot to its own slot worker
+        def slotLoop = { short slot -> m.slotWorkerEventloopArray[slot % m.slotWorkerEventloopArray.length] }
+        onWorker(slotLoop(slot0)) {
+            oneSlot0.downstreamRegistry.handleHello(7L,
+                    new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, '127.0.0.1:6380',
+                            oneSlot0.seqBinlog.replId(), oneSlot0.seqBinlog.headLsn()))
+        }
+        onWorker(slotLoop(slot1)) {
+            oneSlot1.downstreamRegistry.handleHello(8L,
+                    new ReplPayloads.HelloPayload((short) 2, bucketsPerSlot, '127.0.0.1:6380',
+                            oneSlot1.seqBinlog.replId(), oneSlot1.seqBinlog.headLsn()))
+        }
+        // the replica acknowledges the writes of the given slot up to lsn
+        def replicaAcks = { short slot, long lsn ->
+            onWorker(slotLoop(slot)) {
+                localPersist.oneSlot(slot).downstreamRegistry
+                        .handleFetch(slot == slot0 ? 7L : 8L, new ReplPayloads.FetchPayload(lsn, 1024, 0), noOpTimer)
+            }
+        }
+
+        and: 'the client sends pipelines on the net worker and reads the reply bytes'
+        def cmd = { String... args ->
+            new Request((args.collect { it.getBytes(StandardCharsets.UTF_8) }) as byte[][], false, false)
+        }
+        def roundTrip = { List<Request> pipeline ->
+            def done = new CountDownLatch(1)
+            String[] text = new String[1]
+            eventloop0.execute {
+                m.handlePipeline(pipeline, socket, (short) 2).whenResult { ByteBuf reply ->
+                    text[0] = new String(reply.array())
+                    done.countDown()
+                }
+            }
+            assert done.await(30, TimeUnit.SECONDS)
+            text[0]
+        }
+        def table = { SocketInspector.createUserDataIfNotSet(socket).getLastLsnBySlot() }
+        // with two slots a key hashes to slot 1 only when its key hash is negative
+        String key0 = (1..1000).findResult { BaseCommand.slot("wait0_$it", 2).slot() == 0 ? "wait0_$it" : null }
+        String key1 = (1..1000).findResult { BaseCommand.slot("wait1_$it", 2).slot() == 1 ? "wait1_$it" : null }
+        assert key0 != null && key1 != null
+
+        when: 'the client wrote on both slots and the replica is caught up on both'
+        def set1 = roundTrip([cmd('set', key1, 'v1')])
+        def set0 = roundTrip([cmd('set', key0, 'v1')])
+        def lsn0 = table()[slot0]
+        def lsn1 = table()[slot1]
+        replicaAcks(slot0, lsn0)
+        replicaAcks(slot1, lsn1)
+
+        then:
+        set1 == '+OK\r\n'
+        set0 == '+OK\r\n'
+        lsn0 > 0L
+        lsn1 > 0L
+        table() == [(slot0): lsn0, (slot1): lsn1]
+
+        when: 'slot 0 is as slave (re-imported from the new owner) and the client waits'
+        onWorker(slotLoop(slot0)) {
+            oneSlot0.setUpstreamSession(new UpstreamSession(oneSlot0, (short) 2, '127.0.0.1', 6379, '127.0.0.1:6380',
+                    Stub(UpstreamTransport), Stub(UpstreamSession.CheckpointStore), noOpTimer))
+        }
+        def replicaReply = roundTrip([cmd('wait', '1', '500')])
+        def tableAfterReplica = table()
+
+        then: 'the error reply is the rule for a written slot that is a replica, and the net worker dropped that entry with it'
+        // ErrorReply serialises with the ERR prefix, as Redis addReplyError does when the message has no code
+        replicaReply == "-ERR WAIT cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is configured to be writable (which is not the default) writes to replicas are just local and are not propagated.\r\n"
+        tableAfterReplica == [(slot1): lsn1]
+
+        when: 'the slot is master again: the client writes on it, the replica acknowledges, and the client waits'
+        onWorker(slotLoop(slot0)) { oneSlot0.setUpstreamSession(null) }
+        def set0Again = roundTrip([cmd('set', key0, 'v2')])
+        def lsn0Again = table()[slot0]
+        replicaAcks(slot0, lsn0Again)
+        def backReply = roundTrip([cmd('wait', '1', '500')])
+
+        then: 'the connection waits for its new write on that slot and for its write on the other slot'
+        set0Again == '+OK\r\n'
+        lsn0Again > lsn0
+        backReply == ':1\r\n'
+
+        when: 'slot 1 is released (a reshard moved it away) and the client waits'
+        onWorker(slotLoop(slot1)) { localPersist.releaseOneSlot(slot1) }
+        def releasedReply = roundTrip([cmd('wait', '1', '500')])
+        def tableAfterReleased = table()
+
+        then: 'the WAIT that observes the released slot answers 0, and the net worker dropped that entry with the reply'
+        releasedReply == ':0\r\n'
+        tableAfterReleased == [(slot0): lsn0Again]
+
+        when: 'the client writes again on the live slot, the replica acknowledges it, and the client waits'
+        def set0Live = roundTrip([cmd('set', key0, 'v3')])
+        def lsn0Live = table()[slot0]
+        replicaAcks(slot0, lsn0Live)
+        long began = System.currentTimeMillis()
+        def liveReply = roundTrip([cmd('wait', '1', '500')])
+
+        then: 'the later WAIT reflects the live slot: the write is acknowledged, so it answers 1 at once'
+        set0Live == '+OK\r\n'
+        lsn0Live > lsn0Again
+        liveReply == ':1\r\n'
+        System.currentTimeMillis() - began < 400L
 
         cleanup:
         ConfForGlobal.PASSWORD = null
@@ -3302,6 +3501,61 @@ class MultiWorkerServerTest extends Specification {
 
         then:
         tableAfterSuppressedWait == [(slot0): 10L]
+
+        cleanup:
+        rig?.stop()
+    }
+
+    def 'test the net worker drops the slots a wait found unsatisfiable with its reply on the single worker path'() {
+        given: 'the net worker loop reused as the slot worker loop, the default deployment; writes on two slots'
+        def rig = new AttributionRig()
+        rig.server.isReuseNetWorkerEventloop = true
+        rig.server.requestHandlerArray = [rig.stubHandler] as RequestHandler[]
+        short slot0 = 0
+        short slot1 = 1
+        def replError = new ErrorReply('WAIT cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is configured to be writable (which is not the default) writes to replicas are just local and are not propagated.')
+        rig.runOnNet {
+            rig.userData().recordLastLsn(slot0, 101L, 10L)
+            rig.userData().recordLastLsn(slot1, 101L, 20L)
+        }
+
+        when: 'a WAIT answers 0 by rule for slot 1 and recorded that slot on the request'
+        dispatchSingleWorker(rig, waitRequest('1', '0')) { Request r ->
+            r.recordWaitUnsatisfiableSlot(slot1)
+            IntegerReply.REPLY_0
+        }
+
+        then: 'the net worker dropped that entry with the reply, and only that one'
+        rig.userData().getLastSlotLsnBySlot() == [(slot0): new VeloUserDataInSocket.SlotLsn(101L, 10L)]
+
+        when: 'a WAIT answers with the replica error for slot 0 and recorded that slot'
+        rig.runOnNet { rig.userData().recordLastLsn(slot1, 101L, 20L) }
+        dispatchSingleWorker(rig, waitRequest('1', '0')) { Request r ->
+            r.recordWaitUnsatisfiableSlot(slot0)
+            replError
+        }
+
+        then: 'the error reply is that rule too: the entry is dropped, the other one is kept'
+        rig.userData().getLastSlotLsnBySlot() == [(slot1): new VeloUserDataInSocket.SlotLsn(101L, 20L)]
+
+        when: 'the reply mode is OFF: the reply is suppressed, the WAIT still ran'
+        rig.runOnNet { rig.userData().setReplyMode(VeloUserDataInSocket.ReplyMode.off) }
+        dispatchSingleWorker(rig, waitRequest('1', '0')) { Request r ->
+            r.recordWaitUnsatisfiableSlot(slot1)
+            IntegerReply.REPLY_0
+        }
+        def tableAfterSuppressed = rig.userData().getLastSlotLsnBySlot()
+        rig.runOnNet { rig.userData().setReplyMode(VeloUserDataInSocket.ReplyMode.on) }
+
+        then:
+        tableAfterSuppressed == [:]
+
+        when: 'a WAIT that found no such slot answers'
+        rig.runOnNet { rig.userData().recordLastLsn(slot0, 101L, 30L) }
+        dispatchSingleWorker(rig, waitRequest('1', '0')) { Request r -> IntegerReply.REPLY_0 }
+
+        then: 'nothing is dropped: the table is retained across WAIT replies'
+        rig.userData().getLastSlotLsnBySlot() == [(slot0): new VeloUserDataInSocket.SlotLsn(101L, 30L)]
 
         cleanup:
         rig?.stop()

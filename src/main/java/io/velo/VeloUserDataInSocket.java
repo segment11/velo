@@ -6,6 +6,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -126,6 +127,19 @@ public class VeloUserDataInSocket {
                 (existing, incoming) -> existing.replId() == incoming.replId()
                         ? new SlotLsn(existing.replId(), Math.max(existing.lsn(), incoming.lsn()))
                         : incoming);
+    }
+
+    /**
+     * Drops the recorded write LSNs of the given slots — the entries a {@code WAIT} found unsatisfiable. That
+     * {@code WAIT} answered by rule for them; dropping them lets the later {@code WAIT}s of the connection reflect
+     * its live slots. Only the net worker calls this, when it produces that {@code WAIT}'s reply.
+     *
+     * @param slots the slots whose entries are dropped
+     */
+    public void dropLastLsnBySlot(@NotNull Collection<Short> slots) {
+        for (var slot : slots) {
+            lastLsnBySlot.remove(slot);
+        }
     }
 
     /**

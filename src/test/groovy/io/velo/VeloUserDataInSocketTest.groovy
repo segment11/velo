@@ -147,4 +147,35 @@ class VeloUserDataInSocketTest extends Specification {
         ud.getLastLsnBySlot() == [(slot0): 40L]
         ud.getLastSlotLsnBySlot() == [(slot0): new VeloUserDataInSocket.SlotLsn(202L, 40L)]
     }
+
+    def 'test dropLastLsnBySlot drops only the given slots'() {
+        given: 'writes on three slots'
+        def ud = new VeloUserDataInSocket()
+        short slot0 = 0
+        short slot1 = 1
+        short slot2 = 2
+        ud.recordLastLsn(slot0, 101L, 500L)
+        ud.recordLastLsn(slot1, 101L, 300L)
+        ud.recordLastLsn(slot2, 101L, 700L)
+
+        when: 'the net worker drops the entry of a slot the WAIT found unsatisfiable'
+        ud.dropLastLsnBySlot([slot1])
+
+        then: 'only that entry is gone'
+        ud.getLastSlotLsnBySlot() == [(slot0): new VeloUserDataInSocket.SlotLsn(101L, 500L),
+                                      (slot2): new VeloUserDataInSocket.SlotLsn(101L, 700L)]
+
+        when: 'a slot without an entry, then an empty collection'
+        ud.dropLastLsnBySlot([(short) 9])
+        ud.dropLastLsnBySlot([])
+
+        then: 'nothing changes'
+        ud.getLastLsnBySlot() == [(slot0): 500L, (slot2): 700L]
+
+        when: 'the client writes again on the dropped slot'
+        ud.recordLastLsn(slot1, 101L, 900L)
+
+        then: 'its entry is a fresh one, the others are kept'
+        ud.getLastLsnBySlot() == [(slot0): 500L, (slot1): 900L, (slot2): 700L]
+    }
 }
