@@ -320,6 +320,8 @@ public class SGroup extends BaseCommand {
     }
 
     /**
+     * Creates a new S-group command handler.
+     *
      * @param cmd    the command string
      * @param data   the data array
      * @param socket the TCP socket
@@ -1242,6 +1244,16 @@ public class SGroup extends BaseCommand {
         return lsn;
     }
 
+    /**
+     * Saves a set on the target worker with default readonly handling and no expiration.
+     *
+     * @param rhk             the set entries to persist
+     * @param slotWithKeyHash the slot and key hash metadata
+     * @param ctx             the target shard context
+     * @param opts            the shard operation options
+     * @param dictMap         the compression dictionary map
+     * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
+     */
     public static long saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,
                                     DictMap dictMap) {
         return saveRedisSet(rhk, slotWithKeyHash, ctx, opts, dictMap, false, CompressedValue.NO_EXPIRE);
@@ -1250,8 +1262,13 @@ public class SGroup extends BaseCommand {
     /**
      * Saves a set on the target worker.
      *
-     * @param ignoreReadonly when true, bypass the slot readonly gate
-     * @param expireAt       the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
+     * @param rhk             the set entries to persist
+     * @param slotWithKeyHash the slot and key hash metadata
+     * @param ctx             the target shard context
+     * @param opts            the shard operation options
+     * @param dictMap         the compression dictionary map
+     * @param ignoreReadonly  when true, bypass the slot readonly gate
+     * @param expireAt        the absolute expire time in milliseconds, {@link CompressedValue#NO_EXPIRE} for no expire
      * @return the binlog head LSN after the write, {@code 0L} when nothing was written to a binlog
      */
     public static long saveRedisSet(RedisHashKeys rhk, SlotWithKeyHash slotWithKeyHash, ShardContext ctx, ShardOpts opts,

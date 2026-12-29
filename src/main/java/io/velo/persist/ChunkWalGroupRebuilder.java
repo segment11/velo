@@ -15,7 +15,9 @@ public class ChunkWalGroupRebuilder {
      * Rebuild mode.
      */
     public enum Mode {
+        /** Dry-run rebuild that only reports counts without modifying key buckets. */
         PREVIEW("preview", false),
+        /** Rebuild that writes the reconstructed metadata back to key buckets. */
         APPLY("apply", true);
 
         private final String text;
@@ -26,6 +28,11 @@ public class ChunkWalGroupRebuilder {
             this.apply = apply;
         }
 
+        /**
+         * Returns the lowercase text representation of this mode.
+         *
+         * @return the mode text
+         */
         public String text() {
             return text;
         }
@@ -34,6 +41,12 @@ public class ChunkWalGroupRebuilder {
             return apply;
         }
 
+        /**
+         * Parses a mode from its text representation.
+         *
+         * @param text the mode text
+         * @return the matching mode, or {@code null} if unknown
+         */
         public static Mode fromText(String text) {
             for (var mode : values()) {
                 if (mode.text.equalsIgnoreCase(text)) {

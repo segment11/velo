@@ -25,7 +25,11 @@ import java.util.concurrent.atomic.AtomicReference;
 public class AclUsers {
     private static final AclUsers instance = new AclUsers();
 
-    /** @return the singleton instance */
+    /**
+     * Returns the singleton {@link AclUsers} instance.
+     *
+     * @return the singleton instance
+     */
     public static AclUsers getInstance() {
         return instance;
     }
@@ -38,6 +42,12 @@ public class AclUsers {
      * @param <U> the type of user object
      */
     public interface UpdateCallback<U> {
+        /**
+         * Applies an update to the given user object.
+         *
+         * @param u the mutable user copy to update
+         * @throws AclInvalidRuleException if the update applies an invalid ACL rule
+         */
         void doUpdate(U u) throws AclInvalidRuleException;
     }
 
@@ -60,6 +70,8 @@ public class AclUsers {
     }
 
     /**
+     * Returns a copy of the current user list.
+     *
      * @return a copy of the current user list
      */
     public List<U> getUList() {
@@ -67,8 +79,10 @@ public class AclUsers {
     }
 
     /**
+     * Looks up a user by username.
+     *
      * @param user the username to look up
-     * @return the user object if found, otherwise null
+     * @return the user object if found, otherwise {@code null}
      */
     public U get(String user) {
         return usersRef.get().get(user);
@@ -85,7 +99,10 @@ public class AclUsers {
     }
 
     /**
-     * @param slotWorkerEventloopArray the array of Eventloop instances (kept for API compat, no longer used)
+     * Initializes ACL users for the given slot worker event loops.
+     * Kept for API compatibility; this is now a no-op because ACLs use a global snapshot.
+     *
+     * @param slotWorkerEventloopArray the array of Eventloop instances (no longer used)
      */
     public void initBySlotWorkerEventloopArray(Eventloop[] slotWorkerEventloopArray) {
         log.info("Acl users init by slot worker eventloop array (no-op, using global snapshot)");
@@ -228,10 +245,12 @@ public class AclUsers {
     private static long aclLogEntryIdCounter = 1;
 
     /**
-     * @param reason    the ACL log reason
-     * @param context   the ACL log context
-     * @param object    the ACL log object
-     * @param username  the username
+     * Records a new entry in the in-memory ACL log ring buffer.
+     *
+     * @param reason     the ACL log reason
+     * @param context    the ACL log context
+     * @param object     the ACL log object
+     * @param username   the username
      * @param clientInfo the client info
      */
     public static synchronized void recordAclLog(String reason, String context, String object, String username, String clientInfo) {
@@ -256,6 +275,8 @@ public class AclUsers {
     }
 
     /**
+     * Returns up to {@code count} entries from the in-memory ACL log.
+     *
      * @param count the maximum number of log entries to return
      * @return array of ACL log entries
      */

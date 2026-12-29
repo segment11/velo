@@ -1,6 +1,7 @@
 package io.velo.persist;
 
 import io.activej.bytebuf.ByteBuf;
+import io.velo.CompressedValue;
 import org.jetbrains.annotations.VisibleForTesting;
 
 import static io.velo.CompressedValue.NO_EXPIRE;
@@ -9,6 +10,10 @@ import static io.velo.CompressedValue.NO_EXPIRE;
  * Metadata for a persistent value including location, type, and expiration.
  */
 public class PersistValueMeta {
+    /** Creates a new empty metadata instance. */
+    public PersistValueMeta() {
+    }
+
     /** Fixed encoded length in bytes. */
     @VisibleForTesting
     static final int ENCODED_LENGTH = 2 + 1 + 1 + 4 + 4;
@@ -21,11 +26,11 @@ public class PersistValueMeta {
      *   <li>PVM always starts with a leading zero short ({@code bytes[0] == 0, bytes[1] == 0}),
      *       written by {@link #encode()} via {@code buf.writeShort((short) 0)}.</li>
      *   <li>No short-form CompressedValue encoding is exactly {@link #ENCODED_LENGTH} (12) bytes.
-           Number encodings ({@link CompressedValue#encodeAsNumber()}) are 18-25 bytes.
-     *       Short-string encoding ({@link CompressedValue#encodeAsShortString(long, long, byte[])})
+     *       Number encodings ({@code CompressedValue#encodeAsNumber()}) are 18-25 bytes.
+     *       Short-string encoding ({@code CompressedValue#encodeAsShortString(long, long, byte[])})
      *       is {@code 1 + 8 + 8 + data.length}, minimum 17 bytes.
-     *       Long-form encoding ({@link CompressedValue#encodeTo}) is at least
-     *       {@link CompressedValue#VALUE_HEADER_LENGTH} (32) bytes.</li>
+     *       Long-form encoding ({@code CompressedValue#encodeTo}) is at least
+     *       {@code CompressedValue#VALUE_HEADER_LENGTH} (32) bytes.</li>
      * </ol>
      * If a new short-form encoding is added that could be 12 bytes, this discriminator must be updated.
      *
@@ -79,6 +84,8 @@ public class PersistValueMeta {
     }
 
     /**
+     * Returns a short string representation focusing on segment fields.
+     *
      * @return short string representation focusing on segment fields
      */
     public String shortString() {
@@ -97,6 +104,8 @@ public class PersistValueMeta {
     }
 
     /**
+     * Encodes this metadata into its fixed-length byte representation.
+     *
      * @return the byte array representation of this metadata
      */
     public byte[] encode() {
@@ -111,6 +120,8 @@ public class PersistValueMeta {
     }
 
     /**
+     * Decodes a metadata instance from its fixed-length byte representation.
+     *
      * @param bytes the byte array to decode
      * @return the PersistValueMeta instance represented by the byte array
      * @throws PersistValueMetaCorruptedException if any decoded field is out of its valid range

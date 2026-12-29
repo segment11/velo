@@ -14,6 +14,10 @@ import java.util.TreeSet;
  * Hash keys set with Zstd compression support.
  */
 public class RedisHashKeys {
+    /** Creates a new empty RedisHashKeys instance. */
+    public RedisHashKeys() {
+    }
+
     /**
      * Maximum number of fields a hash can hold (4096).
      * <p>
@@ -45,6 +49,8 @@ public class RedisHashKeys {
     private final HashMap<String, Long> expireAtByField = new HashMap<>();
 
     /**
+     * Returns the cached expiration timestamp for the given field.
+     *
      * @param field the hash field name
      * @return the cached expire timestamp, or {@link CompressedValue#NO_EXPIRE} if not set
      */
@@ -54,7 +60,9 @@ public class RedisHashKeys {
     }
 
     /**
-     * @param field   the hash field name
+     * Caches or removes the expiration timestamp for the given field.
+     *
+     * @param field    the hash field name
      * @param expireAt the expire timestamp to cache, or {@link CompressedValue#NO_EXPIRE} to remove
      */
     public void putCachedExpireAt(String field, long expireAt) {
@@ -66,6 +74,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Clears the cached expiration timestamp for the given field.
+     *
      * @param field the hash field name whose cached expire should be cleared
      */
     public void clearCachedExpireAt(String field) {
@@ -73,6 +83,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Checks whether the given field is still live according to the cached expiration timestamp.
+     *
      * @param field the hash field name
      * @param now   the current timestamp in milliseconds
      * @return true if the field has not expired
@@ -86,6 +98,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Returns the list of live fields based on the current system time.
+     *
      * @return the list of live fields based on the current system time
      */
     public ArrayList<String> liveFieldsByCache() {
@@ -93,6 +107,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Returns the list of fields that have not expired at the given timestamp.
+     *
      * @param now the current timestamp in milliseconds
      * @return the list of fields that have not expired
      */
@@ -107,6 +123,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Generates the internal storage key for a hash's field-key set.
+     *
      * @param key the base key of the hash
      * @return generated key for storing hash keys
      */
@@ -115,6 +133,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Generates the internal storage key for a single hash field.
+     *
      * @param key   the base key of the hash
      * @param field the field name
      * @return generated key for storing a hash field
@@ -124,6 +144,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Returns the internal sorted set of field names.
+     *
      * @return internal sorted set of field names
      */
     public TreeSet<String> getSet() {
@@ -131,18 +153,26 @@ public class RedisHashKeys {
     }
 
     /**
+     * Returns the number of field names.
+     *
      * @return number of field names
      */
     public int size() {
         return set.size();
     }
 
-    /** @return true if empty */
+    /**
+     * Checks whether this field set is empty.
+     *
+     * @return true if empty
+     */
     public boolean isEmpty() {
         return set.isEmpty();
     }
 
     /**
+     * Checks whether the given field name is present.
+     *
      * @param field the field name to check
      * @return true if contained
      */
@@ -151,6 +181,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Removes the given field name and its cached expiration.
+     *
      * @param field the field name to remove
      * @return true if removed
      */
@@ -160,6 +192,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Adds the given field name to this set.
+     *
      * @param field the field name to add
      * @return true if added, false if already present
      */
@@ -168,6 +202,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Encodes this field set without compression.
+     *
      * @return encoded byte array without compression
      */
     public byte[] encodeButDoNotCompress() {
@@ -175,6 +211,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Encodes and compresses this field set using the default Zstd dictionary.
+     *
      * @return encoded and compressed byte array
      */
     public byte[] encode() {
@@ -182,6 +220,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Encodes this field set, optionally compressing with the given dictionary.
+     *
      * @param dict compression dictionary or null
      * @return encoded byte array, possibly compressed
      */
@@ -218,6 +258,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Reads the entry count from the encoded header without decoding the body.
+     *
      * @param data the encoded byte array
      * @return size without decoding entire array
      */
@@ -227,6 +269,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Decodes a RedisHashKeys instance from a byte array with CRC32 verification enabled.
+     *
      * @param data the byte array to decode
      * @return decoded RedisHashKeys
      */
@@ -235,6 +279,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Decodes a RedisHashKeys instance from a byte array.
+     *
      * @param data         the byte array to decode
      * @param doCheckCrc32 whether to check CRC32
      * @return decoded RedisHashKeys
@@ -274,6 +320,8 @@ public class RedisHashKeys {
      */
     public interface IterateCallback {
         /**
+         * Handles a single encoded field entry during iteration.
+         *
          * @param bytes    the element bytes
          * @param index    the element index
          * @param expireAt expiration time in milliseconds
@@ -283,6 +331,8 @@ public class RedisHashKeys {
     }
 
     /**
+     * Iterates over encoded field entries without materializing a RedisHashKeys instance.
+     *
      * @param data         the byte array to iterate
      * @param doCheckCrc32 whether to check CRC32
      * @param callback     callback for each element

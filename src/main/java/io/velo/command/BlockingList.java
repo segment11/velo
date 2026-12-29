@@ -69,6 +69,8 @@ public class BlockingList {
         private final AtomicInteger registrations = new AtomicInteger();
 
         /**
+         * Creates a waiter with no pre-registered slot list.
+         *
          * @param asyncReply  asynchronous reply
          * @param socket      the client socket
          * @param isLeft      is left or right
@@ -86,6 +88,8 @@ public class BlockingList {
         }
 
         /**
+         * Creates a waiter with its registered slots.
+         *
          * @param asyncReply      asynchronous reply
          * @param socket          the client socket
          * @param isLeft          is left or right
@@ -129,6 +133,8 @@ public class BlockingList {
         }
 
         /**
+         * Returns the asynchronous reply to complete when a value is delivered.
+         *
          * @return the asynchronous reply to complete when a value is delivered
          */
         public AsyncReply asyncReply() {
@@ -136,6 +142,8 @@ public class BlockingList {
         }
 
         /**
+         * Returns the client socket.
+         *
          * @return the client socket
          */
         public ITcpSocket socket() {
@@ -143,6 +151,8 @@ public class BlockingList {
         }
 
         /**
+         * Returns whether values are taken from the head of the list.
+         *
          * @return true when values are taken from the head of the list
          */
         public boolean isLeft() {
@@ -150,6 +160,8 @@ public class BlockingList {
         }
 
         /**
+         * Returns the waiter creation time in milliseconds.
+         *
          * @return created time in milliseconds, used for timeout
          */
         public long createdTime() {
@@ -157,6 +169,8 @@ public class BlockingList {
         }
 
         /**
+         * Returns the keys this waiter is registered on.
+         *
          * @return the keys this waiter is registered on
          */
         public List<BaseCommand.SlotWithKeyHash> registeredSlots() {
@@ -180,6 +194,8 @@ public class BlockingList {
         }
 
         /**
+         * Returns the destination for move variants.
+         *
          * @return the destination for the move variants, null for plain pops
          */
         public DstKeyAndDstLeftWhenMove xx() {
@@ -187,6 +203,8 @@ public class BlockingList {
         }
 
         /**
+         * Returns the number of elements to pop for BLMPOP.
+         *
          * @return number of elements to pop for BLMPOP, 0 means BLPOP/BRPOP (single-element reply)
          */
         public int mpopCount() {

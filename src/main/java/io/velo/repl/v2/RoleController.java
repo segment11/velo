@@ -47,7 +47,9 @@ public class RoleController implements NeedCleanUp {
 
     /** Node-level replication role. */
     public enum Role {
+        /** Primary node role accepting writes. */
         MASTER,
+        /** Replica node role replicating from an upstream master. */
         SLAVE
     }
 

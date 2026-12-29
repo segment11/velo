@@ -12,8 +12,11 @@ import static io.velo.persist.LocalPersist.PAGE_SIZE;
  * Configuration settings for slots in the Velo application.
  */
 public enum ConfForSlot {
+    /** Debug mode preset (~100k keys). */
     debugMode(100_000),
+    /** One-million-key preset. */
     c1m(1_000_000L),
+    /** Ten-million-key preset. */
     c10m(10_000_000L);
 
     /**
@@ -47,11 +50,13 @@ public enum ConfForSlot {
     public final ConfLru lruKeyAndCompressedValueEncoded = new ConfLru(100_000);
 
     /**
-     * @param bucketsPerSlot the number of buckets per slot
-     * @param oneChargeBucketNumber the number of buckets charged in one wal group
-     * @param segmentNumberPerFd the number of segments per file
-     * @param fdPerChunk the number of file descriptors per chunk
-     * @param segmentLength the length of each segment
+     * Replication-relevant slot layout properties.
+     *
+     * @param bucketsPerSlot          the number of buckets per slot
+     * @param oneChargeBucketNumber   the number of buckets charged in one wal group
+     * @param segmentNumberPerFd      the number of segments per file
+     * @param fdPerChunk              the number of file descriptors per chunk
+     * @param segmentLength           the length of each segment
      * @param isSegmentUseCompression whether to use compression for each segment
      */
     public record ReplProperties(int bucketsPerSlot, int oneChargeBucketNumber,
@@ -91,40 +96,83 @@ public enum ConfForSlot {
      * clock, and slot count).
      */
     public static class SlaveCheckValues {
+        /** Creates a new empty slave check values instance. */
+        public SlaveCheckValues() {
+        }
+
         long datacenterId;
         long machineId;
         long currentTimeMillis;
         int slotNumber;
 
-        // getter setter for json
+        /**
+         * Returns the datacenter id.
+         *
+         * @return the datacenter id
+         */
         public long getDatacenterId() {
             return datacenterId;
         }
 
+        /**
+         * Sets the datacenter id.
+         *
+         * @param datacenterId the datacenter id
+         */
         public void setDatacenterId(long datacenterId) {
             this.datacenterId = datacenterId;
         }
 
+        /**
+         * Returns the machine id.
+         *
+         * @return the machine id
+         */
         public long getMachineId() {
             return machineId;
         }
 
+        /**
+         * Sets the machine id.
+         *
+         * @param machineId the machine id
+         */
         public void setMachineId(long machineId) {
             this.machineId = machineId;
         }
 
+        /**
+         * Returns the current timestamp in milliseconds.
+         *
+         * @return the current timestamp in milliseconds
+         */
         public long getCurrentTimeMillis() {
             return currentTimeMillis;
         }
 
+        /**
+         * Sets the current timestamp in milliseconds.
+         *
+         * @param currentTimeMillis the current timestamp in milliseconds
+         */
         public void setCurrentTimeMillis(long currentTimeMillis) {
             this.currentTimeMillis = currentTimeMillis;
         }
 
+        /**
+         * Returns the configured slot count.
+         *
+         * @return the configured slot count
+         */
         public int getSlotNumber() {
             return slotNumber;
         }
 
+        /**
+         * Sets the configured slot count.
+         *
+         * @param slotNumber the configured slot count
+         */
         public void setSlotNumber(int slotNumber) {
             this.slotNumber = slotNumber;
         }
@@ -209,6 +257,8 @@ public enum ConfForSlot {
      */
     public static class ConfLru {
     /**
+     * Creates a new LRU cache configuration.
+     *
      * @param maxSize the maximum size of the LRU cache
      */
     public ConfLru(int maxSize) {
@@ -231,8 +281,11 @@ public enum ConfForSlot {
      * Configuration for buckets.
      */
     public enum ConfBucket {
+        /** Debug mode bucket preset. */
         debugMode(4096, (byte) 1),
+        /** One-million-key bucket preset. */
         c1m(KeyBucket.DEFAULT_BUCKETS_PER_SLOT, (byte) 1),
+        /** Ten-million-key bucket preset. */
         c10m(KeyBucket.MAX_BUCKETS_PER_SLOT, (byte) 1);
 
         /**
@@ -306,8 +359,11 @@ public enum ConfForSlot {
      * Configuration for chunks.
      */
     public enum ConfChunk {
+        /** Debug mode chunk preset. */
         debugMode(8 * 1024, (byte) 2, PAGE_SIZE),
+        /** One-million-key chunk preset. */
         c1m(256 * 1024, (byte) 1, PAGE_SIZE),
+        /** Ten-million-key chunk preset. */
         c10m(512 * 1024, (byte) 2, PAGE_SIZE);
 
         /**
@@ -437,8 +493,11 @@ public enum ConfForSlot {
      * Configuration for write-ahead logs (WAL).
      */
     public enum ConfWal {
+        /** Debug mode WAL preset. */
         debugMode(32, 200, 200),
+        /** One-million-key WAL preset. */
         c1m(32, 200, 200),
+        /** Ten-million-key WAL preset. */
         c10m(32, 200, 200);
 
         /**
@@ -458,12 +517,12 @@ public enum ConfForSlot {
         public int oneChargeBucketNumber;
 
         /**
-         * Trigger to persist when >= size for values.
+         * Trigger to persist when {@code >=} size for values.
          */
         public int valueSizeTrigger;
 
         /**
-         * Trigger to persist when >= size for short values.
+         * Trigger to persist when {@code >=} size for short values.
          */
         public int shortValueSizeTrigger;
 
@@ -473,8 +532,8 @@ public enum ConfForSlot {
         public int atLeastDoPersistOnceIntervalMs = 2;
 
         /**
-         * When value size / short value size >= size trigger * 0.8, check if last persist time is <= 2 ms, if true, do persist.
-         * So can avoid io skew.
+         * When value size / short value size &gt;= size trigger * 0.8, check if last persist time is &lt;= 2 ms;
+         * if true, do persist to avoid I/O skew.
          */
         public double checkAtLeastDoPersistOnceSizeRate = 0.8;
 
@@ -512,6 +571,10 @@ public enum ConfForSlot {
      * Configuration for replication.
      */
     public static class ConfRepl {
+        /** Creates a new replication configuration with default values. */
+        public ConfRepl() {
+        }
+
         /**
          * Maximum length of one binlog file.
          */

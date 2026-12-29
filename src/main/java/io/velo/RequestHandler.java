@@ -139,11 +139,13 @@ public class RequestHandler {
     }
 
     /**
-     * @param workerId the worker ID
+     * Creates a new request handler for a slot worker.
+     *
+     * @param workerId    the worker ID
      * @param slotWorkers the number of network workers
-     * @param slotNumber the slot number
-     * @param snowFlake the SnowFlake instance
-     * @param config the configuration object
+     * @param slotNumber  the slot number
+     * @param snowFlake   the SnowFlake instance
+     * @param config      the configuration object
      */
     public RequestHandler(byte workerId, byte slotWorkers, short slotNumber, SnowFlake snowFlake, Config config) {
         this.workerId = workerId;

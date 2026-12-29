@@ -13,6 +13,8 @@ import java.util.ArrayList;
  */
 public class JGroup extends BaseCommand {
     /**
+     * Creates a new J-group command handler.
+     *
      * @param cmd    the command string
      * @param data   the data array
      * @param socket the TCP socket

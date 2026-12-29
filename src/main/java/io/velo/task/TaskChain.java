@@ -11,12 +11,18 @@ import java.util.ArrayList;
 public class TaskChain {
     private static final Logger log = LoggerFactory.getLogger(TaskChain.class);
 
+    /** Creates an empty task chain. */
+    public TaskChain() {
+    }
+
     /*
      * Need not thread safe, because it is in one slot (thread safe).
      */
     private final ArrayList<ITask> list = new ArrayList<>();
 
     /**
+     * Returns the list of tasks in the chain.
+     *
      * @return the list of tasks in the chain
      */
     public ArrayList<ITask> getList() {
@@ -58,6 +64,8 @@ public class TaskChain {
     }
 
     /**
+     * Adds a task to the chain if no task with the same name exists.
+     *
      * @param task the task to add (skipped if name already exists)
      */
     public void add(ITask task) {
@@ -71,6 +79,8 @@ public class TaskChain {
     }
 
     /**
+     * Removes and returns the task with the given name.
+     *
      * @param name the task name to remove
      * @return the removed task or null if not found
      */

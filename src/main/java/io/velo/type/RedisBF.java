@@ -47,6 +47,8 @@ public class RedisBF {
         }
 
         /**
+         * Checks whether this sub-filter has reached its fill threshold.
+         *
          * @return true if more than 90% of capacity is used
          */
         public boolean isFull() {
@@ -76,6 +78,8 @@ public class RedisBF {
     private boolean nonScaling;
 
     /**
+     * Returns the expansion factor.
+     *
      * @return the expansion factor
      */
     public byte getExpansion() {
@@ -83,6 +87,8 @@ public class RedisBF {
     }
 
     /**
+     * Checks whether this Bloom Filter is non-scaling.
+     *
      * @return true if non-scaling Bloom Filter
      */
     public boolean isNonScaling() {
@@ -107,6 +113,8 @@ public class RedisBF {
     }
 
     /**
+     * Creates a new RedisBF using default parameters.
+     *
      * @param initByDefault whether to initialize with defaults
      */
     public RedisBF(boolean initByDefault) {
@@ -114,6 +122,8 @@ public class RedisBF {
     }
 
     /**
+     * Creates a new RedisBF with the specified parameters.
+     *
      * @param initCapacity  initial capacity for each Bloom Filter
      * @param initFpp       false positive probability
      * @param initExpansion expansion factor for scaling
@@ -134,6 +144,8 @@ public class RedisBF {
     }
 
     /**
+     * Returns the total number of items inserted across all sub-filters.
+     *
      * @return total items inserted across all Bloom Filters
      */
     public int itemInserted() {
@@ -141,6 +153,8 @@ public class RedisBF {
     }
 
     /**
+     * Returns the total capacity across all sub-filters.
+     *
      * @return total capacity across all Bloom Filters
      */
     public int capacity() {
@@ -148,6 +162,8 @@ public class RedisBF {
     }
 
     /**
+     * Returns the number of sub-filters in the list.
+     *
      * @return number of Bloom Filters in the list
      */
     public int listSize() {
@@ -155,6 +171,8 @@ public class RedisBF {
     }
 
     /**
+     * Estimates the memory allocation across all sub-filters.
+     *
      * @return estimated memory allocation in bytes
      */
     public int memoryAllocatedEstimate() {
@@ -167,6 +185,8 @@ public class RedisBF {
     }
 
     /**
+     * Checks whether any sub-filter might contain the given item.
+     *
      * @param item the item to check
      * @return true if the item might be in any Bloom Filter
      */
@@ -175,6 +195,8 @@ public class RedisBF {
     }
 
     /**
+     * Adds an item to the Bloom Filter, expanding if necessary and allowed.
+     *
      * @param item the item to add
      * @return true if added, false if already present
      */
@@ -227,6 +249,8 @@ public class RedisBF {
     }
 
     /**
+     * Encodes this Bloom Filter into a byte array.
+     *
      * @return encoded byte array
      */
     public byte[] encode() {
@@ -263,6 +287,8 @@ public class RedisBF {
     }
 
     /**
+     * Decodes a RedisBF from a byte array.
+     *
      * @param data the byte array to decode
      * @return the RedisBF object
      */

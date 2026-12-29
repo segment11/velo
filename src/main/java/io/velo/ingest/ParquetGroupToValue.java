@@ -51,6 +51,7 @@ public class ParquetGroupToValue {
      * @param objectMapper the ObjectMapper for JSON conversion
      * @param group        the Parquet Group containing the data
      * @return JSON string representation of the Parquet Group
+     * @throws JsonProcessingException if serializing the record to JSON fails
      */
     public static String toJson(MessageType schema, ObjectMapper objectMapper, Group group) throws JsonProcessingException {
         Map<String, Object> record = new HashMap<>();

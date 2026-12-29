@@ -9,6 +9,10 @@ import java.util.ArrayList;
  * Represents a shard in the cluster containing nodes and slot ranges.
  */
 public class Shard {
+    /** Creates a new cluster shard descriptor. */
+    public Shard() {
+    }
+
     /**
      * Returns the multi slot range owned by this shard.
      *
@@ -19,6 +23,11 @@ public class Shard {
         return multiSlotRange;
     }
 
+    /**
+     * Sets the multi slot range owned by this shard.
+     *
+     * @param multiSlotRange the multi slot range
+     */
     public void setMultiSlotRange(@NotNull MultiSlotRange multiSlotRange) {
         this.multiSlotRange = multiSlotRange;
     }

@@ -14,6 +14,10 @@ import java.nio.ByteBuffer;
  * Represents a compressed value with metadata for storage and retrieval.
  */
 public class CompressedValue {
+    /** Creates a new empty compressed value. */
+    public CompressedValue() {
+    }
+
     /**
      * No expiration set, default value.
      */
@@ -284,6 +288,8 @@ public class CompressedValue {
     }
 
     /**
+     * Encodes this numeric value into a byte array.
+     *
      * @return the byte array containing type header, sequence number, and value bytes
      */
     public byte[] encodeAsNumber() {
@@ -334,6 +340,8 @@ public class CompressedValue {
     }
 
     /**
+     * Encodes a short string value with header information.
+     *
      * @param seq      the sequence number for version tracking
      * @param expireAt the expiration time in milliseconds
      * @param data     the string data bytes to encode
@@ -359,6 +367,8 @@ public class CompressedValue {
     }
 
     /**
+     * Returns the numeric value decoded from the compressed data bytes.
+     *
      * @return the numeric value as an appropriate Number subtype
      */
     public Number numberValue() {
@@ -623,10 +633,12 @@ public class CompressedValue {
     }
 
     /**
+     * Decompresses the stored value bytes using the given Zstd dictionary.
+     *
      * @param dict the given Zstd dictionary; {@code null} means use the self-trained dictionary
      * @return the decompressed data
      * @throws IllegalStateException if the compressed frame is corrupted or its
-     *         content size cannot be determined
+     *                               content size cannot be determined
      */
     public byte[] decompress(@Nullable Dict dict) {
         assert compressedData != null;
@@ -904,6 +916,8 @@ public class CompressedValue {
     private static final Logger log = LoggerFactory.getLogger(CompressedValue.class);
 
     /**
+     * Decodes a compressed value from a byte array.
+     *
      * @param valueBytes the value bytes
      * @param keyBytes   the key bytes
      * @param keyHash    the 64-bit key hash
@@ -915,6 +929,8 @@ public class CompressedValue {
     }
 
     /**
+     * Decodes a compressed value from a Netty byte buffer.
+     *
      * @param nettyBuf the buffer
      * @param keyBytes the key bytes
      * @param keyHash  the 64-bit key hash

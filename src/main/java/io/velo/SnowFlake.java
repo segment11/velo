@@ -95,8 +95,10 @@ public class SnowFlake {
     long lastStamp = -1L;
 
     /**
+     * Creates a new Snowflake ID generator.
+     *
      * @param datacenterId the datacenter ID
-     * @param machineId the machine ID
+     * @param machineId    the machine ID
      */
     public SnowFlake(long datacenterId, long machineId) {
         if (datacenterId > MAX_DATACENTER_NUM || datacenterId < 0) {

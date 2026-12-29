@@ -13,12 +13,20 @@ public class RuntimeCpuCollector {
     private static final Logger log = LoggerFactory.getLogger(RuntimeCpuCollector.class);
     private static final OperatingSystem os = new SystemInfo().getOperatingSystem();
 
+    /** Creates a new runtime CPU collector. */
+    public RuntimeCpuCollector() {
+    }
+
     /** Emits a shutdown marker for the runtime CPU collector. */
     public static void close() {
         log.info("Runtime cpu collector closed");
     }
 
-    /** @return the current process information */
+    /**
+     * Returns the current OS process information.
+     *
+     * @return the current process information
+     */
     public static OSProcess collect() {
         return os.getProcess(os.getProcessId());
     }

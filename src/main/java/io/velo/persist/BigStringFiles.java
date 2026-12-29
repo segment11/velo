@@ -59,6 +59,11 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
 
     long diskUsage = 0L;
 
+    /**
+     * Returns the tracked disk usage in bytes for big string files.
+     *
+     * @return the disk usage in bytes
+     */
     @TestOnly
     public long getDiskUsage() {
         return diskUsage;
@@ -66,6 +71,11 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
 
     long readByteLengthTotal = 0L;
 
+    /**
+     * Returns the total number of bytes read from big string files.
+     *
+     * @return the total read byte length
+     */
     @TestOnly
     public long getReadByteLengthTotal() {
         return readByteLengthTotal;
@@ -73,6 +83,11 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
 
     long readFileCountTotal = 0L;
 
+    /**
+     * Returns the total number of big string file reads.
+     *
+     * @return the total read file count
+     */
     @TestOnly
     public long getReadFileCountTotal() {
         return readFileCountTotal;
@@ -82,6 +97,11 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
 
     long writeByteLengthTotal = 0L;
 
+    /**
+     * Returns the total number of bytes written to big string files.
+     *
+     * @return the total written byte length
+     */
     @TestOnly
     public long getWriteByteLengthTotal() {
         return writeByteLengthTotal;
@@ -89,6 +109,11 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
 
     long writeFileCountTotal = 0L;
 
+    /**
+     * Returns the total number of big string file writes.
+     *
+     * @return the total written file count
+     */
     @TestOnly
     public long getWriteFileCountTotal() {
         return writeFileCountTotal;
@@ -121,6 +146,11 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
 
     int bigStringFilesCount = 0;
 
+    /**
+     * Returns the tracked number of big string files.
+     *
+     * @return the big string file count
+     */
     @TestOnly
     public int getBigStringFilesCount() {
         return bigStringFilesCount;
@@ -213,6 +243,8 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
     }
 
     /**
+     * Returns the number of entries in the UUID map.
+     *
      * @return the number of entries in the UUID map
      */
     public int uuidMapSize() {
@@ -299,8 +331,11 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
     private static final Logger log = LoggerFactory.getLogger(BigStringFiles.class);
 
     /**
+     * Creates a big-string file manager for the given slot directory.
+     *
      * @param slot    the slot index
      * @param slotDir the directory of the slot
+     * @throws IOException if the big-string directory cannot be created
      */
     public BigStringFiles(short slot, @NullableOnlyTest File slotDir) throws IOException {
         this.slot = slot;
@@ -359,8 +394,10 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
     }
 
     /**
+     * Lists all committed big-string file identifiers stored under the given bucket directory.
+     *
      * @param bucketIndex the bucket index
-     * @return the list of UUIDs
+     * @return the list of big-string file identifiers with keys
      */
     public List<IdWithKey> getBigStringFileIdList(int bucketIndex) {
         var list = new ArrayList<IdWithKey>();
@@ -414,6 +451,8 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
     }
 
     /**
+     * Retrieves bytes of a big string file by UUID, optionally using the LRU cache.
+     *
      * @param uuid        the UUID of the big string file
      * @param bucketIndex the bucket index
      * @param keyHash     the key hash
@@ -476,8 +515,11 @@ public class BigStringFiles implements InMemoryEstimate, InSlotMetricCollector, 
     }
 
     /**
+     * Writes a slice of bytes to a big string file.
+     *
      * @param uuid        the UUID of the big string file
      * @param bucketIndex the bucket index
+     * @param keyHash     the hash of the key
      * @param bytes       the bytes to write
      * @param offset      the offset within the bytes array
      * @param length      the length of bytes to write

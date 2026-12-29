@@ -10,6 +10,10 @@ import io.velo.rdb.RDBParser;
 public class VeloRDBImporter implements RDBImporter {
     private final RDBParser parser = new RDBParser();
 
+    /** Creates a new Velo RDB importer. */
+    public VeloRDBImporter() {
+    }
+
 
     @Override
     public void restore(ByteBuf nettyBuf, RDBCallback callback) {

@@ -5,6 +5,9 @@ package io.velo.decode;
  * Used to avoid memory copies for large string values.
  */
 public class BigStringNoMemoryCopy {
+    /** Creates a new big-string buffer reference. */
+    public BigStringNoMemoryCopy() {}
+
     /** The index in the RESP data array. */
     public int readBufferInDataIndex;
 
@@ -15,6 +18,8 @@ public class BigStringNoMemoryCopy {
     public int length = 0;
 
     /**
+     * Returns a copy of this buffer reference.
+     *
      * @return a copy of this object
      */
     public BigStringNoMemoryCopy copy() {

@@ -161,7 +161,9 @@ public class MyRDBVisitorEventListener implements EventListener {
     }
 
     /**
-     * @return how many writes were handed off so far. Test only.
+     * Returns how many writes were handed off so far. Test only.
+     *
+     * @return how many writes were handed off so far
      */
     @TestOnly
     public int submittedWriteCount() {
@@ -169,6 +171,8 @@ public class MyRDBVisitorEventListener implements EventListener {
     }
 
     /**
+     * Creates a new RDB visitor event listener backed by the given list command group.
+     *
      * @param lGroup the list command group
      */
     public MyRDBVisitorEventListener(LGroup lGroup) {

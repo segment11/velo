@@ -28,6 +28,8 @@ public class TaskRunnable implements Runnable {
     private final byte slotWorkers;
 
     /**
+     * Creates a task runnable for the given slot worker.
+     *
      * @param slotWorkerId the slot worker ID
      * @param slotWorkers  the total number of slot workers
      */
@@ -86,7 +88,11 @@ public class TaskRunnable implements Runnable {
     /** The Eventloop for this slot worker. */
     private volatile Eventloop slotWorkerEventloop;
 
-    /** @param slotWorkerEventloop the Eventloop for this worker */
+    /**
+     * Sets the event loop for this slot worker.
+     *
+     * @param slotWorkerEventloop the Eventloop for this worker
+     */
     public void setSlotWorkerEventloop(Eventloop slotWorkerEventloop) {
         this.slotWorkerEventloop = slotWorkerEventloop;
     }
@@ -94,7 +100,11 @@ public class TaskRunnable implements Runnable {
     /** The RequestHandler for this slot worker. */
     private volatile RequestHandler requestHandler;
 
-    /** @param requestHandler the RequestHandler for this worker */
+    /**
+     * Sets the request handler for this slot worker.
+     *
+     * @param requestHandler the RequestHandler for this worker
+     */
     public void setRequestHandler(RequestHandler requestHandler) {
         this.requestHandler = requestHandler;
     }
@@ -148,7 +158,11 @@ public class TaskRunnable implements Runnable {
     private volatile boolean isStopped = false;
     private volatile boolean isStartDone = false;
 
-    /** @param isStartDone true if startup is complete */
+    /**
+     * Marks whether server startup has completed.
+     *
+     * @param isStartDone true if startup is complete
+     */
     public void startDone(boolean isStartDone) {
         this.isStartDone = isStartDone;
     }

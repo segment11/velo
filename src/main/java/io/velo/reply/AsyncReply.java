@@ -86,6 +86,8 @@ public final class AsyncReply implements CommandResult {
     }
 
     /**
+     * Returns whether this asynchronous reply has completed normally or exceptionally.
+     *
      * @return {@code true} if this asynchronous reply has completed normally or exceptionally
      */
     public boolean isDone() {
@@ -126,6 +128,8 @@ public final class AsyncReply implements CommandResult {
     }
 
     /**
+     * Returns the backing future for this asynchronous reply.
+     *
      * @return the thread-safe future reflecting completion of this asynchronous reply
      */
     public @NotNull CompletableFuture<Reply> getFuture() {

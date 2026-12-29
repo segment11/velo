@@ -25,6 +25,8 @@ public non-sealed interface Reply extends CommandResult {
     }
 
     /**
+     * Returns the buffer formatted as HTTP.
+     *
      * @return the buffer formatted as HTTP, or null if not supported
      */
     default ByteBuf bufferAsHttp() {
@@ -32,6 +34,8 @@ public non-sealed interface Reply extends CommandResult {
     }
 
     /**
+     * Appends a human-readable representation of this reply for tests.
+     *
      * @param sb        the StringBuilder to append the dump to
      * @param nestCount the nesting level for formatting
      * @return true if successful

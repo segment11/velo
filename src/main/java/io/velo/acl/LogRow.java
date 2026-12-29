@@ -8,6 +8,9 @@ import io.velo.reply.Reply;
  * ACL log entry for ACL log command response.
  */
 public class LogRow {
+    /** Creates a new empty ACL log row. */
+    public LogRow() {}
+
     /** Log entry count. */
     public int count;
     /** ACL log reason. */

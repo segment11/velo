@@ -38,6 +38,9 @@ public record RoleTransitionState(long epoch,
                                    @NotNull Set<Short> committedSlots,
                                    @Nullable String error,
                                    @Nullable PriorRole priorRole) {
+    /**
+     * Defensively copies the binlog target and slot sets.
+     */
     public RoleTransitionState {
         binlogTargets = Map.copyOf(binlogTargets);
         preparedSlots = Set.copyOf(preparedSlots);
@@ -46,17 +49,25 @@ public record RoleTransitionState(long epoch,
 
     /** Target role shared by every slot in one transition epoch. */
     public enum TargetRole {
+        /** Primary node role accepting writes. */
         MASTER,
+        /** Replica node role replicating from an upstream master. */
         SLAVE
     }
 
     /** Durable phase used to resume or fence an interrupted transition. */
     public enum Phase {
+        /** Transition has begun and slots are preparing. */
         PREPARING,
+        /** All slots have prepared for the transition. */
         PREPARED,
+        /** Slots are committing the new role. */
         COMMITTING,
+        /** Transition completed and the node is in a steady state. */
         STABLE,
+        /** Transition was aborted and rolled back to the prior role. */
         ABORTED,
+        /** Transition failed during commit and the node is write-fenced. */
         FAILED_FENCED
     }
 
@@ -119,6 +130,8 @@ public record RoleTransitionState(long epoch,
     }
 
     /**
+     * Returns a copy of this state with the replacement phase.
+     *
      * @param nextPhase replacement phase
      * @return a copy with the replacement phase
      */
@@ -128,6 +141,8 @@ public record RoleTransitionState(long epoch,
     }
 
     /**
+     * Returns a copy of this state recording the given prepared slot.
+     *
      * @param slot prepared slot
      * @return a copy recording the prepared slot
      */
@@ -139,6 +154,8 @@ public record RoleTransitionState(long epoch,
     }
 
     /**
+     * Returns a copy of this state recording the given committed slot.
+     *
      * @param slot committed slot
      * @return a copy recording the committed slot
      */
@@ -150,6 +167,8 @@ public record RoleTransitionState(long epoch,
     }
 
     /**
+     * Returns a copy of this state recording the given failure phase and error message.
+     *
      * @param failedPhase failure phase to persist
      * @param message error description
      * @return a copy containing the failure
@@ -174,6 +193,8 @@ public record RoleTransitionState(long epoch,
         private boolean failLoadForTest;
 
         /**
+         * Creates a store backed by the given persistence directory.
+         *
          * @param persistDir node persistence directory
          */
         public Store(@NotNull File persistDir) {
@@ -216,6 +237,8 @@ public record RoleTransitionState(long epoch,
         }
 
         /**
+         * Loads the persisted transition state from disk.
+         *
          * @return persisted state, or null when no transition is pending
          * @throws IOException if the state cannot be read or decoded
          */

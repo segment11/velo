@@ -8,6 +8,10 @@ import java.util.function.BiConsumer;
  * ZipList encoding/decoding implementation (Redis ziplist format).
  */
 public class ZipList {
+    /** Creates a new ziplist codec utility. */
+    public ZipList() {
+    }
+
     private static final int ZIP_STR_MASK = 0xC0;
     private static final int ZIP_STR_06B = 0;
     private static final int ZIP_STR_14B = (1 << 6);
@@ -24,8 +28,10 @@ public class ZipList {
     private static final int ZIP_END = 0xFF;
 
     /**
-     * @param nettyBuf  the buffer to decode
-     * @param consumer  callback for each entry (bytes, index)
+     * Decodes entries from a Redis ziplist buffer and passes each entry to the consumer.
+     *
+     * @param nettyBuf the buffer to decode
+     * @param consumer callback for each entry (bytes, index)
      */
     public static void decode(ByteBuf nettyBuf, BiConsumer<byte[], Integer> consumer) {
         if (nettyBuf.readableBytes() < ZIP_LIST_HEADER_SIZE) {

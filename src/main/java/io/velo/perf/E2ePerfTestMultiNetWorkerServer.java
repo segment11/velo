@@ -55,6 +55,10 @@ import static io.activej.launchers.initializers.Initializers.ofPrimaryServer;
 public abstract class E2ePerfTestMultiNetWorkerServer extends Launcher {
     private static final int DEFAULT_NET_WORKERS = 2;
 
+    /** Creates a new end-to-end performance test server. */
+    public E2ePerfTestMultiNetWorkerServer() {
+    }
+
     int netWorkers;
     Eventloop[] netWorkerEventloopArray;
     HashMap<String, byte[]>[] inMemoryLocalData;
@@ -209,6 +213,8 @@ public abstract class E2ePerfTestMultiNetWorkerServer extends Launcher {
     }
 
     /**
+     * Returns the business logic module for the server.
+     *
      * @return a Module instance containing the business logic
      */
     protected Module getBusinessLogicModule() {
@@ -221,7 +227,10 @@ public abstract class E2ePerfTestMultiNetWorkerServer extends Launcher {
     }
 
     /**
+     * Launches the end-to-end performance test server.
+     *
      * @param args command-line arguments
+     * @throws Exception if the server fails to start or run
      */
     public static void main(String[] args) throws Exception {
         Launcher launcher = new E2ePerfTestMultiNetWorkerServer() {

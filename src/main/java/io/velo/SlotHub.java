@@ -40,13 +40,17 @@ public final class SlotHub {
     private SlotHub() {
     }
 
-    /** @return the number of {@link #post} failures observed on the submit path */
+    /**
+     * Returns the number of {@link #post} failures observed on the submit path.
+     *
+     * @return the number of {@link #post} failures observed on the submit path
+     */
     public static long postFailureCount() {
         return POST_FAILURE_COUNT.get();
     }
 
     /**
-     * @return the number of hand-offs actually dispatched to a slot worker other than the caller's
+     * Returns the number of hand-offs actually dispatched to a slot worker other than the caller's.
      * <p>
      * Counts only the branches that cross a thread boundary: the inline branches (the caller already
      * owns the slot, or the slot has no loop) never increment it. A spec can therefore assert that a
@@ -59,6 +63,8 @@ public final class SlotHub {
      * path (a cell probe plus a CAS) and its {@code sum()} is <b>not</b> an atomic snapshot — which
      * would make the exact-equality assertions in the two-worker specs ({@code handoffCount() == before})
      * flaky. Exact, monotonic reads are worth more here than the contended-throughput win.
+     *
+     * @return the cross-worker hand-off count
      */
     public static long handoffCount() {
         return HANDOFF_COUNT.get();

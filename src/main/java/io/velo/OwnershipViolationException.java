@@ -7,9 +7,13 @@ package io.velo;
  * {@code catch (IllegalStateException)} site (in Velo or in a third-party library) can swallow it.
  */
 public class OwnershipViolationException extends RuntimeException {
+    /** The checked operation name. */
     private final String what;
+    /** The owning slot worker id. */
     private final int workerId;
+    /** The thread id of the owner, or -1 when unbound. */
     private final long ownerThreadId;
+    /** The thread id that performed the check. */
     private final long currentThreadId;
 
     /**
@@ -30,6 +34,8 @@ public class OwnershipViolationException extends RuntimeException {
     }
 
     /**
+     * Returns the checked operation.
+     *
      * @return the checked operation
      */
     public String getWhat() {
@@ -37,6 +43,8 @@ public class OwnershipViolationException extends RuntimeException {
     }
 
     /**
+     * Returns the owning slot worker id.
+     *
      * @return the owning slot worker id
      */
     public int getWorkerId() {
@@ -44,6 +52,8 @@ public class OwnershipViolationException extends RuntimeException {
     }
 
     /**
+     * Returns the thread id of the owner.
+     *
      * @return the thread id of the owner, or -1 when the owner is not bound
      */
     public long getOwnerThreadId() {
@@ -51,6 +61,8 @@ public class OwnershipViolationException extends RuntimeException {
     }
 
     /**
+     * Returns the thread id that performed the check.
+     *
      * @return the thread id that performed the check
      */
     public long getCurrentThreadId() {

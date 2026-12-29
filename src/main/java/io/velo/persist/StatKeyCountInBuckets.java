@@ -36,6 +36,8 @@ public class StatKeyCountInBuckets implements InMemoryEstimate, NeedCleanUp {
     private final int[] keyCountInOneWalGroup;
 
     /**
+     * Returns the total key count for the specified WAL group.
+     *
      * @param walGroupIndex the index of the WAL group
      * @return the total key count for the specified WAL group
      */
@@ -48,9 +50,11 @@ public class StatKeyCountInBuckets implements InMemoryEstimate, NeedCleanUp {
     private static final Logger log = LoggerFactory.getLogger(StatKeyCountInBuckets.class);
 
     /**
-     * @param slot slot index
+     * Creates or loads the bucket key-count statistics file for a slot.
+     *
+     * @param slot    slot index
      * @param slotDir directory of the slot
-     * @throws IOException If an I/O error occurs during file operations
+     * @throws IOException if an I/O error occurs during file operations
      */
     public StatKeyCountInBuckets(short slot, @NotNull File slotDir) throws IOException {
         this.bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot;
@@ -213,6 +217,8 @@ public class StatKeyCountInBuckets implements InMemoryEstimate, NeedCleanUp {
                                double skewRatioMaxToAvg,
                                double calcCostMs) {
         /**
+         * Formats this skew snapshot as line-oriented text.
+         *
          * @return a line-oriented text representation for manage commands
          */
         public String asText() {
@@ -259,6 +265,8 @@ public class StatKeyCountInBuckets implements InMemoryEstimate, NeedCleanUp {
     }
 
     /**
+     * Returns a formatted key-count skew report for manage commands.
+     *
      * @return a line-oriented key-count skew report for manage commands
      */
     public String describeKeyCountSkew() {

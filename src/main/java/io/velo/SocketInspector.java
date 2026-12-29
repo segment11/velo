@@ -244,6 +244,8 @@ public class SocketInspector implements TcpSocket.Inspector {
     }
 
     /**
+     * Returns the formatted client info string for the given socket.
+     *
      * @param socket the client socket
      * @return the client info reply
      */
@@ -563,10 +565,10 @@ public class SocketInspector implements TcpSocket.Inspector {
     }
 
     /**
+     * Checks whether the socket appears in any subscription map held by this inspector.
+     *
      * @param socket the socket to check
-     * @return {@code true} if the socket appears in any subscription map held by
-     * this inspector, used by {@code CLIENT KILL TYPE pubsub} to match subscribed
-     * sockets.
+     * @return {@code true} if the socket appears in any subscription map, used by {@code CLIENT KILL TYPE pubsub}
      */
     public boolean isSubscribed(ITcpSocket socket) {
         if (socket == null) {

@@ -22,6 +22,8 @@ public class ErrorReply implements Reply {
     public static final ErrorReply FORMAT = new ErrorReply("format error");
 
     /**
+     * Returns an error reply for wrong number of arguments.
+     *
      * @param cmd the command name
      * @return error reply for wrong number of arguments
      */
@@ -30,6 +32,8 @@ public class ErrorReply implements Reply {
     }
 
     /**
+     * Returns an error reply for an unknown command.
+     *
      * @param cmd the unknown command
      * @return error reply for unknown command
      */
@@ -173,6 +177,8 @@ public class ErrorReply implements Reply {
     public static final ErrorReply NOPROTO = new ErrorReply("NOPROTO unsupported protocol version", true);
 
     /**
+     * Returns a MOVED error reply for cluster redirection.
+     *
      * @param toClientSlot the target slot index
      * @param host         the target host
      * @param port         the target port
@@ -190,6 +196,8 @@ public class ErrorReply implements Reply {
     private volatile byte[] cachedRespBytes;
 
     /**
+     * Creates an error reply with the given message.
+     *
      * @param message the error message
      */
     public ErrorReply(String message) {
@@ -202,6 +210,8 @@ public class ErrorReply implements Reply {
     }
 
     /**
+     * Returns the error message of this reply.
+     *
      * @return the error message of this reply
      */
     public String getMessage() {

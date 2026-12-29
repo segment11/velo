@@ -16,6 +16,8 @@ import java.util.Comparator;
  * Immutable: a mutation reads the current state inside a {@link TopologyService#updateMigration(UnaryOperator)}
  * operator and publishes a new instance, so the four-field read-modify-write of a migration hand-off stays
  * atomic on the {@code topology-writer} thread.
+ *
+ * @param shards per-shard transient migration entries
  */
 public record MigrationState(@NotNull List<ShardMigration> shards) {
 
@@ -40,9 +42,10 @@ public record MigrationState(@NotNull List<ShardMigration> shards) {
                                  @Nullable String migratingToHost, int migratingToPort) {
 
         /**
-         * The default state of a shard that carries no migration: both slots unset, no target.
+         * Returns the default state of a shard that carries no migration: both slots unset, no target.
          *
          * @param shardIndex the shard position in the published snapshot
+         * @return the default shard migration state
          */
         public static @NotNull ShardMigration defaultValue(int shardIndex) {
             return new ShardMigration(shardIndex, Shard.NO_MIGRATING_SLOT, Shard.NO_MIGRATING_SLOT, null, 0);

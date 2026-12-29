@@ -7,12 +7,22 @@ import org.jetbrains.annotations.VisibleForTesting;
  * Access control key defining permissions for reading and/or writing to patterns.
  */
 public class RKey {
+    /** Creates a new key ACL rule. */
+    public RKey() {}
+
     /** The literal prefix used to identify RKey literals. */
     public static final String LITERAL_PREFIX = "~";
 
     /** Possible types of permissions. */
     public enum Type {
-        read, write, read_write, all
+        /** Read-only key permission. */
+        read,
+        /** Write-only key permission. */
+        write,
+        /** Read and write key permission. */
+        read_write,
+        /** Permission for all keys. */
+        all
     }
 
     /** The type of permission defined by this RKey. */
@@ -66,8 +76,10 @@ public class RKey {
     }
 
     /**
+     * Checks whether the given string is a valid {@link RKey} literal.
+     *
      * @param str the string to check
-     * @return true if the string is a valid RKey literal
+     * @return {@code true} if the string is a valid RKey literal
      */
     public static boolean isRKeyLiteral(String str) {
         return str.startsWith(LITERAL_PREFIX)
@@ -78,6 +90,8 @@ public class RKey {
     }
 
     /**
+     * Parses an {@link RKey} instance from its literal string representation.
+     *
      * @param str the literal string representation of the RKey
      * @return the RKey instance created from the literal
      */

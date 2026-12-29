@@ -23,7 +23,9 @@ public record TopologySnapshot(long version, int clusterMyEpoch, int clusterCurr
                                @Nullable ShardView mySelf, @NotNull MigrationState migration) {
 
     /**
-     * The snapshot published before any topology was loaded: version 0, no shards, no my-self view.
+     * Returns the snapshot published before any topology was loaded: version 0, no shards, no my-self view.
+     *
+     * @return the empty topology snapshot
      */
     public static @NotNull TopologySnapshot empty() {
         return new TopologySnapshot(0L, 0, 0, List.of(), new ShardView[MultiShard.TO_CLIENT_SLOT_NUMBER],

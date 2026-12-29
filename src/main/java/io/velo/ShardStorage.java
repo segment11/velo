@@ -64,13 +64,16 @@ public final class ShardStorage {
     private static volatile boolean slotMismatchRecording = true;
 
     /**
-     * @return how many entry-point calls resolved a slot other than the one their {@link ShardContext} was built for
+     * Returns how many entry-point calls resolved a slot other than the one their {@link ShardContext} was built for.
+     *
+     * @return the recorded slot mismatch count
      */
     @TestOnly
     public static long slotMismatchCount() {
         return SLOT_MISMATCH_COUNT.get();
     }
 
+    /** Resets the recorded slot mismatch count and sites. Test only. */
     @TestOnly
     public static void resetSlotMismatchCountForTest() {
         SLOT_MISMATCH_COUNT.set(0);
@@ -78,6 +81,8 @@ public final class ShardStorage {
     }
 
     /**
+     * Returns the recorded slot mismatch sites.
+     *
      * @return the recorded {@code <entryPoint>@slot<ctxSlot>->slot<slot>} sites, in record order, capped at 64
      */
     @TestOnly
@@ -85,6 +90,11 @@ public final class ShardStorage {
         return List.copyOf(SLOT_MISMATCH_SITES);
     }
 
+    /**
+     * Enables or disables slot mismatch recording. Test only.
+     *
+     * @param enabled true to enable recording, false to disable it
+     */
     @TestOnly
     public static void setSlotMismatchRecordingForTest(boolean enabled) {
         slotMismatchRecording = enabled;

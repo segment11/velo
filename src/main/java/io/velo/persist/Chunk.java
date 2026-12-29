@@ -32,6 +32,8 @@ public class Chunk implements InMemoryEstimate, InSlotMetricCollector, NeedClean
     final int halfSegmentNumber;
 
     /**
+     * Returns the maximum segment index in this chunk.
+     *
      * @return the maximum segment index
      */
     public int getMaxSegmentIndex() {
@@ -96,6 +98,8 @@ public class Chunk implements InMemoryEstimate, InSlotMetricCollector, NeedClean
     ChunkFdReadWrite[] fdReadWriteArray;
 
     /**
+     * Creates a chunk storage manager for the given slot.
+     *
      * @param slot    the slot index this chunk belongs to
      * @param slotDir the directory of the slot
      * @param oneSlot the context for the slot
@@ -311,6 +315,8 @@ public class Chunk implements InMemoryEstimate, InSlotMetricCollector, NeedClean
     int maxOncePersistSegmentSize;
 
     /**
+     * Persists a batch of WAL values into chunk segments and updates key-bucket metadata.
+     *
      * @param walGroupIndex                the index of the WAL group being persisted
      * @param list                         the data to persist, in the form of a list of WAL values
      * @param keyBucketsInOneWalGroupGiven optional parameter for details about key buckets in the WAL group
@@ -505,6 +511,8 @@ public class Chunk implements InMemoryEstimate, InSlotMetricCollector, NeedClean
     }
 
     /**
+     * Writes one segment or a full batch of segments to the current chunk file descriptor.
+     *
      * @param bytes        the byte array containing the data to write
      * @param segmentCount the number of segments to write
      */

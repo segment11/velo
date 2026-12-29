@@ -57,6 +57,8 @@ public class SegmentBatch implements InSlotMetricCollector {
     long afterTightSegmentCountTotal;
 
     /**
+     * Creates a segment batch compressor using the given ID generator.
+     *
      * @param snowFlake the SnowFlake ID generator for segment sequences
      */
     public SegmentBatch(@NotNull SnowFlake snowFlake) {
@@ -159,6 +161,8 @@ public class SegmentBatch implements InSlotMetricCollector {
     private static final int HEADER_LENGTH = 8 + 1 + 4 + MAX_BLOCK_NUMBER * (2 + 2);
 
     /**
+     * Returns the header byte position for a sub-block's metadata entry.
+     *
      * @param subBlockIndex the index of the sub-block
      * @return the position of the sub-block metadata in the segment header
      * @throws IllegalArgumentException if the sub-block index is out of bounds
@@ -290,7 +294,9 @@ public class SegmentBatch implements InSlotMetricCollector {
     }
 
     /**
-     * @param list the list of write-ahead log entries to be split into segments
+     * Splits, compresses, and tight-packs WAL entries into segment byte records.
+     *
+     * @param list          the list of write-ahead log entries to be split into segments
      * @param returnPvmList the list to store metadata about the persisted values
      * @return the list of tight-packed segments with their byte data, indices, and sequence numbers
      */
@@ -305,7 +311,9 @@ public class SegmentBatch implements InSlotMetricCollector {
     }
 
     /**
-     * @param list the list of write-ahead log entries to be split into segments
+     * Splits and compresses WAL entries, then tight-packs them into segments.
+     *
+     * @param list          the list of write-ahead log entries to be split into segments
      * @param returnPvmList the list to store metadata about the persisted values
      * @return the list of tight-packed segments
      */

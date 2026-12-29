@@ -24,6 +24,8 @@ public class RefreshLoader {
     }
 
     /**
+     * Creates a new refresh loader using the given Groovy class loader.
+     *
      * @param gcl the GroovyClassLoader to use for loading scripts
      * @return a new RefreshLoader instance
      */
@@ -38,6 +40,8 @@ public class RefreshLoader {
     private static final Map<String, ScriptTextEntry> scriptTextCache = new ConcurrentHashMap<>();
 
     /**
+     * Loads and caches the text content of a Groovy script file.
+     *
      * @param relativeFilePath the relative file path of the Groovy script
      * @return the content of the Groovy script file
      */
@@ -73,6 +77,8 @@ public class RefreshLoader {
     }
 
     /**
+     * Adds a directory to monitor for Groovy script updates.
+     *
      * @param dir the directory path to add
      * @return this RefreshLoader instance for method chaining
      */

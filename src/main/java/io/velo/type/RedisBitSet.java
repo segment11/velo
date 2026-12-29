@@ -11,6 +11,8 @@ public class RedisBitSet {
     private boolean isExpandedWhenInit = false;
 
     /**
+     * Creates a new RedisBitSet backed by the given byte array.
+     *
      * @param valueBytes the value bytes of the RedisBitSet
      */
     public RedisBitSet(byte[] valueBytes) {
@@ -18,7 +20,11 @@ public class RedisBitSet {
         this.isExpandedWhenInit = valueBytes == null;
     }
 
-    /** @return the value bytes */
+    /**
+     * Returns the backing value bytes.
+     *
+     * @return the value bytes
+     */
     public byte[] getValueBytes() {
         return valueBytes;
     }
@@ -37,6 +43,8 @@ public class RedisBitSet {
     }
 
     /**
+     * Result of setting a bit in a {@link RedisBitSet}.
+     *
      * @param isExpanded whether the value bytes is expanded
      * @param isChanged  whether the bit is changed
      * @param isOldBit1  whether the old bit is 1
@@ -53,6 +61,8 @@ public class RedisBitSet {
     }
 
     /**
+     * Sets the bit at the given offset.
+     *
      * @param offset the offset of the bit to set
      * @param isBit1 true to set bit to 1, false for 0
      * @return the result of set operation
@@ -74,6 +84,8 @@ public class RedisBitSet {
     }
 
     /**
+     * Returns the bit value at the given offset.
+     *
      * @param offset the offset of the bit to get
      * @return true if the bit is 1, false otherwise
      */

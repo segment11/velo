@@ -46,6 +46,8 @@ public class KGroup extends BaseCommand {
     static final String MATCH_MAX_COUNT_KEY = "keys.matchMaxCount";
 
     /**
+     * Creates a new K-group command handler.
+     *
      * @param cmd    the command string
      * @param data   the data array
      * @param socket the TCP socket

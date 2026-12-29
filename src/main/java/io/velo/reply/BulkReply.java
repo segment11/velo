@@ -14,6 +14,8 @@ public class BulkReply implements Reply {
     private final byte[] raw;
 
     /**
+     * Returns the raw bytes decoded as a string.
+     *
      * @return the raw bytes decoded as a string
      */
     @TestOnly
@@ -22,6 +24,8 @@ public class BulkReply implements Reply {
     }
 
     /**
+     * Creates a bulk reply from the given string content.
+     *
      * @param content the string content
      */
     public BulkReply(@NotNull String content) {
@@ -29,6 +33,8 @@ public class BulkReply implements Reply {
     }
 
     /**
+     * Creates a bulk reply from the given raw bytes.
+     *
      * @param raw the raw bytes, must not be null (a null bulk is {@link NilReply}, not a null-raw BulkReply)
      */
     public BulkReply(byte[] raw) {
@@ -36,6 +42,8 @@ public class BulkReply implements Reply {
     }
 
     /**
+     * Creates a bulk reply containing the decimal representation of the given long.
+     *
      * @param l the long value
      */
     public BulkReply(long l) {
@@ -43,6 +51,8 @@ public class BulkReply implements Reply {
     }
 
     /**
+     * Creates a bulk reply containing the formatted representation of the given double.
+     *
      * @param d the double value
      */
     public BulkReply(double d) {

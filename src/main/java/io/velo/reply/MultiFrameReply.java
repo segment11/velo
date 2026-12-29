@@ -16,6 +16,8 @@ public class MultiFrameReply implements Reply {
     private final Reply[] frames;
 
     /**
+     * Returns the frames contained in this multi-frame reply.
+     *
      * @return the frames
      */
     public Reply[] getFrames() {
@@ -23,6 +25,8 @@ public class MultiFrameReply implements Reply {
     }
 
     /**
+     * Creates a multi-frame reply from the given replies.
+     *
      * @param frames the replies, each serialized as its own complete frame
      */
     public MultiFrameReply(Reply... frames) {

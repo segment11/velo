@@ -1977,6 +1977,8 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
+     * Returns the owning slot worker's owner.
+     *
      * @return the owning slot worker's owner, or null when the slot is not bound
      */
     public @Nullable ShardOwner owner() {
@@ -2857,6 +2859,8 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
+     * Returns whether this slot currently has an upstream replication link.
+     *
      * @return true if this slot currently has an upstream link (it is fetching from a master / migration source)
      */
     public boolean hasUpstream() {
@@ -2864,6 +2868,8 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
+     * Returns whether this slot has an upstream link that has caught up to its source.
+     *
      * @return true if this slot has an upstream that has caught up to its source
      */
     public boolean hasCaughtUpUpstream() {
@@ -2872,6 +2878,8 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
+     * Returns whether this slot currently serves at least one downstream replica.
+     *
      * @return true if this slot currently serves at least one downstream replica
      */
     public boolean hasDownstream() {
@@ -2879,9 +2887,11 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
-     * @return true if every downstream replica has caught up (vacuously true when there is no downstream).
+     * Returns whether every downstream replica has caught up (vacuously true when there is no downstream).
      * A replica still registered under an older {@code replId} - the binlog was rebased after its HELLO -
      * has acknowledged nothing of the current stream and is never caught up.
+     *
+     * @return true if every downstream replica has caught up
      */
     public boolean downstreamAllCaughtUp() {
         if (downstreamRegistry == null || seqBinlog == null) {

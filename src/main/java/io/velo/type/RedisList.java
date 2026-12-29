@@ -11,6 +11,10 @@ import java.util.LinkedList;
  * List with Zstd compression support.
  */
 public class RedisList {
+    /** Creates a new empty RedisList. */
+    public RedisList() {
+    }
+
     /**
      * Maximum number of elements a list can hold (Short.MAX_VALUE).
      * <p>
@@ -28,22 +32,36 @@ public class RedisList {
 
     private final LinkedList<byte[]> list = new LinkedList<>();
 
-    /** @return internal list of byte arrays */
+    /**
+     * Returns the internal list of byte arrays.
+     *
+     * @return internal list of byte arrays
+     */
     public LinkedList<byte[]> getList() {
         return list;
     }
 
-    /** @return number of elements */
+    /**
+     * Returns the number of elements in this list.
+     *
+     * @return number of elements
+     */
     public int size() {
         return list.size();
     }
 
-    /** @return true if empty */
+    /**
+     * Checks whether this list is empty.
+     *
+     * @return true if empty
+     */
     public boolean isEmpty() {
         return list.isEmpty();
     }
 
     /**
+     * Inserts an element at the beginning of this list.
+     *
      * @param e the element to add at beginning
      */
     public void addFirst(byte[] e) {
@@ -51,6 +69,8 @@ public class RedisList {
     }
 
     /**
+     * Appends an element to the end of this list.
+     *
      * @param e the element to add at end
      */
     public void addLast(byte[] e) {
@@ -58,6 +78,8 @@ public class RedisList {
     }
 
     /**
+     * Inserts an element at the specified index.
+     *
      * @param index the index at which to add
      * @param e     the element to add
      */
@@ -66,6 +88,8 @@ public class RedisList {
     }
 
     /**
+     * Replaces the element at the specified index.
+     *
      * @param index the index at which to set
      * @param e     the element to set
      */
@@ -74,6 +98,8 @@ public class RedisList {
     }
 
     /**
+     * Returns the index of the first matching element.
+     *
      * @param b the element to search for
      * @return index or -1 if not found
      */
@@ -89,6 +115,8 @@ public class RedisList {
     }
 
     /**
+     * Returns the element at the specified index.
+     *
      * @param index the index to retrieve
      * @return element at index
      */
@@ -97,6 +125,8 @@ public class RedisList {
     }
 
     /**
+     * Removes and returns the first element.
+     *
      * @return first element
      */
     public byte[] removeFirst() {
@@ -104,6 +134,8 @@ public class RedisList {
     }
 
     /**
+     * Removes and returns the last element.
+     *
      * @return last element
      */
     public byte[] removeLast() {
@@ -111,6 +143,8 @@ public class RedisList {
     }
 
     /**
+     * Encodes this list without compression.
+     *
      * @return encoded byte array without compression
      */
     public byte[] encodeButDoNotCompress() {
@@ -118,6 +152,8 @@ public class RedisList {
     }
 
     /**
+     * Encodes and compresses this list using the default Zstd dictionary.
+     *
      * @return encoded and compressed byte array
      */
     public byte[] encode() {
@@ -125,6 +161,8 @@ public class RedisList {
     }
 
     /**
+     * Encodes this list, optionally compressing with the given dictionary.
+     *
      * @param dict compression dictionary or null
      * @return encoded byte array, possibly compressed
      */
@@ -152,6 +190,8 @@ public class RedisList {
     }
 
     /**
+     * Reads the element count from the encoded header without decoding the body.
+     *
      * @param data the encoded byte array
      * @return size without decoding entire array
      */
@@ -161,6 +201,8 @@ public class RedisList {
     }
 
     /**
+     * Decodes a RedisList from a byte array with CRC32 verification enabled.
+     *
      * @param data the byte array to decode
      * @return decoded RedisList
      */
@@ -169,6 +211,8 @@ public class RedisList {
     }
 
     /**
+     * Decodes a RedisList from a byte array.
+     *
      * @param data         the byte array to decode
      * @param doCheckCrc32 whether to check CRC32
      * @return decoded RedisList
@@ -201,6 +245,8 @@ public class RedisList {
      */
     public interface IterateCallback {
         /**
+         * Handles a single list element during iteration.
+         *
          * @param bytes the element bytes
          * @param index the element index
          * @return true to break iteration
@@ -209,6 +255,8 @@ public class RedisList {
     }
 
     /**
+     * Iterates over encoded list elements without materializing a RedisList instance.
+     *
      * @param data         the byte array to iterate
      * @param doCheckCrc32 whether to check CRC32
      * @param callback     callback for each element

@@ -45,6 +45,8 @@ public class SegmentBatch2 implements InSlotMetricCollector {
     private long batchKvCountTotal;
 
     /**
+     * Creates a segment batch encoder using the given ID generator.
+     *
      * @param snowFlake the SnowFlake ID generator for segment sequences
      */
     public SegmentBatch2(SnowFlake snowFlake) {
@@ -93,7 +95,9 @@ public class SegmentBatch2 implements InSlotMetricCollector {
     }
 
     /**
-     * @param list the list of write-ahead log entries to be split into segments
+     * Splits WAL entries into uncompressed segment batches.
+     *
+     * @param list          the list of write-ahead log entries to be split into segments
      * @param returnPvmList the list to store metadata about the persisted values
      * @return the list of segments with their byte data, indices, and sequence numbers
      */
@@ -234,6 +238,8 @@ public class SegmentBatch2 implements InSlotMetricCollector {
      */
     public interface CvCallback {
         /**
+         * Handles one decoded key-value entry from a segment.
+         *
          * @param key                 the key for the entry
          * @param cv                  the compressed value for the entry
          * @param offsetInThisSegment the byte offset of the entry within its segment
@@ -250,18 +256,22 @@ public class SegmentBatch2 implements InSlotMetricCollector {
     }
 
     /**
+     * Iterates over all entries in a segment byte array.
+     *
      * @param segmentBytes the byte array containing the segment data
-     * @param cvCallback the callback to be applied to each key-value pair
+     * @param cvCallback   the callback to be applied to each key-value pair
      */
     public static void iterateFromSegmentBytes(byte[] segmentBytes, @NotNull CvCallback cvCallback) {
         iterateFromSegmentBytes(segmentBytes, 0, segmentBytes.length, cvCallback);
     }
 
     /**
+     * Iterates over all entries within a slice of a segment byte array.
+     *
      * @param segmentBytes the byte array containing the segment data
-     * @param offset the offset within the segmentBytes array
-     * @param length the length of the segment data
-     * @param cvCallback the callback to be applied to each key-value pair
+     * @param offset       the offset within the segmentBytes array
+     * @param length       the length of the segment data
+     * @param cvCallback   the callback to be applied to each key-value pair
      */
     public static void iterateFromSegmentBytes(byte[] segmentBytes, int offset, int length, @NotNull CvCallback cvCallback) {
         var nettyBuf = Unpooled.wrappedBuffer(segmentBytes, offset, length);
@@ -296,8 +306,10 @@ public class SegmentBatch2 implements InSlotMetricCollector {
     }
 
     /**
+     * Returns whether the segment at the given offset is tight-packed.
+     *
      * @param segmentBytes the byte array containing the segment data
-     * @param offset the starting offset within the segment data
+     * @param offset       the starting offset within the segment data
      * @return true if the segment type is TIGHT, false otherwise
      */
     public static boolean isSegmentBytesTight(byte[] segmentBytes, int offset) {
@@ -316,6 +328,11 @@ public class SegmentBatch2 implements InSlotMetricCollector {
      */
     public record CvWithKeyAndSegmentOffset(CompressedValue cv, String key, int segmentOffset, int segmentIndex,
                                             byte subBlockIndex) {
+        /**
+         * Returns a short debug string containing the key and location fields.
+         *
+         * @return a concise debug string
+         */
         public String shortString() {
             return "k=" + key + ", s=" + segmentIndex + ", sbi=" + subBlockIndex + ", so=" + segmentOffset;
         }

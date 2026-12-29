@@ -36,6 +36,8 @@ public class Slice {
     }
 
     /**
+     * Constructs a new Slice with the specified initial capacity.
+     *
      * @param initialCapacity the initial capacity in bytes
      */
     public Slice(int initialCapacity) {
@@ -48,6 +50,8 @@ public class Slice {
     }
 
     /**
+     * Constructs a new Slice wrapping the given byte array.
+     *
      * @param data the byte array to wrap
      */
     public Slice(byte[] data) {
@@ -60,7 +64,9 @@ public class Slice {
     }
 
     /**
-     * @param data the source byte array
+     * Constructs a new Slice by copying a range from the given byte array.
+     *
+     * @param data   the source byte array
      * @param offset the starting offset in the source array
      * @param length the number of bytes to copy
      */
@@ -115,6 +121,8 @@ public class Slice {
     }
 
     /**
+     * Writes all bytes from the source array to this slice.
+     *
      * @param src the source byte array
      */
     public void writeBytes(byte[] src) {
@@ -125,9 +133,11 @@ public class Slice {
     }
 
     /**
-     * @param src the source byte array
+     * Writes a range of bytes from the source array to this slice.
+     *
+     * @param src      the source byte array
      * @param srcIndex the starting index in the source array
-     * @param len the number of bytes to write
+     * @param len      the number of bytes to write
      */
     public void writeBytes(byte[] src, int srcIndex, int len) {
         if (src == null) {
@@ -304,6 +314,8 @@ public class Slice {
     }
 
     /**
+     * Reads bytes from this slice into the destination array.
+     *
      * @param dst the destination byte array
      */
     public void readBytes(byte[] dst) {

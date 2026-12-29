@@ -20,6 +20,8 @@ public final class ShardOwner {
     private volatile long ownerThreadId = -1;
 
     /**
+     * Creates a new shard owner.
+     *
      * @param workerId  the slot worker id
      * @param eventloop the worker's event loop, or null in unit-test mode
      */
@@ -29,6 +31,8 @@ public final class ShardOwner {
     }
 
     /**
+     * Returns the slot worker id.
+     *
      * @return the slot worker id
      */
     public int workerId() {
@@ -36,6 +40,8 @@ public final class ShardOwner {
     }
 
     /**
+     * Returns the worker's event loop.
+     *
      * @return the worker's event loop, or null in unit-test mode
      */
     public @Nullable Eventloop eventloop() {
@@ -43,6 +49,8 @@ public final class ShardOwner {
     }
 
     /**
+     * Returns the thread id of the owner.
+     *
      * @return the thread id of the owner, or -1 when the owner is not bound
      */
     public long ownerThreadId() {
@@ -50,6 +58,8 @@ public final class ShardOwner {
     }
 
     /**
+     * Checks whether an owner thread has been bound.
+     *
      * @return true when an owner thread has been bound
      */
     public boolean isBound() {
@@ -57,6 +67,8 @@ public final class ShardOwner {
     }
 
     /**
+     * Checks whether the calling thread is the owner thread.
+     *
      * @return true when the calling thread is the owner thread
      */
     public boolean isOwnerThread() {
@@ -89,6 +101,8 @@ public final class ShardOwner {
     }
 
     /**
+     * Returns the owner bound to the calling thread.
+     *
      * @return the {@code ShardOwner} bound to the calling thread, or null when the thread is not a bound slot worker
      */
     public static @Nullable ShardOwner current() {

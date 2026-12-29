@@ -19,11 +19,22 @@ public class StaticMemoryPrepareBytesStats {
      * Enum representing different types of memory usage.
      */
     public enum Type {
-        wal_cache, wal_cache_init, meta_chunk_segment_flag_seq, fd_read_write_buffer
+        /** WAL cache memory. */
+        wal_cache,
+        /** Initial WAL cache memory. */
+        wal_cache_init,
+        /** Metadata chunk segment flag sequence memory. */
+        meta_chunk_segment_flag_seq,
+        /** File descriptor read/write buffer memory. */
+        fd_read_write_buffer
     }
 
     /**
      * Record representing a single memory requirement entry.
+     *
+     * @param type                  the type of memory usage
+     * @param staticMemoryRequireMB the required memory in megabytes
+     * @param isExact               true if the memory requirement is exact, false otherwise
      */
     public record One(Type type, int staticMemoryRequireMB, boolean isExact) {
     }

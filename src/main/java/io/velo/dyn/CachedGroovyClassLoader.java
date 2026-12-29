@@ -30,6 +30,8 @@ public class CachedGroovyClassLoader {
     private static final CachedGroovyClassLoader instance = new CachedGroovyClassLoader();
 
     /**
+     * Returns the singleton instance.
+     *
      * @return singleton instance
      */
     public static CachedGroovyClassLoader getInstance() {
@@ -41,6 +43,8 @@ public class CachedGroovyClassLoader {
     private volatile GroovyClassLoader gcl;
 
     /**
+     * Returns the underlying Groovy class loader.
+     *
      * @return the GroovyClassLoader instance
      */
     public GroovyClassLoader getGcl() {
@@ -81,6 +85,8 @@ public class CachedGroovyClassLoader {
     }
 
     /**
+     * Evaluates the given Groovy script text.
+     *
      * @param scriptText the Groovy script text to evaluate
      * @return the result of the script execution
      */
@@ -89,6 +95,8 @@ public class CachedGroovyClassLoader {
     }
 
     /**
+     * Evaluates the given Groovy script text with the provided binding variables.
+     *
      * @param scriptText the Groovy script text to evaluate
      * @param variables  a map of variables to pass to the script
      * @return the result of the script execution

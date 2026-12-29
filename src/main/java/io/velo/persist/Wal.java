@@ -66,6 +66,11 @@ public class Wal implements InMemoryEstimate {
      */
     public record V(long seq, int bucketIndex, long keyHash, long expireAt, int spType,
                     String key, byte[] cvEncoded) implements Comparable<V> {
+        /**
+         * Returns the UTF-8 encoded key bytes.
+         *
+         * @return the encoded key bytes
+         */
         public byte[] keyBytes() {
             return Wal.keyBytes(key);
         }
@@ -99,12 +104,19 @@ public class Wal implements InMemoryEstimate {
                     '}';
         }
 
+        /**
+         * Returns the persisted byte length including the key header and key bytes.
+         *
+         * @return the persist length
+         */
         public int persistLength() {
             // include key
             return persistLength(keyBytes());
         }
 
         /**
+         * Returns the persisted byte length using pre-encoded key bytes.
+         *
          * @param keyBytes the pre-encoded key bytes, use {@link #keyBytes()} result to avoid re-encoding
          * @return the persist length
          */
@@ -113,6 +125,13 @@ public class Wal implements InMemoryEstimate {
             return CompressedValue.KEY_HEADER_LENGTH + keyBytes.length + cvEncoded.length;
         }
 
+        /**
+         * Returns the persisted byte length for the given key and encoded value lengths.
+         *
+         * @param keyLength the key byte length
+         * @param cvEncodedLength the encoded value byte length
+         * @return the persist length
+         */
         public static int persistLength(int keyLength, int cvEncodedLength) {
             // include key
             return CompressedValue.KEY_HEADER_LENGTH + keyLength + cvEncodedLength;
@@ -135,6 +154,8 @@ public class Wal implements InMemoryEstimate {
         }
 
         /**
+         * Calculates the total encoded length of this log entry using pre-encoded key bytes.
+         *
          * @param keyBytes the pre-encoded key bytes, use {@link #keyBytes()} result to avoid re-encoding
          * @return the total encoded length of this log entry
          */
@@ -143,12 +164,22 @@ public class Wal implements InMemoryEstimate {
             return 4 + vLength;
         }
 
+        /**
+         * Encodes this log entry into a byte array.
+         *
+         * @param isEndAppend0ForBreak whether to append a 4-byte zero sentinel
+         * @return the encoded log entry bytes
+         */
         public byte[] encode(boolean isEndAppend0ForBreak) {
             return encode(isEndAppend0ForBreak, keyBytes());
         }
 
         /**
-         * @param keyBytes the pre-encoded key bytes, use {@link #keyBytes()} result to avoid re-encoding
+         * Encodes this log entry using pre-encoded key bytes.
+         *
+         * @param isEndAppend0ForBreak whether to append a 4-byte zero sentinel
+         * @param keyBytes             the pre-encoded key bytes, use {@link #keyBytes()} result to avoid re-encoding
+         * @return the encoded log entry bytes
          */
         public byte[] encode(boolean isEndAppend0ForBreak, byte[] keyBytes) {
             int vLength = ENCODED_HEADER_LENGTH + keyBytes.length + cvEncoded.length;
@@ -172,6 +203,13 @@ public class Wal implements InMemoryEstimate {
             return bytes;
         }
 
+        /**
+         * Decodes a single WAL entry from the given stream.
+         *
+         * @param is the input stream to read from
+         * @return the decoded WAL entry, or {@code null} at EOF or sentinel
+         * @throws IOException if an I/O error occurs
+         */
         public static V decode(DataInputStream is) throws IOException {
             if (is.available() < 4) {
                 return null;
@@ -226,6 +264,12 @@ public class Wal implements InMemoryEstimate {
 
     /**
      * Represents the result of a put operation in the WAL.
+     *
+     * @param needPersist  whether the WAL group should be persisted now
+     * @param isValueShort whether the entry targets the short-value WAL
+     * @param v            the WAL entry that was written or rejected
+     * @param needPutV     the entry to re-put after persisting, or {@code null} if already stored
+     * @param offset       the byte offset where the entry was written
      */
     public record PutResult(boolean needPersist, boolean isValueShort, @NotNull V v, @Nullable V needPutV, int offset) {
     }
@@ -233,7 +277,10 @@ public class Wal implements InMemoryEstimate {
     long initMemoryN = 0;
 
     /**
+     * Creates a WAL instance for one WAL group within a slot.
+     *
      * @param slot                    the slot identifier
+     * @param oneSlot                 the owning slot instance
      * @param groupIndex              the group index
      * @param walSharedFile           the shared file for long values
      * @param walSharedFileShortValue the shared file for short values
@@ -279,6 +326,8 @@ public class Wal implements InMemoryEstimate {
     }
 
     /**
+     * Appends the memory estimate for this WAL group to the given builder.
+     *
      * @param sb the StringBuilder to append the memory usage estimate
      * @return the estimated memory usage in bytes
      */
@@ -356,6 +405,8 @@ public class Wal implements InMemoryEstimate {
     final int groupIndex;
 
     /**
+     * Returns the WAL group index.
+     *
      * @return the WAL group index
      */
     public int getGroupIndex() {
@@ -363,6 +414,8 @@ public class Wal implements InMemoryEstimate {
     }
 
     /**
+     * Returns the WAL group index containing the given bucket index.
+     *
      * @param bucketIndex the bucket index
      * @return the WAL group index
      */
@@ -372,6 +425,8 @@ public class Wal implements InMemoryEstimate {
 
 
     /**
+     * Returns the total number of WAL groups per slot.
+     *
      * @return the total number of WAL groups
      */
     public static int calcWalGroupNumber() {
@@ -396,6 +451,8 @@ public class Wal implements InMemoryEstimate {
     final long fileToWriteIndex;
 
     /**
+     * Returns the total number of buffered keys in this WAL group.
+     *
      * @return the number of keys in the WAL
      */
     public int getKeyCount() {
@@ -446,8 +503,10 @@ public class Wal implements InMemoryEstimate {
     }
 
     /**
+     * Scans buffered WAL entries matching the given filters.
+     *
      * @param skipCount    the number of keys to skip
-     * @param typeAsByte   value type, @see KeyLoader.typeAsByteIgnore
+     * @param typeAsByte   value type, see {@link KeyLoader#typeAsByteIgnore}
      * @param matchPattern the pattern to match against keys
      * @param count        the maximum number of keys to return
      * @param beginScanSeq the sequence number set when begin scanning from
@@ -795,6 +854,8 @@ public class Wal implements InMemoryEstimate {
     long needPersistOffsetTotal = 0;
 
     /**
+     * Writes an entry directly from replication or recovery at the specified WAL offset.
+     *
      * @param v            the log entry to put
      * @param isValueShort whether the value is short
      * @param offset       the offset to write at
@@ -902,6 +963,8 @@ public class Wal implements InMemoryEstimate {
     }
 
     /**
+     * Appends an entry to this WAL group with default last persist time.
+     *
      * @param isValueShort whether the value is short
      * @param key          the key to put
      * @param v            the log entry to put
@@ -912,6 +975,8 @@ public class Wal implements InMemoryEstimate {
     }
 
     /**
+     * Appends an entry to this WAL group and reports whether persistence is triggered.
+     *
      * @param isValueShort      whether the value is short
      * @param key               the key to put
      * @param v                 the log entry to put
@@ -1042,6 +1107,8 @@ public class Wal implements InMemoryEstimate {
     }
 
     /**
+     * Serializes this WAL group's files for replication to a slave.
+     *
      * @return the byte array representation of this WAL group
      * @throws IOException if an I/O error occurs
      */
@@ -1078,6 +1145,8 @@ public class Wal implements InMemoryEstimate {
      */
     public interface FromMasterVCallback {
         /**
+         * Handles a decoded WAL entry received from the master.
+         *
          * @param isShortValue whether the entry lives in the short-value WAL file
          * @param key          the key for the entry
          * @param v            the decoded log entry
@@ -1086,7 +1155,10 @@ public class Wal implements InMemoryEstimate {
     }
 
     /**
-     * @param bytes the byte array to decode
+     * Decodes a master's serialized WAL group bytes and passes each entry to the callback.
+     *
+     * @param bytes  the byte array to decode
+     * @param handle the callback invoked for each decoded entry
      * @throws IOException if an I/O error occurs
      */
     public void fromMasterExistsOneWalGroupBytes(byte[] bytes, FromMasterVCallback handle) throws IOException {

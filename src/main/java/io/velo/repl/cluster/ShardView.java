@@ -65,6 +65,8 @@ public record ShardView(int shardIndex, @NotNull List<SlotRange> slotRanges, @No
     }
 
     /**
+     * Returns the host of this shard's first master node.
+     *
      * @return the host of this shard's first master node, or null when the shard has no master
      */
     public @Nullable String masterHost() {
@@ -73,6 +75,8 @@ public record ShardView(int shardIndex, @NotNull List<SlotRange> slotRanges, @No
     }
 
     /**
+     * Returns the port of this shard's first master node.
+     *
      * @return the port of this shard's first master node, or 0 when the shard has no master
      */
     public int masterPort() {
@@ -81,6 +85,8 @@ public record ShardView(int shardIndex, @NotNull List<SlotRange> slotRanges, @No
     }
 
     /**
+     * Returns the view of this shard's local node if present.
+     *
      * @return the view of this shard's local node, or null when this shard does not contain the local node
      */
     public @Nullable NodeView mySelfNode() {
@@ -114,6 +120,8 @@ public record ShardView(int shardIndex, @NotNull List<SlotRange> slotRanges, @No
     }
 
     /**
+     * Returns the view of this shard's first master node.
+     *
      * @return the view of this shard's first master node, or null when the shard has no master
      */
     public @Nullable NodeView masterNode() {

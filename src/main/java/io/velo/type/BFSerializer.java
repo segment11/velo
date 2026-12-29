@@ -14,7 +14,13 @@ import static com.google.common.hash.BloomFilter.readFrom;
  * Utility for serializing and deserializing Bloom Filters.
  */
 public class BFSerializer {
+    /** Creates a new Bloom filter serializer utility. */
+    public BFSerializer() {
+    }
+
     /**
+     * Deserializes a Bloom Filter from a byte array slice.
+     *
      * @param bytes  the serialized Bloom Filter bytes
      * @param offset the starting offset in the byte array
      * @param length the number of bytes to read
@@ -34,6 +40,8 @@ public class BFSerializer {
     }
 
     /**
+     * Serializes a Bloom Filter to a byte array.
+     *
      * @param filter the Bloom Filter to serialize
      * @return the serialized bytes
      */

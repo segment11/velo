@@ -73,6 +73,9 @@ import org.codehaus.groovy.syntax.Types;
  * and rely on dynamic Groovy reflective fallback at runtime.
  */
 public class TestFieldAccessCheck {
+    /** Creates a new test field access checker. */
+    public TestFieldAccessCheck() {
+    }
 
     private static final String ANSI_RESET = "\u001B[0m";
     private static final String ANSI_BOLD = "\u001B[1m";

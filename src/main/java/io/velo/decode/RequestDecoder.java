@@ -21,6 +21,9 @@ import java.nio.charset.StandardCharsets;
  * Decoder for incoming requests supporting both HTTP and RESP protocols.
  */
 public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
+    /** Creates a new request decoder. */
+    public RequestDecoder() {}
+
     // in local thread
     private final RESP resp = new RESP();
 

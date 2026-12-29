@@ -148,17 +148,29 @@ public class SlotHubCaptureCheck {
 
     /** The result of one scan. */
     public static final class Report {
+        /** Creates an empty scan report. */
+        public Report() {
+        }
+
         /** Every R1 violation, in scan order. */
         public final List<Violation> r1 = new ArrayList<>();
         /** R2 call-site counts, keyed by the source path relative to the scanned root. */
         public final Map<String, Integer> r2ByFile = new TreeMap<>();
 
-        /** @return the total R2 count */
+        /**
+         * Returns the total R2 violation count.
+         *
+         * @return the total R2 count
+         */
         public int r2() {
             return r2ByFile.values().stream().mapToInt(Integer::intValue).sum();
         }
 
-        /** @return the R1 count per declaring class */
+        /**
+         * Returns the R1 violation count per declaring class.
+         *
+         * @return the R1 count per declaring class
+         */
         public Map<String, Integer> r1ByFile() {
             var m = new TreeMap<String, Integer>();
             for (var v : r1) {
@@ -1274,6 +1286,8 @@ public class SlotHubCaptureCheck {
     private static InheritedMembers INHERITED_MEMBERS;
 
     /**
+     * Returns the cached inherited-member sets.
+     *
      * @return the cached inherited-member sets
      */
     @TestOnly

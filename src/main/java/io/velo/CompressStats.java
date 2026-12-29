@@ -170,6 +170,8 @@ public class CompressStats {
     }
 
     /**
+     * Returns the count of items handled but not compressed.
+     *
      * @return the count of items handled but not compressed
      */
     @VisibleForTesting
@@ -178,6 +180,8 @@ public class CompressStats {
     }
 
     /**
+     * Returns the count of items that were compressed.
+     *
      * @return the count of items that were compressed
      */
     @VisibleForTesting
@@ -186,6 +190,8 @@ public class CompressStats {
     }
 
     /**
+     * Returns the total bytes of all input data.
+     *
      * @return the total bytes of all input data
      */
     @VisibleForTesting
@@ -194,6 +200,8 @@ public class CompressStats {
     }
 
     /**
+     * Returns the total length of compressed data in bytes.
+     *
      * @return the total length of compressed data in bytes
      */
     @VisibleForTesting
@@ -202,6 +210,8 @@ public class CompressStats {
     }
 
     /**
+     * Returns the total time spent on compression in microseconds.
+     *
      * @return the total time spent on compression in microseconds
      */
     @VisibleForTesting
@@ -210,6 +220,8 @@ public class CompressStats {
     }
 
     /**
+     * Returns the total count of decompressed items.
+     *
      * @return the total count of decompressed items
      */
     @VisibleForTesting
@@ -218,6 +230,8 @@ public class CompressStats {
     }
 
     /**
+     * Returns the total time spent on decompression in nanoseconds.
+     *
      * @return the total time spent on decompression in nanoseconds
      */
     @VisibleForTesting

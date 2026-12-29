@@ -10,11 +10,50 @@ import java.util.Map;
  * Categories of Redis commands.
  */
 public enum Category {
-    all, admin, bitmap, blocking, connection, dangerous,
-    geo, hash, hyperloglog, fast, keyspace,
-    list, pubsub, read, scripting,
-    set, sortedset, slow, stream, string,
-    transaction, write;
+    /** All commands. */
+    all,
+    /** Administrative commands. */
+    admin,
+    /** Bitmap commands. */
+    bitmap,
+    /** Blocking commands. */
+    blocking,
+    /** Connection commands. */
+    connection,
+    /** Dangerous commands. */
+    dangerous,
+    /** Geospatial commands. */
+    geo,
+    /** Hash commands. */
+    hash,
+    /** HyperLogLog commands. */
+    hyperloglog,
+    /** Fast commands. */
+    fast,
+    /** Keyspace commands. */
+    keyspace,
+    /** List commands. */
+    list,
+    /** Pub/Sub commands. */
+    pubsub,
+    /** Read-only commands. */
+    read,
+    /** Scripting commands. */
+    scripting,
+    /** Set commands. */
+    set,
+    /** Sorted set commands. */
+    sortedset,
+    /** Slow commands. */
+    slow,
+    /** Stream commands. */
+    stream,
+    /** String commands. */
+    string,
+    /** Transaction commands. */
+    transaction,
+    /** Write commands. */
+    write;
 
     /** Map associating each category with its commands. */
     private static final Map<Category, List<String>> CMD_LIST_BY_CATEGORY = new HashMap<>();
@@ -28,17 +67,21 @@ public enum Category {
     private static final HashSet<String> readWriteCmdSet = new HashSet<>();
 
     /**
+     * Checks whether the given command both reads and writes.
+     *
      * @param cmd the command
-     * @return true if the command is read-write
+     * @return {@code true} if the command is read-write
      */
     public static boolean isReadWriteCmd(String cmd) {
         return readWriteCmdSet.contains(cmd);
     }
 
     /**
+     * Checks whether the given command with its arguments both reads and writes.
+     *
      * @param cmd  the command
      * @param data the command arguments
-     * @return true if the command is read-write
+     * @return {@code true} if the command is read-write
      */
     public static boolean isReadWriteCmd(String cmd, byte[][] data) {
         if (isReadWriteCmd(cmd)) {
@@ -67,8 +110,10 @@ public enum Category {
     }
 
     /**
+     * Checks whether the given command is a write command.
+     *
      * @param cmd the command to check
-     * @return true if the command is a write command
+     * @return {@code true} if the command is a write command
      */
     public static boolean isWriteCmd(String cmd) {
         return writeCmdSet.contains(cmd);
@@ -961,6 +1006,8 @@ public enum Category {
     }
 
     /**
+     * Returns the list of commands belonging to the given category.
+     *
      * @param category the category
      * @return the list of commands for the category
      */
@@ -969,6 +1016,8 @@ public enum Category {
     }
 
     /**
+     * Returns the list of categories that include the given command.
+     *
      * @param cmd the command
      * @return the list of categories for the command
      */

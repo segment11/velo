@@ -13,8 +13,15 @@ import java.util.HashMap;
  * Geographic points collection with distance calculation and encoding.
  */
 public class RedisGeo {
+    /** Creates a new empty RedisGeo collection. */
+    public RedisGeo() {
+    }
+
     /**
      * Geographic point with longitude and latitude.
+     *
+     * @param lon longitude coordinate
+     * @param lat latitude coordinate
      */
     public record P(double lon, double lat) {
     }
@@ -35,6 +42,8 @@ public class RedisGeo {
         UNKNOWN;
 
         /**
+         * Parses a distance unit from a string.
+         *
          * @param unitString string representing the unit
          * @return corresponding Unit or UNKNOWN if not found
          */
@@ -49,6 +58,8 @@ public class RedisGeo {
         }
 
         /**
+         * Converts a distance from this unit to meters.
+         *
          * @param distance distance in this unit
          * @return distance in meters
          */
@@ -63,6 +74,8 @@ public class RedisGeo {
         }
 
         /**
+         * Converts a distance from meters to this unit.
+         *
          * @param meters distance in meters
          * @return distance in this unit
          */
@@ -79,22 +92,36 @@ public class RedisGeo {
 
     private final HashMap<String, P> map = new HashMap<>();
 
-    /** @return map of members to their geographic points */
+    /**
+     * Returns the backing map of members to geographic points.
+     *
+     * @return map of members to their geographic points
+     */
     public HashMap<String, P> getMap() {
         return map;
     }
 
-    /** @return number of members */
+    /**
+     * Returns the number of members in this collection.
+     *
+     * @return number of members
+     */
     public int size() {
         return map.size();
     }
 
-    /** @return true if empty */
+    /**
+     * Checks whether this collection is empty.
+     *
+     * @return true if empty
+     */
     public boolean isEmpty() {
         return map.isEmpty();
     }
 
     /**
+     * Checks whether the given member exists in this collection.
+     *
      * @param member the member to check
      * @return true if member exists
      */
@@ -103,6 +130,8 @@ public class RedisGeo {
     }
 
     /**
+     * Returns the geographic point for the given member.
+     *
      * @param member the member to retrieve
      * @return geographic point or null if not found
      */
@@ -111,6 +140,8 @@ public class RedisGeo {
     }
 
     /**
+     * Adds or updates a member with the given coordinates.
+     *
      * @param member    the member to add
      * @param longitude longitude coordinate
      * @param latitude  latitude coordinate
@@ -128,6 +159,8 @@ public class RedisGeo {
     }
 
     /**
+     * Removes a member from this collection.
+     *
      * @param key the member to remove
      * @return true if removed
      */
@@ -140,6 +173,8 @@ public class RedisGeo {
     private static final int SCALE_I = 4;
 
     /**
+     * Computes the distance between two geographic points using the Haversine formula.
+     *
      * @param p0 the first geographic point
      * @param p1 the second geographic point
      * @return distance in meters using Haversine formula
@@ -170,6 +205,8 @@ public class RedisGeo {
     }
 
     /**
+     * Checks whether a point lies within the given bounding box centered at the specified coordinates.
+     *
      * @param p              geographic point to check
      * @param centerLon      center longitude
      * @param centerLat      center latitude
@@ -209,6 +246,8 @@ public class RedisGeo {
     public static final double GEO_LAT_MIN = -85.05112877980659;
 
     /**
+     * Encodes coordinates into a geohash integer within the specified bounds.
+     *
      * @param lon_min minimum longitude of encoding region
      * @param lon_max maximum longitude of encoding region
      * @param lat_min minimum latitude of encoding region
@@ -278,6 +317,8 @@ public class RedisGeo {
     }
 
     /**
+     * Computes the geohash score used for storage.
+     *
      * @param p geographic point
      * @return geohash as long
      */
@@ -287,6 +328,8 @@ public class RedisGeo {
     }
 
     /**
+     * Computes the 11-character geohash string as bytes.
+     *
      * @param p geographic point
      * @return geohash as byte array
      */
@@ -312,6 +355,8 @@ public class RedisGeo {
     static final int HEADER_LENGTH = 2 + 4 + 4;
 
     /**
+     * Encodes this collection into a byte array with header and CRC32.
+     *
      * @return encoded byte array
      */
     public byte[] encode() {
@@ -355,6 +400,8 @@ public class RedisGeo {
     }
 
     /**
+     * Decodes a RedisGeo from a byte array with CRC32 verification enabled.
+     *
      * @param data the byte array to decode
      * @return decoded RedisGeo
      */
@@ -363,6 +410,8 @@ public class RedisGeo {
     }
 
     /**
+     * Decodes a RedisGeo from a byte array.
+     *
      * @param data         the byte array to decode
      * @param doCheckCrc32 whether to perform CRC32 check
      * @return decoded RedisGeo

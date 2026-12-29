@@ -13,7 +13,12 @@ public class BigKeyTopK {
     /** The configuration key for the top-k tracking interval. */
     public static final String KEY_IN_DYN_CONFIG = "monitor_big_key_top_k";
 
-    /** A key and its byte length. */
+    /**
+     * Represents a key and its byte length.
+     *
+     * @param key    the key name
+     * @param length the byte length of the key
+     */
     public record BigKey(String key, int length) {
         @Override
         public @NotNull String toString() {
@@ -43,7 +48,11 @@ public class BigKeyTopK {
 
     private final int k;
 
-    /** Returns the configured capacity. */
+    /**
+     * Returns the configured capacity.
+     *
+     * @return the maximum number of top keys to track
+     */
     public int getK() {
         return k;
     }
@@ -51,19 +60,29 @@ public class BigKeyTopK {
     /** The priority queue ordered by byte length. */
     private final PriorityQueue<BigKey> queue;
 
-    /** Returns a snapshot copy of the priority queue holding the keys. */
+    /**
+     * Returns a snapshot copy of the priority queue holding the keys.
+     *
+     * @return a copy of the priority queue holding tracked keys
+     */
     public synchronized PriorityQueue<BigKey> getQueue() {
         return new PriorityQueue<>(queue);
     }
 
-    /** Returns the number of keys currently held. */
+    /**
+     * Returns the number of keys currently held.
+     *
+     * @return the number of tracked keys
+     */
     public synchronized int size() {
         return queue.size();
     }
 
     /**
+     * Counts tracked keys whose byte length meets or exceeds the threshold.
+     *
      * @param checkLength the minimum length threshold
-     * @return the number of keys with length >= checkLength
+     * @return the number of keys with length {@code >= checkLength}
      */
     public synchronized int sizeIfBiggerThan(int checkLength) {
         int count = 0;
@@ -76,6 +95,8 @@ public class BigKeyTopK {
     }
 
     /**
+     * Creates a new top-k tracker with the given capacity.
+     *
      * @param k the number of top keys to track
      */
     public BigKeyTopK(int k) {
@@ -87,6 +108,8 @@ public class BigKeyTopK {
     }
 
     /**
+     * Adds or updates a key and its byte length in the tracker.
+     *
      * @param key    the key to add
      * @param length the byte length of the key
      */
@@ -110,6 +133,8 @@ public class BigKeyTopK {
     }
 
     /**
+     * Removes a key from tracking if present.
+     *
      * @param key the key to remove from tracking
      */
     public synchronized void remove(String key) {
@@ -117,6 +142,8 @@ public class BigKeyTopK {
     }
 
     /**
+     * Returns a snapshot of tracked keys sorted by length descending.
+     *
      * @return a snapshot of tracked keys sorted by length descending
      */
     public synchronized List<BigKey> snapshotDescending() {

@@ -34,6 +34,8 @@ public class IntegerReply implements Reply {
     };
 
     /**
+     * Returns the integer value of this reply.
+     *
      * @return the integer value of this reply
      */
     public long getInteger() {
@@ -43,6 +45,8 @@ public class IntegerReply implements Reply {
     private final long integer;
 
     /**
+     * Creates an integer reply with the given value.
+     *
      * @param integer the integer value
      */
     public IntegerReply(long integer) {

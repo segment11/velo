@@ -10,6 +10,10 @@ import java.util.TreeSet;
  * Represents multiple slot ranges.
  */
 public class MultiSlotRange implements Comparable<MultiSlotRange> {
+    /** Creates an empty multi slot range. */
+    public MultiSlotRange() {
+    }
+
     /**
      * Returns the list of slot ranges (already sorted).
      *
@@ -19,6 +23,11 @@ public class MultiSlotRange implements Comparable<MultiSlotRange> {
         return list;
     }
 
+    /**
+     * Sets the list of slot ranges.
+     *
+     * @param list the list of slot ranges
+     */
     public void setList(@NotNull ArrayList<SlotRange> list) {
         this.list = list;
     }

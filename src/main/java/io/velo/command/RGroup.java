@@ -151,6 +151,8 @@ public class RGroup extends BaseCommand {
     }
 
     /**
+     * Creates a new R-group command handler.
+     *
      * @param cmd    the command string
      * @param data   the data array
      * @param socket the TCP socket

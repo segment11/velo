@@ -52,6 +52,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Creates a key loader managing key buckets for the given slot.
+     *
      * @param slot           slot index
      * @param bucketsPerSlot the number of buckets in the slot
      * @param slotDir        directory of the slot
@@ -234,6 +236,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     private StatKeyCountInBuckets statKeyCountInBuckets;
 
     /**
+     * Returns the persisted key count for the given bucket index.
+     *
      * @param bucketIndex the bucket index
      * @return the key count
      */
@@ -245,6 +249,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Returns the total persisted key count across all buckets in this slot.
+     *
      * @return the total key count
      */
     public long getKeyCount() {
@@ -256,6 +262,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Returns a formatted key-count skew report for manage commands.
+     *
      * @return a line-oriented key-count skew report for manage commands
      */
     public String describeKeyCountSkew() {
@@ -266,6 +274,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Calculates key-count skew across all buckets in this slot.
+     *
      * @return key-count skew snapshot, or null when key-count stats are not initialized
      */
     public StatKeyCountInBuckets.KeyCountSkew calcKeyCountSkew() {
@@ -276,6 +286,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Updates the persisted key counts for a contiguous batch of buckets.
+     *
      * @param walGroupIndex    the WAL group index
      * @param beginBucketIndex the starting bucket index
      * @param keyCountArray    the new key counts
@@ -288,6 +300,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Initializes metadata files and backing key-bucket file descriptors for this slot.
+     *
      * @throws IOException if an I/O error occurs
      */
     public void initFds() throws IOException {
@@ -408,6 +422,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     public static final byte typeAsByteStream = 6;
 
     /**
+     * Maps a {@code CompressedValue} special type to its scan short-type byte.
+     *
      * @param spType the CompressedValue type
      * @return the corresponding short type byte
      */
@@ -430,6 +446,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Returns whether a key matches the given Redis glob pattern.
+     *
      * @param key          the key to check
      * @param matchPattern the pattern to match against
      * @return true if the key matches the pattern, false otherwise
@@ -713,11 +731,16 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
 
     /**
      * A record that holds a scan cursor and the list of keys returned by a scan operation.
+     *
+     * @param scanCursor the cursor for resuming the scan
+     * @param keys       the list of keys returned by this scan step
      */
     public record ScanCursorWithReturnKeys(@NotNull ScanCursor scanCursor, @NotNull ArrayList<String> keys) {
     }
 
     /**
+     * Scans keys from key buckets starting at the given cursor position.
+     *
      * @param walGroupIndex the WAL group index to start scanning from
      * @param splitIndex    the split index to start scanning from
      * @param bucketOrdinal the resume physical bucket ordinal inside the WAL group
@@ -912,6 +935,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Reads all split buckets for the given bucket index.
+     *
      * @param bucketIndex the bucket index
      * @return the list of KeyBucket objects
      */
@@ -939,6 +964,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Reads all split buckets for the given bucket index and formats them for debugging.
+     *
      * @param bucketIndex the bucket index
      * @return the string representation of the key buckets
      */
@@ -973,6 +1000,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Reads the shared key-bucket bytes for one WAL group and split index.
+     *
      * @param splitIndex       the split index
      * @param beginBucketIndex the starting bucket index
      * @return the shared bytes representing the batch of key buckets
@@ -1003,6 +1032,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Updates key buckets with persisted value metadata after chunk segments are written.
+     *
      * @param walGroupIndex                the WAL group index
      * @param pvmList                      the list of PersistValueMeta objects
      * @param keyBucketsInOneWalGroupGiven the KeyBucketsInOneWalGroup object containing the key buckets, or null
@@ -1018,6 +1049,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Replaces persisted value metadata in one WAL group during index rebuild while keeping short values.
+     *
      * @param walGroupIndex the WAL group index
      * @param pvmList       the live PVM list rebuilt from chunk records
      */
@@ -1030,6 +1063,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Persists a batch of short values into the key buckets of one WAL group.
+     *
      * @param walGroupIndex  the WAL group index
      * @param shortValueList the collection of short values
      */
@@ -1042,6 +1077,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Writes shared key-bucket bytes for each non-null split index in a WAL group.
+     *
      * @param sharedBytesListBySplitIndex the shared bytes list indexed by split index
      * @param beginBucketIndex            the starting bucket index
      */
@@ -1093,6 +1130,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Encodes all unexpired short-string entries from a bucket into the given slice.
+     *
      * @param bucketIndex the bucket index
      * @param slice       the Slice to which the encoded short strings will be written
      */
@@ -1127,6 +1166,8 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
     }
 
     /**
+     * Decodes encoded short-string entries from the given slice and invokes the callback for each.
+     *
      * @param slice    the Slice containing the encoded short strings
      * @param callBack the callback to handle each decoded short string
      */

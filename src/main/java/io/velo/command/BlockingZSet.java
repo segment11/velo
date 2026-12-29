@@ -59,6 +59,8 @@ public class BlockingZSet {
         private final AtomicInteger registrations = new AtomicInteger();
 
         /**
+         * Creates a waiter with no pre-registered slot list.
+         *
          * @param asyncReply  asynchronous reply
          * @param socket      the client socket
          * @param isMin       pop the lowest scored member when true, the highest one otherwise
@@ -74,6 +76,8 @@ public class BlockingZSet {
         }
 
         /**
+         * Creates a waiter with its registered slots.
+         *
          * @param asyncReply      asynchronous reply
          * @param socket          the client socket
          * @param isMin           pop the lowest scored member when true, the highest one otherwise
@@ -97,6 +101,8 @@ public class BlockingZSet {
         }
 
         /**
+         * Returns the keys this waiter is registered on.
+         *
          * @return the keys this waiter is registered on
          */
         public List<BaseCommand.SlotWithKeyHash> registeredSlots() {
@@ -120,6 +126,8 @@ public class BlockingZSet {
         }
 
         /**
+         * Returns the asynchronous reply to complete when members are delivered.
+         *
          * @return the asynchronous reply to complete when members are delivered
          */
         public AsyncReply asyncReply() {
@@ -127,6 +135,8 @@ public class BlockingZSet {
         }
 
         /**
+         * Returns the client socket.
+         *
          * @return the client socket
          */
         public ITcpSocket socket() {
@@ -134,6 +144,8 @@ public class BlockingZSet {
         }
 
         /**
+         * Returns whether members are taken from the low end of the sorted set.
+         *
          * @return true when members are taken from the low end of the sorted set
          */
         public boolean isMin() {
@@ -141,6 +153,8 @@ public class BlockingZSet {
         }
 
         /**
+         * Returns the waiter creation time in milliseconds.
+         *
          * @return created time in milliseconds, used for timeout
          */
         public long createdTime() {
@@ -148,6 +162,8 @@ public class BlockingZSet {
         }
 
         /**
+         * Returns the number of members to pop for BZMPOP.
+         *
          * @return number of members to pop for BZMPOP, 0 means BZPOPMIN/BZPOPMAX (single triple reply)
          */
         public int mpopCount() {

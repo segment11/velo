@@ -30,38 +30,56 @@ public class Request {
     private ReplRequest replRequest;
 
     /**
-     * @return the replication request, or null if this is not a REPL request
+     * Returns the underlying replication request.
+     *
+     * @return the replication request, or {@code null} if this is not a REPL request
      */
     public ReplRequest getReplRequest() {
         return replRequest;
     }
 
     /**
+     * Sets the underlying replication request.
+     *
      * @param replRequest the replication request to set
      */
     public void setReplRequest(ReplRequest replRequest) {
         this.replRequest = replRequest;
     }
 
-    /** The command data as an array of byte arrays. */
+    /**
+     * Returns the command data as an array of byte arrays.
+     *
+     * @return the command data array
+     */
     public byte[][] getData() {
         return data;
     }
 
-    /** True if this is an HTTP request. */
+    /**
+     * Checks whether this is an HTTP request.
+     *
+     * @return {@code true} if this is an HTTP request
+     */
     public boolean isHttp() {
         return isHttp;
     }
 
-    /** True if this is a REPL request. */
+    /**
+     * Checks whether this is a replication request.
+     *
+     * @return {@code true} if this is a REPL request
+     */
     public boolean isRepl() {
         return isRepl;
     }
 
     /**
+     * Creates a new request.
+     *
      * @param data   the command data as an array of byte arrays
-     * @param isHttp true if this is an HTTP request
-     * @param isRepl true if this is a REPL request
+     * @param isHttp {@code true} if this is an HTTP request
+     * @param isRepl {@code true} if this is a REPL request
      */
     public Request(byte[][] data, boolean isHttp, boolean isRepl) {
         this.data = data;
@@ -74,7 +92,11 @@ public class Request {
      */
     BigStringNoMemoryCopy bigStringNoMemoryCopy;
 
-    /** The big string no memory copy mark. */
+    /**
+     * Returns the big-string no-memory-copy marker, if present.
+     *
+     * @return the big-string marker, or {@code null} if not set
+     */
     public BigStringNoMemoryCopy getBigStringNoMemoryCopy() {
         return bigStringNoMemoryCopy;
     }
@@ -82,19 +104,27 @@ public class Request {
     /** The ACL utility object for the request. */
     private U u;
 
-    /** @return the ACL utility object */
+    /**
+     * Returns the ACL user associated with this request.
+     *
+     * @return the ACL user object
+     */
     public U getU() {
         return u;
     }
 
     /**
-     * @param u the ACL utility object to set
+     * Sets the ACL user associated with this request.
+     *
+     * @param u the ACL user object to set
      */
     public void setU(U u) {
         this.u = u;
     }
 
     /**
+     * Checks whether the current user is allowed to execute this request.
+     *
      * @return the ACL check result
      */
     public U.CheckCmdAndKeyResult isAclCheckOk() {
@@ -118,12 +148,18 @@ public class Request {
     /** The slot number for the request. */
     private short slotNumber;
 
-    /** @return the slot number */
+    /**
+     * Returns the total slot count for this request.
+     *
+     * @return the slot number
+     */
     public short getSlotNumber() {
         return slotNumber;
     }
 
     /**
+     * Sets the total slot count for this request.
+     *
      * @param slotNumber the slot number to set
      */
     public void setSlotNumber(short slotNumber) {
@@ -133,13 +169,19 @@ public class Request {
     /** True if this is a cross-request worker. */
     private boolean isCrossRequestWorker;
 
-    /** @return true if this is a cross-request worker */
+    /**
+     * Checks whether this request runs on a cross-request worker.
+     *
+     * @return {@code true} if this is a cross-request worker
+     */
     public boolean isCrossRequestWorker() {
         return isCrossRequestWorker;
     }
 
     /**
-     * @param crossRequestWorker true if this is a cross-request worker
+     * Marks whether this request runs on a cross-request worker.
+     *
+     * @param crossRequestWorker {@code true} if this is a cross-request worker
      */
     public void setCrossRequestWorker(boolean crossRequestWorker) {
         isCrossRequestWorker = crossRequestWorker;
@@ -149,8 +191,10 @@ public class Request {
     private Map<String, String> httpHeaders;
 
     /**
+     * Returns the value of an HTTP header by name (case-insensitive fallback).
+     *
      * @param header the header name
-     * @return the header value, or null if not found
+     * @return the header value, or {@code null} if not found
      */
     public String getHttpHeader(String header) {
         if (httpHeaders == null) {
@@ -171,6 +215,8 @@ public class Request {
     }
 
     /**
+     * Sets the HTTP headers for this request.
+     *
      * @param httpHeaders the HTTP headers as a map
      */
     public void setHttpHeaders(Map<String, String> httpHeaders) {
@@ -178,6 +224,8 @@ public class Request {
     }
 
     /**
+     * Removes an HTTP header by name.
+     *
      * @param header the header name to remove
      */
     @TestOnly
@@ -190,12 +238,18 @@ public class Request {
     /** The list of slots with key hashes associated with the request. */
     private ArrayList<BaseCommand.SlotWithKeyHash> slotWithKeyHashList;
 
-    /** @return the list of slots with key hashes */
+    /**
+     * Returns the list of slots with key hashes associated with this request.
+     *
+     * @return the list of slots with key hashes
+     */
     public ArrayList<BaseCommand.SlotWithKeyHash> getSlotWithKeyHashList() {
         return slotWithKeyHashList;
     }
 
     /**
+     * Sets the list of slots with key hashes associated with this request.
+     *
      * @param slotWithKeyHashList the list of slots with key hashes
      */
     public void setSlotWithKeyHashList(ArrayList<BaseCommand.SlotWithKeyHash> slotWithKeyHashList) {
@@ -206,7 +260,9 @@ public class Request {
     public static final byte SLOT_CAN_HANDLE_BY_ANY_WORKER = -1;
 
     /**
-     * @return the single slot number, or -1 if not applicable
+     * Returns the single slot for this request, or {@link #SLOT_CAN_HANDLE_BY_ANY_WORKER} if none applies.
+     *
+     * @return the single slot number, or {@code -1} if not applicable
      */
     public short getSingleSlot() {
         if (isRepl) {
@@ -235,6 +291,8 @@ public class Request {
     private @Nullable List<WriteAttribution> extraWrites;
 
     /**
+     * Returns the slot of the first write attribution.
+     *
      * @return the slot of the first write attribution
      */
     public short writeSlot() {
@@ -242,6 +300,8 @@ public class Request {
     }
 
     /**
+     * Returns the binlog LSN of the first write attribution.
+     *
      * @return the binlog LSN of the first write attribution, {@code 0} when nothing was written to a binlog
      */
     public long writeLsn() {
@@ -249,6 +309,8 @@ public class Request {
     }
 
     /**
+     * Returns all write attributions after the first one.
+     *
      * @return every write attribution after the first one, or {@code null} when there was at most one
      */
     public @Nullable List<WriteAttribution> extraWrites() {
@@ -299,6 +361,8 @@ public class Request {
     }
 
     /**
+     * Returns the slots that a {@code WAIT} command found unsatisfiable.
+     *
      * @return every slot this {@code WAIT} found unsatisfiable, in the order met, or {@code null} when it found none
      */
     public @Nullable List<Short> waitUnsatisfiableSlots() {
@@ -306,6 +370,8 @@ public class Request {
     }
 
     /**
+     * Returns the lowercase command name for this request.
+     *
      * @return the command string
      */
     public String cmd() {

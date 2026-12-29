@@ -21,6 +21,8 @@ import java.util.stream.Collectors;
  */
 public class KeyBucketsInOneWalGroup {
     /**
+     * Creates a key-bucket manager for the given WAL group and loads existing buckets.
+     *
      * @param slot          the slot index to which the key buckets belong
      * @param walGroupIndex the index of the WAL group
      * @param keyLoader     the KeyLoader instance used to load key data

@@ -15,6 +15,8 @@ public class DoubleReply implements Reply {
     private final BigDecimal value;
 
     /**
+     * Creates a double reply backed by the given {@link BigDecimal}.
+     *
      * @param value the BigDecimal value
      */
     public DoubleReply(BigDecimal value) {
@@ -22,6 +24,8 @@ public class DoubleReply implements Reply {
     }
 
     /**
+     * Returns the double value of this reply.
+     *
      * @return the double value of this reply
      */
     @TestOnly

@@ -6,6 +6,8 @@ import io.velo.persist.KeyLoader;
  * Pattern for Redis Pub/Sub subscriptions.
  */
 public class RPubSub {
+    /** Creates a new Pub/Sub ACL rule. */
+    public RPubSub() {}
 
     /** A special pattern that matches all channels. */
     public static final String ALL = "*";
@@ -33,8 +35,10 @@ public class RPubSub {
     }
 
     /**
+     * Checks whether the given string is a valid {@link RPubSub} literal.
+     *
      * @param str the string to check
-     * @return true if the string is a valid RPubSub literal
+     * @return {@code true} if the string is a valid RPubSub literal
      */
     public static boolean isRPubSubLiteral(String str) {
         return str.startsWith(LITERAL_PREFIX)
@@ -42,6 +46,8 @@ public class RPubSub {
     }
 
     /**
+     * Parses an {@link RPubSub} instance from its literal string representation.
+     *
      * @param str the literal string to convert
      * @return the RPubSub instance representing the literal pattern
      */

@@ -14,6 +14,10 @@ import java.util.HashMap;
  * Hash map with Zstd compression support.
  */
 public class RedisHH {
+    /** Creates a new empty RedisHH hash map. */
+    public RedisHH() {
+    }
+
     /** Prefix for members that should not be stored together. */
     public static final byte[] PREFER_MEMBER_NOT_TOGETHER_KEY_PREFIX = "h_not_hh_".getBytes();
 
@@ -25,22 +29,36 @@ public class RedisHH {
 
     private final HashMap<String, Long> mapExpireAt = new HashMap<>();
 
-    /** @return internal map of key-value pairs */
+    /**
+     * Returns the internal map of field-value pairs.
+     *
+     * @return internal map of key-value pairs
+     */
     public HashMap<String, byte[]> getMap() {
         return map;
     }
 
-    /** @return number of key-value pairs */
+    /**
+     * Returns the number of field-value pairs.
+     *
+     * @return number of key-value pairs
+     */
     public int size() {
         return map.size();
     }
 
-    /** @return true if empty */
+    /**
+     * Checks whether this hash map is empty.
+     *
+     * @return true if empty
+     */
     public boolean isEmpty() {
         return map.isEmpty();
     }
 
     /**
+     * Stores a field-value pair without setting an expiration time.
+     *
      * @param key   the key
      * @param value the value
      */
@@ -49,6 +67,8 @@ public class RedisHH {
     }
 
     /**
+     * Stores a field-value pair with an optional expiration timestamp.
+     *
      * @param key      the key
      * @param value    the value
      * @param expireAt expiration time in milliseconds or null
@@ -71,6 +91,8 @@ public class RedisHH {
     }
 
     /**
+     * Removes a field and its expiration time.
+     *
      * @param key the key to remove
      * @return true if removed
      */
@@ -80,6 +102,8 @@ public class RedisHH {
     }
 
     /**
+     * Copies all entries from the given map into this hash map.
+     *
      * @param map the map to add
      */
     public void putAll(HashMap<String, byte[]> map) {
@@ -87,6 +111,8 @@ public class RedisHH {
     }
 
     /**
+     * Returns the value associated with the given key.
+     *
      * @param key the key to retrieve
      * @return value or null if not found
      */
@@ -95,6 +121,8 @@ public class RedisHH {
     }
 
     /**
+     * Returns the expiration timestamp for the given key.
+     *
      * @param key the key to retrieve expiration for
      * @return expiration time in milliseconds or 0 if not found
      */
@@ -104,6 +132,8 @@ public class RedisHH {
     }
 
     /**
+     * Sets the expiration timestamp for the given key.
+     *
      * @param key      the key
      * @param expireAt expiration time in milliseconds
      */
@@ -112,6 +142,8 @@ public class RedisHH {
     }
 
     /**
+     * Encodes this hash map without compression.
+     *
      * @return encoded byte array without compression
      */
     public byte[] encodeButDoNotCompress() {
@@ -119,6 +151,8 @@ public class RedisHH {
     }
 
     /**
+     * Encodes and compresses this hash map using the default Zstd dictionary.
+     *
      * @return encoded and compressed byte array
      */
     public byte[] encode() {
@@ -126,6 +160,8 @@ public class RedisHH {
     }
 
     /**
+     * Encodes this hash map, optionally compressing with the given dictionary.
+     *
      * @param dict compression dictionary or null
      * @return encoded byte array, possibly compressed
      */
@@ -170,6 +206,8 @@ public class RedisHH {
     static volatile double PREFER_COMPRESS_RATIO = 0.9;
 
     /**
+     * Decodes a RedisHH from a byte array with CRC32 verification enabled.
+     *
      * @param data the byte array to decode
      * @return decoded RedisHH
      */
@@ -178,6 +216,8 @@ public class RedisHH {
     }
 
     /**
+     * Decodes a RedisHH from a byte array.
+     *
      * @param data         the byte array to decode
      * @param doCheckCrc32 whether to check CRC32
      * @return decoded RedisHH
@@ -199,6 +239,8 @@ public class RedisHH {
      */
     public interface IterateCallback {
         /**
+         * Handles a single field-value entry during iteration.
+         *
          * @param field      the field name
          * @param valueBytes the value bytes
          * @param expireAt   expiration time in milliseconds
@@ -208,6 +250,8 @@ public class RedisHH {
     }
 
     /**
+     * Iterates over the in-memory field-value entries.
+     *
      * @param callback callback for each field-value pair
      */
     public void iterate(IterateCallback callback) {
@@ -223,6 +267,8 @@ public class RedisHH {
     }
 
     /**
+     * Iterates over encoded field-value entries without materializing a RedisHH instance.
+     *
      * @param data         the encoded byte array
      * @param doCheckCrc32 whether to check CRC32
      * @param callback     callback for each field-value pair

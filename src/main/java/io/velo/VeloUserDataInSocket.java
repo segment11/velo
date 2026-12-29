@@ -24,13 +24,17 @@ public class VeloUserDataInSocket {
     volatile long clientId = 0L;
 
     /**
-     * @return the monotonic client id assigned at connect time, or 0 if not yet stamped.
+     * Returns the monotonic client id assigned at connect time.
+     *
+     * @return the monotonic client id, or 0 if not yet stamped
      */
     public long getClientId() {
         return clientId;
     }
 
     /**
+     * Sets the monotonic client id assigned at connect time.
+     *
      * @param clientId the monotonic client id assigned at connect time
      */
     public void setClientId(long clientId) {
@@ -43,7 +47,9 @@ public class VeloUserDataInSocket {
     final long connectedTimeMillis = System.currentTimeMillis();
 
     /**
-     * @return the connect-time epoch millis, used by {@code CLIENT KILL MAXAGE}.
+     * Returns the connect-time epoch milliseconds.
+     *
+     * @return the connect-time epoch millis, used by {@code CLIENT KILL MAXAGE}
      */
     public long getConnectedTimeMillis() {
         return connectedTimeMillis;
@@ -83,6 +89,8 @@ public class VeloUserDataInSocket {
     private final ConcurrentHashMap<Short, SlotLsn> lastLsnBySlot = new ConcurrentHashMap<>();
 
     /**
+     * Returns an immutable snapshot of the last written LSN per slot.
+     *
      * @return an immutable snapshot of the last written LSN per slot
      */
     public @NotNull Map<Short, Long> getLastLsnBySlot() {
@@ -97,6 +105,8 @@ public class VeloUserDataInSocket {
     }
 
     /**
+     * Returns an immutable snapshot of the last written {@link SlotLsn} per slot.
+     *
      * @return an immutable snapshot of the last written {@link SlotLsn} per slot
      */
     public @NotNull Map<Short, SlotLsn> getLastSlotLsnBySlot() {
@@ -215,6 +225,8 @@ public class VeloUserDataInSocket {
     volatile boolean closeAfterReply = false;
 
     /**
+     * Checks whether the socket should be closed after the next reply is written.
+     *
      * @return whether the socket should be closed after the next reply is written
      */
     public boolean isCloseAfterReply() {
@@ -222,6 +234,8 @@ public class VeloUserDataInSocket {
     }
 
     /**
+     * Sets whether the socket should be closed after the next reply is written.
+     *
      * @param closeAfterReply whether the socket should be closed after the next reply is written
      */
     public void setCloseAfterReply(boolean closeAfterReply) {
@@ -232,7 +246,12 @@ public class VeloUserDataInSocket {
      * Enum to represent the reply mode for the socket connection.
      */
     public enum ReplyMode {
-        on, off, skip;
+        /** Normal mode: send replies to commands. */
+        on,
+        /** Off mode: suppress all command replies. */
+        off,
+        /** Skip mode: skip the reply for the next command only. */
+        skip;
 
         /**
          * Converts a string to the corresponding ReplyMode enum value.
@@ -349,7 +368,9 @@ public class VeloUserDataInSocket {
     volatile UpstreamSession upstreamSessionInTcpClient = null;
 
     /**
-     * @return the {@link UpstreamSession} for an outbound slave TCP client socket, or {@code null} for normal client sockets
+     * Returns the {@link UpstreamSession} for an outbound slave TCP client socket.
+     *
+     * @return the {@link UpstreamSession}, or {@code null} for normal client sockets
      */
     public @Nullable UpstreamSession getUpstreamSessionInTcpClient() {
         return upstreamSessionInTcpClient;
@@ -366,13 +387,17 @@ public class VeloUserDataInSocket {
     private volatile short downstreamSlot = -1;
 
     /**
-     * @return the downstream replication session ID bound to this socket, or {@code 0} if none
+     * Returns the downstream replication session ID bound to this socket.
+     *
+     * @return the downstream replication session ID, or {@code 0} if none
      */
     public long getDownstreamSessionId() {
         return downstreamSessionId;
     }
 
     /**
+     * Sets the downstream replication session ID bound to this socket.
+     *
      * @param downstreamSessionId the downstream replication session ID bound to this socket
      */
     public void setDownstreamSessionId(long downstreamSessionId) {
@@ -380,13 +405,17 @@ public class VeloUserDataInSocket {
     }
 
     /**
-     * @return the slot index bound to {@link #getDownstreamSessionId()}, or {@code -1} if none
+     * Returns the slot index bound to {@link #getDownstreamSessionId()}.
+     *
+     * @return the bound slot index, or {@code -1} if none
      */
     public short getDownstreamSlot() {
         return downstreamSlot;
     }
 
     /**
+     * Sets the slot index bound to {@link #getDownstreamSessionId()}.
+     *
      * @param downstreamSlot the slot index bound to {@link #getDownstreamSessionId()}
      */
     public void setDownstreamSlot(short downstreamSlot) {

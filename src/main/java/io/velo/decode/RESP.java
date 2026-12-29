@@ -14,6 +14,9 @@ import java.util.Locale;
  * Decoder for RESP (Redis Serialization Protocol) messages.
  */
 public class RESP {
+    /** Creates a new RESP decoder. */
+    public RESP() {}
+
     private static final byte BYTES_MARKER = '$';
     private static final byte ARRAY_MARKER = '*';
     private static final byte CR = '\r';
@@ -124,6 +127,8 @@ public class RESP {
     BigStringNoMemoryCopy bigStringNoMemoryCopy = new BigStringNoMemoryCopy();
 
     /**
+     * Decodes a RESP array message from the given buffer.
+     *
      * @param bb the ByteBuf containing the RESP message
      * @return the 2D byte array representing the parsed RESP message
      */

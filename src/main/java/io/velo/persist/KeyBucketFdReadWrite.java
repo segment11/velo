@@ -97,6 +97,8 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
     LRUMap<Integer, byte[]> oneBucketBytesByIndexLRU;
 
     /**
+     * Creates a key-bucket file descriptor reader/writer for the given file.
+     *
      * @param name the name of the file descriptor
      * @param file the file to be read from and written to
      * @throws IOException if there is an error during file operations
@@ -470,6 +472,8 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
     }
 
     /**
+     * Reads a single key bucket from this file descriptor.
+     *
      * @param bucketIndex       the bucket index
      * @param isRefreshLRUCache whether the LRU cache should be refreshed on a cache miss
      * @return the read bytes, or null if beyond writeIndex
@@ -479,6 +483,8 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
     }
 
     /**
+     * Reads the shared key-bucket bytes for one WAL group.
+     *
      * @param beginBucketIndex the starting bucket index of the WAL group
      * @return the read shared bytes, or null if beyond writeIndex
      */
@@ -487,6 +493,8 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
     }
 
     /**
+     * Writes a single key bucket to this file descriptor.
+     *
      * @param bucketIndex the bucket index
      * @param bytes       the key bucket bytes to write
      * @return the number of bytes written
@@ -500,6 +508,8 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
     }
 
     /**
+     * Writes the shared key-bucket bytes for one WAL group.
+     *
      * @param bucketIndex the starting bucket index of the WAL group
      * @param sharedBytes the shared bytes for all buckets in one WAL group
      * @return the number of bytes written

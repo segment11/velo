@@ -130,6 +130,8 @@ public class KeyBucket {
     }
 
     /**
+     * Creates a key bucket from an optional byte array.
+     *
      * @param slot        slot index of this key bucket
      * @param bucketIndex index of this key bucket in the slot
      * @param splitIndex  the split index
@@ -142,6 +144,8 @@ public class KeyBucket {
     }
 
     /**
+     * Creates a key bucket backed by a slice of a shared byte array.
+     *
      * @param slot        slot index of this key bucket
      * @param bucketIndex index of this key bucket in the slot
      * @param splitIndex  the split index
@@ -231,6 +235,15 @@ public class KeyBucket {
      *       by {@code KeyHash.splitIndex(keyHash, splitNumber, bucketIndex)} and a stale
      *       higher metadata would route keys to non-existent splits.</li>
      * </ul>
+     *
+     * @param slot                slot index of this key bucket
+     * @param bucketIndex         index of this key bucket in the slot
+     * @param splitIndex          the split index
+     * @param metadataSplitNumber the expected split number from metadata
+     * @param sharedBytes         the shared byte array containing the key-value pairs
+     * @param position            position in the shared byte array
+     * @param snowFlake           SnowFlake instance for generating unique sequence numbers
+     * @return the constructed bucket together with its effective split number and recovery flag
      */
     @VisibleForTesting
     public static ReadResult readWithFallback(short slot, int bucketIndex, byte splitIndex, byte metadataSplitNumber,
@@ -252,6 +265,8 @@ public class KeyBucket {
      */
     public interface IterateCallBack {
         /**
+         * Processes one entry visited during bucket iteration.
+         *
          * @param keyHash    the hash of the key
          * @param expireAt   the absolute expiry timestamp, or {@link CompressedValue#NO_EXPIRE}
          * @param seq        the sequence number of the entry
@@ -262,6 +277,8 @@ public class KeyBucket {
     }
 
     /**
+     * Iterates over all occupied cells in this bucket.
+     *
      * @param callBack callback invoked for each key-value pair
      */
     public void iterate(@NotNull IterateCallBack callBack) {
@@ -349,6 +366,8 @@ public class KeyBucket {
     }
 
     /**
+     * Encodes this key bucket into a byte array.
+     *
      * @param doUpdateSeq whether to update the sequence number before encoding
      * @return byte array representation of this key bucket
      */
@@ -372,12 +391,16 @@ public class KeyBucket {
      */
     public interface CvExpiredOrDeletedCallBack {
         /**
+         * Handles an expired or deleted short-string entry.
+         *
          * @param key           the key that expired or was deleted
          * @param shortStringCv the in-memory short string compressed value
          */
         void handle(@NotNull String key, @NotNull CompressedValue shortStringCv);
 
         /**
+         * Handles an expired or deleted persisted-value metadata entry.
+         *
          * @param key the key that expired or was deleted
          * @param cv  the persisted value meta
          */
@@ -473,6 +496,8 @@ public class KeyBucket {
     }
 
     /**
+     * Inserts or updates a key-value entry and refreshes the bucket sequence number.
+     *
      * @param key        key
      * @param keyHash    hash value of the key
      * @param expireAt   expiration time
@@ -485,6 +510,8 @@ public class KeyBucket {
     }
 
     /**
+     * Inserts or updates a key-value entry, optionally refreshing the bucket sequence number.
+     *
      * @param key         key
      * @param keyHash     hash value of the key
      * @param expireAt    expiration time
@@ -687,6 +714,8 @@ public class KeyBucket {
     }
 
     /**
+     * Looks up the expiry timestamp and sequence number for a live key.
+     *
      * @param key     key
      * @param keyHash hash value of the key
      * @return ExpireAtAndSeq, or null if key does not exist
@@ -743,6 +772,8 @@ public class KeyBucket {
     }
 
     /**
+     * Looks up the value bytes, expiry timestamp, and sequence number for a key.
+     *
      * @param key     key
      * @param keyHash hash value of the key
      * @return ValueBytesWithExpireAtAndSeq, or null if key does not exist
@@ -804,6 +835,8 @@ public class KeyBucket {
     }
 
     /**
+     * Deletes a key from this bucket if present.
+     *
      * @param key         key
      * @param keyHash     hash value of the key
      * @param doUpdateSeq if true, update the sequence number after deleting

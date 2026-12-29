@@ -100,6 +100,8 @@ public class ChunkFdReadWrite implements InMemoryEstimate, InSlotMetricCollector
     LRUMap<Integer, byte[]> oneSegmentBytesByIndexLRU;
 
     /**
+     * Creates a chunk file descriptor reader/writer for the given file.
+     *
      * @param name the name of the file descriptor
      * @param file the file to be read from and written to
      * @throws IOException if there is an error during file operations
@@ -434,6 +436,8 @@ public class ChunkFdReadWrite implements InMemoryEstimate, InSlotMetricCollector
     }
 
     /**
+     * Reads a single segment from this file descriptor.
+     *
      * @param segmentIndex      the relative segment index within this fd
      * @param isRefreshLRUCache whether the LRU cache should be refreshed
      * @return the read bytes, or null if beyond writeIndex
@@ -443,6 +447,8 @@ public class ChunkFdReadWrite implements InMemoryEstimate, InSlotMetricCollector
     }
 
     /**
+     * Reads a contiguous batch of segments for merge compaction.
+     *
      * @param beginSegmentIndex the starting segment index
      * @param segmentCount      the number of segments to read
      * @return the read bytes, or null if beyond writeIndex
@@ -452,6 +458,8 @@ public class ChunkFdReadWrite implements InMemoryEstimate, InSlotMetricCollector
     }
 
     /**
+     * Reads a batch of segments for replication.
+     *
      * @param beginSegmentIndex the starting segment index
      * @return the read bytes, or null if beyond writeIndex
      */
@@ -460,6 +468,8 @@ public class ChunkFdReadWrite implements InMemoryEstimate, InSlotMetricCollector
     }
 
     /**
+     * Writes a single segment to this file descriptor.
+     *
      * @param segmentIndex      the relative segment index within this fd
      * @param bytes             the segment bytes to write
      * @param isRefreshLRUCache whether the LRU cache should be refreshed
@@ -474,6 +484,8 @@ public class ChunkFdReadWrite implements InMemoryEstimate, InSlotMetricCollector
     }
 
     /**
+     * Writes a full batch of segments to this file descriptor.
+     *
      * @param beginSegmentIndex the starting segment index
      * @param bytes             the batch bytes to write
      * @param isRefreshLRUCache whether the LRU cache should be refreshed

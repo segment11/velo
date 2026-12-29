@@ -8,6 +8,9 @@ import java.util.ArrayList;
  * Temporary class for JSON serialization of cluster metadata.
  */
 public class TmpForJson {
+    /** Creates a new JSON serialization wrapper. */
+    public TmpForJson() {
+    }
 
     /**
      * Returns the list of shards.

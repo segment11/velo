@@ -51,12 +51,25 @@ public abstract class BaseCommand {
         private final int to;
         private final int step;
 
+        /**
+         * Creates a key index range matcher.
+         *
+         * @param from start index (inclusive)
+         * @param to   end index (inclusive), or {@code -1} for unbounded
+         * @param step index stride between keys
+         */
         public FromToKeyIndex(int from, int to, int step) {
             this.from = from;
             this.to = to;
             this.step = step;
         }
 
+        /**
+         * Checks whether the given argument index holds a key.
+         *
+         * @param i the argument index
+         * @return true if index {@code i} holds a key
+         */
         public boolean isKeyBytes(int i) {
             return i >= from && (to == -1 || i <= to) && (step == 1 || (i - from) % step == 0);
         }
@@ -129,29 +142,43 @@ public abstract class BaseCommand {
     protected final boolean isXGroup;
 
     /**
-     * @return whether this command is an XGroup instance
+     * Checks whether this command is an XGroup instance.
      * <p>
      * Public, not {@code @TestOnly}: the static hand-off helpers in {@code io.velo.command} and
      * {@code MyRDBVisitorEventListener} are not {@code BaseCommand} subclasses, so JLS 6.6.2 forbids
      * {@code baseCommand.<protected member>} there.
+     *
+     * @return whether this command is an XGroup instance
      */
     public boolean isXGroup() {
         return isXGroup;
     }
 
-    /** Sets the command string. Test only. */
+    /**
+     * Sets the command string. Test only.
+     *
+     * @param cmd the command string
+     */
     @TestOnly
     public void setCmd(String cmd) {
         this.cmd = cmd;
     }
 
-    /** Sets the data array. Test only. */
+    /**
+     * Sets the data array. Test only.
+     *
+     * @param data the command data array
+     */
     @TestOnly
     public void setData(byte[][] data) {
         this.data = data;
     }
 
-    /** Sets the network socket. Test only. */
+    /**
+     * Sets the network socket. Test only.
+     *
+     * @param socket the TCP socket connection
+     */
     @TestOnly
     public void setSocket(ITcpSocket socket) {
         this.socket = socket;
@@ -210,8 +237,10 @@ public abstract class BaseCommand {
     }
 
     /**
-     * @param cmd the command string received from the client
-     * @param data the data array received from the client including command
+     * Creates a new command with the given parsed request context.
+     *
+     * @param cmd    the command string received from the client
+     * @param data   the data array received from the client including command
      * @param socket the TCP socket connection to the client
      */
     public BaseCommand(String cmd, byte[][] data, ITcpSocket socket) {
@@ -267,7 +296,11 @@ public abstract class BaseCommand {
         return aclUsers.get(authUser);
     }
 
-    /** @return the ACL user for this command's socket */
+    /**
+     * Returns the ACL user for this command's socket.
+     *
+     * @return the ACL user for this command's socket
+     */
     protected @Nullable U getAuthU() {
         return getAuthU(socket);
     }
@@ -275,7 +308,11 @@ public abstract class BaseCommand {
     /** The Zstd dictionary map singleton. */
     protected final DictMap dictMap = DictMap.getInstance();
 
-    /** @return the Zstd dictionary map singleton */
+    /**
+     * Returns the Zstd dictionary map singleton.
+     *
+     * @return the Zstd dictionary map singleton
+     */
     @TestOnly
     public DictMap getDictMap() {
         return dictMap;
@@ -284,7 +321,11 @@ public abstract class BaseCommand {
     /** The request handler that owns this command. */
     protected RequestHandler requestHandler;
 
-    /** Sets the request handler. Test only. */
+    /**
+     * Sets the request handler. Test only.
+     *
+     * @param requestHandler the request handler to bind
+     */
     @TestOnly
     public void setRequestHandler(RequestHandler requestHandler) {
         this.requestHandler = requestHandler;
@@ -296,10 +337,12 @@ public abstract class BaseCommand {
     protected byte slotWorkers;
 
     /**
-     * @return the slot number
+     * Returns the configured slot count.
      * <p>
      * Not {@code @TestOnly}: {@code MyRDBVisitorEventListener} is not a {@code BaseCommand} and must
      * read this to replace its {@code lGroup.slot(...)} calls once the command fields are gone.
+     *
+     * @return the slot number
      */
     public short getSlotNumber() {
         return slotNumber;
@@ -313,7 +356,11 @@ public abstract class BaseCommand {
     /** The max size of the train sample list before triggering dictionary training. */
     protected int trainSampleListMaxSize = 1000;
 
-    /** Sets the snowflake id generator. Test only. */
+    /**
+     * Sets the snowflake id generator. Test only.
+     *
+     * @param snowFlake the snowflake id generator
+     */
     @TestOnly
     public void setSnowFlake(SnowFlake snowFlake) {
         this.snowFlake = snowFlake;
@@ -330,12 +377,20 @@ public abstract class BaseCommand {
     /** The parsed list of slot and key hash mappings for this command's keys. */
     protected ArrayList<SlotWithKeyHash> slotWithKeyHashListParsed;
 
-    /** @return the parsed slot and key hash list */
+    /**
+     * Returns the parsed slot and key hash list.
+     *
+     * @return the parsed slot and key hash list
+     */
     public ArrayList<SlotWithKeyHash> getSlotWithKeyHashListParsed() {
         return slotWithKeyHashListParsed;
     }
 
-    /** Sets the parsed slot and key hash list. */
+    /**
+     * Sets the parsed slot and key hash list.
+     *
+     * @param slotWithKeyHashListParsed the parsed slot and key hash list
+     */
     public void setSlotWithKeyHashListParsed(ArrayList<SlotWithKeyHash> slotWithKeyHashListParsed) {
         this.slotWithKeyHashListParsed = slotWithKeyHashListParsed;
     }
@@ -346,7 +401,11 @@ public abstract class BaseCommand {
     /** Helper for big string operations without memory copy. */
     protected BigStringNoMemoryCopy bigStringNoMemoryCopy;
 
-    /** @return the big string helper, or null */
+    /**
+     * Returns the big string helper, or null.
+     *
+     * @return the big string helper, or null
+     */
     public BigStringNoMemoryCopy getBigStringNoMemoryCopy() {
         return bigStringNoMemoryCopy;
     }
@@ -362,7 +421,11 @@ public abstract class BaseCommand {
         isCrossRequestWorker = crossRequestWorker;
     }
 
-    /** Creates a mock AGroup with default worker/slot values. Test only. */
+    /**
+     * Creates a mock AGroup with default worker/slot values. Test only.
+     *
+     * @return a mock AGroup instance
+     */
     @TestOnly
     public static AGroup mockAGroup() {
         return BaseCommand.mockAGroup((byte) 0, (byte) 1, (short) 1);
@@ -456,6 +519,8 @@ public abstract class BaseCommand {
     }
 
     /**
+     * Initializes this command from the given request handler.
+     *
      * @param requestHandler the RequestHandler object associated with this BaseCommand object
      * @return the BaseCommand object itself
      */
@@ -483,8 +548,10 @@ public abstract class BaseCommand {
      */
 
     /**
-     * @param cmd the command string
-     * @param data the data array
+     * Parses the target slots and key hashes for the command.
+     *
+     * @param cmd        the command string
+     * @param data       the data array
      * @param slotNumber the slot number
      * @return the list of SlotWithKeyHash objects representing the parsed slots
      */
@@ -508,6 +575,11 @@ public abstract class BaseCommand {
      */
     @TestOnly
     public interface DataArrayReplacer {
+        /**
+         * Replaces or mutates the parsed command data array.
+         *
+         * @param data the parsed command data array
+         */
         void replace(byte[][] data);
     }
 
@@ -615,11 +687,13 @@ public abstract class BaseCommand {
     protected static final Logger log = LoggerFactory.getLogger(BaseCommand.class);
 
     /**
-     * @param slot the internal slot index used for sharding
+     * Holds precomputed slot, bucket, and hash positioning for a key.
+     *
+     * @param slot         the internal slot index used for sharding
      * @param toClientSlot the slot index exposed to Redis clients when cluster enabled
-     * @param bucketIndex the bucket index within the slot
-     * @param keyHash the main 64-bit hash of the key
-     * @param rawKey the original key string
+     * @param bucketIndex  the bucket index within the slot
+     * @param keyHash      the main 64-bit hash of the key
+     * @param rawKey       the original key string
      */
     public record SlotWithKeyHash(short slot, short toClientSlot, int bucketIndex,
                                   long keyHash, String rawKey) {
@@ -634,16 +708,33 @@ public abstract class BaseCommand {
                     '}';
         }
 
+        /** Sentinel value indicating that no client-facing cluster slot is set. */
         public static final short IGNORE_TO_CLIENT_SLOT = -1;
 
+        /**
+         * Creates a positioning record without a client-facing cluster slot.
+         *
+         * @param slot        the internal slot index
+         * @param bucketIndex the bucket index within the slot
+         * @param keyHash     the main 64-bit hash of the key
+         * @param rawKey      the original key string
+         */
         public SlotWithKeyHash(short slot, int bucketIndex, long keyHash, String rawKey) {
             this(slot, IGNORE_TO_CLIENT_SLOT, bucketIndex, keyHash, rawKey);
         }
 
+        /**
+         * Creates a positioning record without a client-facing slot or raw key string.
+         *
+         * @param slot        the internal slot index
+         * @param bucketIndex the bucket index within the slot
+         * @param keyHash     the main 64-bit hash of the key
+         */
         public SlotWithKeyHash(short slot, int bucketIndex, long keyHash) {
             this(slot, IGNORE_TO_CLIENT_SLOT, bucketIndex, keyHash, null);
         }
 
+        /** Sentinel positioning record pointing to slot 0. */
         public static final SlotWithKeyHash TO_FIX_FIRST_SLOT = new SlotWithKeyHash((short) 0, 0, 0L, null);
     }
 
@@ -680,8 +771,10 @@ public abstract class BaseCommand {
     }
 
     /**
-     * @param keyBytes the key bytes
-     * @param key the original key string
+     * Computes full slot and hash positioning for a key.
+     *
+     * @param keyBytes   the key bytes
+     * @param key        the original key string
      * @param slotNumber the total number of slots in the velo running instance
      * @return the SlotWithKeyHash containing full positioning information
      */
@@ -718,7 +811,9 @@ public abstract class BaseCommand {
     }
 
     /**
-     * @param key the key
+     * Computes full slot and hash positioning for a string key.
+     *
+     * @param key        the key
      * @param slotNumber the total number of slots in the velo running instance
      * @return the SlotWithKeyHash containing full positioning information
      */
@@ -729,7 +824,9 @@ public abstract class BaseCommand {
     }
 
     /**
-     * @param keyBytes the key bytes
+     * Computes full slot and hash positioning for a byte-array key.
+     *
+     * @param keyBytes   the key bytes
      * @param slotNumber the total number of slots in the velo running instance
      * @return the SlotWithKeyHash containing full positioning information
      */
@@ -740,7 +837,9 @@ public abstract class BaseCommand {
     }
 
     /**
-     * @param keyHash the key hash
+     * Calculates the slot index from a precomputed key hash.
+     *
+     * @param keyHash    the key hash
      * @param slotNumber the total number of slots in the velo running instance
      * @return the slot index
      */
@@ -756,6 +855,8 @@ public abstract class BaseCommand {
     }
 
     /**
+     * Computes full slot and hash positioning for a string key using this command's slot count.
+     *
      * @param key the key
      * @return the SlotWithKeyHash containing key hash information
      */
@@ -766,18 +867,24 @@ public abstract class BaseCommand {
     // for mock test
     private ByPassGetSet byPassGetSet;
 
-    /** Sets the in-memory bypass get/set helper used for mock tests. Test only. */
+    /**
+     * Sets the in-memory bypass get/set helper used for mock tests. Test only.
+     *
+     * @param byPassGetSet the bypass helper, or null to disable
+     */
     @TestOnly
     public void setByPassGetSet(ByPassGetSet byPassGetSet) {
         this.byPassGetSet = byPassGetSet;
     }
 
     /**
-     * @return the in-memory bypass get/set helper, or null
+     * Returns the in-memory bypass get/set helper, or null.
      * <p>
      * Public and final, not {@code @TestOnly}: production lambdas in the migration tasks call it, and
      * the static helpers in {@code io.velo.command} cannot reach a private / protected field of a
      * {@code BaseCommand} parameter.
+     *
+     * @return the in-memory bypass get/set helper, or null
      */
     public final ByPassGetSet getByPassGetSet() {
         return byPassGetSet;
@@ -1018,8 +1125,10 @@ public abstract class BaseCommand {
     }
 
     /**
-     * @param slotWithKeyHash the precomputed slot and hash information
-     * @param expectTypeString whether to expect the CompressedValue to be a string type or ignore
+     * Gets value bytes from a key, optionally enforcing expected type constraints.
+     *
+     * @param slotWithKeyHash   the precomputed slot and hash information
+     * @param expectTypeString  whether to expect the CompressedValue to be a string type or ignore
      * @param expectSpTypeArray the expected CompressedValue special type array
      * @return the value bytes, or null if not found
      */
@@ -1029,7 +1138,9 @@ public abstract class BaseCommand {
     }
 
     /**
-     * @param value the number value
+     * Stores a numeric value with no expiration.
+     *
+     * @param value                the number value
      * @param slotWithKeyHashReuse the precomputed slot and hash information
      */
     public void setNumber(Number value, SlotWithKeyHash slotWithKeyHashReuse) {
@@ -1037,9 +1148,11 @@ public abstract class BaseCommand {
     }
 
     /**
-     * @param value the number value
+     * Stores a numeric value with the given expiration time.
+     *
+     * @param value                the number value
      * @param slotWithKeyHashReuse the precomputed slot and hash information
-     * @param expireAt the expiration time
+     * @param expireAt             the expiration time
      */
     public void setNumber(Number value, SlotWithKeyHash slotWithKeyHashReuse, long expireAt) {
         recordWrite(slotWithKeyHashReuse.slot(), ShardStorage.setNumber(shardContext(slotWithKeyHashReuse.slot()),
@@ -1069,7 +1182,9 @@ public abstract class BaseCommand {
     }
 
     /**
-     * @param valueBytes the value bytes
+     * Stores value bytes for a key with no dictionary and no expiration.
+     *
+     * @param valueBytes           the value bytes
      * @param slotWithKeyHashReuse the precomputed slot and hash information
      */
     public void set(byte[] valueBytes, @NotNull SlotWithKeyHash slotWithKeyHashReuse) {
@@ -1077,31 +1192,37 @@ public abstract class BaseCommand {
     }
 
     /**
-     * @param valueBytes the value bytes
+     * Stores value bytes for a key with the given special type and no expiration.
+     *
+     * @param valueBytes      the value bytes
      * @param slotWithKeyHash the precomputed slot and hash information
-     * @param spType the CompressedValue special type
+     * @param spType          the CompressedValue special type
      */
     public void set(byte[] valueBytes, @NotNull SlotWithKeyHash slotWithKeyHash, int spType) {
         set(valueBytes, slotWithKeyHash, spType, CompressedValue.NO_EXPIRE);
     }
 
     /**
-     * @param valueBytes the value bytes
+     * Stores value bytes for a key with the given special type and expiration time.
+     *
+     * @param valueBytes      the value bytes
      * @param slotWithKeyHash the precomputed slot and hash information
-     * @param spType the CompressedValue special type
-     * @param expireAt the expiration time
+     * @param spType          the CompressedValue special type
+     * @param expireAt        the expiration time
      */
     public void set(byte[] valueBytes, @NotNull SlotWithKeyHash slotWithKeyHash, int spType, long expireAt) {
         set(valueBytes, slotWithKeyHash, spType, expireAt, false);
     }
 
     /**
-     * @param valueBytes the value bytes
+     * Stores value bytes for a key with optional readonly bypass.
+     *
+     * @param valueBytes      the value bytes
      * @param slotWithKeyHash the precomputed slot and hash information
-     * @param spType the CompressedValue special type
-     * @param expireAt the expiration time
-     * @param ignoreReadonly when true, bypass the slot readonly gate (for replication applies writing to a
-     *                       readonly slave/migrating slot)
+     * @param spType          the CompressedValue special type
+     * @param expireAt        the expiration time
+     * @param ignoreReadonly  when true, bypass the slot readonly gate (for replication applies writing to a
+     *                        readonly slave/migrating slot)
      */
     public void set(byte[] valueBytes, @NotNull SlotWithKeyHash slotWithKeyHash, int spType, long expireAt, boolean ignoreReadonly) {
         recordWrite(slotWithKeyHash.slot(), ShardStorage.set(shardContext(slotWithKeyHash.slot), shardOpts(),
@@ -1109,17 +1230,24 @@ public abstract class BaseCommand {
     }
 
     /**
-     * @param slot the target slot number
+     * Writes a {@link CompressedValue} directly to the given slot.
+     *
+     * @param slot            the target slot number
      * @param slotWithKeyHash the precomputed slot and hash information
-     * @param cv the CompressedValue to store
+     * @param cv              the CompressedValue to store
      */
     protected void putToOneSlot(short slot, @NotNull SlotWithKeyHash slotWithKeyHash, CompressedValue cv) {
         putToOneSlot(slot, slotWithKeyHash, cv, false);
     }
 
     /**
-     * @param ignoreReadonly when true, bypass the slot readonly gate (used by replication applies that
-     *                       write to a readonly slave/migrating slot, e.g. big-string exists-phase bookkeeping)
+     * Writes a {@link CompressedValue} directly to the given slot with optional readonly bypass.
+     *
+     * @param slot            the target slot number
+     * @param slotWithKeyHash the precomputed slot and hash information
+     * @param cv              the CompressedValue to store
+     * @param ignoreReadonly  when true, bypass the slot readonly gate (used by replication applies that
+     *                        write to a readonly slave/migrating slot, e.g. big-string exists-phase bookkeeping)
      */
     protected void putToOneSlot(short slot, @NotNull SlotWithKeyHash slotWithKeyHash, CompressedValue cv, boolean ignoreReadonly) {
         recordWrite(slot, ShardStorage.putToOneSlot(shardContext(slot), shardOpts(), slot, slotWithKeyHash, cv,

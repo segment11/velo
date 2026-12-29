@@ -38,6 +38,8 @@ public class ValkeyRawConfSupport {
 
     /**
      * Loads the configuration settings from the Valkey configuration file.
+     *
+     * @throws IOException if an I/O error occurs while reading the configuration file
      */
     public static void load() throws IOException {
         var file = Paths.get(VALKEY_CONF_FILENAME).toFile();

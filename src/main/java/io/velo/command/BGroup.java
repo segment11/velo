@@ -226,6 +226,8 @@ public class BGroup extends BaseCommand {
     }
 
     /**
+     * Creates a new B-group command handler.
+     *
      * @param cmd    the command string
      * @param data   the data array
      * @param socket the TCP socket

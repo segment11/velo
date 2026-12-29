@@ -12,6 +12,10 @@ import java.util.HashMap;
  */
 @TestOnly
 public class InMemoryGetSet implements ByPassGetSet {
+    /** Creates a new in-memory bypass get/set helper. */
+    public InMemoryGetSet() {
+    }
+
     /** Storage map for compressed values. */
     private final HashMap<String, CompressedValue> map = new HashMap<>();
 

@@ -2,6 +2,13 @@ package io.velo.persist;
 
 /**
  * Cursor for scanning keys across WAL groups and buckets.
+ *
+ * @param slot                the slot index
+ * @param walGroupIndex       the WAL group index within the slot
+ * @param walSkipCount        the number of entries skipped in the current WAL group
+ * @param keyBucketsSkipCount the number of entries skipped in the current key bucket
+ * @param splitIndex          the split index within the current key bucket
+ * @param bucketIndex         the bucket index within the current WAL group
  */
 public record ScanCursor(short slot, int walGroupIndex, short walSkipCount, short keyBucketsSkipCount,
                          byte splitIndex, byte bucketIndex) {

@@ -79,6 +79,8 @@ public class LocalPersist implements NeedCleanUp {
     private static final LocalPersist instance = new LocalPersist();
 
     /**
+     * Returns the singleton {@code LocalPersist} instance.
+     *
      * @return the singleton instance
      */
     public static LocalPersist getInstance() {
@@ -116,6 +118,8 @@ public class LocalPersist implements NeedCleanUp {
     private volatile TaskRunnable[] slotTaskRunnables;
 
     /**
+     * Returns the backing array of slots.
+     *
      * @return the array of OneSlot instances
      */
     public OneSlot[] oneSlots() {
@@ -123,6 +127,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Returns the slot at the specified index.
+     *
      * @param slot the index of the slot to retrieve
      * @return the OneSlot instance at the specified index
      */
@@ -131,6 +137,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Returns whether the slot at the given index has been initialized.
+     *
      * @param slot the slot index
      * @return true if the OneSlot at the given index has been constructed (non-null)
      */
@@ -139,6 +147,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Returns the slot numbers of all currently initialized slots.
+     *
      * @return a snapshot list of the slot numbers of all currently constructed (non-null) OneSlot instances
      */
     public List<Short> initializedSlotNumbers() {
@@ -155,6 +165,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Returns all currently initialized slot instances.
+     *
      * @return a snapshot list of all currently constructed (non-null) OneSlot instances
      */
     public ArrayList<OneSlot> initializedOneSlots() {
@@ -309,6 +321,8 @@ public class LocalPersist implements NeedCleanUp {
 
 
     /**
+     * Adds a slot bound to the given event loop. Test only.
+     *
      * @param slot      the index of the slot to add
      * @param eventloop the Eventloop instance associated with the new slot
      */
@@ -337,6 +351,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Adds a bare slot instance at the given index. Test only.
+     *
      * @param slot the index of the slot to add
      */
     @TestOnly
@@ -359,6 +375,8 @@ public class LocalPersist implements NeedCleanUp {
     private Config persistConfig;
 
     /**
+     * Returns the persistence root directory.
+     *
      * @return the persistence root directory, or {@code null} if not initialized
      */
     public File getPersistDir() {
@@ -371,6 +389,8 @@ public class LocalPersist implements NeedCleanUp {
             new ReplFlowMonitor(() -> ConfForSlot.global.confRepl.maxReplTransferBytesPerSecond);
 
     /**
+     * Returns the node-wide replication bandwidth monitor and rate limiter.
+     *
      * @return node-wide replication bandwidth monitor and rate limiter
      */
     public ReplFlowMonitor getReplFlowMonitor() {
@@ -378,6 +398,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Returns the durable node role-transition store.
+     *
      * @return durable node role-transition store
      */
     public RoleTransitionState.Store getRoleTransitionStore() {
@@ -385,6 +407,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Returns whether a node-level role transition currently fences client writes.
+     *
      * @return true when a node-level role transition currently fences client writes
      */
     public boolean isRoleTransitionWriteFenced() {
@@ -392,6 +416,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Enables or clears the node-level role-transition write fence.
+     *
      * @param roleTransitionWriteFenced true to fence client writes across every initialized slot
      */
     public void setRoleTransitionWriteFenced(boolean roleTransitionWriteFenced) {
@@ -399,6 +425,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Initializes local slots using {@code netWorkers} as the snowflake worker count.
+     *
      * @param netWorkers    the number of network workers
      * @param slotNumber    the number of slots to initialize
      * @param snowFlakes    the array of SnowFlake instances for generating unique identifiers
@@ -414,6 +442,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Initializes local slots, cluster metadata, and role-transition state from disk.
+     *
      * @param netWorkers              the number of network workers
      * @param slotNumber              the number of slots to initialize
      * @param snowFlakes              the array of SnowFlake instances, one per slot worker
@@ -595,6 +625,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Reloads WAL files lazily for all initialized slots.
+     *
      * @return true if all WAL reads were successful, false otherwise
      */
     public boolean walLazyRead() {
@@ -614,6 +646,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Runs startup integrity checks across all initialized slots.
+     *
      * @return true if all slot init check ok, false otherwise
      */
     public boolean initCheck() {
@@ -633,6 +667,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Warms up key-bucket caches across all initialized slots.
+     *
      * @return true if warm up was successful for all slots, false otherwise
      */
     public boolean warmUp() {
@@ -669,6 +705,8 @@ public class LocalPersist implements NeedCleanUp {
     private boolean isHashSaveMemberTogether;
 
     /**
+     * Returns whether hash members are stored together.
+     *
      * @return true if hash saving is set to save members together, false otherwise
      */
     public boolean getIsHashSaveMemberTogether() {
@@ -676,6 +714,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Sets whether hash members are stored together. Test only.
+     *
      * @param hashSaveMemberTogether the flag value to set
      */
     @TestOnly
@@ -686,6 +726,8 @@ public class LocalPersist implements NeedCleanUp {
     private boolean isDebugMode = false;
 
     /**
+     * Returns whether debug mode is enabled.
+     *
      * @return true if in debug mode, false otherwise
      */
     public boolean isDebugMode() {
@@ -715,6 +757,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Returns the first slot owned by the current thread.
+     *
      * @return the first OneSlot associated with the current thread
      * @throws IllegalStateException if no slot is associated with the current thread
      */
@@ -743,6 +787,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Returns the first slot assigned to handle client requests.
+     *
      * @return the first OneSlot to handle client requests, or null if not found
      */
     public @Nullable OneSlot firstOneSlot() {
@@ -814,12 +860,19 @@ public class LocalPersist implements NeedCleanUp {
 
     private IndexHandlerPool indexHandlerPool;
 
+    /**
+     * Sets the index handler pool. Test only.
+     *
+     * @param indexHandlerPool the index handler pool
+     */
     @TestOnly
     public void setIndexHandlerPool(IndexHandlerPool indexHandlerPool) {
         this.indexHandlerPool = indexHandlerPool;
     }
 
     /**
+     * Returns the index handler pool.
+     *
      * @return the IndexHandlerPool instance
      */
     public IndexHandlerPool getIndexHandlerPool() {
@@ -827,6 +880,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Starts the index handler pool if it has not been started yet.
+     *
      * @throws IOException if an I/O error occurs during startup
      */
     public void startIndexHandlerPool() throws IOException {
@@ -840,6 +895,8 @@ public class LocalPersist implements NeedCleanUp {
     private MultiShard multiShard;
 
     /**
+     * Returns the multi-shard cluster metadata service.
+     *
      * @return the MultiShard instance
      */
     public MultiShard getMultiShard() {
@@ -859,6 +916,8 @@ public class LocalPersist implements NeedCleanUp {
     private SocketInspector socketInspector;
 
     /**
+     * Returns the socket inspector.
+     *
      * @return the SocketInspector instance
      */
     public SocketInspector getSocketInspector() {
@@ -866,6 +925,8 @@ public class LocalPersist implements NeedCleanUp {
     }
 
     /**
+     * Sets the socket inspector.
+     *
      * @param socketInspector the SocketInspector instance to set
      */
     public void setSocketInspector(@Nullable SocketInspector socketInspector) {

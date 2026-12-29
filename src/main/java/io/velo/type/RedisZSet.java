@@ -15,6 +15,10 @@ import java.util.TreeSet;
  * Sorted set with Zstd compression support.
  */
 public class RedisZSet {
+    /** Creates a new empty RedisZSet. */
+    public RedisZSet() {
+    }
+
     /**
      * Maximum number of members a sorted set can hold (4096).
      * <p>
@@ -53,6 +57,8 @@ public class RedisZSet {
         private final String member;
 
         /**
+         * Creates a new score-value pair.
+         *
          * @param score  the score
          * @param member the member
          */
@@ -63,12 +69,18 @@ public class RedisZSet {
 
         private int initRank = 0;
 
-        /** @return initial rank */
+        /**
+         * Returns the initial rank.
+         *
+         * @return initial rank
+         */
         public int getInitRank() {
             return initRank;
         }
 
         /**
+         * Sets the initial rank.
+         *
          * @param initRank the initial rank to set
          */
         public void setInitRank(int initRank) {
@@ -78,24 +90,36 @@ public class RedisZSet {
         /** Whether already weighted. */
         public boolean isAlreadyWeighted = false;
 
-        /** @return the score */
+        /**
+         * Returns the score.
+         *
+         * @return the score
+         */
         public double score() {
             return score;
         }
 
         /**
+         * Sets the score.
+         *
          * @param score the score to set
          */
         public void score(double score) {
             this.score = score;
         }
 
-        /** @return the member */
+        /**
+         * Returns the member.
+         *
+         * @return the member
+         */
         public String member() {
             return member;
         }
 
         /**
+         * Compares this score-value pair by score, then lexicographically by member.
+         *
          * @param o the other ScoreValue to compare
          * @return comparison result
          */
@@ -116,6 +140,8 @@ public class RedisZSet {
         }
 
         /**
+         * Returns the encoded byte length of this score-value pair.
+         *
          * @return length in bytes (8 for score + key bytes length)
          */
         public int length() {
@@ -127,17 +153,27 @@ public class RedisZSet {
 
     private final TreeMap<String, ScoreValue> memberMap = new TreeMap<>();
 
-    /** @return internal sorted set of score-value pairs */
+    /**
+     * Returns the internal sorted set of score-value pairs.
+     *
+     * @return internal sorted set of score-value pairs
+     */
     public TreeSet<ScoreValue> getSet() {
         return set;
     }
 
-    /** @return internal map of members to score-value pairs */
+    /**
+     * Returns the internal map of members to score-value pairs.
+     *
+     * @return internal map of members to score-value pairs
+     */
     public TreeMap<String, ScoreValue> getMemberMap() {
         return memberMap;
     }
 
     /**
+     * Returns all score-value pairs whose score falls within the specified range.
+     *
      * @param min          minimum score
      * @param minInclusive whether minimum is inclusive
      * @param max          maximum score
@@ -171,6 +207,8 @@ public class RedisZSet {
     }
 
     /**
+     * Returns all entries whose member falls within the specified lexicographical range.
+     *
      * @param min          minimum member
      * @param minInclusive whether minimum is inclusive
      * @param max          maximum member
@@ -195,17 +233,27 @@ public class RedisZSet {
         return new TreeMap<>(subMap);
     }
 
-    /** @return number of score-value pairs */
+    /**
+     * Returns the number of score-value pairs.
+     *
+     * @return number of score-value pairs
+     */
     public int size() {
         return memberMap.size();
     }
 
-    /** @return true if empty */
+    /**
+     * Checks whether this sorted set is empty.
+     *
+     * @return true if empty
+     */
     public boolean isEmpty() {
         return memberMap.isEmpty();
     }
 
     /**
+     * Checks whether the given member exists in this sorted set.
+     *
      * @param member the member to check
      * @return true if contained
      */
@@ -214,6 +262,8 @@ public class RedisZSet {
     }
 
     /**
+     * Removes the given member from this sorted set.
+     *
      * @param member the member to remove
      * @return true if removed
      */
@@ -233,6 +283,8 @@ public class RedisZSet {
     }
 
     /**
+     * Removes and returns the score-value pair with the lowest score.
+     *
      * @return score-value pair with lowest score or null if empty
      */
     public ScoreValue pollFirst() {
@@ -245,6 +297,8 @@ public class RedisZSet {
     }
 
     /**
+     * Removes and returns the score-value pair with the highest score.
+     *
      * @return score-value pair with highest score or null if empty
      */
     public ScoreValue pollLast() {
@@ -257,6 +311,8 @@ public class RedisZSet {
     }
 
     /**
+     * Adds or updates a member with the given score.
+     *
      * @param score  the score
      * @param member the member
      * @return true if added
@@ -266,6 +322,8 @@ public class RedisZSet {
     }
 
     /**
+     * Adds a member with the given score and options.
+     *
      * @param score             the score
      * @param member            the member
      * @param overwrite         whether to overwrite existing
@@ -290,6 +348,8 @@ public class RedisZSet {
     }
 
     /**
+     * Returns the score-value pair for the given member.
+     *
      * @param member the member to retrieve
      * @return score-value pair or null if not found
      */
@@ -298,6 +358,8 @@ public class RedisZSet {
     }
 
     /**
+     * Encodes this sorted set without compression.
+     *
      * @return encoded byte array without compression
      */
     public byte[] encodeButDoNotCompress() {
@@ -305,6 +367,8 @@ public class RedisZSet {
     }
 
     /**
+     * Encodes and compresses this sorted set using the default Zstd dictionary.
+     *
      * @return encoded and compressed byte array
      */
     public byte[] encode() {
@@ -312,6 +376,8 @@ public class RedisZSet {
     }
 
     /**
+     * Encodes this sorted set, optionally compressing with the given dictionary.
+     *
      * @param dict compression dictionary or null
      * @return encoded byte array, possibly compressed
      */
@@ -347,6 +413,8 @@ public class RedisZSet {
     }
 
     /**
+     * Reads the member count from the encoded header without decoding the body.
+     *
      * @param data the encoded byte array
      * @return size without decoding entire array
      */
@@ -356,6 +424,8 @@ public class RedisZSet {
     }
 
     /**
+     * Decodes a RedisZSet from a byte array with CRC32 verification enabled.
+     *
      * @param data the byte array to decode
      * @return decoded RedisZSet
      */
@@ -364,6 +434,8 @@ public class RedisZSet {
     }
 
     /**
+     * Decodes a RedisZSet from a byte array.
+     *
      * @param data         the byte array to decode
      * @param doCheckCrc32 whether to check CRC32
      * @return decoded RedisZSet
@@ -405,6 +477,8 @@ public class RedisZSet {
      */
     public interface IterateCallback {
         /**
+         * Handles a single member entry during iteration.
+         *
          * @param memberBytes the member bytes
          * @param score       the score
          * @param rank        the rank
@@ -414,6 +488,8 @@ public class RedisZSet {
     }
 
     /**
+     * Iterates over encoded sorted set members without materializing a RedisZSet instance.
+     *
      * @param data         the byte array to iterate
      * @param doCheckCrc32 whether to check CRC32
      * @param callback     callback for each member

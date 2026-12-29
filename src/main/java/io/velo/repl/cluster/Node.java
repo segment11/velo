@@ -10,6 +10,10 @@ import org.jetbrains.annotations.Nullable;
  * Represents a node in the cluster.
  */
 public class Node {
+    /** Creates a new cluster node descriptor. */
+    public Node() {
+    }
+
     /**
      * Returns whether this node is a master.
      *

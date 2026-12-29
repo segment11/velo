@@ -5,6 +5,8 @@ package io.velo.acl;
  */
 public class AclInvalidRuleException extends RuntimeException {
     /**
+     * Creates a new exception with the given detail message.
+     *
      * @param message the detail message describing the invalid rule
      */
     public AclInvalidRuleException(String message) {

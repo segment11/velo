@@ -859,6 +859,8 @@ public class DownstreamRegistry implements NeedCleanUp {
     }
 
     /**
+     * Returns the number of registered ack and close listeners.
+     *
      * @return the number of registered ack and close listeners — the event-driven {@code WAIT} waiters this
      * slot still carries
      */
@@ -868,6 +870,8 @@ public class DownstreamRegistry implements NeedCleanUp {
     }
 
     /**
+     * Returns how many listener cancellations were seen from a thread other than the slot's owner.
+     *
      * @return how many listener cancellations were seen from a thread other than the slot's owner
      */
     @TestOnly

@@ -47,27 +47,47 @@ public record ShardContext(@Nullable OneSlot slot, @Nullable ShardOwner owner, S
         return new ShardContext(slot, slot.owner(), services);
     }
 
-    /** @return the resolved sequence generator */
+    /**
+     * Returns the resolved sequence generator.
+     *
+     * @return the resolved sequence generator
+     */
     public SnowFlake snowFlake() {
         return services.snowFlake();
     }
 
-    /** @return the resolved compression statistics collector */
+    /**
+     * Returns the resolved compression statistics collector.
+     *
+     * @return the resolved compression statistics collector
+     */
     public CompressStats compressStats() {
         return services.compressStats();
     }
 
-    /** @return the resolved dictionary training job */
+    /**
+     * Returns the resolved dictionary training job.
+     *
+     * @return the resolved dictionary training job
+     */
     public TrainSampleJob trainSampleJob() {
         return services.trainSampleJob();
     }
 
-    /** @return the resolved sample list */
+    /**
+     * Returns the resolved sample list.
+     *
+     * @return the resolved sample list
+     */
     public List<TrainSampleJob.TrainSampleKV> sampleToTrainList() {
         return services.sampleToTrainList();
     }
 
-    /** @return the resolved max sample list size */
+    /**
+     * Returns the resolved max sample list size.
+     *
+     * @return the resolved max sample list size
+     */
     public int trainSampleListMaxSize() {
         return services.trainSampleListMaxSize();
     }

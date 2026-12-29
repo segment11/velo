@@ -11,6 +11,9 @@ import java.util.Map;
  * HTTP header and body parser for incoming requests.
  */
 public class HttpHeaderBody {
+    /** Creates a new HTTP header and body parser. */
+    public HttpHeaderBody() {}
+
     static final byte[] GET = "GET".getBytes();
     static final byte[] POST = "POST".getBytes();
     static final byte[] PUT = "PUT".getBytes();
@@ -84,39 +87,65 @@ public class HttpHeaderBody {
         body = null;
     }
 
-    /** The parsed HTTP action (e.g., "GET", "POST"). */
+    /**
+     * Returns the parsed HTTP request line (e.g., {@code "GET / HTTP/1.1"}).
+     *
+     * @return the parsed HTTP action line
+     */
     public String action() {
         return action;
     }
 
-    /** The parsed HTTP request method (e.g., "GET", "POST"). */
+    /**
+     * Returns the parsed HTTP request method (e.g., {@code "GET"}, {@code "POST"}).
+     *
+     * @return the parsed HTTP request method
+     */
     public String requestType() {
         return requestType;
     }
 
-    /** The parsed HTTP version (e.g., "HTTP/1.1"). */
+    /**
+     * Returns the parsed HTTP version (e.g., {@code "HTTP/1.1"}).
+     *
+     * @return the parsed HTTP version
+     */
     public String httpVersion() {
         return httpVersion;
     }
 
-    /** The parsed URL from the HTTP request. */
+    /**
+     * Returns the parsed URL from the HTTP request.
+     *
+     * @return the parsed URL
+     */
     public String url() {
         return url;
     }
 
-    /** True if the request has been fully parsed. */
+    /**
+     * Checks whether the HTTP request has been fully parsed.
+     *
+     * @return {@code true} if the request has been fully parsed
+     */
     public boolean isFullyRead() {
         return isFullyRead;
     }
 
-    /** All HTTP headers from the request. */
+    /**
+     * Returns all HTTP headers from the request.
+     *
+     * @return map of HTTP header names to values
+     */
     public Map<String, String> headers() {
         return headers;
     }
 
     /**
+     * Looks up an HTTP header value by name (case-insensitive fallback).
+     *
      * @param name the header name
-     * @return the header value, or null if not found
+     * @return the header value, or {@code null} if not found
      */
     public String header(String name) {
         var exact = headers.get(name);
@@ -133,6 +162,8 @@ public class HttpHeaderBody {
     }
 
     /**
+     * Returns the parsed {@code Content-Length} header value.
+     *
      * @return the content length from the request headers
      */
     public int contentLength() {
@@ -157,12 +188,18 @@ public class HttpHeaderBody {
         return contentLengthCache;
     }
 
-    /** The request body as a byte array. */
+    /**
+     * Returns the request body bytes.
+     *
+     * @return the request body as a byte array, or {@code null} if empty
+     */
     public byte[] body() {
         return body;
     }
 
     /**
+     * Feeds the entire byte array into the parser.
+     *
      * @param data the byte data to feed
      */
     public void feed(byte[] data) {
@@ -170,6 +207,8 @@ public class HttpHeaderBody {
     }
 
     /**
+     * Feeds a slice of the given byte array into the parser.
+     *
      * @param data   the byte data to feed
      * @param count  the number of bytes to feed
      * @param offset the offset in the byte array to start feeding from
@@ -179,6 +218,8 @@ public class HttpHeaderBody {
     }
 
     /**
+     * Feeds a slice of the given Netty {@link ByteBuf} into the parser.
+     *
      * @param nettyBuf the ByteBuf containing the byte data
      * @param count    the number of bytes to feed
      * @param offset   the offset in the ByteBuf to start feeding from

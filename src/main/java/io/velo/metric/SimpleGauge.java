@@ -21,6 +21,8 @@ public class SimpleGauge extends Collector {
     }
 
     /**
+     * Holds a gauge value along with its label values.
+     *
      * @param value       the gauge value
      * @param labelValues the label values for this gauge
      */
@@ -32,6 +34,8 @@ public class SimpleGauge extends Collector {
      */
     public interface RawGetter {
         /**
+         * Returns the current gauge values keyed by metric name.
+         *
          * @return a map of gauge names to their values and labels
          */
         Map<String, ValueWithLabelValues> get();
@@ -40,6 +44,8 @@ public class SimpleGauge extends Collector {
     private final CopyOnWriteArrayList<RawGetter> rawGetterList = new CopyOnWriteArrayList<>();
 
     /**
+     * Returns the list of registered raw getters. Testing only.
+     *
      * @return the list of raw getters (testing only)
      */
     @TestOnly
@@ -48,7 +54,10 @@ public class SimpleGauge extends Collector {
     }
 
     /**
+     * Registers a raw getter and returns a callback to remove it.
+     *
      * @param rawGetter the raw getter to add
+     * @return a runnable that unregisters the raw getter
      */
     public Runnable addRawGetter(RawGetter rawGetter) {
         rawGetterList.add(rawGetter);

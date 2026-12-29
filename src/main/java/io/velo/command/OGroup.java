@@ -13,6 +13,8 @@ import java.util.ArrayList;
  */
 public class OGroup extends BaseCommand {
     /**
+     * Creates a new O-group command handler.
+     *
      * @param cmd    the command string
      * @param data   the data array
      * @param socket the TCP socket

@@ -18,6 +18,10 @@ import io.velo.type.encode.ZipList;
  * Parses Redis RDB format byte buffers and serializes data to RDB format.
  */
 public class RDBParser {
+    /** Creates a new RDB parser. */
+    public RDBParser() {
+    }
+
     // Redis RDB type constants
     /** Minimum RDB version supported for parsing. */
     public static final short RDB_MIN_VERSION = 6;

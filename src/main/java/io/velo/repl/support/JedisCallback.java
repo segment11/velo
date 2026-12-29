@@ -9,6 +9,8 @@ import redis.clients.jedis.Jedis;
  */
 public interface JedisCallback<R> {
     /**
+     * Executes the callback using the provided Jedis client.
+     *
      * @param jedis the Jedis client
      * @return the result of the operation
      */

@@ -62,6 +62,8 @@ public class MultiBulkReply implements Reply {
     private final boolean isSet;
 
     /**
+     * Returns the replies contained in this multi-bulk reply.
+     *
      * @return the replies contained in this multi-bulk reply
      */
     public Reply[] getReplies() {
@@ -69,6 +71,8 @@ public class MultiBulkReply implements Reply {
     }
 
     /**
+     * Creates a multi-bulk reply with optional map or set encoding.
+     *
      * @param replies the replies to contain
      * @param isMap   true if this is a map reply
      * @param isSet   true if this is a set reply
@@ -82,6 +86,8 @@ public class MultiBulkReply implements Reply {
     }
 
     /**
+     * Creates an array multi-bulk reply.
+     *
      * @param replies the replies to contain
      */
     public MultiBulkReply(Reply[] replies) {

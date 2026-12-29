@@ -120,9 +120,11 @@ public class MetaChunkSegmentFlagSeq implements InMemoryEstimate, NeedCleanUp, I
     }
 
     /**
+     * Creates or loads the chunk segment flag and sequence metadata file for a slot.
+     *
      * @param slot    slot index
      * @param slotDir directory of the slot
-     * @throws IOException If an I/O error occurs during file operations
+     * @throws IOException if an I/O error occurs during file operations
      */
     public MetaChunkSegmentFlagSeq(short slot, @NotNull File slotDir) throws IOException {
         this.slot = slot;
@@ -420,9 +422,11 @@ public class MetaChunkSegmentFlagSeq implements InMemoryEstimate, NeedCleanUp, I
     byte splitMarkedRunForPreRead = PRE_READ_WHOLE_MARKED_RUN;
 
     /**
+     * Records a persisted segment run marker for the target WAL group.
+     *
      * @param walGroupIndex     the wal group index
      * @param beginSegmentIndex the begin segment index
-     * @param segmentCount      Persisted segment count
+     * @param segmentCount      persisted segment count
      */
     public void markPersistedSegmentIndexToTargetWalGroup(int walGroupIndex, int beginSegmentIndex, short segmentCount) {
         var beginSegmentIndexMoveIndex = beginSegmentIndexMoveIndexGroupByWalGroupIndex[walGroupIndex];
@@ -507,6 +511,8 @@ public class MetaChunkSegmentFlagSeq implements InMemoryEstimate, NeedCleanUp, I
     }
 
     /**
+     * Commits a merged segment range by clearing or shrinking its marker entry.
+     *
      * @param walGroupIndex      the wal group index
      * @param mergedSegmentIndex the start segment index of the merged range
      * @param mergedSegmentCount the number of segments that were merged
@@ -568,6 +574,8 @@ public class MetaChunkSegmentFlagSeq implements InMemoryEstimate, NeedCleanUp, I
      */
     public interface IterateCallBack {
         /**
+         * Processes one segment's metadata entry during iteration.
+         *
          * @param segmentIndex  the segment index
          * @param flagByte      the flag byte
          * @param segmentSeq    the segment sequence
@@ -578,6 +586,8 @@ public class MetaChunkSegmentFlagSeq implements InMemoryEstimate, NeedCleanUp, I
     }
 
     /**
+     * Iterates over a contiguous range of segment metadata entries.
+     *
      * @param beginSegmentIndex the beginning segment index
      * @param segmentCount      the number of segments to iterate over
      * @param callBack          the callback to be invoked for each segment
@@ -599,6 +609,8 @@ public class MetaChunkSegmentFlagSeq implements InMemoryEstimate, NeedCleanUp, I
     }
 
     /**
+     * Iterates over all segment metadata entries in this slot.
+     *
      * @param callBack the callback to be invoked for each segment
      */
     public void iterateAll(@NotNull IterateCallBack callBack) {
@@ -629,6 +641,8 @@ public class MetaChunkSegmentFlagSeq implements InMemoryEstimate, NeedCleanUp, I
     }
 
     /**
+     * Updates the merge flag, sequence number, and owning WAL group for one segment.
+     *
      * @param segmentIndex  the segment index
      * @param flagByte      the flag byte
      * @param segmentSeq    the segment sequence number

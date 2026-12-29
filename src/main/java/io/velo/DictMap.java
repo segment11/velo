@@ -97,6 +97,8 @@ public class DictMap implements NeedCleanUp {
     private final LocalPersist localPersist = LocalPersist.getInstance();
 
     /**
+     * Stores a dictionary under the given key prefix or suffix.
+     *
      * @param keyPrefixOrSuffix the key prefix or suffix of the dictionary
      * @param dict              the dictionary to put
      * @return the stored dict — i.e. the (possibly seq-regenerated) dict actually
@@ -324,7 +326,10 @@ public class DictMap implements NeedCleanUp {
     private static final String FILE_NAME = "dict-map.dat";
 
     /**
+     * Initializes the dictionary map from the given directory.
+     *
      * @param dirFile the directory file to initialize from
+     * @throws IOException if an I/O error occurs while reading or creating the dict map file
      */
     public synchronized void initDictMap(File dirFile) throws IOException {
         var file = new File(dirFile, FILE_NAME);

@@ -15,6 +15,8 @@ public class PrimaryTaskRunnable implements Runnable {
     private final Consumer<Integer> task;
 
     /**
+     * Creates a runnable wrapper around the given task consumer.
+     *
      * @param task the task to execute, accepts loop count as parameter
      */
     public PrimaryTaskRunnable(Consumer<Integer> task) {
@@ -23,7 +25,11 @@ public class PrimaryTaskRunnable implements Runnable {
 
     private Eventloop primaryEventloop;
 
-    /** @param primaryEventloop the Eventloop for scheduling this task */
+    /**
+     * Sets the primary event loop used for rescheduling.
+     *
+     * @param primaryEventloop the Eventloop for scheduling this task
+     */
     public void setPrimaryEventloop(Eventloop primaryEventloop) {
         this.primaryEventloop = primaryEventloop;
     }

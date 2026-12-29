@@ -8,6 +8,10 @@ import java.util.function.BiConsumer;
  * ListPack encoding/decoding implementation (Redis listpack format).
  */
 public class ListPack {
+    /** Creates a new listpack codec utility. */
+    public ListPack() {
+    }
+
     private static final int ListPack7BitUIntMask = 0x80;
     private static final int ListPack7BitUInt = 0;
     private static final int ListPack7BitIntEntrySize = 2;
@@ -55,8 +59,10 @@ public class ListPack {
     }
 
     /**
-     * @param nettyBuf  the buffer to decode
-     * @param consumer  callback for each entry (bytes, index)
+     * Decodes entries from a Redis listpack buffer and passes each entry to the consumer.
+     *
+     * @param nettyBuf the buffer to decode
+     * @param consumer callback for each entry (bytes, index)
      */
     public static void decode(ByteBuf nettyBuf, BiConsumer<byte[], Integer> consumer) {
         int size = nettyBuf.readableBytes();

@@ -30,9 +30,11 @@ public class MetaKeyBucketSplitNumber implements InMemoryEstimate, NeedCleanUp {
     private static final Logger log = LoggerFactory.getLogger(MetaKeyBucketSplitNumber.class);
 
     /**
-     * @param slot slot index
+     * Creates or loads the key-bucket split-number metadata file for a slot.
+     *
+     * @param slot    slot index
      * @param slotDir directory of the slot
-     * @throws IOException If an I/O error occurs during file operations
+     * @throws IOException if an I/O error occurs during file operations
      */
     public MetaKeyBucketSplitNumber(short slot, @NotNull File slotDir) throws IOException {
         this.allCapacity = ConfForSlot.global.confBucket.bucketsPerSlot;

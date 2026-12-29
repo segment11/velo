@@ -45,6 +45,8 @@ public class WGroup extends BaseCommand {
     }
 
     /**
+     * Creates a new W-group command handler.
+     *
      * @param cmd    the command string
      * @param data   the command arguments
      * @param socket the TCP socket

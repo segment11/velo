@@ -43,6 +43,8 @@ public final class TopologyBuilder {
     }
 
     /**
+     * Returns the canonical my epoch this mutation started from.
+     *
      * @return the canonical my epoch this mutation started from
      */
     public int clusterMyEpoch() {
@@ -50,6 +52,8 @@ public final class TopologyBuilder {
     }
 
     /**
+     * Returns the canonical current epoch this mutation started from.
+     *
      * @return the canonical current epoch this mutation started from
      */
     public int clusterCurrentEpoch() {
@@ -95,6 +99,8 @@ public final class TopologyBuilder {
     /**
      * Marks that the persisted my epoch is the canonical my epoch plus one — the bump
      * {@code MultiShard.saveMeta(boolean)} applies on every successful persist.
+     *
+     * @param bumpMyEpochOnPersist true to bump my epoch on persist
      */
     public void setBumpMyEpochOnPersist(boolean bumpMyEpochOnPersist) {
         this.bumpMyEpochOnPersist = bumpMyEpochOnPersist;
@@ -119,6 +125,8 @@ public final class TopologyBuilder {
     }
 
     /**
+     * Returns whether my epoch should be bumped when persisting.
+     *
      * @return the marked my-epoch bump, resolved at persist time by {@link TopologyService}
      */
     public boolean bumpMyEpochOnPersist() {

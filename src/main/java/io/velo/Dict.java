@@ -246,6 +246,12 @@ public class Dict implements Serializable {
         return owner.workerId();
     }
 
+    /**
+     * Compresses a byte array using this dictionary.
+     *
+     * @param src the source byte array to compress
+     * @return the compressed byte array
+     */
     public byte[] compressByteArray(byte[] src) {
         if (this == SELF_ZSTD_DICT) {
             return Zstd.compress(src);
@@ -425,6 +431,9 @@ public class Dict implements Serializable {
 
     /**
      * Record representing a dictionary with a key prefix or suffix.
+     *
+     * @param keyPrefixOrSuffix the key prefix or suffix associated with the dictionary
+     * @param dict              the dictionary instance
      */
     public record DictWithKeyPrefixOrSuffix(String keyPrefixOrSuffix, Dict dict) {
         /**
@@ -442,8 +451,11 @@ public class Dict implements Serializable {
     }
 
     /**
+     * Decodes a dictionary entry from the given input stream.
+     *
      * @param is the data input stream to read from
-     * @return the decoded dictionary with key prefix or suffix
+     * @return the decoded dictionary with key prefix or suffix, or null on EOF
+     * @throws IOException if an I/O error occurs while reading from the stream
      */
     public static DictWithKeyPrefixOrSuffix decode(DataInputStream is) throws IOException {
         int vLength;
@@ -523,6 +535,8 @@ public class Dict implements Serializable {
     static Random testOnlyRandom;
 
     /**
+     * Creates a new dictionary wrapping the given bytes with a random sequence number.
+     *
      * @param dictBytes the dictionary bytes
      */
     public Dict(byte[] dictBytes) {

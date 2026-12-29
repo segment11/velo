@@ -54,6 +54,8 @@ public class XGroup extends BaseCommand {
     public static final String X_REPL_AS_GET_CMD_KEY_PREFIX_FOR_DISPATCH = "x_repl";
 
     /**
+     * Creates a new X-group command handler.
+     *
      * @param cmd    the command string
      * @param data   the command arguments
      * @param socket the TCP socket
@@ -63,6 +65,8 @@ public class XGroup extends BaseCommand {
     }
 
     /**
+     * Creates a new X-group command handler initialized with request context.
+     *
      * @param cmd            the command string
      * @param data           the command arguments
      * @param socket         the TCP socket

@@ -8,6 +8,9 @@ import java.util.Locale;
  * Access control rule for commands.
  */
 public class RCmd {
+    /** Creates a new command ACL rule. */
+    public RCmd() {}
+
     /** Literal wildcard matching all commands. */
     public static final String ALL = "*";
     /** Prefix literal indicating a command is allowed. */
@@ -17,7 +20,14 @@ public class RCmd {
 
     /** Types of rules that RCmd can represent. */
     public enum Type {
-        cmd, cmd_with_first_arg, category, all
+        /** Matches a single command by name. */
+        cmd,
+        /** Matches a command and its first argument (subcommand). */
+        cmd_with_first_arg,
+        /** Matches all commands in a category. */
+        category,
+        /** Matches all commands. */
+        all
     }
 
     @VisibleForTesting
@@ -84,16 +94,20 @@ public class RCmd {
     }
 
     /**
+     * Checks whether the given literal string represents an allow rule.
+     *
      * @param str the literal string to check
-     * @return true if the string represents an allow rule
+     * @return {@code true} if the string represents an allow rule
      */
     public static boolean isAllowLiteral(String str) {
         return str.startsWith(ALLOW_LITERAL_PREFIX) || "allcommands".equals(str);
     }
 
     /**
+     * Checks whether the given string is a valid {@link RCmd} literal.
+     *
      * @param str the literal string to check
-     * @return true if the string is a valid RCmd literal
+     * @return {@code true} if the string is a valid RCmd literal
      */
     public static boolean isRCmdLiteral(String str) {
         return str.startsWith(ALLOW_LITERAL_PREFIX)
@@ -103,6 +117,8 @@ public class RCmd {
     }
 
     /**
+     * Parses an {@link RCmd} instance from its literal string representation.
+     *
      * @param str the literal string to convert
      * @return the RCmd object representing the literal string
      */

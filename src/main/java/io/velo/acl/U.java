@@ -42,6 +42,9 @@ public class U {
 
     /**
      * User password record.
+     *
+     * @param passwordEncoded the encoded password value (plaintext, SHA-256 hex digest, or {@link #NO_PASS})
+     * @param encodeType      the encoding type of {@code passwordEncoded}
      */
     public record Password(String passwordEncoded, PasswordEncodedType encodeType) {
         /** Sentinel string representing no password. */
@@ -51,7 +54,9 @@ public class U {
         public static final Password NO_PASSWORD = new Password(NO_PASS, PasswordEncodedType.noPass);
 
         /**
-         * @return true if this password is the {@code nopass} sentinel
+         * Checks whether this password is the {@code nopass} sentinel.
+         *
+         * @return {@code true} if this password is the {@code nopass} sentinel
          */
         @VisibleForTesting
         public boolean isNoPass() {
@@ -91,24 +96,30 @@ public class U {
         }
 
         /**
+         * Creates a password with plain encoding.
+         *
          * @param passwordRaw the raw password
-         * @return Password with plain encoding
+         * @return password with plain encoding
          */
         public static Password plain(String passwordRaw) {
             return new Password(passwordRaw, PasswordEncodedType.plain);
         }
 
         /**
+         * Creates a password encoded as a SHA-256 hex digest.
+         *
          * @param passwordRaw the raw password
-         * @return Password with SHA-256 hex encoding
+         * @return password with SHA-256 hex encoding
          */
         public static Password sha256Hex(String passwordRaw) {
             return new Password(DigestUtils.sha256Hex(passwordRaw), PasswordEncodedType.sha256Hex);
         }
 
         /**
+         * Creates a password from a pre-encoded SHA-256 hex digest.
+         *
          * @param passwordSha256Hex the pre-encoded SHA-256 hash
-         * @return Password with SHA-256 encoding
+         * @return password with SHA-256 encoding
          */
         public static Password sha256HexEncoded(String passwordSha256Hex) {
             return new Password(passwordSha256Hex, PasswordEncodedType.sha256Hex);
@@ -127,8 +138,10 @@ public class U {
         }
 
         /**
+         * Checks whether this password is semantically equal to another, comparing across plain and SHA-256 forms.
+         *
          * @param other the other password
-         * @return true if passwords are semantically equal
+         * @return {@code true} if passwords are semantically equal
          */
         public boolean semanticallyEquals(Password other) {
             if (this == other) {
@@ -157,13 +170,19 @@ public class U {
     final String user;
 
     /**
+     * Creates a new ACL user with the given username.
+     *
      * @param user the username
      */
     public U(String user) {
         this.user = user;
     }
 
-    /** @return the username */
+    /**
+     * Returns the username.
+     *
+     * @return the username
+     */
     public String getUser() {
         return user;
     }
@@ -171,13 +190,19 @@ public class U {
     /** Whether the user is enabled. */
     private boolean isOn = false;
 
-    /** @return true if the user is enabled */
+    /**
+     * Checks whether the user is enabled.
+     *
+     * @return {@code true} if the user is enabled
+     */
     public boolean isOn() {
         return isOn;
     }
 
     /**
-     * @param on true to enable the user, false to disable
+     * Enables or disables the user.
+     *
+     * @param on {@code true} to enable the user, {@code false} to disable
      */
     public void setOn(boolean on) {
         checkNotFrozen();
@@ -206,6 +231,8 @@ public class U {
     }
 
     /**
+     * Adds a password to this user.
+     *
      * @param password the password to add
      */
     public void addPassword(Password password) {
@@ -223,6 +250,8 @@ public class U {
     }
 
     /**
+     * Removes a semantically matching password from this user.
+     *
      * @param password the password to remove
      */
     public void removePassword(Password password) {
@@ -237,8 +266,10 @@ public class U {
     }
 
     /**
+     * Checks whether the given raw password matches any password configured for this user.
+     *
      * @param passwordRaw the raw password to check
-     * @return true if the password matches
+     * @return {@code true} if the password matches
      */
     public boolean checkPassword(String passwordRaw) {
         if (passwords.isEmpty()) {
@@ -248,6 +279,8 @@ public class U {
     }
 
     /**
+     * Replaces all passwords for this user with the given password.
+     *
      * @param password the password to set
      */
     @TestOnly
@@ -257,13 +290,21 @@ public class U {
         passwords.add(password);
     }
 
-    /** @return the first password, or null if none */
+    /**
+     * Returns the first password configured for this user.
+     *
+     * @return the first password, or {@code null} if none
+     */
     @TestOnly
     public Password getFirstPassword() {
         return passwords.isEmpty() ? null : passwords.getFirst();
     }
 
-    /** @return unmodifiable view of passwords for this user */
+    /**
+     * Returns an unmodifiable view of this user's passwords.
+     *
+     * @return unmodifiable view of passwords for this user
+     */
     @TestOnly
     public List<Password> getPasswords() {
         return Collections.unmodifiableList(passwords);
@@ -282,7 +323,11 @@ public class U {
         INIT_DEFAULT_U.freeze();
     }
 
-    /** @return string representation in literal format */
+    /**
+     * Formats this user definition in ACL literal format.
+     *
+     * @return string representation in literal format
+     */
     public String literal() {
         var sb = new StringBuilder();
         sb.append("user ").append(user).append(" ");
@@ -316,7 +361,11 @@ public class U {
         return sb.toString();
     }
 
-    /** @return array of Redis replies representing the user's properties */
+    /**
+     * Converts this user's properties into Redis protocol replies.
+     *
+     * @return array of Redis replies representing the user's properties
+     */
     public Reply[] toReplies() {
         var replies = new Reply[10];
         replies[0] = new BulkReply("flags");
@@ -382,8 +431,10 @@ public class U {
     }
 
     /**
+     * Parses a user definition from its ACL literal string.
+     *
      * @param str the literal string representation of the user
-     * @return the user instance, or null if the string is invalid
+     * @return the user instance, or {@code null} if the string is invalid
      */
     public static U fromLiteral(String str) {
         if (!str.startsWith("user")) {
@@ -480,6 +531,8 @@ public class U {
     }
 
     /**
+     * Copies all mutable ACL state from the given source user.
+     *
      * @param source the source user to copy state from
      */
     public void copyStateFrom(U source) {
@@ -516,7 +569,9 @@ public class U {
     }
 
     /**
-     * @param clear if true, clears existing command rules before adding
+     * Adds allowed command rules to this user.
+     *
+     * @param clear if {@code true}, clears existing command rules before adding
      * @param rCmd  the command rules to add
      */
     public void addRCmd(boolean clear, RCmd... rCmd) {
@@ -528,7 +583,9 @@ public class U {
     }
 
     /**
-     * @param clear if true, clears existing disallowed command rules before adding
+     * Adds disallowed command rules to this user.
+     *
+     * @param clear if {@code true}, clears existing disallowed command rules before adding
      * @param rCmd  the disallowed command rules to add
      */
     public void addRCmdDisallow(boolean clear, RCmd... rCmd) {
@@ -540,7 +597,9 @@ public class U {
     }
 
     /**
-     * @param clear if true, clears existing key rules before adding
+     * Adds key access rules to this user.
+     *
+     * @param clear if {@code true}, clears existing key rules before adding
      * @param rKey  the key rules to add
      */
     public void addRKey(boolean clear, RKey... rKey) {
@@ -552,7 +611,9 @@ public class U {
     }
 
     /**
-     * @param clear   if true, clears existing channel rules before adding
+     * Adds Pub/Sub channel rules to this user.
+     *
+     * @param clear   if {@code true}, clears existing channel rules before adding
      * @param rPubSub the channel rules to add
      */
     public void addRPubSub(boolean clear, RPubSub... rPubSub) {
@@ -564,8 +625,10 @@ public class U {
     }
 
     /**
+     * Merges command, key, and channel rules from another user into this user.
+     *
      * @param another the user whose rules are to be merged
-     * @param isReset if true, resets this user's rules before merging
+     * @param isReset if {@code true}, resets this user's rules before merging
      */
     public void mergeRulesFromAnother(U another, boolean isReset) {
         checkNotFrozen();
@@ -589,12 +652,20 @@ public class U {
      * @param isKeyFail whether the result is due to a key failure
      */
     public record CheckCmdAndKeyResult(boolean isOk, boolean isKeyFail) {
+        /**
+         * Returns whether access check succeeded.
+         *
+         * @return {@code true} if the check succeeded
+         */
         public boolean asBoolean() {
             return isOk;
         }
 
+        /** Result indicating failure during command permission check. */
         public static final CheckCmdAndKeyResult FALSE_WHEN_CHECK_CMD = new CheckCmdAndKeyResult(false, false);
+        /** Result indicating failure during key permission check. */
         public static final CheckCmdAndKeyResult FALSE_WHEN_CHECK_KEY = new CheckCmdAndKeyResult(false, true);
+        /** Result indicating the command and keys are permitted. */
         public static final CheckCmdAndKeyResult TRUE = new CheckCmdAndKeyResult(true, false);
     }
 
@@ -605,6 +676,8 @@ public class U {
     }
 
     /**
+     * Checks whether this user is allowed to execute the given command on the given keys.
+     *
      * @param cmd                 the command
      * @param data                the command arguments
      * @param slotWithKeyHashList the keys
@@ -688,8 +761,10 @@ public class U {
     }
 
     /**
+     * Checks whether this user has access to all of the given Pub/Sub channels.
+     *
      * @param channels the channels
-     * @return true if the user has access to all the channels
+     * @return {@code true} if the user has access to all the channels
      */
     public boolean checkChannels(String... channels) {
         if (rPubSubList.isEmpty()) {

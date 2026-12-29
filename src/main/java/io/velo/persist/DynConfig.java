@@ -187,6 +187,8 @@ public class DynConfig {
     );
 
     /**
+     * Returns whether the given key is supported by dynamic configuration commands.
+     *
      * @param key the dynamic configuration key
      * @return true if the key can be updated through dynamic configuration commands
      */
@@ -229,6 +231,8 @@ public class DynConfig {
     }
 
     /**
+     * Returns the dynamic configuration value associated with the given key.
+     *
      * @param key the key whose associated value is to be returned
      * @return the value associated with the specified key, or null if the key is not present
      */
@@ -241,7 +245,9 @@ public class DynConfig {
      */
     public interface AfterUpdateCallback {
         /**
-         * @param key the key that was updated
+         * Invoked after a dynamic configuration entry is updated.
+         *
+         * @param key   the key that was updated
          * @param value the new value for the key
          */
         void afterUpdate(@NotNull String key, @NotNull Object value);
@@ -309,6 +315,8 @@ public class DynConfig {
     private final AfterUpdateCallback afterUpdateCallback;
 
     /**
+     * Returns the callback invoked after dynamic configuration updates.
+     *
      * @return the AfterUpdateCallback instance
      */
     public AfterUpdateCallback getAfterUpdateCallback() {
@@ -316,7 +324,9 @@ public class DynConfig {
     }
 
     /**
-     * @return the Master UUID, or null if not set
+     * Returns the configured master UUID.
+     *
+     * @return the master UUID, or null if not set
      */
     public Long getMasterUuid() {
         Object val = get("masterUuid");
@@ -324,14 +334,18 @@ public class DynConfig {
     }
 
     /**
-     * @param masterUuid the UUID to set as the Master
-     * @throws IOException If an error occurs while writing to the configuration file
+     * Updates the master UUID in dynamic configuration.
+     *
+     * @param masterUuid the UUID to set as the master
+     * @throws IOException if an error occurs while writing to the configuration file
      */
     public void setMasterUuid(long masterUuid) throws IOException {
         update("masterUuid", masterUuid);
     }
 
     /**
+     * Returns whether the slot is configured as read-only.
+     *
      * @return true if the slot is read-only, false otherwise
      */
     public boolean isReadonly() {
@@ -340,14 +354,18 @@ public class DynConfig {
     }
 
     /**
+     * Updates the read-only flag for the slot.
+     *
      * @param readonly the read-only status to set for the slot
-     * @throws IOException If an error occurs while writing to the configuration file
+     * @throws IOException if an error occurs while writing to the configuration file
      */
     public void setReadonly(boolean readonly) throws IOException {
         update("readonly", readonly);
     }
 
     /**
+     * Returns whether reads are enabled for the slot.
+     *
      * @return true if the slot is readable, false otherwise
      */
     public boolean isCanRead() {
@@ -356,14 +374,18 @@ public class DynConfig {
     }
 
     /**
+     * Updates whether reads are enabled for the slot.
+     *
      * @param canRead the readability status to set for the slot
-     * @throws IOException If an error occurs while writing to the configuration file
+     * @throws IOException if an error occurs while writing to the configuration file
      */
     public void setCanRead(boolean canRead) throws IOException {
         update("canRead", canRead);
     }
 
     /**
+     * Returns whether writes are enabled for the slot.
+     *
      * @return true if the slot is writable, false otherwise
      */
     public boolean isCanWrite() {
@@ -372,14 +394,18 @@ public class DynConfig {
     }
 
     /**
+     * Updates whether writes are enabled for the slot.
+     *
      * @param canWrite the writability status to set for the slot
-     * @throws IOException If an error occurs while writing to the configuration file
+     * @throws IOException if an error occurs while writing to the configuration file
      */
     public void setCanWrite(boolean canWrite) throws IOException {
         update("canWrite", canWrite);
     }
 
     /**
+     * Returns the configured {@code testKey} value.
+     *
      * @return the value of testKey, defaulting to 10 if not set
      */
     @TestOnly
@@ -389,8 +415,10 @@ public class DynConfig {
     }
 
     /**
+     * Updates the {@code testKey} value.
+     *
      * @param testValueInt the value to set for testKey
-     * @throws IOException If an error occurs while writing to the configuration file
+     * @throws IOException if an error occurs while writing to the configuration file
      */
     @TestOnly
     public void setTestKey(int testValueInt) throws IOException {
@@ -398,6 +426,8 @@ public class DynConfig {
     }
 
     /**
+     * Returns whether the binlog is enabled for the slot.
+     *
      * @return true if the binlog is on, false otherwise
      */
     public boolean isBinlogOn() {
@@ -406,18 +436,22 @@ public class DynConfig {
     }
 
     /**
+     * Updates whether the binlog is enabled for the slot.
+     *
      * @param binlogOn the binlog status to set
-     * @throws IOException If an error occurs while writing to the configuration file
+     * @throws IOException if an error occurs while writing to the configuration file
      */
     public void setBinlogOn(boolean binlogOn) throws IOException {
         update("binlogOn", binlogOn);
     }
 
     /**
-     * @param slot slot index
+     * Loads or initializes dynamic configuration from the given JSON file.
+     *
+     * @param slot          slot index
      * @param dynConfigFile JSON file where the dynamic configuration is stored
-     * @param oneSlot OneSlot instance associated with this configuration
-     * @throws IOException If an error occurs while reading from or writing to the configuration file
+     * @param oneSlot       OneSlot instance associated with this configuration
+     * @throws IOException if an error occurs while reading from or writing to the configuration file
      */
     public DynConfig(short slot, @NotNull File dynConfigFile, @NotNull OneSlot oneSlot) throws IOException {
         this.slot = slot;
@@ -467,9 +501,11 @@ public class DynConfig {
     }
 
     /**
-     * @param key the key to update
+     * Validates, persists, and applies a dynamic configuration update.
+     *
+     * @param key   the key to update
      * @param value the new value for the key
-     * @throws IOException If an error occurs while writing to the configuration file
+     * @throws IOException if an error occurs while writing to the configuration file
      */
     public synchronized void update(@NotNull String key, @NotNull Object value) throws IOException {
         var valueToUpdate = parseAndValidate(key, value);
@@ -485,7 +521,9 @@ public class DynConfig {
     }
 
     /**
-     * @param key the key to retrieve
+     * Returns a dynamic configuration entry parsed as a {@code long}.
+     *
+     * @param key          the key to retrieve
      * @param defaultValue the default value to return if the key is not found
      * @return the value associated with the key, or the default value if the key is not found
      */

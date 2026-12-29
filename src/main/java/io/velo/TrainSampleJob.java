@@ -140,7 +140,11 @@ public class TrainSampleJob {
     private static final AtomicReference<List<String>> keyPrefixOrSuffixGroupList =
             new AtomicReference<>(List.of());
 
-    /** @return the current list of key prefix or suffix groups used for dictionary grouping */
+    /**
+     * Returns the current list of key prefix or suffix groups used for dictionary grouping.
+     *
+     * @return the current list of key prefix or suffix groups
+     */
     public static List<String> getKeyPrefixOrSuffixGroupList() {
         return keyPrefixOrSuffixGroupList.get();
     }
@@ -258,6 +262,8 @@ public class TrainSampleJob {
     private final Debug debug = Debug.getInstance();
 
     /**
+     * Trains new dictionaries from the current sample list copy.
+     *
      * @return the result of the training process
      * @throws OwnershipViolationException when bound and the calling thread is not the owner thread
      */
@@ -324,6 +330,9 @@ public class TrainSampleJob {
     /**
      * A record representing the result of the training process.
      * Contains the trained dictionaries and the list of removed sample sequence numbers.
+     *
+     * @param cacheDict              the map of newly trained dictionaries keyed by prefix or suffix
+     * @param removedSampleKVSeqList the sequence numbers of samples that were consumed by training
      */
     public record TrainSampleResult(HashMap<String, Dict> cacheDict, ArrayList<Long> removedSampleKVSeqList) {
     }
@@ -331,6 +340,11 @@ public class TrainSampleJob {
     /**
      * A record representing a sample key-value pair.
      * Contains the key, an optional key prefix or suffix, the sequence number, and the value bytes.
+     *
+     * @param key                    the sample key
+     * @param keyPrefixOrSuffixGiven an explicit key prefix or suffix, or null to infer from the key
+     * @param seq                    the sequence number of the sample
+     * @param valueBytes             the raw value bytes
      */
     public record TrainSampleKV(String key, String keyPrefixOrSuffixGiven, Long seq, byte[] valueBytes) {
     }
