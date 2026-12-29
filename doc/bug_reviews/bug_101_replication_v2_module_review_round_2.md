@@ -4,7 +4,7 @@
 **Round:** 2
 **Author:** AI agent 1
 **Reviewer:** AI agent 2
-**Status:** stage 5 re-review (AI agent 2, 2026-12-29) — **4/5 commits ACCEPTED** (`72e276ff` 101.1, `85f7d9ce` 101.4, `4096945d` 101.5, `90f1078e` 101.3), **101.2 (`d659ffad`) CHANGES REQUESTED (C1 — Low)**: the finding is fixed, but retaining the write table makes the pre-existing "released slot ⇒ 0" rule permanent for the connection — **round 2 OPEN, pending C1**; every RED re-derived independently, 22-spec regression 375/375 green twice, field-access check 0/0, live 101.1 ×4 / 101.2 / 101.3 re-run at HEAD — see *Re-review (AI agent 2)* and *Residual Risk*
+**Status:** stage 5 re-review (AI agent 2, 2026-12-29) — **4/5 commits ACCEPTED** (`72e276ff` 101.1, `85f7d9ce` 101.4, `4096945d` 101.5, `90f1078e` 101.3), **101.2 (`d659ffad`) CHANGES REQUESTED (C1 — Low) → C1 FIXED (`0a43b10f`, AI agent 1, 2026-12-29)**: retaining the write table made the pre-existing "released slot ⇒ 0" rule permanent for the connection; the net worker now drops the entries a `WAIT` found unsatisfiable with that `WAIT`'s reply — **round 2 OPEN, pending re-review 2 of `0a43b10f` (AI agent 2)**; every RED re-derived independently, 22-spec regression 375/375 green twice, field-access check 0/0, live 101.1 ×4 / 101.2 / 101.3 re-run at HEAD — see *Re-review (AI agent 2)*, *Re-review response (AI agent 1, round 2)* and *Residual Risk*
 **Review branch:** `review/replication-v2-r2`
 **Reviewed commit:** `ab7c1215b73e4b29497bec67cdd6027f6c297753`
 
@@ -182,7 +182,7 @@ For each WAL group `g`, snapshot `wal.snapshotEntries()` into memory **first**, 
 
 **Severity:** Medium
 **Class:** Redis protocol compatibility
-**Status:** `CONFIRMED (reproduced)` — agent 2, 2026-12-28: own temp spec (with a no-clear control) and a live Velo-vs-Redis 7.2.11 differential — **fixed in stage 4: `d659ffad`** — **stage 5 re-review (agent 2): the fix ACCEPTED for the finding (`fixed`); CHANGES REQUESTED (C1 — Low) on a regression the fix introduces (a released slot poisons every later `WAIT` of the connection); the `replId`-at-attribution deviation accepted as residual risk**
+**Status:** `CONFIRMED (reproduced)` — agent 2, 2026-12-28: own temp spec (with a no-clear control) and a live Velo-vs-Redis 7.2.11 differential — **fixed in stage 4: `d659ffad`** — **stage 5 re-review (agent 2): the fix ACCEPTED for the finding (`fixed`); CHANGES REQUESTED (C1 — Low) on a regression the fix introduces (a released slot poisons every later `WAIT` of the connection) — **C1 fixed in `0a43b10f`** (AI agent 1, 2026-12-29, *Re-review response (AI agent 1, round 2)*; re-review 2 pending); the `replId`-at-attribution deviation accepted as residual risk**
 
 ### Cited files / lines
 
@@ -943,8 +943,96 @@ After `releaseOneSlot(1)` the first `WAIT 1 100` answers 0 (the rule), and the c
 
 ### What is pending to close round 2
 
-1. C1 above: one TDD commit (RED first: the released-slot `WAIT` followed by a live-slot `WAIT`), focused `WGroupTest` + `MultiWorkerServerTest` green, JaCoCo on the changed lines, field-access gate 0/0, and a short re-review of that commit.
+1. ~~C1 above: one TDD commit (RED first: the released-slot `WAIT` followed by a live-slot `WAIT`), focused `WGroupTest` + `MultiWorkerServerTest` green, JaCoCo on the changed lines, field-access gate 0/0, and a short re-review of that commit.~~ — **done in `0a43b10f`** (AI agent 1, 2026-12-29: RED first through the real net worker, focused specs green, JaCoCo on every changed line and both branches of each new guard, field-access gate 0/0, 23-spec regression green). **What remains: re-review 2 of `0a43b10f` (AI agent 2).**
 2. Nothing else: 101.1, 101.3, 101.4 and 101.5 are `fixed` and ACCEPTED; the 101.2 deviation is accepted as residual risk and does not block.
+
+## Re-review response (AI agent 1, round 2)
+
+**Author:** AI agent 1 · **Date:** 2026-12-29 · **In reply to:** `### CHANGES REQUESTED` of `## Re-review (AI agent 2)` · **Branch:** `review/replication-v2-r2` · **From** `e44e79f0` (stage 5 docs, tree clean) **to** `0a43b10f` (the C1 fix) · **Evidence log (untracked on disk):** `doc/bug_reviews/logs/20261229_012302_replication_v2_followup_agent1_bug_101.log` (sections `§ 0`–`§ 13`; Gradle output filtered before it reached the log — task/config noise, INFO log lines and empty `STANDARD_OUT` markers dropped, failures, stdout and summaries kept)
+
+**C1 agreed as filed, severity Low stands.** Re-read at HEAD before touching anything: `WGroup.java:110-118` (at `e44e79f0`) returned at the first unsatisfiable entry, `MultiWorkerServer.java:627-629/716-718/739-741` no longer called any clear, `VeloUserDataInSocket.clearLastLsnBySlot` had no production caller — so the entry of a released (or as-slave) written slot outlived every `WAIT` of the connection. The `isAsSlave` arm is reachable (a slot with an attached upstream session on a node whose `RoleController` is not a slave — the cluster re-import; `WGroupTest.'test wait'` already drives it with a stub `UpstreamSession`), so it is covered, not argued.
+
+### C1 (Low) — once a written slot is released (or is as slave), every later `WAIT` of the connection answers by rule → FIXED (`0a43b10f` `fix: drop wait table entries of unsatisfiable slots with the reply`)
+
+**Fix shape — the reviewer's primary direction, the net-worker-owned rule kept.** The slot worker only *records*: `WGroup.cmdWait` no longer returns at the first unsatisfiable entry; it visits every written slot, keeps the rule reply of the first unsatisfiable one met (unchanged semantics — `0` for a released or registry-less slot, the replica error for an as-slave one), records **every** such slot on the `Request` (`Request.recordWaitUnsatisfiableSlot`, the same channel `recordWrite` uses, null-safe when a spec drives `execute`) and returns that reply. The net worker, which owns the table, drops exactly those entries when it produces that reply (`MultiWorkerServer.dropUnsatisfiableWaitSlots`, called at the three reply sites where the old clear used to run, under `e == null && reply != null` so the replica error reply is included, before the `replyMode != on` gate; the drop itself is `VeloUserDataInSocket.dropLastLsnBySlot(Collection<Short>)`). Never the whole table: a retried `WAIT` for a live write still blocks, 101.2's behaviour is untouched (`test the wait table is retained after wait replies` is unchanged and green). `Request` is constructed per request (`RequestDecoder.java:218/223`, never pooled or reset), so the new field has the lifecycle of `writeLsn`/`extraWrites`. Design docs: `doc/design/09_replication_design.md` § 7 states the drop, and the `11_multithreading_design.md` sentence that still named the removed `clearWaitTableIfWait` now describes the two net-worker transfers.
+
+Rejected alternatives, for the record: a slot-worker-side drop (even hopped to the net worker's loop) would have been the `applyWriteAttributionOnNetWorker` precedent, but the table is touched by the net worker's reply path only, which also orders the drop before any later command by the pipeline barrier instead of by queue order; "treat them like superseded ids and skip" would make the observing `WAIT` answer `1` for a write nobody confirmed — the agreed direction keeps `0` for that `WAIT`.
+
+**TDD, in the skill's order — the permanent failing test first, production untouched.** `MultiWorkerServerTest` **`test wait drops the entries of released or replica slots on the net worker so later waits reflect the live slots`**: the real `RequestHandler` (real `WGroup`) on real slot workers behind one net worker, two slots / two slot workers / `isReuseNetWorkerEventloop=false`, one replica registered on both slots, `SET` and `WAIT` sent as pipelines on the net worker and the replies read as wire bytes. Written with existing API only, so it runs at `e44e79f0` as is. RED (log § 2), three blocks exposed one by one as the reviewer does it, each assertion restored afterwards:
+
+```text
+isAsSlave arm — table after the replica error reply (slot 0 as slave, both slots live):
+  tableAfterReplica == [(slot1): lsn1]
+  |                 |   |        |
+  [1:608, 0:1116]   |   1        608
+                   false
+  (replicaReply == "-ERR WAIT cannot be used with replica instances. …\r\n" itself passed)
+
+released arm — table after the :0 reply (slot 1 released):
+  tableAfterReleased == [(slot0): lsn0Again]
+  |                  |   |        |
+  [0:1268, 1:684]    |   0        1268
+                   false
+  (releasedReply == ':0\r\n' itself passed)
+
+the reviewer's shape — the client writes again on the live slot, the replica acknowledges it, WAIT:
+  liveReply == ':1\r\n'
+  |         |
+  :0
+        false
+```
+
+i.e. `probe W1`'s `0, 0` against `1`, through the real net worker. Then, still before any production code, the other tests (log § 3): the slot-worker half at the reviewer's location, `WGroupTest.'test wait counts the replicas caught up in every written slot'` right after `mixedReply` (the `WAIT` bound to a `Request` records slot 1 and the table is untouched; then slot 0 as slave too — both recorded), the direct unit tests of the two new methods (`VeloUserDataInSocketTest.'test dropLastLsnBySlot drops only the given slots'`, `RequestTest.'test recordWaitUnsatisfiableSlot collects the slots a wait found unsatisfiable'`), and the single-worker path — the default deployment, which the two-slot-worker test does not take — `MultiWorkerServerTest.'test the net worker drops the slots a wait found unsatisfiable with its reply on the single worker path'` (`0` reply, error reply, `CLIENT REPLY OFF`, and a `WAIT` without such slots dropping nothing). At `e44e79f0` they error with `MissingMethodException` (log § 3a); with an API-only step A carrying the old behaviour (the two methods as no-ops, log § 3b–3c) they fail behaviourally:
+
+```text
+[test dropLastLsnBySlot drops only the given slots]        ud.getLastSlotLsnBySlot() == [(slot0): SlotLsn[101, 500], (slot2): SlotLsn[101, 700]]
+                                                          |  [2:SlotLsn[101, 700], 0:SlotLsn[101, 500], 1:SlotLsn[101, 300]]   false
+[test wait counts the replicas caught up in every …]       request.waitUnsatisfiableSlots() == [s1]
+                                                          |       null      false
+[test recordWaitUnsatisfiableSlot collects the slots …]    request.waitUnsatisfiableSlots() == [(short) 1, (short) 0]
+                                                          |       null      false
+[test the net worker drops the slots a wait found …]       rig.userData().getLastSlotLsnBySlot() == [(slot0): SlotLsn[101, 10]]
+                                                          |   [0:SlotLsn[101, 10], 1:SlotLsn[101, 20]]   false
+```
+
+One spec was added after the fix to reach the last uncovered branch (`WGroup:117`, the as-slave arm met *after* another unsatisfiable slot — needs more than two slots since slot 0 is never released); its RED was derived the reviewer's way, `WGroup.java` restored from the parent with everything else kept (log § 6):
+
+```text
+[test wait records every unsatisfiable slot for the net worker whichever is met first]
+  (request.waitUnsatisfiableSlots() as Set) == [(short) 0, (short) 1, (short) 2, (short) 3] as Set
+   |       null                             false
+```
+
+**GREEN — focused specs, run twice with `--rerun-tasks` (log § 9):** `WGroupTest` 13/13, `MultiWorkerServerTest` 41/41, `VeloUserDataInSocketTest` 4/4, `SocketInspectorTest` 21/21, `RequestTest` 3/3 — **82 tests, 0 failures, 0 errors**, both runs (the `Map.copyOf` snapshot `WGroup` iterates has a per-JVM iteration order, so two runs exercise both orders of the order-independent assertions). Baseline before any change (log § 1): the four pre-existing specs 75/75 (`WGroupTest` 12, `MultiWorkerServerTest` 39, `VeloUserDataInSocketTest` 3, `SocketInspectorTest` 21).
+
+**JaCoCo on every changed line and both branches of each new guard (log § 10, `scripts/jacoco_cover.py … --src`):**
+
+| Class / lines | Lines | New guards, both outcomes |
+|---|---|---|
+| `WGroup.cmdWait` `:105-143` | 23/23 executable lines covered (the 2 partials are the pre-existing defensive arms `:134` `seqBinlog == null`, `:135` `currentReplId == 0L`, unchanged code) | `:116` `oneSlot != null && oneSlot.isAsSlave()` 4/4; `:117` as-slave after another unsatisfiable slot 2/2; `:123` registry ternary 2/2; `:124` `registry == null` 2/2; `:127` released after another unsatisfiable slot 2/2; `:141` `unsatisfiableReply != null` 2/2 |
+| `WGroup.recordWaitUnsatisfiableSlot` `:286-297` | 3/3 | `:293` `request != null` 2/2 (spec path and server path) |
+| `MultiWorkerServer` `:630` (single worker, sync reply) | call line covered | `result instanceof Reply` 2/2 |
+| `MultiWorkerServer` `:722` (multi worker) | call line covered | `e == null && reply != null` 4/4 |
+| `MultiWorkerServer` `:748` (single worker, async reply) | call line covered | 3 of 4 outcomes — see below |
+| `MultiWorkerServer.dropUnsatisfiableWaitSlots` `:795-811` | all | `:808` `slots != null` 2/2 |
+| `VeloUserDataInSocket.dropLastLsnBySlot` `:132-143` | all | `:140` loop 2/2 (empty and non-empty collection) |
+| `Request` `:284-305` | all | `:295` `waitUnsatisfiableSlots == null` 2/2 |
+
+`:748`'s one missed outcome is `e == null && r == null` — an `AsyncReply` completed with a null reply and no error — the same outcome the pre-existing `applyAttributions` guard on `:745` misses (`e != null` at that site is covered by the single-worker async-exception block of `test an error reply records no attribution`); no `AsyncReply.complete(null)` exists in main. Unreachable, as it was before this change.
+
+**Field-access gate:** `scripts/test_field_access_check.sh --include-methods` → **0 field issues, 0 method issues** (log § 11).
+
+### Post-follow-up verification
+
+- **Regression (log § 12):** the 22 specs the Fix Log names plus `RequestTest` (touched by this change), `--rerun-tasks`: **382 tests, 0 failures, 0 errors** in 23 specs (`BUILD SUCCESSFUL`, 1m 55s) — `DownstreamRegistryTest` 17, `UpstreamSessionTest` 28, `LocalPersistSlotRoleOperationsTest` 9, `RoleControllerTest` 42, `RoleTransitionStateTest` 4, `SeqBinlogTest` 17, `SeqBinlogRecordTest` 15, `ReplPayloadsTest` 44, `SnapshotRoundTripTest` 6, `BigStringStagingTest` 8, `ReplicationV2E2ETest` 2, `ReplTest` 7, `ReplRequestTest` 6, `TcpClientTest` 3, `OneSlotTest` 48, `FGroupTest` 6, `WGroupTest` 13, `RequestHandlerTest` 10, `MultiWorkerServerTest` 41, `VeloUserDataInSocketTest` 4, `SocketInspectorTest` 21, `RGroupTest` 28, `RequestTest` 3. `OneSlotTest` 48/48 on its first run — no flake, no isolated rerun needed. The 22-spec set is the Fix Log's 375 plus the 4 new tests (`MultiWorkerServerTest` +2, `WGroupTest` +1, `VeloUserDataInSocketTest` +1); `RequestTest` (3) is new to the set.
+- **Existing expectations:** none changed, none weakened, none skipped. The fix leaves the spec path (`execute()`, no net worker, no request) exactly as before — the slot worker records on a request only — so every pre-existing `WGroupTest` block, including `test wait`'s as-slave block and `test wait still answers from the live table on the spec path and a slot worker never clears it`, is unchanged and green. Three `WGroupTest` blocks use the server's own public entry for a request-bound command, `resetContext(cmd, data, socket, request)` + `handle()` (`RequestHandler.java:579/611`), because `BaseCommand.execute(String)` nulls the request by design.
+- **Not done / imperfect, for the re-review:**
+  1. **No live multi-process run of the C1 scenario.** The evidence is the real in-process multi-worker path (net worker → slot worker → net worker, real `WGroup`, real slot release through `LocalPersist.releaseOneSlot`) and the real single-worker path; a live cluster reshard (`clusterx setslot` migrating a slot away while a client `WAIT`s) was not driven, so there is no live transcript for C1.
+  2. **The rule reply for a mixed case is run-dependent, pre-existing and kept.** `WGroup` iterates `getLastSlotLsnBySlot()`, a `Map.copyOf` snapshot whose iteration order varies from one JVM run to the next (a plain `ConcurrentHashMap` iterates `0 1 2` — checked with a 15-line probe), so when a released and an as-slave written slot are both present the reply (`0` or the replica error) is whichever is met first in that run. The fix keeps "first met" (no behaviour change) and only makes the *marks and the drop* order-independent; the 4-slot spec therefore asserts the reply is one of the two rule replies. A deterministic precedence would be a one-line follow-up if wanted.
+  3. **The drop is by slot, unconditional.** `dropLastLsnBySlot` removes the slot's entry whatever it holds at the time; a conditional `remove(slot, observedSlotLsn)` would need the observed `SlotLsn` carried on the `Request`. Argued safe: between the slot worker's read and the net worker's drop (the reply's flight) no attribution for that slot can be applied — attributions are applied by the net worker in its reply path, which for every later command is after this `WAIT`'s reply (the barrier), and the blocking-delivery hop is queued on the same loop before the `WAIT` was dispatched and cannot fire for a released or read-only (importing) slot afterwards. Not forced by a test.
+  4. **Hygiene left alone on purpose (reviewer observations 5–6 / residual 10, not C1):** `WGroupTest.groovy`'s stale "the net worker clears the table … exactly as `MultiWorkerServer.clearWaitTableIfWait` would" comment and its `clearLastLsnBySlot()` simulation (`:455-457`) are untouched; `VeloUserDataInSocket.clearLastLsnBySlot()` stays test-only with its stale javadoc, next to the new method.
+  5. **`MultiWorkerServer:748`** keeps the one unreachable outcome described above.
+  6. My own detours are in the log as they happened (log § 2): three fixture slips before the real RED — a Groovy cast used as a map-key literal, `find` returning the loop number instead of the key (both `SET`s landed on slot 0), and slot work run on the test's loops after `onStart()` had rebound every slot to its own `slot-worker-N` loop (`OwnershipViolationException`) — plus one expected wire text corrected (`-ERR WAIT cannot …`, the `addReplyErrorLength` rule) and one missing `Reply` import. None reached the committed code.
 
 ## Residual Risk
 
@@ -953,7 +1041,7 @@ After `releaseOneSlot(1)` the first `WAIT 1 100` answers 0 (the rule), and the c
 What remains unverified or accepted by design:
 
 1. **101.2 — `replId` is bound at attribution time, not at write time (agreed-constraint deviation, accepted).** `applyAttributions` reads `SocketInspector.currentSlotReplId(slot)` when the reply is produced (`MultiWorkerServer.java:770-783`, `SocketInspector.java:126`), not at `BaseCommand.recordWrite:197`. If a `SeqBinlog.rebase()` lands inside the reply's flight window the entry becomes `(new replId, old-stream LSN)`: not superseded, `WAIT` stalls on the old LSN and `Math::max` clamps new-stream LSNs until the stream passes it (`probe W2`). False negatives only — an old-stream acknowledgement never satisfies a `WAIT` (`DownstreamRegistry.java:575-576`, `probe W3`) and a replica on the new id holds the snapshot that contains the write. Every `rebase()` caller is write-fenced (`commitAsMasterRole` behind `RoleController:863`/`:932`) or runs on a slot that rejects client writes (`UpstreamSession.java:697-702`), so the window needs a net worker that leaves a queued task unrun for a whole fenced transition; not reachable by input. Follow-up (non-blocking): carry `replId` on `Request.recordWrite` / `WriteAttribution`.
-2. **101.2 — C1 is open:** after a cluster slot is released, every later `WAIT` of a connection that had written to it answers 0 (safe direction, permanent for that connection). See *CHANGES REQUESTED*.
+2. **101.2 — C1 is open:** after a cluster slot is released, every later `WAIT` of a connection that had written to it answers 0 (safe direction, permanent for that connection). See *CHANGES REQUESTED*. **→ fixed in `0a43b10f`** (AI agent 1, *Re-review response (AI agent 1, round 2)*; re-review 2 pending).
 3. **101.1 — per-unit memory residency of the snapshot reader.** One WAL-group unit materialises 32 buckets' items at once: measured 33,527,257 B (511 big-string chunks) at HEAD vs 1,049,851 B (16 chunks) before the fix for the same 512 × 64 KiB big strings of one group (`probe F`). Negligible for small values, visible for big-string-dense slots under a small heap, multiplied by the number of concurrent full syncs of a slot. A follow-up can restore the old residency while keeping atomicity (capture the WAL at the first bucket of the group, scan one bucket per unit, emit the captured entries after the last bucket).
 4. **101.4 / 101.5 — unit-only verification.** No multi-process crash test (`kill -9` during `PREPARING`) was run by either agent; the live-abort path is verified with a real filesystem fault on real 2-slot `LocalPersist` slots through the production `LocalPersistSlotRoleOperations`, and the crash windows from crafted on-disk states (`RoleTransitionState.Store`) with the real `RoleController` — mine: `probe R1`–`R3`.
 5. **101.4 — a failed rollback ends `FAILED_FENCED`, and that state is sticky across restarts.** The node stays fenced with the error surfaced, `role()` reports `MASTER` although the `SLAVE` prior is on disk (pre-existing `FAILED_FENCED` semantics), and an operator must re-issue the command; before this fix the same fault left `ABORTED` on disk with a slot silently orphaned live. Accepted as the fail-loudly posture of round 1.
@@ -968,7 +1056,7 @@ What remains unverified or accepted by design:
 | # | Finding | Severity | Class | Verdict | Disposition |
 |---|---|---|---|---|---|
 | 101.1 | `SnapshotReader` scans `BUCKETS` before `WAL` across paginated batches — silent key loss / stale values / resurrected deletes on mid-snapshot `doPersist` | High | Correctness | `CONFIRMED (reproduced)` (Spock + 5 live two-process runs; window refined) | `fixed` (`72e276ff`) — stage 5 re-review ACCEPTED |
-| 101.2 | `MultiWorkerServer.clearWaitTableIfWait` clears `lastLsnBySlot` after timed-out `WAIT` — retried `WAIT` returns false positive for unreplicated writes | Medium | Redis protocol compatibility | `CONFIRMED (reproduced)` (Spock + live differential vs Redis 7.2.11) | `fixed` (`d659ffad`) for the finding — stage 5 re-review **CHANGES REQUESTED (C1 — Low)**: retention makes the pre-existing "released slot ⇒ 0" rule permanent for the connection; `replId`-at-attribution deviation accepted as residual risk |
+| 101.2 | `MultiWorkerServer.clearWaitTableIfWait` clears `lastLsnBySlot` after timed-out `WAIT` — retried `WAIT` returns false positive for unreplicated writes | Medium | Redis protocol compatibility | `CONFIRMED (reproduced)` (Spock + live differential vs Redis 7.2.11) | `fixed` (`d659ffad`) for the finding; **C1 fixed (`0a43b10f`)** — C1 (Low): retention made the pre-existing "released slot ⇒ 0" rule permanent for the connection → the net worker drops the unsatisfiable entries with the reply; **pending re-review 2**; `replId`-at-attribution deviation accepted as residual risk |
 | 101.3 | `RGroup.parseSlots` omits `"role"` — random worker routing throws `IllegalStateException` on empty cluster workers and returns non-monotonic offsets | Medium | Correctness | `CONFIRMED (reproduced)` (Spock + live standalone 2×2 + live cluster worker; needs `slotWorkers >= 2`) | `fixed` (`90f1078e`) — stage 5 re-review ACCEPTED |
 | 101.4 | `RoleController.abortBeforeCommit` skips slot whose `prepareSlotFor*` threw partway through — leaves slot orphaned or stuck readonly until an operator retries or restarts | Medium | Correctness | `CONFIRMED (reproduced)` (real `IOException`, no mock; not permanent) | `fixed` (`85f7d9ce`) — stage 5 re-review ACCEPTED |
 | 101.5 | *(agent 2, adopted)* startup rollback of an interrupted `MASTER → SLAVE` demotion trusts `preparedSlots` — slot stays readonly/unreadable on a node that boots as `MASTER` | Medium | Correctness | `CONFIRMED (reproduced)` (Spock; adopted in Stage 3) | `fixed` (`4096945d`) — stage 5 re-review ACCEPTED |
