@@ -453,7 +453,7 @@ class RoleControllerTest extends Specification {
         controller.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
         ops.slotState(0).rollbackCount == 1
         ops.slotState(1).rollbackCount == 1
-        ops.slotState(2).rollbackCount == 0
+        ops.slotState(2).rollbackCount == 1
         ops.slotState(3).rollbackCount == 1
         ops.slotState(0).lastRollbackTargetRole == RoleTransitionState.TargetRole.MASTER
         (0..3).every { !ops.slotState(it).fenced && ops.slotState(it).commitMasterCount == 0 }
@@ -481,8 +481,8 @@ class RoleControllerTest extends Specification {
         controller.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
         def prior = new RoleTransitionState.PriorRole(RoleTransitionState.TargetRole.SLAVE, '10.0.0.10', 7379)
         controller.currentTransitionState().priorRole() == prior
-        [0, 1, 3].every { ops.slotState(it).lastRollbackPriorRole == prior }
-        ops.slotState(2).rollbackCount == 0
+        (0..3).every { ops.slotState(it).lastRollbackPriorRole == prior }
+        ops.slotState(2).rollbackCount == 1
         and: 'the aborted transition is persisted with its prior role, and the node role is untouched'
         new RoleTransitionState.Store(ops.persistDir()).load().priorRole() == prior
         controller.role() == RoleController.Role.SLAVE
@@ -669,15 +669,12 @@ class RoleControllerTest extends Specification {
         def errMasterPrior = new AtomicReference<Exception>(new RuntimeException('not-called'))
         cMasterPrior.resumePendingRoleTransition({ ex -> errMasterPrior.set(ex) })
 
-        then: 'only prepared slot 0 is rolled back and node remains MASTER'
+        then: 'all slots are rolled back idempotently (closing the unrecorded prepareForSlaveRole crash window) and node remains MASTER'
         errMasterPrior.get() == null
         !cMasterPrior.isWriteFenced()
         cMasterPrior.isMaster()
         cMasterPrior.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
-        opsMasterPrior.slotState(0).rollbackCount == 1
-        opsMasterPrior.slotState(1).rollbackCount == 0
-        opsMasterPrior.slotState(2).rollbackCount == 0
-        opsMasterPrior.slotState(3).rollbackCount == 0
+        (0..3).every { opsMasterPrior.slotState(it).rollbackCount == 1 }
     }
 
     def 'test resume pending role transition completes COMMITTING master for remaining slots only'() {

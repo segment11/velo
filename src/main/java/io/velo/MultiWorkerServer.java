@@ -626,7 +626,9 @@ public class MultiWorkerServer extends Launcher {
 
             if (result instanceof Reply reply && !(reply instanceof ErrorReply)) {
                 applyAttributions(request, socket);
-                clearWaitTableIfWait(request, socket);
+            }
+            if (result instanceof Reply) {
+                dropUnsatisfiableWaitSlots(request, socket);
             }
 
             if (veloUserData.replyMode != VeloUserDataInSocket.ReplyMode.on) {
@@ -716,7 +718,9 @@ public class MultiWorkerServer extends Launcher {
             var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
             if (e == null && reply != null && !(reply instanceof ErrorReply)) {
                 applyAttributions(request, socket);
-                clearWaitTableIfWait(request, socket);
+            }
+            if (e == null && reply != null) {
+                dropUnsatisfiableWaitSlots(request, socket);
             }
 
             if (veloUserData.replyMode != VeloUserDataInSocket.ReplyMode.on) {
@@ -740,7 +744,9 @@ public class MultiWorkerServer extends Launcher {
             var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
             if (e == null && r != null && !(r instanceof ErrorReply)) {
                 applyAttributions(request, socket);
-                clearWaitTableIfWait(request, socket);
+            }
+            if (e == null && r != null) {
+                dropUnsatisfiableWaitSlots(request, socket);
             }
 
             if (veloUserData.replyMode != VeloUserDataInSocket.ReplyMode.on) {
@@ -759,10 +765,11 @@ public class MultiWorkerServer extends Launcher {
 
     /**
      * Applies the request's write attributions to the client's {@code WAIT} table. The table is
-     * net-worker-owned: slot workers only record on the request, and this is the one place that transfers
+     * net-worker-owned: slot workers only record on the request, and this is the place that transfers
      * the record to the socket — on the net worker, before the reply is serialised, and only for a reply
      * that is neither an exception nor an {@link ErrorReply} (a failed command wrote nothing that a
-     * {@code WAIT} should wait for).
+     * {@code WAIT} should wait for). {@link #dropUnsatisfiableWaitSlots} is the other transfer, for a
+     * {@code WAIT} that answered by rule.
      * <p>
      * Replies of pipelined commands complete in completion order, not pipeline order, so a slot keeps the
      * highest LSN recorded for it.
@@ -773,32 +780,37 @@ public class MultiWorkerServer extends Launcher {
     private static void applyAttributions(Request request, ITcpSocket socket) {
         var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
         if (request.writeLsn() != 0L) {
-            veloUserData.recordLastLsn(request.writeSlot(), request.writeLsn());
+            short slot = request.writeSlot();
+            veloUserData.recordLastLsn(slot, SocketInspector.currentSlotReplId(slot), request.writeLsn());
         }
         var extraWrites = request.extraWrites();
         if (extraWrites != null) {
             for (var writeAttribution : extraWrites) {
-                veloUserData.recordLastLsn(writeAttribution.slot(), writeAttribution.lsn());
+                short slot = writeAttribution.slot();
+                veloUserData.recordLastLsn(slot, SocketInspector.currentSlotReplId(slot), writeAttribution.lsn());
             }
         }
     }
 
-    private static final String WAIT_COMMAND = "wait";
-
     /**
-     * Clears the client's {@code WAIT} table once its {@code WAIT} reply is produced — the writes it
-     * waited for are answered by that reply, so a following {@code WAIT} must not wait for them again.
-     * Runs on the net worker, which owns the table; {@code WAIT} is a pipeline barrier, so the writes of
-     * the pipelined commands before it were already applied when this runs.
+     * Drops the {@code WAIT} table entries the request's {@code WAIT} found unsatisfiable — a written slot that
+     * was released or is as slave can never be caught up, so that {@code WAIT} answered by rule (0, or the
+     * replica error). Runs on the net worker, which owns the table, when that reply is produced, the replica
+     * error reply included: the table is retained across {@code WAIT} replies, so an entry left in it would
+     * answer every later {@code WAIT} of the connection by the same rule. Nothing is dropped for the reply of
+     * any other request.
      *
      * @param request the request whose reply is being produced
      * @param socket  the client socket, may be null
      */
-    private static void clearWaitTableIfWait(Request request, ITcpSocket socket) {
-        if (WAIT_COMMAND.equals(request.cmd())) {
-            SocketInspector.createUserDataIfNotSet(socket).clearLastLsnBySlot();
+    private static void dropUnsatisfiableWaitSlots(Request request, ITcpSocket socket) {
+        var slots = request.waitUnsatisfiableSlots();
+        if (slots != null) {
+            SocketInspector.createUserDataIfNotSet(socket).dropLastLsnBySlot(slots);
         }
     }
+
+    private static final String WAIT_COMMAND = "wait";
 
     /**
      * @param request the request that generated the reply

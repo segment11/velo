@@ -123,9 +123,10 @@ public class SocketInspector implements TcpSocket.Inspector {
             return;
         }
 
+        long replId = currentSlotReplId(slot);
         var loop = veloUserData.netWorkerEventloop;
         if (loop == null || loop.inReactorThread()) {
-            veloUserData.recordLastLsn(slot, lsn);
+            veloUserData.recordLastLsn(slot, replId, lsn);
             if (afterAttribution != null) {
                 afterAttribution.run();
             }
@@ -133,11 +134,27 @@ public class SocketInspector implements TcpSocket.Inspector {
         }
 
         loop.execute(() -> {
-            veloUserData.recordLastLsn(slot, lsn);
+            veloUserData.recordLastLsn(slot, replId, lsn);
             if (afterAttribution != null) {
                 afterAttribution.run();
             }
         });
+    }
+
+    /**
+     * Returns the current binlog replication stream ID for {@code slot}, or {@code 0} when unavailable.
+     *
+     * @param slot the slot index
+     * @return the current {@code replId}, or {@code 0}
+     */
+    public static long currentSlotReplId(short slot) {
+        var oneSlots = LocalPersist.getInstance().oneSlots();
+        if (oneSlots == null || slot < 0 || slot >= oneSlots.length) {
+            return 0L;
+        }
+        var oneSlot = oneSlots[slot];
+        var seqBinlog = oneSlot == null ? null : oneSlot.getSeqBinlog();
+        return seqBinlog == null ? 0L : seqBinlog.replId();
     }
 
     /**

@@ -26,6 +26,7 @@ import io.velo.reply.AsyncReply;
 import io.velo.reply.CommandResult;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.IntegerReply;
+import io.velo.reply.Reply;
 
 /**
  * Handles Redis commands starting with letter 'W'.
@@ -97,43 +98,65 @@ public class WGroup extends BaseCommand {
 
         var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
         // the writes of this session, a cross slot write is done by several slot workers; the table is
-        // written and cleared by the net worker, this command only reads it
-        var lastLsnBySlot = veloUserData.getLastLsnBySlot();
+        // written by the net worker and retained across WAIT replies (Redis 7.2 c->woff semantics)
+        var lastLsnBySlot = veloUserData.getLastSlotLsnBySlot();
 
         int requiredReplicas = numReplicas <= 0L ? 0 : (int) Math.min(numReplicas, Integer.MAX_VALUE);
 
-        // A session without recorded writes waits on offset 0, which every online replica acknowledged: the
+        var targets = new ArrayList<SlotTarget>();
+        // The written slots that can never be caught up answer by rule — 0, or the replica error — and that reply is
+        // the one of the first such slot met. Every such slot is recorded on the request: the table is retained
+        // across WAIT replies, so an entry left here would answer every later WAIT of the connection by the same
+        // rule for good. The net worker drops them when it produces this reply; this worker never writes the table.
+        Reply unsatisfiableReply = null;
+        for (var entry : lastLsnBySlot.entrySet()) {
+            short slot = entry.getKey();
+            var slotLsn = entry.getValue();
+            var oneSlot = localPersist.oneSlot(slot);
+            if (oneSlot != null && oneSlot.isAsSlave()) {
+                if (unsatisfiableReply == null) {
+                    unsatisfiableReply = WAIT_REPLICA_ERROR;
+                }
+                recordWaitUnsatisfiableSlot(slot);
+                continue;
+            }
+            var registry = oneSlot == null ? null : oneSlot.getDownstreamRegistry();
+            if (registry == null) {
+                // a released slot or a slot without a registry can never be caught up, so the intersection of
+                // the replicas caught up on every written slot is empty
+                if (unsatisfiableReply == null) {
+                    unsatisfiableReply = IntegerReply.REPLY_0;
+                }
+                recordWaitUnsatisfiableSlot(slot);
+                continue;
+            }
+            var seqBinlog = oneSlot.getSeqBinlog();
+            long currentReplId = seqBinlog == null ? 0L : seqBinlog.replId();
+            if (slotLsn.replId() != 0L && currentReplId != 0L && slotLsn.replId() != currentReplId) {
+                // entry belongs to a superseded replId before SeqBinlog.rebase()
+                continue;
+            }
+            targets.add(new SlotTarget(slot, oneSlot, registry, slotLsn.lsn()));
+        }
+        if (unsatisfiableReply != null) {
+            return unsatisfiableReply;
+        }
+
+        // A session without active writes waits on offset 0, which every online replica acknowledged: the
         // reply counts the online replicas and, as in Redis, is given at once once they reach numreplicas,
         // while the wait blocks otherwise. Every written slot has to be replicated too, the reply counts the
         // replicas caught up in all of them.
-        final boolean noWrites = lastLsnBySlot.isEmpty();
+        final boolean noWrites = targets.isEmpty();
         if (noWrites) {
             var online = distinctOnlineReplicas();
             if (online.size() >= requiredReplicas) {
                 return new IntegerReply(online.size());
             }
-        }
-        var targets = new ArrayList<SlotTarget>();
-        if (noWrites) {
             for (var oneSlot : localPersist.initializedOneSlots()) {
                 var registry = oneSlot.getDownstreamRegistry();
                 if (registry != null) {
                     targets.add(new SlotTarget(oneSlot.slot(), oneSlot, registry, 0L));
                 }
-            }
-        } else {
-            for (var entry : lastLsnBySlot.entrySet()) {
-                var oneSlot = localPersist.oneSlot(entry.getKey());
-                if (oneSlot != null && oneSlot.isAsSlave()) {
-                    return WAIT_REPLICA_ERROR;
-                }
-                var registry = oneSlot == null ? null : oneSlot.getDownstreamRegistry();
-                if (registry == null) {
-                    // a released slot or a slot without a registry can never be caught up, so the intersection of
-                    // the replicas caught up on every written slot is empty
-                    return IntegerReply.REPLY_0;
-                }
-                targets.add(new SlotTarget(entry.getKey(), oneSlot, registry, entry.getValue()));
             }
         }
 
@@ -201,8 +224,7 @@ public class WGroup extends BaseCommand {
                 timer.cancel();
             }
             timers.clear();
-            // the writes of this session are answered by this reply; the net worker clears the table
-            // when it serialises it, never the slot worker that settled the wait
+            // matching Redis 7.2 c->woff semantics, the client's write table is retained across WAIT replies
             asyncReply.complete(new IntegerReply(caughtUpReplicas.get().size()));
         };
 
@@ -259,6 +281,18 @@ public class WGroup extends BaseCommand {
         }
 
         return asyncReply.isDone() ? asyncReply.getFuture().join() : asyncReply;
+    }
+
+    /**
+     * Records on the request that the {@code WAIT} table entry of {@code slot} can never be satisfied, for the net
+     * worker to drop when it produces the reply. A no-op without a request (a spec driving {@code execute}).
+     *
+     * @param slot the written slot that can never be caught up
+     */
+    private void recordWaitUnsatisfiableSlot(short slot) {
+        if (request != null) {
+            request.recordWaitUnsatisfiableSlot(slot);
+        }
     }
 
     /**

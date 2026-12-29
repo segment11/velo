@@ -10,6 +10,7 @@ import io.velo.rdb.RDBParser
 import io.velo.ConfForSlot
 import io.velo.repl.v2.DownstreamRegistry
 import io.velo.repl.v2.ReplPayloads
+import io.velo.repl.v2.RoleController
 import io.velo.repl.v2.UpstreamSession
 import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.*
@@ -901,9 +902,59 @@ class RGroupTest extends Specification {
         reply = rGroup.role()
         then:
         (reply as MultiBulkReply).replies[3] == new BulkReply('connected')
+        ((MultiBulkReply) reply).replies[4] instanceof IntegerReply
         ((reply as MultiBulkReply).replies[4] as IntegerReply).integer == 128L
 
+        when: 'parseSlots routes role deterministically to the first slot'
+        def roleSlots = rGroup.parseSlots('role', ['role'.bytes] as byte[][], 2)
+        then:
+        roleSlots == [BaseCommand.SlotWithKeyHash.TO_FIX_FIRST_SLOT]
+
+        when: 'role executes on a worker thread that owns no slot'
+        oneSlot.setUpstreamSession(null)
+        long origTid = Thread.currentThread().threadId()
+        localPersist.fixSlotThreadId(slot, origTid + 9999L)
+        reply = rGroup.execute('role')
+        then: 'uses firstOneSlot() without throwing IllegalStateException'
+        reply instanceof MultiBulkReply
+        (reply as MultiBulkReply).replies[0] == new BulkReply('master')
+
+        when: 'unassigned cluster node where firstOneSlot() returns null (master and slave paths)'
+        boolean savedClusterEnabled = ConfForGlobal.clusterEnabled
+        ConfForGlobal.clusterEnabled = true
+        assert localPersist.firstOneSlot() == null
+        def unassignedMasterReply = rGroup.execute('role')
+        def rcTempDir = File.createTempDir('velo-rgroup-role-', '')
+        def stubOps = Stub(RoleController.SlotRoleOperations) {
+            initializedSlots() >> ([] as short[])
+            persistDir() >> rcTempDir
+            runOnSlot(_, _) >> { short s, Runnable r -> r.run() }
+        }
+        def slaveController = new RoleController(stubOps)
+        slaveController.demoteToSlave('127.0.0.1', 6379, null)
+        RoleController.setInstanceForTest(slaveController)
+        def unassignedSlaveReply = rGroup.execute('role')
+        RoleController.resetForTest()
+        rcTempDir.deleteDir()
+        ConfForGlobal.clusterEnabled = savedClusterEnabled
+        localPersist.fixSlotThreadId(slot, origTid)
+
+        then: 'null firstOneSlot() branches return valid master and slave replies'
+        unassignedMasterReply instanceof MultiBulkReply
+        (unassignedMasterReply as MultiBulkReply).replies[0] == new BulkReply('master')
+        (unassignedMasterReply as MultiBulkReply).replies[1] == IntegerReply.REPLY_0
+        (unassignedMasterReply as MultiBulkReply).replies[2] == MultiBulkReply.EMPTY
+        unassignedSlaveReply instanceof MultiBulkReply
+        (unassignedSlaveReply as MultiBulkReply).replies[0] == new BulkReply('slave')
+        (unassignedSlaveReply as MultiBulkReply).replies[1] == new BulkReply('127.0.0.1')
+        ((unassignedSlaveReply as MultiBulkReply).replies[2] as IntegerReply).integer == 6379L
+        (unassignedSlaveReply as MultiBulkReply).replies[3] == new BulkReply('connect')
+        ((unassignedSlaveReply as MultiBulkReply).replies[4] as IntegerReply).integer == 0L
+
         cleanup:
+        RoleController.resetForTest()
+        ConfForGlobal.clusterEnabled = false
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
         oneSlot.setUpstreamSession(null)
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
