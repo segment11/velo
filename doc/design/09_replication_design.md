@@ -91,7 +91,7 @@ Every physical [`OneSlot`](../../src/main/java/io/velo/persist/OneSlot.java) is 
 
 Each `OneSlot` owns a [`SeqBinlog`](../../src/main/java/io/velo/repl/v2/SeqBinlog.java) stored under `<slotDir>/binlog/`:
 
-- **Metadata file (`binlog.meta`):** 16 bytes `[8B "VBINLOG2"][8B big-endian replId]`, written atomically via temp-file rename.
+- **Metadata file (`binlog.meta`):** 32 bytes `[8B "VBINLOG2"][8B big-endian replId][8B big-endian replId2][8B big-endian secondReplOffset]` (backward-compatible with legacy 16-byte files, which default to `replId2 = 0, secondReplOffset = -1`), written atomically via temp-file rename.
 - **Log files:** Zero-padded `binlog-<20-digit startLsn>.log`. A logical sequence number (`lsn`) is the exact monotonic byte offset within `replId`.
 - **Self-framed on-disk record ([`SeqBinlogRecord`](../../src/main/java/io/velo/repl/v2/SeqBinlogRecord.java)):**
   ```text
@@ -117,7 +117,10 @@ Each `OneSlot` owns a [`SeqBinlog`](../../src/main/java/io/velo/repl/v2/SeqBinlo
 - **Rotation & retention:** When appending would exceed `binlogOneFileMaxLength`, `SeqBinlog` seals the active file and opens `binlog-<headLsn>.log`. Oldest sealed files beyond `binlogFileKeepMaxCount` are deleted.
 - **Startup crash recovery:** On open, `SeqBinlog` scans the latest log file record by record via `SeqBinlogRecord.tryDecode(...)`, truncating any partial/corrupt tail bytes and setting `headLsn = activeStartLsn + validBytes`.
 - **Monotonic `FLUSHDB` (`onFlushDb()`):** Deletes sealed files strictly older than the active file, appends a `FLUSH` record, and keeps `headLsn` monotonic so live replicas stay synchronized without offset resets.
-- **Rebase (`rebase(long newReplId)`):** Cancels all parked `FetchWaiter`s, deletes all existing log files, assigns a new non-zero `replId` (random if `0L`), persists `binlog.meta`, and opens a fresh `binlog-00000000000000000000.log` at `headLsn = 0`. Used on master promotion and after a migration target finishes an upstream snapshot.
+- **PSYNC2 continuity (`resetTo` & `shiftReplId`):**
+  - Normal slaves mirror incoming `FETCH_BATCH` records into their local `SeqBinlog` (initialized at `baseLsn` via `resetTo(activeReplId, pendingBaseLsn)` upon snapshot completion) so they retain a rolling replica backlog aligned with the master's exact LSNs.
+  - On master promotion (`commitSlotAsMaster`), `SeqBinlog.shiftReplId(newReplId)` keeps all existing files and `headLsn` continuous while recording `replId2 = oldReplId` and `secondReplOffset = headLsn` in `binlog.meta`.
+- **Rebase (`rebase(long newReplId)`):** Delegates to `resetTo(newReplId, 0L)`: cancels all parked `FetchWaiter`s, deletes all existing log files, clears secondary PSYNC2 history, assigns a new non-zero `replId`, persists `binlog.meta`, and opens a fresh `binlog-00000000000000000000.log` at `headLsn = 0`. Used after a migration target finishes an upstream snapshot.
 - **Long-poll waiters (`FetchWaiter`):** Parked waiters are notified immediately inside `append(...)`, or cancelled on `rebase(...)` / `cleanUp()`.
 
 ---
@@ -196,7 +199,11 @@ Transient network errors, request timeouts, or I/O failures schedule reconnect w
 [`DownstreamRegistry`](../../src/main/java/io/velo/repl/v2/DownstreamRegistry.java) manages all replicas connected to a slot:
 
 - **Session identity:** Stored in `Map<Long, DownstreamSession>` keyed strictly by `sessionId`. A session is bound to the `replId` of its `HELLO` (`DownstreamSession.replId()`): its `ackedLsn` is an offset in *that* stream. After a rebase the stale session is no longer a caught-up replica (`replicasAtOrAbove`, `OneSlot.downstreamAllCaughtUp()`) until it re-handshakes, and its next `FETCH` is answered `ERROR(REPLID_MISMATCH)` instead of being taken as an acknowledgement or read at a mid-record offset (bug 100.2).
-- **`HELLO` validation:** Checks `isServingSlotForDownstream()` (`NOT_SERVING`), `slotNumber` & `bucketsPerSlot` (`INCOMPATIBLE`), and chooses `HiMode.INCREMENTAL` iff `savedReplId == binlog.replId()` and `savedLsn >= binlog.earliestLsn()` and `savedLsn <= binlog.headLsn()`; otherwise returns `HiMode.FULL_SNAPSHOT` with a fresh `SnapshotReader`.
+- **`HELLO` validation (PSYNC2):** Checks `isServingSlotForDownstream()` (`NOT_SERVING`), `slotNumber` & `bucketsPerSlot` (`INCOMPATIBLE`), and chooses `HiMode.INCREMENTAL` iff either:
+  1. **Primary match:** `savedReplId == binlog.replId() && savedLsn >= binlog.earliestLsn() && savedLsn <= binlog.headLsn()`, or
+  2. **Secondary (PSYNC2) match:** `binlog.replId2() != 0L && savedReplId == binlog.replId2() && savedLsn >= binlog.earliestLsn() && savedLsn <= binlog.secondReplOffset() && savedLsn <= binlog.headLsn()`.
+  Otherwise returns `HiMode.FULL_SNAPSHOT` with a fresh `SnapshotReader`.
+- **Node-wide bandwidth throttling ([`ReplFlowMonitor`](../../src/main/java/io/velo/repl/v2/ReplFlowMonitor.java)):** `LocalPersist` owns a shared 1-second tumbling-window `ReplFlowMonitor` configured by `repl.maxTransferBytesPerSecond` (`ConfForSlot.ConfRepl.maxReplTransferBytesPerSecond`, default `0` = unlimited). When enabled, `handleSnapshotNext` and non-caught-up `handleFetch` (`headLsn - fromLsn > catchUpLagBytes`) reserve byte budget (refunding unused bytes) and return a non-blocking `DeferredResult` paced via `TimerScheduler` when the window is exhausted. Caught-up live `FETCH` and `WAIT` always bypass throttling.
 - **Two-path `FETCH` handling (`HandleResult`):**
   1. Updates `session.ackedLsn = fromLsn` and immediately wakes any `WAIT` listeners satisfied by the new `ackedLsn`.
   2. Rejects `fromLsn < binlog.earliestLsn()` with `ERROR(LSN_EXPIRED)` or `fromLsn > binlog.headLsn()` with `ERROR(INCOMPATIBLE)`.
@@ -264,7 +271,7 @@ PREPARING ──▶ PREPARED ──▶ COMMITTING ──▶ STABLE (file cleared
   - `REPLICAOF` / `SLAVEOF` delegate directly to `RoleController.promoteToMaster` / `demoteToSlave`.
   - `ROLE` reports `["master", headLsn, [[ip, port, ackedLsn], ...]]` from `DownstreamRegistry` or `["slave", masterHost, masterPort, linkState, appliedLsn]` from `UpstreamSession`.
 - **[`FGroup`](../../src/main/java/io/velo/command/FGroup.java) (`FAILOVER`):** Supports coordinated master failover (`TO host port [FORCE]`, `ABORT`, `TIMEOUT`) using `DownstreamRegistry` and `RoleController.setMasterFailoverState(...)`.
-- **[`InfoCommand`](../../dyn/src/io/velo/command/InfoCommand.groovy) (`INFO replication`):** Emits Redis- and Sentinel-compatible replication metrics sourced from `RoleController`, `SeqBinlog`, `UpstreamSession`, and `DownstreamRegistry` (`role`, `connected_slaves`, `slaveN:ip=...,port=...,state=...,offset=...,lag=...`, `master_host`, `master_port`, `master_link_status`, `slave_repl_offset`, `master_failover_state`, `master_replid`, `master_repl_offset`, `repl_backlog_first_byte_offset`, `repl_backlog_histlen`).
+- **[`InfoCommand`](../../dyn/src/io/velo/command/InfoCommand.groovy) (`INFO replication`):** Emits Redis- and Sentinel-compatible replication metrics sourced from `RoleController`, `SeqBinlog`, `UpstreamSession`, `DownstreamRegistry`, and `ReplFlowMonitor` (`role`, `connected_slaves`, `slaveN:ip=...,port=...,state=...,offset=...,lag=...`, `master_host`, `master_port`, `master_link_status`, `slave_repl_offset`, `master_failover_state`, `master_replid`, `master_replid2`, `master_repl_offset`, `second_repl_offset`, `repl_backlog_first_byte_offset`, `repl_backlog_histlen`, `repl_transfer_bytes_per_sec`).
 
 ---
 
