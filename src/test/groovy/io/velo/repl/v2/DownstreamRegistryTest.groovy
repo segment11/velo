@@ -1557,4 +1557,98 @@ class DownstreamRegistryTest extends Specification {
         binlog.cleanUp()
         oneSlot.cleanUp()
     }
+
+    def 'test ReplFlowMonitor throttles SNAPSHOT_NEXT and catch-up FETCH with DeferredResult while keeping caught-up FETCH unthrottled'() {
+        given: 'two slots sharing one node-wide ReplFlowMonitor capped at 128 B/s'
+        def slot0 = createIsolatedSlot('flow_slot0')
+        def slot1 = createIsolatedSlot('flow_slot1')
+        def binlog0 = createBinlog('flow_binlog0', 1024 * 1024L, 4, 3001L)
+        def binlog1 = createBinlog('flow_binlog1', 1024 * 1024L, 4, 3002L)
+        def clock = new AtomicLong(10_000L)
+        def monitor = new ReplFlowMonitor({ 128L } as LongSupplier, { clock.get() } as LongSupplier)
+        def timers = new FakeTimerScheduler()
+
+        // catchUpLagBytes = 32 so lag > 32 triggers catch-up throttling, lag <= 32 is caught-up live streaming
+        def reg0 = new DownstreamRegistry(
+                slot0, binlog0, SLOT_NUMBER,
+                { true } as BooleanSupplier, { clock.get() } as LongSupplier,
+                BigStringStaging.DEFAULT_CHUNK_SIZE, monitor, 32L)
+        def reg1 = new DownstreamRegistry(
+                slot1, binlog1, SLOT_NUMBER,
+                { true } as BooleanSupplier, { clock.get() } as LongSupplier,
+                BigStringStaging.DEFAULT_CHUNK_SIZE, monitor, 32L)
+
+        // Append > 32 bytes to binlog0 so a replica at LSN 0 is catching up
+        for (int i = 0; i < 6; i++) {
+            binlog0.append(new BinlogPayloadCodec.UpdateSeqPayload(i + 1L, 1000L + i).toRecord())
+        }
+        long head0 = binlog0.headLsn()
+        assert head0 > 128L
+
+        int buckets = slot0.getBucketsPerSlot()
+        // Session 10 on reg0: incremental from 0 (catching up)
+        reg0.handleHello(10L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7381', 3001L, 0L))
+        // Session 20 on reg1: FULL_SNAPSHOT
+        reg1.handleHello(20L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7382', 0L, 0L))
+
+        when: 'slot0 exhausts the shared 128 B/s window during catch-up FETCH'
+        def firstFetch = reg0.handleFetch(10L, new FetchPayload(0L, 64 * 1024, 0), timers)
+        // Consume any remaining bytes in the window
+        while (monitor.acquireBudget(128) > 0) {
+            // exhaust window
+        }
+        clock.addAndGet(300L)
+
+        and: 'slot1 requests SNAPSHOT_NEXT while shared window is exhausted'
+        def deferredSnap = reg1.handleSnapshotNext(20L, new SnapshotNextPayload(64 * 1024), timers)
+
+        then: 'first catch-up fetch succeeded synchronously and slot1 snapshot is deferred for remaining 700ms'
+        firstFetch instanceof DownstreamRegistry.SyncResult
+        deferredSnap instanceof DownstreamRegistry.DeferredResult
+        !(deferredSnap as DownstreamRegistry.DeferredResult).future().isDone()
+        timers.last().delayMs == 700L
+
+        when: 'window rolls and deferred snapshot timer fires'
+        clock.addAndGet(700L)
+        timers.last().fire()
+        def snapReply = (deferredSnap as DownstreamRegistry.DeferredResult).future().get(1, TimeUnit.SECONDS)
+
+        then: 'deferred snapshot completes with SNAPSHOT_DATA'
+        snapReply.type() == ReplMessageType.SNAPSHOT_DATA
+
+        when: 'window is exhausted again, a caught-up FETCH (lag <= 32) arrives on reg0'
+        while (monitor.acquireBudget(128) > 0) {
+            // exhaust window
+        }
+        // Append one tiny 9-byte FLUSH record right at head0 so lag = 9 <= 32
+        long prevHead = binlog0.headLsn()
+        long newHead = binlog0.append(new SeqBinlogRecord(SeqBinlogRecord.Type.FLUSH, new byte[0]))
+        assert (newHead - prevHead) <= 32L
+        def liveFetch = reg0.handleFetch(10L, new FetchPayload(prevHead, 64 * 1024, 0), timers)
+
+        then: 'caught-up live FETCH bypasses throttling completely and returns SyncResult immediately'
+        liveFetch instanceof DownstreamRegistry.SyncResult
+        ((liveFetch as DownstreamRegistry.SyncResult).reply().payload() as FetchBatchPayload).nextLsn() == newHead
+
+        when: 'a catch-up FETCH is deferred due to exhausted window, and session disconnects before timer fires'
+        def deferredCatchUp = reg0.handleFetch(10L, new FetchPayload(0L, 64 * 1024, 0), timers)
+        assert deferredCatchUp instanceof DownstreamRegistry.DeferredResult
+        def catchUpFuture = (deferredCatchUp as DownstreamRegistry.DeferredResult).future()
+        assert !catchUpFuture.isDone()
+        reg0.onDisconnect(10L)
+
+        then: 'deferred throttle future completes immediately with RETRYABLE error'
+        catchUpFuture.isDone()
+        def errReply = catchUpFuture.get(1, TimeUnit.SECONDS)
+        errReply.type() == ReplMessageType.ERROR
+        (errReply.payload() as ErrorPayload).code() == ReplErrorCode.RETRYABLE
+
+        cleanup:
+        reg0.cleanUp()
+        reg1.cleanUp()
+        binlog0.cleanUp()
+        binlog1.cleanUp()
+        slot0.cleanUp()
+        slot1.cleanUp()
+    }
 }

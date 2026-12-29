@@ -12,6 +12,7 @@ import io.velo.ConfForGlobal;
 import io.velo.ConfVolumeDirsForSlot;
 import io.velo.NeedCleanUp;
 import io.velo.RequestHandler;
+import io.velo.ConfForSlot;
 import io.velo.ShardOwner;
 import io.velo.SnowFlake;
 import io.velo.SocketInspector;
@@ -22,6 +23,7 @@ import io.velo.repl.cluster.MultiShard;
 import io.velo.repl.cluster.SlotRange;
 import io.velo.repl.cluster.TopologyService;
 import io.velo.repl.v2.LocalPersistSlotRoleOperations;
+import io.velo.repl.v2.ReplFlowMonitor;
 import io.velo.repl.v2.RoleController;
 import io.velo.reply.AsyncReply;
 import io.velo.reply.Reply;
@@ -367,6 +369,15 @@ public class LocalPersist implements NeedCleanUp {
 
     private volatile boolean roleTransitionWriteFenced;
     private RoleTransitionState.Store roleTransitionStore;
+    private final ReplFlowMonitor replFlowMonitor =
+            new ReplFlowMonitor(() -> ConfForSlot.global.confRepl.maxReplTransferBytesPerSecond);
+
+    /**
+     * @return node-wide replication bandwidth monitor and rate limiter
+     */
+    public ReplFlowMonitor getReplFlowMonitor() {
+        return replFlowMonitor;
+    }
 
     /**
      * @return durable node role-transition store

@@ -181,7 +181,7 @@ public class XGroup extends BaseCommand {
         try {
             return switch (type) {
                 case HELLO -> handleHello(oneSlot, registry, sessionId, slot, payloadBytes);
-                case SNAPSHOT_NEXT -> handleSnapshotNext(registry, sessionId, slot, payloadBytes);
+                case SNAPSHOT_NEXT -> handleSnapshotNext(oneSlot, registry, sessionId, slot, payloadBytes);
                 case FETCH -> handleFetch(oneSlot, registry, sessionId, slot, payloadBytes);
                 case BYE -> handleBye(registry, sessionId, slot, payloadBytes);
                 default -> Repl.error(sessionId, slot, ReplErrorCode.INTERNAL,
@@ -214,16 +214,23 @@ public class XGroup extends BaseCommand {
         return toReplReply(sessionId, slot, wireReply);
     }
 
-    private Reply handleSnapshotNext(DownstreamRegistry registry, long sessionId, short slot, byte[] payloadBytes) {
+    private CommandResult handleSnapshotNext(OneSlot oneSlot, DownstreamRegistry registry,
+                                             long sessionId, short slot, byte[] payloadBytes) {
         var req = ReplPayloads.SnapshotNextPayload.decode(payloadBytes);
-        return toReplReply(sessionId, slot, registry.handleSnapshotNext(sessionId, req));
+        var result = registry.handleSnapshotNext(sessionId, req, timerSchedulerFor(oneSlot));
+        return toCommandResult(sessionId, slot, result);
     }
 
     private CommandResult handleFetch(OneSlot oneSlot, DownstreamRegistry registry,
                                       long sessionId, short slot, byte[] payloadBytes) {
         var req = ReplPayloads.FetchPayload.decode(payloadBytes);
+        var result = registry.handleFetch(sessionId, req, timerSchedulerFor(oneSlot));
+        return toCommandResult(sessionId, slot, result);
+    }
+
+    private static DownstreamRegistry.TimerScheduler timerSchedulerFor(OneSlot oneSlot) {
         var loop = oneSlot.getSlotWorkerEventloop();
-        DownstreamRegistry.TimerScheduler timerScheduler = (delayMs, task) -> {
+        return (delayMs, task) -> {
             if (loop == null) {
                 return () -> {
                 };
@@ -231,8 +238,9 @@ public class XGroup extends BaseCommand {
             var scheduled = loop.delay(delayMs, task);
             return scheduled::cancel;
         };
+    }
 
-        var result = registry.handleFetch(sessionId, req, timerScheduler);
+    private static CommandResult toCommandResult(long sessionId, short slot, DownstreamRegistry.HandleResult result) {
         return switch (result) {
             case DownstreamRegistry.SyncResult(var wireReply) -> toReplReply(sessionId, slot, wireReply);
             case DownstreamRegistry.DeferredResult(var future) -> {

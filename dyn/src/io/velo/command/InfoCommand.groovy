@@ -355,6 +355,11 @@ maxmemory_human:${totalMaxHumanReadable}
             list << new Tuple2<String, Object>('repl_backlog_histlen', histlen)
         }
 
+        def flowMonitor = localPersist.getReplFlowMonitor()
+        if (flowMonitor != null) {
+            list << new Tuple2<String, Object>('repl_transfer_bytes_per_sec', flowMonitor.transferredBytesPerSecond())
+        }
+
         def sb = new StringBuilder()
         sb << "# Replication\r\n"
         list.each { Tuple2<String, Object> tuple ->
