@@ -669,6 +669,17 @@ public class UpstreamSession implements NeedCleanUp {
         if (hi.mode() == HiMode.FULL_SNAPSHOT) {
             transitionTo(State.SNAPSHOT);
         } else {
+            var backlog = replicaBacklogBinlog();
+            if (backlog != null) {
+                try {
+                    alignReplicaBacklogOnIncremental(backlog, hi.replId(), hi.baseLsn());
+                } catch (IOException | RuntimeException e) {
+                    log.error("Failed to align replica SeqBinlog on HI(INCREMENTAL) for slot {}, sessionId={}",
+                            slot, sessionId, e);
+                    scheduleReconnect();
+                    return;
+                }
+            }
             if (!persistCheckpoint(hi.replId(), hi.baseLsn())) {
                 return;
             }
@@ -694,7 +705,10 @@ public class UpstreamSession implements NeedCleanUp {
                         + ", batch=" + batchDone);
             }
             if (data.done()) {
-                if (relayBinlog != null) {
+                var backlog = replicaBacklogBinlog();
+                if (backlog != null) {
+                    backlog.resetTo(this.activeReplId, this.pendingBaseLsn);
+                } else if (relayBinlog != null) {
                     relayBinlog.rebase(0L);
                 } else if (oneSlot.getDynConfig() != null && oneSlot.getDynConfig().isBinlogOn()
                         && oneSlot.getSeqBinlog() != null) {
@@ -785,6 +799,18 @@ public class UpstreamSession implements NeedCleanUp {
             }
         }
 
+        var backlog = replicaBacklogBinlog();
+        if (backlog != null && backlog.headLsn() != batch.nextLsn()) {
+            try {
+                backlog.resetTo(this.savedReplId, batch.nextLsn());
+            } catch (IOException | RuntimeException e) {
+                log.error("Failed to realign replica SeqBinlog to nextLsn={} for slot {}, sessionId={}",
+                        batch.nextLsn(), slot, sessionId, e);
+                scheduleReconnect();
+                return;
+            }
+        }
+
         this.masterReadonly = batch.masterReadonly();
         this.lastMasterHeadLsn = batch.headLsn();
         if (!persistCheckpoint(this.savedReplId, batch.nextLsn())) {
@@ -805,7 +831,30 @@ public class UpstreamSession implements NeedCleanUp {
         sendFetch();
     }
 
+    private @Nullable SeqBinlog replicaBacklogBinlog() {
+        if (relayBinlog != null) {
+            return null;
+        }
+        var dynConfig = oneSlot.getDynConfig();
+        if (dynConfig == null || dynConfig.isBinlogOn()) {
+            return null;
+        }
+        return oneSlot.getSeqBinlog();
+    }
+
+    private void alignReplicaBacklogOnIncremental(SeqBinlog backlog, long masterReplId, long baseLsn) throws IOException {
+        if (backlog.replId() == masterReplId && backlog.headLsn() == baseLsn) {
+            return;
+        }
+        if (backlog.headLsn() == baseLsn && backlog.replId() != 0L) {
+            backlog.shiftReplId(masterReplId);
+        } else {
+            backlog.resetTo(masterReplId, baseLsn);
+        }
+    }
+
     private void applyRecordItem(WireRecordItem rec) throws IOException {
+        var backlog = replicaBacklogBinlog();
         switch (rec.type()) {
             case WAL_PUT -> {
                 var walPut = WalPutPayload.decode(rec.payload());
@@ -821,7 +870,9 @@ public class UpstreamSession implements NeedCleanUp {
                     }
                     applied = oneSlot.putIfSeqBigger(walPut.key(), walPut.bucketIndex(), cv, true);
                 }
-                if (applied && relayBinlog != null) {
+                if (backlog != null) {
+                    backlog.append(rec.toRecord());
+                } else if (applied && relayBinlog != null) {
                     relayBinlog.append(rec.toRecord());
                 }
             }
@@ -837,7 +888,10 @@ public class UpstreamSession implements NeedCleanUp {
                     if (bigStringFiles != null && !bigStringFiles.containsUuid(ref.uuid())) {
                         bigStringFiles.deleteBigStringFileIfExist(ref.uuid(), ref.bucketIndex(), ref.keyHash());
                     }
-                } else if (relayBinlog != null) {
+                }
+                if (backlog != null) {
+                    backlog.append(rec.toRecord());
+                } else if (applied && relayBinlog != null) {
                     relayBinlog.append(rec.toRecord());
                 }
             }
@@ -849,14 +903,18 @@ public class UpstreamSession implements NeedCleanUp {
                     dict.setKeyPrefixOrSuffix(dictPayload.keyPrefixOrSuffix());
                     dictMap.putDictIfNotExist(dictPayload.keyPrefixOrSuffix(), dict);
                 }
-                if (relayBinlog != null) {
+                if (backlog != null) {
+                    backlog.append(rec.toRecord());
+                } else if (relayBinlog != null) {
                     relayBinlog.append(rec.toRecord());
                 }
             }
             case DYN_CONFIG -> {
                 var dynCfg = DynConfigPayload.decode(rec.payload());
                 oneSlot.getDynConfig().update(dynCfg.key(), dynCfg.value());
-                if (relayBinlog != null) {
+                if (backlog != null) {
+                    backlog.append(rec.toRecord());
+                } else if (relayBinlog != null) {
                     relayBinlog.append(rec.toRecord());
                 }
             }
@@ -869,14 +927,18 @@ public class UpstreamSession implements NeedCleanUp {
                         throw new IllegalStateException("Apply acl update error: " + e.getMessage());
                     }
                 }
-                if (relayBinlog != null) {
+                if (backlog != null) {
+                    backlog.append(rec.toRecord());
+                } else if (relayBinlog != null) {
                     relayBinlog.append(rec.toRecord());
                 }
             }
             case FLUSH -> {
                 FlushPayload.decode(rec.payload());
                 oneSlot.flush();
-                if (relayBinlog != null) {
+                if (backlog != null) {
+                    backlog.onFlushDb();
+                } else if (relayBinlog != null) {
                     relayBinlog.onFlushDb();
                 }
             }
@@ -884,7 +946,9 @@ public class UpstreamSession implements NeedCleanUp {
                 var updateSeq = UpdateSeqPayload.decode(rec.payload());
                 this.lastMasterSeq = updateSeq.seq();
                 this.lastMasterTimeMillis = updateSeq.timeMillis();
-                if (relayBinlog != null) {
+                if (backlog != null) {
+                    backlog.append(rec.toRecord());
+                } else if (relayBinlog != null) {
                     relayBinlog.append(rec.toRecord());
                 }
             }

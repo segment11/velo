@@ -2357,4 +2357,142 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
+    def 'test normal slave mirrors incoming stream to SeqBinlog backlog for PSYNC2 promotion and failover'() {
+        given:
+        def slaveSlot = createIsolatedSlot('psync2_backlog_slave')
+        assert !slaveSlot.getDynConfig().isBinlogOn()
+        def backlog = slaveSlot.getSeqBinlog()
+        assert backlog != null
+
+        def checkpoint = new InMemoryCheckpointStore()
+        def transport = new InMemoryTransport()
+        def timers = new FakeTimerScheduler()
+        def session = new UpstreamSession(
+                slaveSlot, SLOT_NUMBER, '127.0.0.1', 7379, '127.0.0.1:7380',
+                transport, checkpoint, timers,
+                960L, DictMap.getInstance(), null, null,
+                1024 * 1024, 1024 * 1024, 1000, 4000L, 64 * 1024L, null)
+
+        when: 'slave completes a FULL_SNAPSHOT at (replId=7000, baseLsn=500)'
+        session.start()
+        session.onMessage(960L, ReplMessageType.HI,
+                new HiPayload(HiMode.FULL_SNAPSHOT, 7000L, 500L, 500L, false, true).encode())
+        def emptyDoneBatch = new SnapshotItem.SnapshotBatch(true, List.of()).encode()
+        session.onMessage(960L, ReplMessageType.SNAPSHOT_DATA,
+                new SnapshotDataPayload(true, emptyDoneBatch).encode())
+
+        then: 'replica SeqBinlog is aligned to (7000, 500)'
+        session.state() == UpstreamSession.State.STREAMING
+        backlog.replId() == 7000L
+        backlog.earliestLsn() == 500L
+        backlog.headLsn() == 500L
+
+        when: 'slave receives a FETCH_BATCH with two records'
+        def r1 = new BinlogPayloadCodec.UpdateSeqPayload(10L, 1000L).toRecord()
+        def r2 = new BinlogPayloadCodec.UpdateSeqPayload(11L, 2000L).toRecord()
+        long nextLsn = 500L + r1.encodedLength() + r2.encodedLength()
+        byte[] wireBytes = BinlogPayloadCodec.encodeWireItems([
+                BinlogPayloadCodec.WireRecordItem.fromRecord(r1),
+                BinlogPayloadCodec.WireRecordItem.fromRecord(r2)
+        ])
+        session.onMessage(960L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(7000L, nextLsn, nextLsn, false, true, wireBytes).encode())
+
+        then: 'replica SeqBinlog mirrors both records at exact LSNs'
+        backlog.replId() == 7000L
+        backlog.headLsn() == nextLsn
+        backlog.readBatch(500L, 4096).nextLsn() == nextLsn
+
+        when: 'slave reconnects to a newly promoted master (replId=8000) via PSYNC2 HI(INCREMENTAL, 8000, nextLsn)'
+        transport.simulateDisconnect()
+        timers.lastActive().fire()
+        session.onMessage(960L, ReplMessageType.HI,
+                new HiPayload(HiMode.INCREMENTAL, 8000L, nextLsn, nextLsn, false, true).encode())
+
+        then: 'replica SeqBinlog shifts to replId=8000 with replId2=7000 and keeps prior files intact'
+        backlog.replId() == 8000L
+        backlog.replId2() == 7000L
+        backlog.secondReplOffset() == nextLsn
+        backlog.headLsn() == nextLsn
+        backlog.earliestLsn() == 500L
+
+        when: 'a FETCH_BATCH advances nextLsn past local backlog head (e.g. master skipped a stale BIG_STRING_REF)'
+        long jumpedLsn = nextLsn + 128L
+        session.onMessage(960L, ReplMessageType.FETCH_BATCH,
+                new FetchBatchPayload(8000L, jumpedLsn, jumpedLsn, false, true, new byte[0]).encode())
+
+        then: 'replica SeqBinlog realigns to jumpedLsn without error'
+        backlog.replId() == 8000L
+        backlog.headLsn() == jumpedLsn
+        backlog.earliestLsn() == jumpedLsn
+
+        cleanup:
+        session.cleanUp()
+        slaveSlot.cleanUp()
+    }
+
+    def 'test 3-node in-process PSYNC2 failover avoids full snapshot for both caught-up old master and lagging sibling replica'() {
+        given: 'Master A, Replica B (caught up to L2), and Lagging Replica C (caught up only to L1)'
+        def slotA = createIsolatedSlot('psync2_3node_A')
+        def slotB = createIsolatedSlot('psync2_3node_B')
+        def slotC = createIsolatedSlot('psync2_3node_C')
+        slotA.getDynConfig().setBinlogOn(true)
+        assert !slotB.getDynConfig().isBinlogOn()
+        assert !slotC.getDynConfig().isBinlogOn()
+
+        def binlogA = slotA.getSeqBinlog()
+        long replIdA = binlogA.replId()
+        def r1 = new BinlogPayloadCodec.UpdateSeqPayload(1L, 1001L).toRecord()
+        def r2 = new BinlogPayloadCodec.UpdateSeqPayload(2L, 1002L).toRecord()
+        long lsn1 = binlogA.append(r1)
+        long lsn2 = binlogA.append(r2)
+
+        // Replica B mirrored both r1 and r2 from Master A (caught up to lsn2)
+        slotB.getSeqBinlog().resetTo(replIdA, 0L)
+        slotB.getSeqBinlog().append(r1)
+        slotB.getSeqBinlog().append(r2)
+        assert slotB.getSeqBinlog().headLsn() == lsn2
+
+        when: 'Replica B is promoted to Master (replIdB) and writes r3 (lsn3)'
+        long replIdB = replIdA + 100L
+        slotB.commitAsMasterRole(replIdB)
+        def r3 = new BinlogPayloadCodec.UpdateSeqPayload(3L, 1003L).toRecord()
+        long lsn3 = slotB.getSeqBinlog().append(r3)
+        def registryB = new DownstreamRegistry(
+                slotB, slotB.getSeqBinlog(), SLOT_NUMBER,
+                { true } as BooleanSupplier, { 1000L } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+
+        and: 'Lagging Replica C (savedReplId=replIdA, savedLsn=lsn1) and demoted Old Master A (savedReplId=replIdA, savedLsn=lsn2) handshake with Master B'
+        def hiC = registryB.handleHello(201L, new HelloPayload(SLOT_NUMBER, slotC.getBucketsPerSlot(), '127.0.0.1:7382', replIdA, lsn1))
+        def hiA = registryB.handleHello(202L, new HelloPayload(SLOT_NUMBER, slotA.getBucketsPerSlot(), '127.0.0.1:7379', replIdA, lsn2))
+        def hiPayloadC = hiC.payload() as HiPayload
+        def hiPayloadA = hiA.payload() as HiPayload
+
+        and: 'both fetch incrementally from Master B'
+        def fetchC = registryB.handleFetch(201L, new FetchPayload(lsn1, 64 * 1024, 0), null) as DownstreamRegistry.SyncResult
+        def fetchA = registryB.handleFetch(202L, new FetchPayload(lsn2, 64 * 1024, 0), null) as DownstreamRegistry.SyncResult
+        def batchC = fetchC.reply().payload() as FetchBatchPayload
+        def batchA = fetchA.reply().payload() as FetchBatchPayload
+
+        then: 'both C and A avoid FULL_SNAPSHOT and receive INCREMENTAL batches converging to (replIdB, lsn3)'
+        hiPayloadC.mode() == HiMode.INCREMENTAL
+        hiPayloadC.replId() == replIdB
+        hiPayloadC.baseLsn() == lsn1
+        hiPayloadA.mode() == HiMode.INCREMENTAL
+        hiPayloadA.replId() == replIdB
+        hiPayloadA.baseLsn() == lsn2
+        batchC.replId() == replIdB
+        batchC.nextLsn() == lsn3
+        BinlogPayloadCodec.decodeWireItems(batchC.recordBytes()).size() == 2
+        batchA.replId() == replIdB
+        batchA.nextLsn() == lsn3
+        BinlogPayloadCodec.decodeWireItems(batchA.recordBytes()).size() == 1
+
+        cleanup:
+        registryB.cleanUp()
+        slotA.cleanUp()
+        slotB.cleanUp()
+        slotC.cleanUp()
+    }
+
 }

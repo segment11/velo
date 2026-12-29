@@ -2742,7 +2742,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     public void commitAsMasterRole(long newReplId) throws IOException {
         checkOwner();
         if (seqBinlog != null) {
-            seqBinlog.rebase(newReplId);
+            seqBinlog.shiftReplId(newReplId);
         }
         if (metaChunkSegmentIndex != null) {
             metaChunkSegmentIndex.clearUpstreamCheckpoint();
