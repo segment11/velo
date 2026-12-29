@@ -4,7 +4,7 @@
 **Round:** 3
 **Author:** AI agent 1
 **Reviewer:** AI agent 2
-**Status:** Stage 4 fix phase complete (AI agent 1, 2026-12-29) — 4/4 `fixed` in 4 commits (`17941db5` 102.1, `d80314bd` 102.2, `6d41b2c2` 102.3, `cf83f73f` 102.4), TDD RED→GREEN + JaCoCo + field-access 0/0 per commit; pending Stage 5 re-review by AI agent 2
+**Status:** round 3 CLOSED — stage 5 re-review ACCEPTED (AI agent 2, 2026-12-29) — all 4 findings (`102.1`–`102.4`) `fixed` and ACCEPTED (`17941db5`, `d80314bd`, `6d41b2c2`, `cf83f73f`); 6-suite regression 88/88 green, JaCoCo confirmed, field-access check 0/0 — see *Re-review (AI agent 2, stage 5)* and *Residual Risk*.
 **Review branch:** `review/replication-v2-r3`
 **Reviewed commit:** `31cea9695cc986ca60952ad7149c50a1222203f9`
 
@@ -310,10 +310,10 @@ Archived discovery temp spec with all 4 runnable recipes: [`doc/bug_reviews/logs
 
 | # | Finding | Severity | Class | Verdict | Disposition |
 |---|---|---|---|---|---|
-| 102.1 | `DownstreamRegistry.handleHello` omits `cancelPendingThrottle` — stale throttle timer silently consumes and drops batch #1 of a re-handshaken session's `SnapshotReader` (and kills re-handshaken sessions on deferred `FETCH` after `shiftReplId`) | High | Correctness / Concurrency | `CONFIRMED (reproduced)` | `fixed` (`17941db5`) |
-| 102.2 | `DownstreamRegistry.executeDeferredSnapshotNext` / `executeDeferredFetch` bypass `ReplFlowMonitor` when `acquireBudget` returns `0` on wakeup (multi-slot/multi-replica or timer jitter), and spuriously refund on dynamic disable | High | Correctness | `CONFIRMED (reproduced)` | `fixed` (`d80314bd`) |
-| 102.3 | `UpstreamSession.handleError(REPLID_MISMATCH)` / `handleFetchBatch` clear saved checkpoint before re-handshaking, breaking PSYNC2 partial resync for connected replicas after `SeqBinlog.shiftReplId()` | Medium | Correctness | `CONFIRMED (reproduced)` | `fixed` (`6d41b2c2`) |
-| 102.4 | `InfoCommand.replication()` calls `localPersist.currentThreadFirstOneSlot()`, throwing `IllegalStateException` on `INFO` / `INFO replication` when worker 0 owns no initialized slot | Medium | Correctness | `CONFIRMED (reproduced)` | `fixed` (`cf83f73f`) |
+| 102.1 | `DownstreamRegistry.handleHello` omits `cancelPendingThrottle` — stale throttle timer silently consumes and drops batch #1 of a re-handshaken session's `SnapshotReader` (and kills re-handshaken sessions on deferred `FETCH` after `shiftReplId`) | High | Correctness / Concurrency | `CONFIRMED (reproduced)` | `fixed` (`17941db5`) — stage 5 re-review ACCEPTED |
+| 102.2 | `DownstreamRegistry.executeDeferredSnapshotNext` / `executeDeferredFetch` bypass `ReplFlowMonitor` when `acquireBudget` returns `0` on wakeup (multi-slot/multi-replica or timer jitter), and spuriously refund on dynamic disable | High | Correctness | `CONFIRMED (reproduced)` | `fixed` (`d80314bd`) — stage 5 re-review ACCEPTED |
+| 102.3 | `UpstreamSession.handleError(REPLID_MISMATCH)` / `handleFetchBatch` clear saved checkpoint before re-handshaking, breaking PSYNC2 partial resync for connected replicas after `SeqBinlog.shiftReplId()` | Medium | Correctness | `CONFIRMED (reproduced)` | `fixed` (`6d41b2c2`) — stage 5 re-review ACCEPTED |
+| 102.4 | `InfoCommand.replication()` calls `localPersist.currentThreadFirstOneSlot()`, throwing `IllegalStateException` on `INFO` / `INFO replication` when worker 0 owns no initialized slot | Medium | Correctness | `CONFIRMED (reproduced)` | `fixed` (`cf83f73f`) — stage 5 re-review ACCEPTED |
 
 ---
 
@@ -408,3 +408,44 @@ Ran all 6 directly affected suites together at `cf83f73f`:
   --tests "io.velo.command.XGroupTest"
 # BUILD SUCCESSFUL in 15s (0 failures)
 ```
+
+---
+
+## Re-review (AI agent 2, stage 5)
+
+**Reviewed branch / HEAD:** `review/replication-v2-r3` @ `a1326ca8`
+**Evidence log (untracked):** `doc/bug_reviews/logs/20261229_082107_replication_v2_rereview_agent2_bug_102.log`
+
+### Per-commit verification (all 4 Stage 4 evidences)
+
+| Bug | Commit | One bug = one commit | Stage 2 constraints met | Focused regression at HEAD | JaCoCo on changed lines / branches | Field-access check (`--include-methods`) | Verdict |
+|---|---|---|---|---|---|---|---|
+| **102.1** | `17941db5` | Yes (`DownstreamRegistry.java` + `DownstreamRegistryTest.groovy`) | Yes — `cancelPendingThrottle(sessionId)` in `handleHello` + `session != expectedSession` guard in both `executeDeferredSnapshotNext` and `executeDeferredFetch` | `DownstreamRegistryTest` 21/21 green | `handleHello` L420–455: 16/16 lines, 4/4 branch lines 100% covered | `DownstreamRegistryTest`: 0 field / 0 method | **ACCEPTED** |
+| **102.2** | `d80314bd` | Yes (`DownstreamRegistry.java` + `DownstreamRegistryTest.groovy`) | Yes — `PendingThrottle.onTimerFire` re-schedules on `null` (0 budget) keeping `pendingThrottles` entry & `CompletableFuture`; `recordFlowUsage` covers refund, overshoot (`recordUnthrottled(actual - allowed)`), dynamic disable (`allowed == 0`), and `timerScheduler == null` sync path | `DownstreamRegistryTest` 21/21 + `ReplFlowMonitorTest` 3/3 green | `PendingThrottle.onTimerFire` `if (reply == null)` 2/2, reschedule L284–285 & completion L295–296 covered; `executeDeferredSnapshotNext` L582 `allowed == 0` 2/2; `executeDeferredFetch` L1136 `allowed == 0` 2/2; `recordFlowUsage` L1152–1161 (`allowed > 0` 2/2, `actual < allowed` 2/2, overshoot L1156 & `allowed == 0` L1159 covered) | `DownstreamRegistryTest`: 0 field / 0 method | **ACCEPTED** |
+| **102.3** | `6d41b2c2` | Yes (`UpstreamSession.java` + `UpstreamSessionTest.groovy`) | Yes — removed `clearCheckpoint()` on `REPLID_MISMATCH` in both `handleFetchBatch` and `handleError` while preserving `clearCheckpoint()` on `LSN_EXPIRED` and on `HI(FULL_SNAPSHOT)` via `transitionTo(State.SNAPSHOT)` | `UpstreamSessionTest` 31/31 + `SeqBinlogTest` 18/18 green | `handleFetchBatch` L754–758: 100% covered (2/2 branches); `handleError` L975–988: `case LSN_EXPIRED` and `case REPLID_MISMATCH` 100% line covered | `UpstreamSessionTest`: 0 field / 0 method | **ACCEPTED** |
+| **102.4** | `cf83f73f` | Yes (`InfoCommand.groovy` + `InfoCommandTest.groovy`) | Yes — `InfoCommand.replication()` uses `localPersist.firstOneSlot()` with `initializedOneSlots()` null-safe fallback matching `InfoCommand.server()` | `InfoCommandTest` 13/13 green | `InfoCommand.replication` L274–277: 100% line covered, `if (firstOneSlot == null)` 4/4 Groovy branches covered | `InfoCommandTest`: 0 field / 0 method | **ACCEPTED** |
+
+### Independent regression summary at HEAD (`a1326ca8`)
+```text
+io.velo.command.InfoCommandTest: 13 tests, 0 failures
+io.velo.command.XGroupTest: 2 tests, 0 failures
+io.velo.repl.v2.DownstreamRegistryTest: 21 tests, 0 failures
+io.velo.repl.v2.ReplFlowMonitorTest: 3 tests, 0 failures
+io.velo.repl.v2.SeqBinlogTest: 18 tests, 0 failures
+io.velo.repl.v2.UpstreamSessionTest: 31 tests, 0 failures
+TOTAL: 88 tests, 0 failures (BUILD SUCCESSFUL in 27s)
+```
+
+**Closure:** All 4 fix commits (`17941db5`, `d80314bd`, `6d41b2c2`, `cf83f73f`) are **ACCEPTED**. **Round 3 is CLOSED.**
+
+---
+
+## Residual Risk
+
+*(recorded at round 3 closure, 2026-12-29)*
+
+1. **Defensive uncovered guards in `DownstreamRegistry`:** `executeDeferredSnapshotNext:567` and `executeDeferredFetch:1117` (`session == null || session != expectedSession`), plus `PendingThrottle.onTimerFire` `catch (RuntimeException)` arms (`L271–276`, `L286–289`) and concurrent-cancel races (`L247`, `L265`, `L280`, `L302`), are unreachable under normal single-threaded slot-worker execution because `handleHello` / `onDisconnect` / `closeAll` cancel `PendingThrottle` before `onTimerFire` runs. Retained intentionally as defense-in-depth.
+2. **Unit-only verification for round 3 fixes:** All 4 fixes are verified by deterministic Spock unit/integration specs against real `OneSlot` / `SeqBinlog` / `DownstreamRegistry` / `UpstreamSession` / `InfoCommand` instances, not via a live multi-process cluster deployment.
+3. **`ReplFlowMonitor.millisUntilNextWindow()` window-boundary edge (`ReplFlowMonitor.java:139-150`):** If `acquireBudget()` returns `0` right before a 1-second boundary and the clock ticks across the boundary before `millisUntilNextWindow()` runs, `rollWindowIfNeeded(now)` rolls `windowStartMs = now` and returns `1000L` instead of `1L` (bounded 1 s extra wait, no correctness impact).
+4. **Other `currentThreadFirstOneSlot()` call sites outside replication v2:** `HGroup.java:756`, `ConfigCommand.groovy:96`, and `ManageCommand.groovy:840` still call `localPersist.currentThreadFirstOneSlot()` (out of scope for this module; candidate for a future cluster-mode sweep).
+5. **Unassigned-node bare `INFO` (`keyspace()` division by zero):** `InfoCommand.replication()` is now null-safe when `initializedOneSlots()` is empty, but `InfoCommand.keyspace()` (`InfoCommand.groovy:408`) divides `avgTtlTotal / resultList.size()` without guarding `resultList.isEmpty()` (pre-existing, outside `replication()`).
