@@ -1603,6 +1603,7 @@ public class MultiWorkerServer extends Launcher {
             c.confRepl.binlogFileKeepMaxCount = (short) binlogFileKeepMaxCountInt;
             c.confRepl.catchUpOffsetMinDiff = config.get(ofInteger(), "repl.catchUpOffsetMinDiff", 1024 * 1024);
             c.confRepl.catchUpIntervalMillis = config.get(ofInteger(), "repl.catchUpIntervalMillis", 100);
+            c.confRepl.maxReplTransferBytesPerSecond = config.get(ofLong(), "repl.maxTransferBytesPerSecond", 0L);
             c.confRepl.checkIfValid();
 
             // override other conf items

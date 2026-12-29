@@ -540,6 +540,12 @@ public enum ConfForSlot {
         public int catchUpIntervalMillis = 100;
 
         /**
+         * Node-wide maximum replication transfer rate in bytes/sec for snapshot and catch-up fetch
+         * ({@code 0} = unlimited).
+         */
+        public long maxReplTransferBytesPerSecond = 0L;
+
+        /**
          * Checks if the replication configuration is valid.
          */
         public void checkIfValid() {
@@ -555,6 +561,9 @@ public enum ConfForSlot {
             if (catchUpIntervalMillis <= 0) {
                 throw new IllegalArgumentException("Repl catch up interval millis must be > 0, given: " + catchUpIntervalMillis);
             }
+            if (maxReplTransferBytesPerSecond < 0L) {
+                throw new IllegalArgumentException("Repl max transfer bytes per second must be >= 0, given: " + maxReplTransferBytesPerSecond);
+            }
         }
 
         @Override
@@ -564,6 +573,7 @@ public enum ConfForSlot {
                     ", binlogFileKeepMaxCount=" + binlogFileKeepMaxCount +
                     ", catchUpOffsetMinDiff=" + catchUpOffsetMinDiff +
                     ", catchUpIntervalMillis=" + catchUpIntervalMillis +
+                    ", maxReplTransferBytesPerSecond=" + maxReplTransferBytesPerSecond +
                     '}';
         }
     }
