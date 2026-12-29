@@ -260,6 +260,43 @@ found) or Groovy hot-reload loading by path string (`RefreshLoader.getScriptText
 It is a word-level tool over top-level declarations — always verify a hit by reading the code before
 deleting (see the script docstring for the full limitations).
 
+### Finding unused fields (class properties)
+
+`scripts/find_unused_fields.py` audits Java main sources for fields that are no longer used in the
+production path — never read at all, read only by tests, or written but never read:
+
+```bash
+python3 scripts/find_unused_fields.py --include-public        # source word scan (conservative)
+python3 scripts/find_unused_fields.py --list VALUE_MAX_LENGTH # every file mentioning a field name
+```
+
+`scripts/field_usage_bytecode.py` resolves the exact read/write counts from the *compiled* classes,
+which removes the false positives of word matching (a field named `count` or `size` looks used in a
+word scan but is provably never read in bytecode):
+
+```bash
+./gradlew compileJava compileGroovy compileTestJava compileTestGroovy
+python3 scripts/field_usage_bytecode.py --json /tmp/main.json \
+    --classes build/classes/java/main --classes build/classes/groovy/main
+python3 scripts/field_usage_bytecode.py --json /tmp/test.json \
+    --classes build/classes/java/test --classes build/classes/groovy/test
+python3 scripts/find_unused_fields.py --bytecode /tmp/main.json --test-bytecode /tmp/test.json --include-public
+```
+
+Read the hit before deleting — these are the false positives the tooling cannot see:
+
+- compile time constants are inlined by javac (`static final`, interface constants, and `final`
+  instance fields with a constant initializer), so the bytecode pass must skip them and the word
+  scan is the only evidence
+- an `@Inject` field that nothing reads can be the DI edge that materializes a service —
+  `MultiWorkerServer.primaryServer` is what makes ActiveJ's ServiceGraph create/start the
+  `PrimaryServer` (the listen socket); removing it silently stops the server from listening
+- `@TestOnly` / `@VisibleForTesting` fields that tests read are deliberate test hooks
+  (`KeyAnalysisTask.isNotBusyAfterRun`, `KeyBucketsInOneWalGroup.isSplit`,
+  `KGroup.MATCH_MAX_COUNT_KEY`) — keep them
+- Groovy tests read fields by dynamic property access (`getProperty` invokedynamic), so the test
+  bytecode map under-reports test reads — grep the test sources too before deleting
+
 ### Live Velo-vs-Redis differential
 
 For bug fixes / new commands whose observable behavior is a Redis reply, a live differential is the
