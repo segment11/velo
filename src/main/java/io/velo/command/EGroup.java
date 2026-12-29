@@ -113,31 +113,29 @@ public class EGroup extends BaseCommand {
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
 
-        if ("exists".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+        switch (cmd) {
+            case "exists" -> {
+                if (data.length >= 2) {
+                    addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1);
+                }
             }
-            addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1);
-            return slotWithKeyHashList;
-        }
-
-        if ("expire".equals(cmd) || "expireat".equals(cmd) || "expiretime".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+            case "expire", "expireat", "expiretime" -> {
+                if (data.length >= 2) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
-        }
+            case "extend" -> {
+                var scriptText = RefreshLoader.getScriptText("/dyn/src/io/velo/script/ExtendCommandParseSlots.groovy");
 
-        if ("extend".equals(cmd)) {
-            var scriptText = RefreshLoader.getScriptText("/dyn/src/io/velo/script/ExtendCommandParseSlots.groovy");
+                var variables = new HashMap<String, Object>();
+                variables.put("cmd", cmd);
+                variables.put("data", data);
+                variables.put("slotNumber", slotNumber);
 
-            var variables = new HashMap<String, Object>();
-            variables.put("cmd", cmd);
-            variables.put("data", data);
-            variables.put("slotNumber", slotNumber);
-
-            return (ArrayList<SlotWithKeyHash>) cl.eval(scriptText, variables);
+                return (ArrayList<SlotWithKeyHash>) cl.eval(scriptText, variables);
+            }
+            case null, default -> {
+            }
         }
 
         return slotWithKeyHashList;
@@ -150,35 +148,16 @@ public class EGroup extends BaseCommand {
      */
     @Override
     public CommandResult handle() {
-        if ("echo".equals(cmd)) {
-            if (data.length != 2) {
-                return ErrorReply.FORMAT;
-            }
-            return new BulkReply(data[1]);
-        }
-
-        if ("exists".equals(cmd)) {
-            return exists();
-        }
-
-        if ("expire".equals(cmd)) {
-            return expire(false, false);
-        }
-
-        if ("expireat".equals(cmd)) {
-            return expire(true, false);
-        }
-
-        if ("expiretime".equals(cmd)) {
-            return expiretime(false);
-        }
-
-        if ("extend".equals(cmd)) {
-            return extend();
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+        return switch (cmd) {
+            case "echo" -> data.length != 2 ? ErrorReply.FORMAT : new BulkReply(data[1]);
+            case "exists" -> exists();
+            case "expire" -> expire(false, false);
+            case "expireat" -> expire(true, false);
+            case "expiretime" -> expiretime(false);
+            case "extend" -> extend();
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     private CommandResult exists() {

@@ -129,28 +129,15 @@ public class CGroup extends BaseCommand {
      */
     @Override
     public CommandResult handle() {
-        if ("client".equals(cmd)) {
-            return client();
-        }
-
-        if ("cluster".equals(cmd) || "clusterx".equals(cmd)) {
-            return clusterx();
-        }
-
-        if ("command".equals(cmd)) {
-            return command();
-        }
-
-        if ("config".equals(cmd)) {
-            return config();
-        }
-
-        if ("copy".equals(cmd)) {
-            return copy();
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+        return switch (cmd) {
+            case "client" -> client();
+            case "cluster", "clusterx" -> clusterx();
+            case "command" -> command();
+            case "config" -> config();
+            case "copy" -> copy();
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     /**

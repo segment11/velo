@@ -92,33 +92,34 @@ public class AGroup extends BaseCommand {
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
 
-        if ("acl".equals(cmd)) {
-            if (data.length > 2) {
-                var isDryrun = "dryrun".equalsIgnoreCase(new String(data[1]));
-                if (isDryrun) {
-                    if (data.length < 4) {
-                        return slotWithKeyHashList;
+        switch (cmd) {
+            case "acl" -> {
+                if (data.length > 2) {
+                    var isDryrun = "dryrun".equalsIgnoreCase(new String(data[1]));
+                    if (isDryrun) {
+                        if (data.length < 4) {
+                            return slotWithKeyHashList;
+                        }
+
+                        var dd = new byte[data.length - 3][];
+                        System.arraycopy(data, 3, dd, 0, data.length - 3);
+
+                        var redirectRequest = new Request(dd, false, false);
+                        redirectRequest.setSlotNumber((short) slotNumber);
+                        requestHandler.parseSlots(redirectRequest);
+                        return redirectRequest.getSlotWithKeyHashList();
+                    } else {
+                        slotWithKeyHashList.add(SlotWithKeyHash.TO_FIX_FIRST_SLOT);
                     }
-
-                    var dd = new byte[data.length - 3][];
-                    System.arraycopy(data, 3, dd, 0, data.length - 3);
-
-                    var redirectRequest = new Request(dd, false, false);
-                    redirectRequest.setSlotNumber((short) slotNumber);
-                    requestHandler.parseSlots(redirectRequest);
-                    return redirectRequest.getSlotWithKeyHashList();
-                } else {
-                    slotWithKeyHashList.add(SlotWithKeyHash.TO_FIX_FIRST_SLOT);
                 }
             }
-        }
-
-        if ("append".equals(cmd)) {
-            if (data.length < 3) {
-                return slotWithKeyHashList;
+            case "append" -> {
+                if (data.length >= 3) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
+            case null, default -> {
+            }
         }
 
         return slotWithKeyHashList;
@@ -131,21 +132,14 @@ public class AGroup extends BaseCommand {
      */
     @Override
     public CommandResult handle() {
-        if ("acl".equals(cmd)) {
-            return acl();
-        }
-
-        if ("append".equals(cmd)) {
-            return append();
-        }
-
-        if ("asking".equals(cmd)) {
+        return switch (cmd) {
+            case "acl" -> acl();
+            case "append" -> append();
             // velo slot migration node A to node B, not by keys like redis, end when B all received.
-            return OKReply.INSTANCE;
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+            case "asking" -> OKReply.INSTANCE;
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     private CommandResult acl() {

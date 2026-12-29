@@ -343,77 +343,71 @@ public class SGroup extends BaseCommand {
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
 
-        if ("scan".equals(cmd)) {
-            // dispatch to the cursor slot's owning worker, the cursor long contains the slot index,
-            // so the scan reads wal / key buckets of that slot on the slot worker thread only
-            if (data.length < 2) {
-                return slotWithKeyHashList;
-            }
-
-            try {
-                var cursorLong = Long.parseLong(new String(data[1]));
-                short slot = ScanCursor.fromLong(cursorLong).slot();
-                if (slot >= 0 && slot < slotNumber) {
-                    // slot only, no raw key, only used to pin the event loop
-                    slotWithKeyHashList.add(new SlotWithKeyHash(slot, 0, 0L));
+        switch (cmd) {
+            case "scan" -> {
+                // dispatch to the cursor slot's owning worker, the cursor long contains the slot index,
+                // so the scan reads wal / key buckets of that slot on the slot worker thread only
+                if (data.length < 2) {
+                    return slotWithKeyHashList;
                 }
-            } catch (NumberFormatException e) {
-                // invalid cursor, keep the empty list, scan() will reply not integer
-            }
-            return slotWithKeyHashList;
-        }
 
-        if ("sadd".equals(cmd) || "scard".equals(cmd) ||
-                "set".equals(cmd) || "setbit".equals(cmd) || "setex".equals(cmd) || "setnx".equals(cmd) ||
-                "setrange".equals(cmd) ||
-                "sismember".equals(cmd) || "smembers".equals(cmd) || "smismember".equals(cmd) ||
-                "sort".equals(cmd) || "sort_ro".equals(cmd) ||
-                "spop".equals(cmd) || "srandmember".equals(cmd) || "srem".equals(cmd) ||
-                "sscan".equals(cmd) ||
-                "strlen".equals(cmd) || "substr".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+                try {
+                    var cursorLong = Long.parseLong(new String(data[1]));
+                    short slot = ScanCursor.fromLong(cursorLong).slot();
+                    if (slot >= 0 && slot < slotNumber) {
+                        // slot only, no raw key, only used to pin the event loop
+                        slotWithKeyHashList.add(new SlotWithKeyHash(slot, 0, 0L));
+                    }
+                } catch (NumberFormatException e) {
+                    // invalid cursor, keep the empty list, scan() will reply not integer
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
-        }
-
-        if ("sdiff".equals(cmd) || "sdiffstore".equals(cmd) ||
-                "sinter".equals(cmd) || "sinterstore".equals(cmd) ||
-                "sunion".equals(cmd) || "sunionstore".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+            case "sadd", "scard",
+                 "set", "setbit", "setex", "setnx", "setrange",
+                 "sismember", "smembers", "smismember",
+                 "sort", "sort_ro",
+                 "spop", "srandmember", "srem",
+                 "sscan",
+                 "strlen", "substr" -> {
+                if (data.length < 2) {
+                    return slotWithKeyHashList;
+                }
+                slotWithKeyHashList.add(slot(data[1], slotNumber));
             }
-            addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1);
-            return slotWithKeyHashList;
-        }
-
-        if ("sintercard".equals(cmd)) {
-            if (data.length < 3) {
-                return slotWithKeyHashList;
+            case "sdiff", "sdiffstore",
+                 "sinter", "sinterstore",
+                 "sunion", "sunionstore" -> {
+                if (data.length < 2) {
+                    return slotWithKeyHashList;
+                }
+                addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1);
             }
-            int numkeys;
-            try {
-                numkeys = Integer.parseInt(new String(data[1]));
-            } catch (NumberFormatException e) {
-                return slotWithKeyHashList;
+            case "sintercard" -> {
+                if (data.length < 3) {
+                    return slotWithKeyHashList;
+                }
+                int numkeys;
+                try {
+                    numkeys = Integer.parseInt(new String(data[1]));
+                } catch (NumberFormatException e) {
+                    return slotWithKeyHashList;
+                }
+                if (numkeys < 1) {
+                    return slotWithKeyHashList;
+                }
+                for (int i = 2; i < Math.min(numkeys + 2, data.length); i++) {
+                    slotWithKeyHashList.add(slot(data[i], slotNumber));
+                }
             }
-            if (numkeys < 1) {
-                return slotWithKeyHashList;
+            case "smove" -> {
+                if (data.length != 4) {
+                    return slotWithKeyHashList;
+                }
+                slotWithKeyHashList.add(slot(data[1], slotNumber));
+                slotWithKeyHashList.add(slot(data[2], slotNumber));
             }
-            for (int i = 2; i < Math.min(numkeys + 2, data.length); i++) {
-                slotWithKeyHashList.add(slot(data[i], slotNumber));
+            case null, default -> {
             }
-            return slotWithKeyHashList;
-        }
-
-        if ("smove".equals(cmd)) {
-            if (data.length != 4) {
-                return slotWithKeyHashList;
-            }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            slotWithKeyHashList.add(slot(data[2], slotNumber));
-            return slotWithKeyHashList;
         }
 
         return slotWithKeyHashList;
@@ -426,153 +420,67 @@ public class SGroup extends BaseCommand {
      */
     @Override
     public CommandResult handle() {
-        if ("sadd".equals(cmd)) {
-            return sadd();
-        }
-
-        if ("save".equals(cmd)) {
-            BGroup.lastBgSaveMillis.set(System.currentTimeMillis());
-            return save();
-        }
-
-        if ("scard".equals(cmd)) {
-            return scard();
-        }
-
-        if ("scan".equals(cmd)) {
-            return scan();
-        }
-
-        if ("sdiff".equals(cmd)) {
-            return sdiff(false, false);
-        }
-
-        if ("sdiffstore".equals(cmd)) {
-            return sdiffstore(false, false);
-        }
-
-        if ("select".equals(cmd)) {
-            return ErrorReply.NOT_SUPPORT;
-        }
-
-        if ("sentinel".equals(cmd)) {
-            return sentinel();
-        }
-
-        if ("set".equals(cmd)) {
-            return set(data);
-        }
-
-        if ("setbit".equals(cmd)) {
-            return setbit();
-        }
-
-        if ("setex".equals(cmd)) {
-            if (data.length != 4) {
-                return ErrorReply.FORMAT;
+        return switch (cmd) {
+            case "sadd" -> sadd();
+            case "save" -> {
+                BGroup.lastBgSaveMillis.set(System.currentTimeMillis());
+                yield save();
             }
+            case "scard" -> scard();
+            case "scan" -> scan();
+            case "sdiff" -> sdiff(false, false);
+            case "sdiffstore" -> sdiffstore(false, false);
+            case "select" -> ErrorReply.NOT_SUPPORT;
+            case "sentinel" -> sentinel();
+            case "set" -> set(data);
+            case "setbit" -> setbit();
+            case "setex" -> {
+                if (data.length != 4) {
+                    yield ErrorReply.FORMAT;
+                }
 
-            byte[][] dd = {null, data[1], data[3], "ex".getBytes(), data[2]};
-            return set(dd);
-        }
-
-        if ("setnx".equals(cmd)) {
-            if (data.length != 3) {
-                return ErrorReply.FORMAT;
+                byte[][] dd = {null, data[1], data[3], "ex".getBytes(), data[2]};
+                yield set(dd);
             }
+            case "setnx" -> {
+                if (data.length != 3) {
+                    yield ErrorReply.FORMAT;
+                }
 
-            byte[][] dd = {null, data[1], data[2], "nx".getBytes()};
-            var reply = set(dd);
-            if (reply instanceof ErrorReply) {
-                return reply;
+                byte[][] dd = {null, data[1], data[2], "nx".getBytes()};
+                var reply = set(dd);
+                if (reply instanceof ErrorReply) {
+                    yield reply;
+                }
+                yield reply == OKReply.INSTANCE ? IntegerReply.REPLY_1 : IntegerReply.REPLY_0;
             }
-            return reply == OKReply.INSTANCE ? IntegerReply.REPLY_1 : IntegerReply.REPLY_0;
-        }
-
-        if ("setrange".equals(cmd)) {
-            return setrange();
-        }
-
-        if ("sinter".equals(cmd)) {
-            return sdiff(true, false);
-        }
-
-        if ("sintercard".equals(cmd)) {
-            return sintercard();
-        }
-
-        if ("sinterstore".equals(cmd)) {
-            return sdiffstore(true, false);
-        }
-
-        if ("sismember".equals(cmd)) {
-            return sismember();
-        }
-
-        if ("slaveof".equals(cmd)) {
-            return slaveof();
-        }
-
-        if ("smembers".equals(cmd)) {
-            return smembers();
-        }
-
-        if ("smismember".equals(cmd)) {
-            return smismember();
-        }
-
-        if ("smove".equals(cmd)) {
-            return smove();
-        }
-
-        if ("sort".equals(cmd)) {
-            return sort(true);
-        }
-
-        if ("sort_ro".equals(cmd)) {
-            return sort(false);
-        }
-
-        if ("spop".equals(cmd)) {
-            return srandmember(true);
-        }
-
-        if ("srandmember".equals(cmd)) {
-            return srandmember(false);
-        }
-
-        if ("srem".equals(cmd)) {
-            return srem();
-        }
-
-        if ("sscan".equals(cmd)) {
-            return sscan();
-        }
-
-        if ("strlen".equals(cmd)) {
-            return strlen();
-        }
-
-        if ("subscribe".equals(cmd)) {
-            return subscribe(false);
-        }
-
-        if ("substr".equals(cmd)) {
-            var gGroup = new GGroup(cmd, data, socket);
-            gGroup.from(this);
-            return gGroup.getrange();
-        }
-
-        if ("sunion".equals(cmd)) {
-            return sdiff(false, true);
-        }
-
-        if ("sunionstore".equals(cmd)) {
-            return sdiffstore(false, true);
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+            case "setrange" -> setrange();
+            case "sinter" -> sdiff(true, false);
+            case "sintercard" -> sintercard();
+            case "sinterstore" -> sdiffstore(true, false);
+            case "sismember" -> sismember();
+            case "slaveof" -> slaveof();
+            case "smembers" -> smembers();
+            case "smismember" -> smismember();
+            case "smove" -> smove();
+            case "sort" -> sort(true);
+            case "sort_ro" -> sort(false);
+            case "spop" -> srandmember(true);
+            case "srandmember" -> srandmember(false);
+            case "srem" -> srem();
+            case "sscan" -> sscan();
+            case "strlen" -> strlen();
+            case "subscribe" -> subscribe(false);
+            case "substr" -> {
+                var gGroup = new GGroup(cmd, data, socket);
+                gGroup.from(this);
+                yield gGroup.getrange();
+            }
+            case "sunion" -> sdiff(false, true);
+            case "sunionstore" -> sdiffstore(false, true);
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     private Reply save() {

@@ -205,51 +205,38 @@ public class LGroup extends BaseCommand {
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
 
-        if ("lindex".equals(cmd) || "linsert".equals(cmd) || "llen".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+        switch (cmd) {
+            case "lindex", "linsert", "llen", "lpop", "lpos",
+                 "lpush", "lpushx", "lrange", "lrem", "lset", "ltrim" -> {
+                if (data.length >= 2) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
-        }
-
-        if ("lmpop".equals(cmd)) {
-            if (data.length < 4) {
-                return slotWithKeyHashList;
+            case "lmpop" -> {
+                if (data.length < 4) {
+                    return slotWithKeyHashList;
+                }
+                int numKeys;
+                try {
+                    numKeys = Integer.parseInt(new String(data[1]));
+                } catch (NumberFormatException e) {
+                    return slotWithKeyHashList;
+                }
+                if (numKeys <= 0 || data.length < 2 + numKeys + 1) {
+                    return slotWithKeyHashList;
+                }
+                for (int i = 0; i < numKeys; i++) {
+                    slotWithKeyHashList.add(slot(data[2 + i], slotNumber));
+                }
             }
-            int numKeys;
-            try {
-                numKeys = Integer.parseInt(new String(data[1]));
-            } catch (NumberFormatException e) {
-                return slotWithKeyHashList;
+            case "lmove" -> {
+                if (data.length == 5 || data.length == 6) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                    slotWithKeyHashList.add(slot(data[2], slotNumber));
+                }
             }
-            if (numKeys <= 0 || data.length < 2 + numKeys + 1) {
-                return slotWithKeyHashList;
+            case null, default -> {
             }
-            for (int i = 0; i < numKeys; i++) {
-                slotWithKeyHashList.add(slot(data[2 + i], slotNumber));
-            }
-            return slotWithKeyHashList;
-        }
-
-        if ("lmove".equals(cmd)) {
-            if (data.length != 5 && data.length != 6) {
-                return slotWithKeyHashList;
-            }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            slotWithKeyHashList.add(slot(data[2], slotNumber));
-            return slotWithKeyHashList;
-        }
-
-        if ("lpop".equals(cmd) || "lpos".equals(cmd)
-                || "lpush".equals(cmd) || "lpushx".equals(cmd)
-                || "lrange".equals(cmd) || "lrem".equals(cmd)
-                || "lset".equals(cmd) || "ltrim".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
-            }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
         }
 
         return slotWithKeyHashList;
@@ -262,73 +249,33 @@ public class LGroup extends BaseCommand {
      */
     @Override
     public CommandResult handle() {
-        if ("lastsave".equals(cmd)) {
-            // redis replies a unix timestamp in seconds, the internal timestamp is in milliseconds
-            return new IntegerReply(BGroup.lastBgSaveMillis.get() / 1000);
-        }
-
-        if ("lindex".equals(cmd)) {
-            return lindex();
-        }
-
-        if ("linsert".equals(cmd)) {
-            return linsert();
-        }
-
-        if ("llen".equals(cmd)) {
-            return llen();
-        }
-
-        if ("load-rdb".equals(cmd)) {
-            try {
-                return loadRdb();
-            } catch (Exception e) {
-                return new ErrorReply(e.getMessage());
+        return switch (cmd) {
+            case "lastsave" ->
+                // redis replies a unix timestamp in seconds, the internal timestamp is in milliseconds
+                    new IntegerReply(BGroup.lastBgSaveMillis.get() / 1000);
+            case "lindex" -> lindex();
+            case "linsert" -> linsert();
+            case "llen" -> llen();
+            case "load-rdb" -> {
+                try {
+                    yield loadRdb();
+                } catch (Exception e) {
+                    yield new ErrorReply(e.getMessage());
+                }
             }
-        }
-
-        if ("lmpop".equals(cmd)) {
-            return lmpop();
-        }
-
-        if ("lmove".equals(cmd)) {
-            return lmove();
-        }
-
-        if ("lpop".equals(cmd)) {
-            return lpop(true);
-        }
-
-        if ("lpos".equals(cmd)) {
-            return lpos();
-        }
-
-        if ("lpush".equals(cmd)) {
-            return lpush(true, false);
-        }
-
-        if ("lpushx".equals(cmd)) {
-            return lpush(true, true);
-        }
-
-        if ("lrange".equals(cmd)) {
-            return lrange();
-        }
-
-        if ("lrem".equals(cmd)) {
-            return lrem();
-        }
-
-        if ("lset".equals(cmd)) {
-            return lset();
-        }
-
-        if ("ltrim".equals(cmd)) {
-            return ltrim();
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+            case "lmpop" -> lmpop();
+            case "lmove" -> lmove();
+            case "lpop" -> lpop(true);
+            case "lpos" -> lpos();
+            case "lpush" -> lpush(true, false);
+            case "lpushx" -> lpush(true, true);
+            case "lrange" -> lrange();
+            case "lrem" -> lrem();
+            case "lset" -> lset();
+            case "ltrim" -> ltrim();
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     private Reply lindex() {

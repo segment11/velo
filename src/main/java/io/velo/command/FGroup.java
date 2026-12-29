@@ -86,16 +86,12 @@ public class FGroup extends BaseCommand {
      */
     @Override
     public CommandResult handle() {
-        if ("failover".equals(cmd)) {
-            return failover();
-        }
-
-        if ("flushdb".equals(cmd) || "flushall".equals(cmd)) {
-            return flushdb();
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+        return switch (cmd) {
+            case "failover" -> failover();
+            case "flushdb", "flushall" -> flushdb();
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     /** Per-slot failover outcome: the readonly state before this command fenced the slot, and the first error (null when ok). */

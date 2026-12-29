@@ -248,98 +248,66 @@ public class BGroup extends BaseCommand {
     @Override
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
-        if ("bitcount".equals(cmd) || "bitpos".equals(cmd) || cmd.startsWith("bf.")) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
-            }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
-        }
 
-        if ("bitop".equals(cmd)) {
-            // eg. bitop and dst src1 src2
-            if (data.length < 4) {
-                return slotWithKeyHashList;
+        switch (cmd) {
+            case "bitcount", "bitpos" -> {
+                if (data.length >= 2) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            // the destination key and all the source keys, the operation name at index 1 is not a key
-            addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin2);
-            return slotWithKeyHashList;
-        }
+            case "bitop" -> {
+                // eg. bitop and dst src1 src2
+                if (data.length >= 4) {
+                    // the destination key and all the source keys, the operation name at index 1 is not a key
+                    addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin2);
+                }
+            }
+            case "blmove" -> {
+                if (data.length == 6) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                    slotWithKeyHashList.add(slot(data[2], slotNumber));
+                }
+            }
+            case "brpoplpush" -> {
+                if (data.length == 4) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                    slotWithKeyHashList.add(slot(data[2], slotNumber));
+                }
+            }
+            case "blmpop", "bzmpop" -> {
+                if (data.length < 5) {
+                    return slotWithKeyHashList;
+                }
+                int numKeys;
+                try {
+                    numKeys = Integer.parseInt(new String(data[2]));
+                } catch (NumberFormatException e) {
+                    return slotWithKeyHashList;
+                }
+                if (numKeys <= 0 || data.length < 3 + numKeys + 1) {
+                    return slotWithKeyHashList;
+                }
+                for (int i = 0; i < numKeys; i++) {
+                    slotWithKeyHashList.add(slot(data[3 + i], slotNumber));
+                }
+            }
+            case "blpop", "brpop", "bzpopmax", "bzpopmin" -> {
+                if (data.length < 3) {
+                    return slotWithKeyHashList;
+                }
 
-        if ("blmove".equals(cmd) || "brpoplpush".equals(cmd)) {
-            if ("blmove".equals(cmd) && data.length != 6) {
-                return slotWithKeyHashList;
+                // eg. blpop key1 key2 timeout / bzpopmin key1 key2 timeout
+                for (int i = 1; i < data.length - 1; i++) {
+                    slotWithKeyHashList.add(slot(data[i], slotNumber));
+                }
             }
-            if ("brpoplpush".equals(cmd) && data.length != 4) {
-                return slotWithKeyHashList;
+            case null -> {
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            slotWithKeyHashList.add(slot(data[2], slotNumber));
-            return slotWithKeyHashList;
-        }
-
-        if ("blmpop".equals(cmd)) {
-            if (data.length < 5) {
-                return slotWithKeyHashList;
+            default -> {
+                if (cmd.startsWith("bf.") && data.length >= 2) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            int numKeys;
-            try {
-                numKeys = Integer.parseInt(new String(data[2]));
-            } catch (NumberFormatException e) {
-                return slotWithKeyHashList;
-            }
-            if (numKeys <= 0 || data.length < 3 + numKeys + 1) {
-                return slotWithKeyHashList;
-            }
-            for (int i = 0; i < numKeys; i++) {
-                slotWithKeyHashList.add(slot(data[3 + i], slotNumber));
-            }
-            return slotWithKeyHashList;
-        }
-
-        if ("blpop".equals(cmd) || "brpop".equals(cmd)) {
-            if (data.length < 3) {
-                return slotWithKeyHashList;
-            }
-
-            // eg. blpop key1 key2 timeout
-            for (int i = 1; i < data.length - 1; i++) {
-                var keyBytes = data[i];
-                var slotWithKeyHash = slot(keyBytes, slotNumber);
-                slotWithKeyHashList.add(slotWithKeyHash);
-            }
-            return slotWithKeyHashList;
-        }
-
-        if ("bzmpop".equals(cmd)) {
-            if (data.length < 5) {
-                return slotWithKeyHashList;
-            }
-            int numKeys;
-            try {
-                numKeys = Integer.parseInt(new String(data[2]));
-            } catch (NumberFormatException e) {
-                return slotWithKeyHashList;
-            }
-            if (numKeys <= 0 || data.length < 3 + numKeys + 1) {
-                return slotWithKeyHashList;
-            }
-            for (int i = 0; i < numKeys; i++) {
-                slotWithKeyHashList.add(slot(data[3 + i], slotNumber));
-            }
-            return slotWithKeyHashList;
-        }
-
-        if ("bzpopmax".equals(cmd) || "bzpopmin".equals(cmd)) {
-            if (data.length < 3) {
-                return slotWithKeyHashList;
-            }
-
-            // eg. bzpopmin key1 key2 timeout
-            for (int i = 1; i < data.length - 1; i++) {
-                slotWithKeyHashList.add(slot(data[i], slotNumber));
-            }
-            return slotWithKeyHashList;
         }
 
         return slotWithKeyHashList;
@@ -357,69 +325,45 @@ public class BGroup extends BaseCommand {
      */
     @Override
     public CommandResult handle() {
-        if (cmd.startsWith("bf.")) {
+        if (cmd != null && cmd.startsWith("bf.")) {
             return bf();
         }
 
-        if ("bgsave".equals(cmd)) {
-            lastBgSaveMillis.set(System.currentTimeMillis());
-            return OKReply.INSTANCE;
-        }
+        return switch (cmd) {
+            case "bgsave" -> {
+                lastBgSaveMillis.set(System.currentTimeMillis());
+                yield OKReply.INSTANCE;
+            }
+            case "bitcount" -> bitcount();
+            case "bitpos" -> bitpos();
+            case "bitop" -> bitop();
+            case "blmpop" -> blmpop();
+            case "blmove" -> {
+                var lGroup = new LGroup(null, data, socket);
+                lGroup.from(this);
+                yield lGroup.lmove(true);
+            }
+            case "blpop" -> blpop(true);
+            case "brpop" -> blpop(false);
+            case "brpoplpush" -> {
+                var dd = new byte[6][];
+                dd[0] = data[0];
+                dd[1] = data[1];
+                dd[2] = data[2];
+                dd[3] = "right".getBytes();
+                dd[4] = "left".getBytes();
+                // timeout
+                dd[5] = data[3];
 
-        if ("bitcount".equals(cmd)) {
-            return bitcount();
-        }
-
-        if ("bitpos".equals(cmd)) {
-            return bitpos();
-        }
-
-        if ("bitop".equals(cmd)) {
-            return bitop();
-        }
-
-        if ("blmpop".equals(cmd)) {
-            return blmpop();
-        }
-
-        if ("blmove".equals(cmd)) {
-            var lGroup = new LGroup(null, data, socket);
-            lGroup.from(this);
-            return lGroup.lmove(true);
-        }
-
-        if ("blpop".equals(cmd)) {
-            return blpop(true);
-        }
-
-        if ("brpop".equals(cmd)) {
-            return blpop(false);
-        }
-
-        if ("brpoplpush".equals(cmd)) {
-            var dd = new byte[6][];
-            dd[0] = data[0];
-            dd[1] = data[1];
-            dd[2] = data[2];
-            dd[3] = "right".getBytes();
-            dd[4] = "left".getBytes();
-            // timeout
-            dd[5] = data[3];
-
-            var lGroup = new LGroup(null, dd, socket);
-            lGroup.from(this);
-            return lGroup.lmove(true);
-        }
-
-        if ("bzmpop".equals(cmd)) {
-            return bzmpop();
-        }
-
-        if ("bzpopmax".equals(cmd) || "bzpopmin".equals(cmd)) {
-            return bzpop("bzpopmin".equals(cmd));
-        }
-
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+                var lGroup = new LGroup(null, dd, socket);
+                lGroup.from(this);
+                yield lGroup.lmove(true);
+            }
+            case "bzmpop" -> bzmpop();
+            case "bzpopmax" -> bzpop(false);
+            case "bzpopmin" -> bzpop(true);
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     private Reply bitcount() {

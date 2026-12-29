@@ -115,44 +115,39 @@ public class MGroup extends BaseCommand {
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
 
-        if ("manage".equals(cmd)) {
-            var scriptText = RefreshLoader.getScriptText("/dyn/src/io/velo/script/ManageCommandParseSlots.groovy");
+        switch (cmd) {
+            case "manage" -> {
+                var scriptText = RefreshLoader.getScriptText("/dyn/src/io/velo/script/ManageCommandParseSlots.groovy");
 
-            var variables = new HashMap<String, Object>();
-            variables.put("cmd", cmd);
-            variables.put("data", data);
-            variables.put("slotNumber", slotNumber);
+                var variables = new HashMap<String, Object>();
+                variables.put("cmd", cmd);
+                variables.put("data", data);
+                variables.put("slotNumber", slotNumber);
 
-            return (ArrayList<SlotWithKeyHash>) cl.eval(scriptText, variables);
-        }
-
-        if ("mget".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+                return (ArrayList<SlotWithKeyHash>) cl.eval(scriptText, variables);
             }
-            addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1);
-            return slotWithKeyHashList;
-        }
-
-        if ("mset".equals(cmd) || "msetnx".equals(cmd)) {
-            if (data.length < 3 || data.length % 2 == 0) {
-                return slotWithKeyHashList;
+            case "mget" -> {
+                if (data.length >= 2) {
+                    addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1);
+                }
             }
-            addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1Step2);
-            return slotWithKeyHashList;
-        }
-
-        if ("migrate".equals(cmd)) {
-            // the migrated keys are inside the command line, register them so the request is
-            // routed to the slot worker that owns them
-            var args = parseMigrateArgs(data);
-            if (args == null) {
-                return slotWithKeyHashList;
+            case "mset", "msetnx" -> {
+                if (data.length >= 3 && data.length % 2 != 0) {
+                    addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1Step2);
+                }
             }
-            for (var key : args.keys()) {
-                slotWithKeyHashList.add(slot(key, slotNumber));
+            case "migrate" -> {
+                // the migrated keys are inside the command line, register them so the request is
+                // routed to the slot worker that owns them
+                var args = parseMigrateArgs(data);
+                if (args != null) {
+                    for (var key : args.keys()) {
+                        slotWithKeyHashList.add(slot(key, slotNumber));
+                    }
+                }
             }
-            return slotWithKeyHashList;
+            case null, default -> {
+            }
         }
 
         return slotWithKeyHashList;
@@ -243,32 +238,16 @@ public class MGroup extends BaseCommand {
      */
     @Override
     public CommandResult handle() {
-        if ("manage".equals(cmd)) {
-            return manage();
-        }
-
-        if ("mget".equals(cmd)) {
-            return mget();
-        }
-
-        if ("migrate".equals(cmd)) {
-            return migrate();
-        }
-
-        if ("move".equals(cmd)) {
-            return ErrorReply.NOT_SUPPORT;
-        }
-
-        if ("mset".equals(cmd)) {
-            return mset();
-        }
-
-        if ("msetnx".equals(cmd)) {
-            return msetnx();
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+        return switch (cmd) {
+            case "manage" -> manage();
+            case "mget" -> mget();
+            case "migrate" -> migrate();
+            case "move" -> ErrorReply.NOT_SUPPORT;
+            case "mset" -> mset();
+            case "msetnx" -> msetnx();
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     record IndexAndSlotWithKeyHash(int index, SlotWithKeyHash slotWithKeyHash) {

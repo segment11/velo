@@ -300,19 +300,17 @@ public class HGroup extends BaseCommand {
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
 
-        if ("hdel".equals(cmd) || "hexists".equals(cmd) || "hexpire".equals(cmd) || "hexpireat".equals(cmd) ||
-                "hexpiretime".equals(cmd) || "hget".equals(cmd) || "hgetall".equals(cmd) ||
-                "hgetdel".equals(cmd) || "hgetex".equals(cmd) || "hincrby".equals(cmd) || "hincrbyfloat".equals(cmd) ||
-                "hkeys".equals(cmd) || "hlen".equals(cmd) || "hmget".equals(cmd) || "hmset".equals(cmd) ||
-                "hpersist".equals(cmd) || "hpexpire".equals(cmd) || "hpexpireat".equals(cmd) || "hpexpiretime".equals(cmd) ||
-                "hpttl".equals(cmd) || "hrandfield".equals(cmd) || "hscan".equals(cmd) || "hset".equals(cmd) ||
-                "hsetex".equals(cmd) || "hsetnx".equals(cmd) || "hstrlen".equals(cmd) || "httl".equals(cmd) ||
-                "hvals".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+        switch (cmd) {
+            case "hdel", "hexists", "hexpire", "hexpireat", "hexpiretime", "hget", "hgetall",
+                 "hgetdel", "hgetex", "hincrby", "hincrbyfloat", "hkeys", "hlen", "hmget", "hmset",
+                 "hpersist", "hpexpire", "hpexpireat", "hpexpiretime", "hpttl", "hrandfield", "hscan",
+                 "hset", "hsetex", "hsetnx", "hstrlen", "httl", "hvals" -> {
+                if (data.length >= 2) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
+            case null, default -> {
+            }
         }
 
         return slotWithKeyHashList;
@@ -325,124 +323,39 @@ public class HGroup extends BaseCommand {
      */
     @Override
     public Reply handle() {
-        if ("hdel".equals(cmd)) {
-            return hdel();
-        }
-
-        if ("hello".equals(cmd)) {
-            return hello();
-        }
-
-        if ("hexists".equals(cmd)) {
-            return hexists();
-        }
-
-        if ("hexpire".equals(cmd)) {
-            return hexpire(false, false);
-        }
-
-        if ("hexpireat".equals(cmd)) {
-            return hexpire(true, false);
-        }
-
-        if ("hexpiretime".equals(cmd)) {
-            return hIterateFields(false, false, false);
-        }
-
-        if ("hget".equals(cmd)) {
-            return hget(false);
-        }
-
-        if ("hgetall".equals(cmd)) {
-            return hgetall();
-        }
-
-        if ("hgetdel".equals(cmd)) {
-            return hgetdel();
-        }
-
-        if ("hgetex".equals(cmd)) {
-            return hgetex();
-        }
-
-        if ("hincrby".equals(cmd)) {
-            return hincrby(false);
-        }
-
-        if ("hincrbyfloat".equals(cmd)) {
-            return hincrby(true);
-        }
-
-        if ("hkeys".equals(cmd)) {
-            return hkeys(false);
-        }
-
-        if ("hlen".equals(cmd)) {
-            return hkeys(true);
-        }
-
-        if ("hmget".equals(cmd)) {
-            return hmget();
-        }
-
-        if ("hmset".equals(cmd)) {
-            return hmset(false);
-        }
-
-        if ("hpersist".equals(cmd)) {
-            return hIterateFields(true, false, false);
-        }
-
-        if ("hpexpire".equals(cmd)) {
-            return hexpire(false, true);
-        }
-
-        if ("hpexpireat".equals(cmd)) {
-            return hexpire(true, true);
-        }
-
-        if ("hpexpiretime".equals(cmd)) {
-            return hIterateFields(false, true, false);
-        }
-
-        if ("hpttl".equals(cmd)) {
-            return hIterateFields(false, true, true);
-        }
-
-        if ("hrandfield".equals(cmd)) {
-            return hrandfield();
-        }
-
-        if ("hscan".equals(cmd)) {
-            return hscan();
-        }
-
-        if ("hset".equals(cmd)) {
-            return hmset(true);
-        }
-
-        if ("hsetex".equals(cmd)) {
-            return hsetex();
-        }
-
-        if ("hsetnx".equals(cmd)) {
-            return hsetnx();
-        }
-
-        if ("hstrlen".equals(cmd)) {
-            return hget(true);
-        }
-
-        if ("httl".equals(cmd)) {
-            return hIterateFields(false, false, true);
-        }
-
-        if ("hvals".equals(cmd)) {
-            return hvals();
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+        return switch (cmd) {
+            case "hdel" -> hdel();
+            case "hello" -> hello();
+            case "hexists" -> hexists();
+            case "hexpire" -> hexpire(false, false);
+            case "hexpireat" -> hexpire(true, false);
+            case "hexpiretime" -> hIterateFields(false, false, false);
+            case "hget" -> hget(false);
+            case "hgetall" -> hgetall();
+            case "hgetdel" -> hgetdel();
+            case "hgetex" -> hgetex();
+            case "hincrby" -> hincrby(false);
+            case "hincrbyfloat" -> hincrby(true);
+            case "hkeys" -> hkeys(false);
+            case "hlen" -> hkeys(true);
+            case "hmget" -> hmget();
+            case "hmset" -> hmset(false);
+            case "hpersist" -> hIterateFields(true, false, false);
+            case "hpexpire" -> hexpire(false, true);
+            case "hpexpireat" -> hexpire(true, true);
+            case "hpexpiretime" -> hIterateFields(false, true, false);
+            case "hpttl" -> hIterateFields(false, true, true);
+            case "hrandfield" -> hrandfield();
+            case "hscan" -> hscan();
+            case "hset" -> hmset(true);
+            case "hsetex" -> hsetex();
+            case "hsetnx" -> hsetnx();
+            case "hstrlen" -> hget(true);
+            case "httl" -> hIterateFields(false, false, true);
+            case "hvals" -> hvals();
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     /**

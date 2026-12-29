@@ -174,42 +174,31 @@ public class RGroup extends BaseCommand {
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
 
-        if ("role".equals(cmd)) {
-            slotWithKeyHashList.add(SlotWithKeyHash.TO_FIX_FIRST_SLOT);
-            return slotWithKeyHashList;
-        }
-
-        if ("rename".equals(cmd) || "renamenx".equals(cmd) || "rpoplpush".equals(cmd)) {
-            if (data.length != 3) {
-                return slotWithKeyHashList;
+        switch (cmd) {
+            case "role" -> slotWithKeyHashList.add(SlotWithKeyHash.TO_FIX_FIRST_SLOT);
+            case "rename", "renamenx", "rpoplpush" -> {
+                if (data.length == 3) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                    slotWithKeyHashList.add(slot(data[2], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            slotWithKeyHashList.add(slot(data[2], slotNumber));
-            return slotWithKeyHashList;
-        }
-
-        if ("restore".equals(cmd)) {
-            if (data.length < 4) {
-                return slotWithKeyHashList;
+            case "restore" -> {
+                if (data.length >= 4) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
-        }
-
-        if ("rpop".equals(cmd)) {
-            if (data.length != 2 && data.length != 3) {
-                return slotWithKeyHashList;
+            case "rpop" -> {
+                if (data.length == 2 || data.length == 3) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
-        }
-
-        if ("rpush".equals(cmd) || "rpushx".equals(cmd)) {
-            if (data.length < 3) {
-                return slotWithKeyHashList;
+            case "rpush", "rpushx" -> {
+                if (data.length >= 3) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
+            case null, default -> {
+            }
         }
 
         return slotWithKeyHashList;
@@ -222,74 +211,52 @@ public class RGroup extends BaseCommand {
      */
     @Override
     public CommandResult handle() {
-        if ("randomkey".equals(cmd)) {
-            return randomkey();
-        }
-
-        if ("readonly".equals(cmd)) {
-            if (!ConfForGlobal.clusterEnabled) {
-                // redis answers an error when the cluster support is disabled
-                return CLUSTER_SUPPORT_DISABLED;
+        return switch (cmd) {
+            case "randomkey" -> randomkey();
+            case "readonly" -> {
+                if (!ConfForGlobal.clusterEnabled) {
+                    // redis answers an error when the cluster support is disabled
+                    yield CLUSTER_SUPPORT_DISABLED;
+                }
+                SocketInspector.setConnectionReadonly(socket, true);
+                yield OKReply.INSTANCE;
             }
-            SocketInspector.setConnectionReadonly(socket, true);
-            return OKReply.INSTANCE;
-        }
-
-        if ("readwrite".equals(cmd)) {
-            if (!ConfForGlobal.clusterEnabled) {
-                // redis answers an error when the cluster support is disabled
-                return CLUSTER_SUPPORT_DISABLED;
+            case "readwrite" -> {
+                if (!ConfForGlobal.clusterEnabled) {
+                    // redis answers an error when the cluster support is disabled
+                    yield CLUSTER_SUPPORT_DISABLED;
+                }
+                SocketInspector.setConnectionReadonly(socket, false);
+                yield OKReply.INSTANCE;
             }
-            SocketInspector.setConnectionReadonly(socket, false);
-            return OKReply.INSTANCE;
-        }
-
-        if ("rename".equals(cmd)) {
-            return rename(false);
-        }
-
-        if ("renamenx".equals(cmd)) {
-            return rename(true);
-        }
-
-        if ("replicaof".equals(cmd)) {
-            var sGroup = new SGroup(cmd, data, socket);
-            sGroup.from(this);
-            return sGroup.slaveof();
-        }
-
-        if ("restore".equals(cmd)) {
-            return restore();
-        }
-
-        if ("role".equals(cmd)) {
-            return role();
-        }
-
-        if ("rpop".equals(cmd)) {
-            var lGroup = new LGroup(cmd, data, socket);
-            lGroup.from(this);
-            return lGroup.lpop(false);
-        }
-
-        if ("rpoplpush".equals(cmd)) {
-            return rpoplpush();
-        }
-
-        if ("rpush".equals(cmd)) {
-            var lGroup = new LGroup(cmd, data, socket);
-            lGroup.from(this);
-            return lGroup.lpush(false, false);
-        }
-
-        if ("rpushx".equals(cmd)) {
-            var lGroup = new LGroup(cmd, data, socket);
-            lGroup.from(this);
-            return lGroup.lpush(false, true);
-        }
-
-        // the command is not registered, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+            case "rename" -> rename(false);
+            case "renamenx" -> rename(true);
+            case "replicaof" -> {
+                var sGroup = new SGroup(cmd, data, socket);
+                sGroup.from(this);
+                yield sGroup.slaveof();
+            }
+            case "restore" -> restore();
+            case "role" -> role();
+            case "rpop" -> {
+                var lGroup = new LGroup(cmd, data, socket);
+                lGroup.from(this);
+                yield lGroup.lpop(false);
+            }
+            case "rpoplpush" -> rpoplpush();
+            case "rpush" -> {
+                var lGroup = new LGroup(cmd, data, socket);
+                lGroup.from(this);
+                yield lGroup.lpush(false, false);
+            }
+            case "rpushx" -> {
+                var lGroup = new LGroup(cmd, data, socket);
+                lGroup.from(this);
+                yield lGroup.lpush(false, true);
+            }
+            // the command is not registered, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     private CommandResult randomkey() {

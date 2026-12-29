@@ -121,12 +121,14 @@ public class IGroup extends BaseCommand {
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
 
-        if ("incr".equals(cmd) || "incrby".equals(cmd) || "incrbyfloat".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+        switch (cmd) {
+            case "incr", "incrby", "incrbyfloat" -> {
+                if (data.length >= 2) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
+            case null, default -> {
+            }
         }
 
         return slotWithKeyHashList;
@@ -139,81 +141,71 @@ public class IGroup extends BaseCommand {
      */
     @Override
     public CommandResult handle() {
-        if ("incr".equals(cmd)) {
-            if (data.length != 2) {
-                return ErrorReply.FORMAT;
+        return switch (cmd) {
+            case "incr" -> {
+                if (data.length != 2) {
+                    yield ErrorReply.FORMAT;
+                }
+
+                var dGroup = new DGroup(cmd, data, socket);
+                dGroup.from(this);
+                dGroup.setSlotWithKeyHashListParsed(this.slotWithKeyHashListParsed);
+
+                yield dGroup.incrBy(1);
             }
+            case "incrby" -> {
+                if (data.length != 3) {
+                    yield ErrorReply.FORMAT;
+                }
 
-            var dGroup = new DGroup(cmd, data, socket);
-            dGroup.from(this);
-            dGroup.setSlotWithKeyHashListParsed(this.slotWithKeyHashListParsed);
+                // redis parses the delta with string2ll semantics, java-only literals like +5, 05, -0 are
+                // rejected (bug 79.8)
+                if (!RDBParser.isRedisIntegerString(data[2])) {
+                    yield ErrorReply.INVALID_INTEGER;
+                }
+                long by;
+                try {
+                    by = Long.parseLong(new String(data[2]));
+                } catch (NumberFormatException e) {
+                    yield ErrorReply.INVALID_INTEGER;
+                }
 
-            return dGroup.incrBy(1);
-        }
+                var dGroup = new DGroup(cmd, data, socket);
+                dGroup.from(this);
+                dGroup.setSlotWithKeyHashListParsed(this.slotWithKeyHashListParsed);
 
-        if ("incrby".equals(cmd)) {
-            if (data.length != 3) {
-                return ErrorReply.FORMAT;
+                // plumb the true increment, negating by would wrap for Long.MIN_VALUE (bug 79.2)
+                yield dGroup.incrBy(by);
             }
+            case "incrbyfloat" -> {
+                if (data.length != 3) {
+                    yield ErrorReply.FORMAT;
+                }
 
-            // redis parses the delta with string2ll semantics, java-only literals like +5, 05, -0 are
-            // rejected (bug 79.8)
-            if (!RDBParser.isRedisIntegerString(data[2])) {
-                return ErrorReply.INVALID_INTEGER;
+                // redis parses the delta with string2ld/strtold semantics: no surrounding whitespace,
+                // no trailing java suffix like d/f, while +1.5, .5, 05, 1e3 stay accepted (bug 79.8)
+                if (!isRedisFloatString(data[2])) {
+                    yield ErrorReply.INVALID_FLOAT;
+                }
+                double by;
+                try {
+                    by = Double.parseDouble(new String(data[2]));
+                } catch (NumberFormatException e) {
+                    yield ErrorReply.INVALID_FLOAT;
+                }
+
+                var dGroup = new DGroup(cmd, data, socket);
+                dGroup.from(this);
+                dGroup.setSlotWithKeyHashListParsed(this.slotWithKeyHashListParsed);
+
+                yield dGroup.decrBy(0, -by, true);
             }
-            long by;
-            try {
-                by = Long.parseLong(new String(data[2]));
-            } catch (NumberFormatException e) {
-                return ErrorReply.INVALID_INTEGER;
-            }
-
-            var dGroup = new DGroup(cmd, data, socket);
-            dGroup.from(this);
-            dGroup.setSlotWithKeyHashListParsed(this.slotWithKeyHashListParsed);
-
-            // plumb the true increment, negating by would wrap for Long.MIN_VALUE (bug 79.2)
-            return dGroup.incrBy(by);
-        }
-
-        if ("incrbyfloat".equals(cmd)) {
-            if (data.length != 3) {
-                return ErrorReply.FORMAT;
-            }
-
-            // redis parses the delta with string2ld/strtold semantics: no surrounding whitespace,
-            // no trailing java suffix like d/f, while +1.5, .5, 05, 1e3 stay accepted (bug 79.8)
-            if (!isRedisFloatString(data[2])) {
-                return ErrorReply.INVALID_FLOAT;
-            }
-            double by;
-            try {
-                by = Double.parseDouble(new String(data[2]));
-            } catch (NumberFormatException e) {
-                return ErrorReply.INVALID_FLOAT;
-            }
-
-            var dGroup = new DGroup(cmd, data, socket);
-            dGroup.from(this);
-            dGroup.setSlotWithKeyHashListParsed(this.slotWithKeyHashListParsed);
-
-            return dGroup.decrBy(0, -by, true);
-        }
-
-        if ("info".equals(cmd)) {
-            return info();
-        }
-
-        if ("ingest".equals(cmd)) {
-            return ingest();
-        }
-
-        if ("ingest_sst".equals(cmd)) {
-            return ingest_sst();
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+            case "info" -> info();
+            case "ingest" -> ingest();
+            case "ingest_sst" -> ingest_sst();
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     private final CachedGroovyClassLoader cl = CachedGroovyClassLoader.getInstance();

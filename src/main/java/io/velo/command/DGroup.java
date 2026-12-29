@@ -125,48 +125,42 @@ public class DGroup extends BaseCommand {
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
 
-        if ("debug".equals(cmd)) {
-            if (data.length < 3) {
-                return slotWithKeyHashList;
+        switch (cmd) {
+            case "debug" -> {
+                if (data.length < 3) {
+                    return slotWithKeyHashList;
+                }
+                var subCmd = new String(data[1]).toLowerCase();
+                // debug object key
+                if ("object".equals(subCmd)) {
+                    var keyBytes = data[2];
+                    var slotWithKeyHash = slot(keyBytes, slotNumber);
+                    slotWithKeyHashList.add(slotWithKeyHash);
+                }
+                // add other debug sub command
             }
-            var subCmd = new String(data[1]).toLowerCase();
-            // debug object key
-            if ("object".equals(subCmd)) {
-                var keyBytes = data[2];
-                var slotWithKeyHash = slot(keyBytes, slotNumber);
-                slotWithKeyHashList.add(slotWithKeyHash);
-                return slotWithKeyHashList;
+            case "decr" -> {
+                if (data.length >= 2) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            // add other debug sub command
-        }
-
-        if ("decr".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+            case "decrby", "decrbyfloat" -> {
+                if (data.length == 3) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-        }
-
-        if ("decrby".equals(cmd) || "decrbyfloat".equals(cmd)) {
-            if (data.length != 3) {
-                return slotWithKeyHashList;
+            case "del" -> {
+                if (data.length >= 2) {
+                    addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1);
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-        }
-
-        if ("del".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+            case "dump" -> {
+                if (data.length == 2) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1);
-            return slotWithKeyHashList;
-        }
-
-        if ("dump".equals(cmd)) {
-            if (data.length != 2) {
-                return slotWithKeyHashList;
+            case null, default -> {
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
         }
 
         return slotWithKeyHashList;
@@ -179,64 +173,53 @@ public class DGroup extends BaseCommand {
      */
     @Override
     public CommandResult handle() {
-        if ("dbsize".equals(cmd)) {
-            return dbsize();
-        }
+        return switch (cmd) {
+            case "dbsize" -> dbsize();
+            case "debug" -> debug();
+            case "decr" -> {
+                if (data.length != 2) {
+                    yield ErrorReply.FORMAT;
+                }
 
-        if ("debug".equals(cmd)) {
-            return debug();
-        }
-
-        if ("decr".equals(cmd)) {
-            if (data.length != 2) {
-                return ErrorReply.FORMAT;
+                yield decrBy(1, 0, false);
             }
+            case "decrby" -> {
+                if (data.length != 3) {
+                    yield ErrorReply.FORMAT;
+                }
 
-            return decrBy(1, 0, false);
-        }
-
-        if ("decrby".equals(cmd)) {
-            if (data.length != 3) {
-                return ErrorReply.FORMAT;
+                try {
+                    long by = Long.parseLong(new String(data[2]));
+                    yield decrBy(by, 0, false);
+                } catch (NumberFormatException e) {
+                    yield ErrorReply.INVALID_INTEGER;
+                }
             }
+            case "decrbyfloat" -> {
+                if (data.length != 3) {
+                    yield ErrorReply.FORMAT;
+                }
 
-            try {
-                long by = Long.parseLong(new String(data[2]));
-                return decrBy(by, 0, false);
-            } catch (NumberFormatException e) {
-                return ErrorReply.INVALID_INTEGER;
+                double by;
+                try {
+                    by = Double.parseDouble(new String(data[2]));
+                } catch (NumberFormatException e) {
+                    yield ErrorReply.INVALID_FLOAT;
+                }
+
+                yield decrBy(0, by, true);
             }
-        }
+            case "del" -> del();
+            case "dump" -> {
+                if (data.length != 2) {
+                    yield ErrorReply.FORMAT;
+                }
 
-        if ("decrbyfloat".equals(cmd)) {
-            if (data.length != 3) {
-                return ErrorReply.FORMAT;
+                yield dump();
             }
-
-            double by;
-            try {
-                by = Double.parseDouble(new String(data[2]));
-            } catch (NumberFormatException e) {
-                return ErrorReply.INVALID_FLOAT;
-            }
-
-            return decrBy(0, by, true);
-        }
-
-        if ("del".equals(cmd)) {
-            return del();
-        }
-
-        if ("dump".equals(cmd)) {
-            if (data.length != 2) {
-                return ErrorReply.FORMAT;
-            }
-
-            return dump();
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     private String wrapEncodingType(String encodingType, CompressedValue cv) {

@@ -177,35 +177,29 @@ public class GGroup extends BaseCommand {
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
 
-        // geo category
-        if (cmd.startsWith("geo")) {
-            if ("geosearchstore".equals(cmd)) {
-                if (data.length < 3) {
-                    return slotWithKeyHashList;
+        switch (cmd) {
+            case "geosearchstore" -> {
+                if (data.length >= 3) {
+                    var dstS = BaseCommand.slot(data[1], slotNumber);
+                    var srcS = BaseCommand.slot(data[2], slotNumber);
+                    // source key first
+                    slotWithKeyHashList.add(srcS);
+                    slotWithKeyHashList.add(dstS);
                 }
-
-                var dstS = BaseCommand.slot(data[1], slotNumber);
-                var srcS = BaseCommand.slot(data[2], slotNumber);
-                // source key first
-                slotWithKeyHashList.add(srcS);
-                slotWithKeyHashList.add(dstS);
-                return slotWithKeyHashList;
             }
-
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+            case "get", "getbit", "getdel", "getex", "getrange", "getset" -> {
+                if (data.length >= 2) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
-        }
-
-        if ("get".equals(cmd) || "getbit".equals(cmd) || "getdel".equals(cmd) || "getex".equals(cmd)
-                || "getrange".equals(cmd) || "getset".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+            case null -> {
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
+            default -> {
+                // geo category
+                if (cmd.startsWith("geo") && data.length >= 2) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
+            }
         }
 
         return slotWithKeyHashList;
@@ -218,32 +212,19 @@ public class GGroup extends BaseCommand {
      */
     @Override
     public CommandResult handle() {
-        if (cmd.startsWith("geo")) {
+        if (cmd != null && cmd.startsWith("geo")) {
             return geo();
         }
 
-        if ("getbit".equals(cmd)) {
-            return getbit();
-        }
-
-        if ("getdel".equals(cmd)) {
-            return getdel();
-        }
-
-        if ("getex".equals(cmd)) {
-            return getex();
-        }
-
-        if ("getrange".equals(cmd)) {
-            return getrange();
-        }
-
-        if ("getset".equals(cmd)) {
-            return getset();
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+        return switch (cmd) {
+            case "getbit" -> getbit();
+            case "getdel" -> getdel();
+            case "getex" -> getex();
+            case "getrange" -> getrange();
+            case "getset" -> getset();
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     private Reply getbit() {

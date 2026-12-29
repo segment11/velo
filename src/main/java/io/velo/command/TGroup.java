@@ -105,31 +105,26 @@ public class TGroup extends BaseCommand {
      */
     @Override
     public Reply handle() {
-        if ("time".equals(cmd)) {
-            if (data.length != 1) {
-                // redis answers wrong number of arguments, the net layer rewrites FORMAT to that text
-                return ErrorReply.FORMAT;
+        return switch (cmd) {
+            case "time" -> {
+                if (data.length != 1) {
+                    // redis answers wrong number of arguments, the net layer rewrites FORMAT to that text
+                    yield ErrorReply.FORMAT;
+                }
+
+                var now = Instant.now();
+                var seconds = now.getEpochSecond();
+                var microseconds = now.getNano() / 1_000;
+                yield new MultiBulkReply(new Reply[]{
+                        new BulkReply(seconds),
+                        new BulkReply(microseconds)
+                });
             }
-
-            var now = Instant.now();
-            var seconds = now.getEpochSecond();
-            var microseconds = now.getNano() / 1_000;
-            return new MultiBulkReply(new Reply[]{
-                    new BulkReply(seconds),
-                    new BulkReply(microseconds)
-            });
-        }
-
-        if ("ttl".equals(cmd)) {
-            return ttl(false);
-        }
-
-        if ("type".equals(cmd)) {
-            return type();
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+            case "ttl" -> ttl(false);
+            case "type" -> type();
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     private Reply type() {

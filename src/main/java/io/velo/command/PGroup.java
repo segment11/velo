@@ -195,61 +195,40 @@ public class PGroup extends BaseCommand {
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
 
-        if ("pexpire".equals(cmd) || "pexpireat".equals(cmd)) {
-            if (data.length != 3 && data.length != 4) {
-                return slotWithKeyHashList;
+        switch (cmd) {
+            case "pexpire", "pexpireat" -> {
+                if (data.length == 3 || data.length == 4) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
-        }
-
-        if ("pexpiretime".equals(cmd) || "pttl".equals(cmd) || "persist".equals(cmd)) {
-            if (data.length != 2) {
-                return slotWithKeyHashList;
+            case "pexpiretime", "pttl", "persist" -> {
+                if (data.length == 2) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
-        }
-
-        if ("pfadd".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+            case "pfadd" -> {
+                if (data.length >= 2) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
-        }
-
-        if ("pfcount".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+            case "pfcount", "pfmerge" -> {
+                if (data.length >= 2) {
+                    addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1);
+                }
             }
-            addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1);
-            return slotWithKeyHashList;
-        }
-
-        if ("pfmerge".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+            case "pfdebug" -> {
+                // eg. pfdebug encoding key, the key is the third argument
+                if (data.length >= 3) {
+                    slotWithKeyHashList.add(slot(data[2], slotNumber));
+                }
             }
-            addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1);
-            return slotWithKeyHashList;
-        }
-
-        if ("pfdebug".equals(cmd)) {
-            // eg. pfdebug encoding key, the key is the third argument
-            if (data.length < 3) {
-                return slotWithKeyHashList;
+            case "psetex" -> {
+                if (data.length == 4) {
+                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                }
             }
-            slotWithKeyHashList.add(slot(data[2], slotNumber));
-            return slotWithKeyHashList;
-        }
-
-        if ("psetex".equals(cmd)) {
-            if (data.length != 4) {
-                return slotWithKeyHashList;
+            case null, default -> {
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
         }
 
         return slotWithKeyHashList;
@@ -271,87 +250,58 @@ public class PGroup extends BaseCommand {
     }
 
     private CommandResult handleCommand() {
-        if ("persist".equals(cmd)) {
-            return persist();
-        }
-
-        if ("pexpire".equals(cmd)) {
-            var eGroup = new EGroup(cmd, data, socket);
-            eGroup.from(this);
-            return eGroup.expire(false, true);
-        }
-
-        if ("pexpireat".equals(cmd)) {
-            var eGroup = new EGroup(cmd, data, socket);
-            eGroup.from(this);
-            return eGroup.expire(true, true);
-        }
-
-        if ("pexpiretime".equals(cmd)) {
-            var eGroup = new EGroup(cmd, data, socket);
-            eGroup.from(this);
-            return eGroup.expiretime(true);
-        }
-
-        if ("pfadd".equals(cmd)) {
-            return pfadd();
-        }
-
-        if ("pfcount".equals(cmd)) {
-            return pfcount();
-        }
-
-        if ("pfmerge".equals(cmd)) {
-            return pfmerge();
-        }
-
-        if ("pfdebug".equals(cmd)) {
-            return pfdebug();
-        }
-
-        if ("pfselftest".equals(cmd)) {
-            return pfselftest();
-        }
-
-        if ("psetex".equals(cmd)) {
-            if (data.length != 4) {
-                return ErrorReply.FORMAT;
+        return switch (cmd) {
+            case "persist" -> persist();
+            case "pexpire" -> {
+                var eGroup = new EGroup(cmd, data, socket);
+                eGroup.from(this);
+                yield eGroup.expire(false, true);
             }
+            case "pexpireat" -> {
+                var eGroup = new EGroup(cmd, data, socket);
+                eGroup.from(this);
+                yield eGroup.expire(true, true);
+            }
+            case "pexpiretime" -> {
+                var eGroup = new EGroup(cmd, data, socket);
+                eGroup.from(this);
+                yield eGroup.expiretime(true);
+            }
+            case "pfadd" -> pfadd();
+            case "pfcount" -> pfcount();
+            case "pfmerge" -> pfmerge();
+            case "pfdebug" -> pfdebug();
+            case "pfselftest" -> pfselftest();
+            case "psetex" -> {
+                if (data.length != 4) {
+                    yield ErrorReply.FORMAT;
+                }
 
-            byte[][] dd = {null, data[1], data[3], "px".getBytes(), data[2]};
-            var sGroup = new SGroup(cmd, dd, socket);
-            sGroup.from(this);
-            return sGroup.set(dd);
-        }
-
-        if ("psubscribe".equals(cmd)) {
-            var sGroup = new SGroup(cmd, data, socket);
-            sGroup.from(this);
-            return sGroup.subscribe(true);
-        }
-
-        if ("pttl".equals(cmd)) {
-            var tGroup = new TGroup(cmd, data, socket);
-            tGroup.from(this);
-            return tGroup.ttl(true);
-        }
-
-        if ("publish".equals(cmd)) {
-            return publish(data, socket);
-        }
-
-        if ("pubsub".equals(cmd)) {
-            return pubsub();
-        }
-
-        if ("punsubscribe".equals(cmd)) {
-            var uGroup = new UGroup(cmd, data, socket);
-            uGroup.from(this);
-            return uGroup.unsubscribe(true);
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+                byte[][] dd = {null, data[1], data[3], "px".getBytes(), data[2]};
+                var sGroup = new SGroup(cmd, dd, socket);
+                sGroup.from(this);
+                yield sGroup.set(dd);
+            }
+            case "psubscribe" -> {
+                var sGroup = new SGroup(cmd, data, socket);
+                sGroup.from(this);
+                yield sGroup.subscribe(true);
+            }
+            case "pttl" -> {
+                var tGroup = new TGroup(cmd, data, socket);
+                tGroup.from(this);
+                yield tGroup.ttl(true);
+            }
+            case "publish" -> publish(data, socket);
+            case "pubsub" -> pubsub();
+            case "punsubscribe" -> {
+                var uGroup = new UGroup(cmd, data, socket);
+                uGroup.from(this);
+                yield uGroup.unsubscribe(true);
+            }
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     private Reply persist() {

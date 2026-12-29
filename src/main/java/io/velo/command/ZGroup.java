@@ -325,118 +325,113 @@ public class ZGroup extends BaseCommand {
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
         ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
 
-        if ("zadd".equals(cmd) || "zcard".equals(cmd) || "zcount".equals(cmd)
-                || "zincrby".equals(cmd)
-                || "zlexcount".equals(cmd) || "zmscore".equals(cmd)
-                || "zpopmax".equals(cmd) || "zpopmin".equals(cmd)
-                || "zrandmember".equals(cmd)
-                || "zrange".equals(cmd) || "zrangebylex".equals(cmd) || "zrangebyscore".equals(cmd)
-                || "zrank".equals(cmd)
-                || "zrem".equals(cmd) || "zremrangebylex".equals(cmd) || "zremrangebyrank".equals(cmd) || "zremrangebyscore".equals(cmd)
-                || "zrevrange".equals(cmd) || "zrevrangebylex".equals(cmd) || "zrevrangebyscore".equals(cmd) || "zrevrank".equals(cmd)
-                || "zscore".equals(cmd) || "zscan".equals(cmd)) {
-            if (data.length < 2) {
-                return slotWithKeyHashList;
+        switch (cmd) {
+            case "zadd", "zcard", "zcount",
+                 "zincrby",
+                 "zlexcount", "zmscore",
+                 "zpopmax", "zpopmin",
+                 "zrandmember",
+                 "zrange", "zrangebylex", "zrangebyscore",
+                 "zrank",
+                 "zrem", "zremrangebylex", "zremrangebyrank", "zremrangebyscore",
+                 "zrevrange", "zrevrangebylex", "zrevrangebyscore", "zrevrank",
+                 "zscore", "zscan" -> {
+                if (data.length < 2) {
+                    return slotWithKeyHashList;
+                }
+                slotWithKeyHashList.add(slot(data[1], slotNumber));
             }
-            slotWithKeyHashList.add(slot(data[1], slotNumber));
-            return slotWithKeyHashList;
-        }
+            case "zdiff", "zinter", "zintercard", "zunion" -> {
+                // cmd + numkeys + one key
+                if (data.length < 3) {
+                    return slotWithKeyHashList;
+                }
 
-        if ("zdiff".equals(cmd) || "zinter".equals(cmd) || "zintercard".equals(cmd) || "zunion".equals(cmd)) {
-            // cmd + numkeys + one key
-            if (data.length < 3) {
-                return slotWithKeyHashList;
-            }
+                var numKeysBytes = data[1];
+                int numKeys;
+                try {
+                    numKeys = Integer.parseInt(new String(numKeysBytes));
+                } catch (NumberFormatException e) {
+                    return slotWithKeyHashList;
+                }
 
-            var numKeysBytes = data[1];
-            int numKeys;
-            try {
-                numKeys = Integer.parseInt(new String(numKeysBytes));
-            } catch (NumberFormatException e) {
-                return slotWithKeyHashList;
-            }
+                if (numKeys < 1) {
+                    return slotWithKeyHashList;
+                }
 
-            if (numKeys < 1) {
-                return slotWithKeyHashList;
-            }
+                if (data.length < numKeys + 2) {
+                    return slotWithKeyHashList;
+                }
 
-            if (data.length < numKeys + 2) {
-                return slotWithKeyHashList;
+                for (int i = 2; i < numKeys + 2; i++) {
+                    var keyBytes = data[i];
+                    var slotWithKeyHash = slot(keyBytes, slotNumber);
+                    slotWithKeyHashList.add(slotWithKeyHash);
+                }
             }
+            case "zdiffstore", "zinterstore", "zunionstore" -> {
+                // cmd + dst key + numkeys + one key
+                if (data.length < 4) {
+                    return slotWithKeyHashList;
+                }
 
-            for (int i = 2; i < numKeys + 2; i++) {
-                var keyBytes = data[i];
-                var slotWithKeyHash = slot(keyBytes, slotNumber);
-                slotWithKeyHashList.add(slotWithKeyHash);
-            }
-            return slotWithKeyHashList;
-        }
+                // reuse zdiff method, need to keep the order, exclude dst key
+                var numKeysBytes = data[2];
+                int numKeys;
+                try {
+                    numKeys = Integer.parseInt(new String(numKeysBytes));
+                } catch (NumberFormatException e) {
+                    return slotWithKeyHashList;
+                }
 
-        if ("zdiffstore".equals(cmd) || "zinterstore".equals(cmd) || "zunionstore".equals(cmd)) {
-            // cmd + dst key + numkeys + one key
-            if (data.length < 4) {
-                return slotWithKeyHashList;
-            }
+                if (numKeys < 1) {
+                    return slotWithKeyHashList;
+                }
 
-            // reuse zdiff method, need to keep the order, exclude dst key
-            var numKeysBytes = data[2];
-            int numKeys;
-            try {
-                numKeys = Integer.parseInt(new String(numKeysBytes));
-            } catch (NumberFormatException e) {
-                return slotWithKeyHashList;
-            }
+                if (data.length < numKeys + 3) {
+                    return slotWithKeyHashList;
+                }
 
-            if (numKeys < 1) {
-                return slotWithKeyHashList;
+                for (int i = 3; i < numKeys + 3; i++) {
+                    var keyBytes = data[i];
+                    var slotWithKeyHash = slot(keyBytes, slotNumber);
+                    slotWithKeyHashList.add(slotWithKeyHash);
+                }
             }
+            case "zmpop" -> {
+                if (data.length < 4) {
+                    return slotWithKeyHashList;
+                }
+                int numKeys;
+                try {
+                    numKeys = Integer.parseInt(new String(data[1]));
+                } catch (NumberFormatException e) {
+                    return slotWithKeyHashList;
+                }
+                if (numKeys <= 0 || data.length < 2 + numKeys + 1) {
+                    return slotWithKeyHashList;
+                }
+                for (int i = 0; i < numKeys; i++) {
+                    slotWithKeyHashList.add(slot(data[2 + i], slotNumber));
+                }
+            }
+            case "zrangestore" -> {
+                if (data.length < 5) {
+                    return slotWithKeyHashList;
+                }
 
-            if (data.length < numKeys + 3) {
-                return slotWithKeyHashList;
+                // dst first, src last
+                var dstKeyBytes = data[1];
+                var srcKeyBytes = data[2];
+                var s1 = slot(srcKeyBytes, slotNumber);
+                var s2 = slot(dstKeyBytes, slotNumber);
+                // add s1 first, important!!!
+                // so can reuse zrange method
+                slotWithKeyHashList.add(s1);
+                slotWithKeyHashList.add(s2);
             }
-
-            for (int i = 3; i < numKeys + 3; i++) {
-                var keyBytes = data[i];
-                var slotWithKeyHash = slot(keyBytes, slotNumber);
-                slotWithKeyHashList.add(slotWithKeyHash);
+            case null, default -> {
             }
-            return slotWithKeyHashList;
-        }
-
-        if ("zmpop".equals(cmd)) {
-            if (data.length < 4) {
-                return slotWithKeyHashList;
-            }
-            int numKeys;
-            try {
-                numKeys = Integer.parseInt(new String(data[1]));
-            } catch (NumberFormatException e) {
-                return slotWithKeyHashList;
-            }
-            if (numKeys <= 0 || data.length < 2 + numKeys + 1) {
-                return slotWithKeyHashList;
-            }
-            for (int i = 0; i < numKeys; i++) {
-                slotWithKeyHashList.add(slot(data[2 + i], slotNumber));
-            }
-            return slotWithKeyHashList;
-        }
-
-        if ("zrangestore".equals(cmd)) {
-            if (data.length < 5) {
-                return slotWithKeyHashList;
-            }
-
-            // dst first, src last
-            var dstKeyBytes = data[1];
-            var srcKeyBytes = data[2];
-            var s1 = slot(srcKeyBytes, slotNumber);
-            var s2 = slot(dstKeyBytes, slotNumber);
-            // add s1 first, important!!!
-            // so can reuse zrange method
-            slotWithKeyHashList.add(s1);
-            slotWithKeyHashList.add(s2);
-            return slotWithKeyHashList;
         }
 
         return slotWithKeyHashList;
@@ -451,218 +446,136 @@ public class ZGroup extends BaseCommand {
     public CommandResult handle() {
         // sorted set group
         // like set group in SGroup
-        if ("zadd".equals(cmd)) {
-            return zadd();
-        }
+        return switch (cmd) {
+            case "zadd" -> zadd();
+            case "zcard" -> zcard();
+            case "zcount" -> zcount(false);
+            case "zdiff" -> zdiff(data, false, false, null);
+            case "zdiffstore" -> zdiffstore(false, false);
+            case "zincrby" -> zincrby();
+            case "zinter" -> zdiff(data, true, false, null);
+            case "zintercard" -> zintercard();
+            case "zinterstore" -> zdiffstore(true, false);
+            case "zlexcount" -> zcount(true);
+            case "zmpop" -> zmpop();
+            case "zmscore" -> zmscore();
+            case "zpopmax" -> zpopmax(false);
+            case "zpopmin" -> zpopmax(true);
+            case "zrandmember" -> zrandmember();
+            case "zrange" -> zrange(data);
+            case "zrangebylex" -> {
+                if (data.length != 4 && data.length != 7) {
+                    yield ErrorReply.FORMAT;
+                }
 
-        if ("zcard".equals(cmd)) {
-            return zcard();
-        }
+                var dd = new byte[data.length + 1][];
+                dd[0] = data[0];
+                dd[1] = data[1];
+                dd[2] = data[2];
+                dd[3] = data[3];
 
-        if ("zcount".equals(cmd)) {
-            return zcount(false);
-        }
+                dd[4] = "bylex".getBytes();
+                System.arraycopy(data, 4, dd, 5, data.length - 4);
 
-        if ("zdiff".equals(cmd)) {
-            return zdiff(data, false, false, null);
-        }
-
-        if ("zdiffstore".equals(cmd)) {
-            return zdiffstore(false, false);
-        }
-
-        if ("zincrby".equals(cmd)) {
-            return zincrby();
-        }
-
-        if ("zinter".equals(cmd)) {
-            return zdiff(data, true, false, null);
-        }
-
-        if ("zintercard".equals(cmd)) {
-            return zintercard();
-        }
-
-        if ("zinterstore".equals(cmd)) {
-            return zdiffstore(true, false);
-        }
-
-        if ("zlexcount".equals(cmd)) {
-            return zcount(true);
-        }
-
-        if ("zmpop".equals(cmd)) {
-            return zmpop();
-        }
-
-        if ("zmscore".equals(cmd)) {
-            return zmscore();
-        }
-
-        if ("zpopmax".equals(cmd)) {
-            return zpopmax(false);
-        }
-
-        if ("zpopmin".equals(cmd)) {
-            return zpopmax(true);
-        }
-
-        if ("zrandmember".equals(cmd)) {
-            return zrandmember();
-        }
-
-        if ("zrange".equals(cmd)) {
-            return zrange(data);
-        }
-
-        if ("zrangebylex".equals(cmd)) {
-            if (data.length != 4 && data.length != 7) {
-                return ErrorReply.FORMAT;
+                yield zrange(dd);
             }
+            case "zrangebyscore" -> {
+                if (data.length < 4) {
+                    yield ErrorReply.FORMAT;
+                }
 
-            var dd = new byte[data.length + 1][];
-            dd[0] = data[0];
-            dd[1] = data[1];
-            dd[2] = data[2];
-            dd[3] = data[3];
+                var dd = new byte[data.length + 1][];
+                dd[0] = data[0];
+                dd[1] = data[1];
+                dd[2] = data[2];
+                dd[3] = data[3];
 
-            dd[4] = "bylex".getBytes();
-            System.arraycopy(data, 4, dd, 5, data.length - 4);
+                dd[4] = "byscore".getBytes();
+                System.arraycopy(data, 4, dd, 5, data.length - 4);
 
-            return zrange(dd);
-        }
-
-        if ("zrangebyscore".equals(cmd)) {
-            if (data.length < 4) {
-                return ErrorReply.FORMAT;
+                yield zrange(dd);
             }
+            case "zrangestore" -> {
+                if (data.length < 5) {
+                    yield ErrorReply.FORMAT;
+                }
 
-            var dd = new byte[data.length + 1][];
-            dd[0] = data[0];
-            dd[1] = data[1];
-            dd[2] = data[2];
-            dd[3] = data[3];
+                var dd = new byte[data.length - 1][];
+                dd[0] = data[0];
+                dd[1] = data[2];
+                dd[2] = data[3];
+                dd[3] = data[4];
+                System.arraycopy(data, 5, dd, 4, data.length - 5);
 
-            dd[4] = "byscore".getBytes();
-            System.arraycopy(data, 4, dd, 5, data.length - 4);
-
-            return zrange(dd);
-        }
-
-        if ("zrangestore".equals(cmd)) {
-            if (data.length < 5) {
-                return ErrorReply.FORMAT;
+                var dstKeyBytes = data[1];
+                if (dstKeyBytes.length > CompressedValue.KEY_MAX_LENGTH) {
+                    yield ErrorReply.KEY_TOO_LONG;
+                }
+                yield zrange(dd, new String(dstKeyBytes));
             }
+            case "zrank" -> zrank(false);
+            case "zrem" -> zrem();
+            case "zremrangebylex" -> zremrangebyscore(false, true, false);
+            case "zremrangebyrank" -> zremrangebyscore(false, false, true);
+            case "zremrangebyscore" -> zremrangebyscore(true, false, false);
+            case "zrevrange" -> {
+                if (data.length < 4) {
+                    yield ErrorReply.FORMAT;
+                }
 
-            var dd = new byte[data.length - 1][];
-            dd[0] = data[0];
-            dd[1] = data[2];
-            dd[2] = data[3];
-            dd[3] = data[4];
-            System.arraycopy(data, 5, dd, 4, data.length - 5);
+                var dd = new byte[data.length + 1][];
+                dd[0] = data[0];
+                dd[1] = data[1];
+                dd[2] = data[2];
+                dd[3] = data[3];
 
-            var dstKeyBytes = data[1];
-            if (dstKeyBytes.length > CompressedValue.KEY_MAX_LENGTH) {
-                return ErrorReply.KEY_TOO_LONG;
+                dd[4] = "rev".getBytes();
+                System.arraycopy(data, 4, dd, 5, data.length - 4);
+
+                yield zrange(dd);
             }
-            return zrange(dd, new String(dstKeyBytes));
-        }
+            case "zrevrangebylex" -> {
+                if (data.length < 4) {
+                    yield ErrorReply.FORMAT;
+                }
 
-        if ("zrank".equals(cmd)) {
-            return zrank(false);
-        }
+                var dd = new byte[data.length + 2][];
+                dd[0] = data[0];
+                dd[1] = data[1];
+                dd[2] = data[2];
+                dd[3] = data[3];
 
-        if ("zrem".equals(cmd)) {
-            return zrem();
-        }
+                dd[4] = "rev".getBytes();
+                dd[5] = "bylex".getBytes();
+                System.arraycopy(data, 4, dd, 6, data.length - 4);
 
-        if ("zremrangebylex".equals(cmd)) {
-            return zremrangebyscore(false, true, false);
-        }
-
-        if ("zremrangebyrank".equals(cmd)) {
-            return zremrangebyscore(false, false, true);
-        }
-
-        if ("zremrangebyscore".equals(cmd)) {
-            return zremrangebyscore(true, false, false);
-        }
-
-        if ("zrevrange".equals(cmd)) {
-            if (data.length < 4) {
-                return ErrorReply.FORMAT;
+                yield zrange(dd);
             }
+            case "zrevrangebyscore" -> {
+                if (data.length < 4) {
+                    yield ErrorReply.FORMAT;
+                }
 
-            var dd = new byte[data.length + 1][];
-            dd[0] = data[0];
-            dd[1] = data[1];
-            dd[2] = data[2];
-            dd[3] = data[3];
+                var dd = new byte[data.length + 2][];
+                dd[0] = data[0];
+                dd[1] = data[1];
+                dd[2] = data[2];
+                dd[3] = data[3];
 
-            dd[4] = "rev".getBytes();
-            System.arraycopy(data, 4, dd, 5, data.length - 4);
+                dd[4] = "rev".getBytes();
+                dd[5] = "byscore".getBytes();
+                System.arraycopy(data, 4, dd, 6, data.length - 4);
 
-            return zrange(dd);
-        }
-
-        if ("zrevrangebylex".equals(cmd)) {
-            if (data.length < 4) {
-                return ErrorReply.FORMAT;
+                yield zrange(dd);
             }
-
-            var dd = new byte[data.length + 2][];
-            dd[0] = data[0];
-            dd[1] = data[1];
-            dd[2] = data[2];
-            dd[3] = data[3];
-
-            dd[4] = "rev".getBytes();
-            dd[5] = "bylex".getBytes();
-            System.arraycopy(data, 4, dd, 6, data.length - 4);
-
-            return zrange(dd);
-        }
-
-        if ("zrevrangebyscore".equals(cmd)) {
-            if (data.length < 4) {
-                return ErrorReply.FORMAT;
-            }
-
-            var dd = new byte[data.length + 2][];
-            dd[0] = data[0];
-            dd[1] = data[1];
-            dd[2] = data[2];
-            dd[3] = data[3];
-
-            dd[4] = "rev".getBytes();
-            dd[5] = "byscore".getBytes();
-            System.arraycopy(data, 4, dd, 6, data.length - 4);
-
-            return zrange(dd);
-        }
-
-        if ("zrevrank".equals(cmd)) {
-            return zrank(true);
-        }
-
-        if ("zscore".equals(cmd)) {
-            return zscore();
-        }
-
-        if ("zscan".equals(cmd)) {
-            return zscan();
-        }
-
-        if ("zunion".equals(cmd)) {
-            return zdiff(data, false, true, null);
-        }
-
-        if ("zunionstore".equals(cmd)) {
-            return zdiffstore(false, true);
-        }
-
-        // the command is not implemented, redis answers an unknown command error
-        return ErrorReply.UNKNOWN_COMMAND(cmd);
+            case "zrevrank" -> zrank(true);
+            case "zscore" -> zscore();
+            case "zscan" -> zscan();
+            case "zunion" -> zdiff(data, false, true, null);
+            case "zunionstore" -> zdiffstore(false, true);
+            // the command is not implemented, redis answers an unknown command error
+            case null, default -> ErrorReply.UNKNOWN_COMMAND(cmd);
+        };
     }
 
     /**
