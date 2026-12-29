@@ -1493,4 +1493,68 @@ class DownstreamRegistryTest extends Specification {
         binlog.cleanUp()
         oneSlot.cleanUp()
     }
+
+    def 'test PSYNC2 handleHello accepts secondary replId2 within secondReplOffset and rejects out-of-range offsets'() {
+        given:
+        def oneSlot = createIsolatedSlot('psync2_hello')
+        def binlog = createBinlog('psync2_hello_binlog', 64L, 10, 1111L)
+        def clock = new AtomicLong(1000L)
+        def registry = new DownstreamRegistry(
+                oneSlot, binlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { clock.get() } as LongSupplier, BigStringStaging.DEFAULT_CHUNK_SIZE)
+        int buckets = oneSlot.getBucketsPerSlot()
+
+        long lsn1 = binlog.append(new SeqBinlogRecord(SeqBinlogRecord.Type.FLUSH, new byte[0]))
+        long lsn2 = binlog.append(new SeqBinlogRecord(SeqBinlogRecord.Type.FLUSH, new byte[0]))
+        binlog.shiftReplId(2222L)
+        long lsn3 = binlog.append(new SeqBinlogRecord(SeqBinlogRecord.Type.FLUSH, new byte[0]))
+
+        when: 'a caught-up replica from old replId=1111 at exact secondReplOffset=lsn2 sends HELLO'
+        def exactReply = registry.handleHello(10L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7381', 1111L, lsn2))
+        def exactHi = exactReply.payload() as HiPayload
+        def exactFetch = registry.handleFetch(10L, new FetchPayload(lsn2, 1024, 0), null) as DownstreamRegistry.SyncResult
+        def exactBatch = exactFetch.reply().payload() as FetchBatchPayload
+
+        then: 'HI is INCREMENTAL under new replId=2222 and FETCH streams new writes'
+        exactReply.type() == ReplMessageType.HI
+        exactHi.mode() == HiMode.INCREMENTAL
+        exactHi.replId() == 2222L
+        exactHi.baseLsn() == lsn2
+        exactHi.headLsn() == lsn3
+        exactBatch.replId() == 2222L
+        exactBatch.nextLsn() == lsn3
+        exactBatch.recordBytes().length > 0
+
+        when: 'a lagging sibling replica from old replId=1111 at lsn1 (< secondReplOffset) sends HELLO'
+        def lagReply = registry.handleHello(11L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7382', 1111L, lsn1))
+        def lagHi = lagReply.payload() as HiPayload
+        def lagFetch = registry.handleFetch(11L, new FetchPayload(lsn1, 1024, 0), null) as DownstreamRegistry.SyncResult
+        def lagBatch = lagFetch.reply().payload() as FetchBatchPayload
+
+        then: 'HI is INCREMENTAL and FETCH streams across secondReplOffset to lsn3'
+        lagHi.mode() == HiMode.INCREMENTAL
+        lagHi.replId() == 2222L
+        lagHi.baseLsn() == lsn1
+        lagBatch.nextLsn() == lsn3
+
+        when: 'a replica from old replId=1111 claims savedLsn > secondReplOffset (diverged)'
+        def divergedReply = registry.handleHello(12L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7383', 1111L, lsn2 + 1))
+        def divergedHi = divergedReply.payload() as HiPayload
+
+        then: 'falls back to FULL_SNAPSHOT'
+        divergedHi.mode() == HiMode.FULL_SNAPSHOT
+        divergedHi.replId() == 2222L
+
+        when: 'a replica from unrelated replId=9999 sends HELLO'
+        def unrelatedReply = registry.handleHello(13L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7384', 9999L, lsn1))
+        def unrelatedHi = unrelatedReply.payload() as HiPayload
+
+        then:
+        unrelatedHi.mode() == HiMode.FULL_SNAPSHOT
+
+        cleanup:
+        registry.cleanUp()
+        binlog.cleanUp()
+        oneSlot.cleanUp()
+    }
 }

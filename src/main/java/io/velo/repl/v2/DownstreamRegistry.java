@@ -341,12 +341,22 @@ public class DownstreamRegistry implements NeedCleanUp {
 
         long earliestLsn = binlog.earliestLsn();
         long headLsn = binlog.headLsn();
+        long secondaryReplId = binlog.replId2();
+        long secondReplOffset = binlog.secondReplOffset();
+
+        boolean primaryMatch = req.savedReplId() != 0L
+                && req.savedReplId() == currentReplId
+                && req.savedLsn() >= earliestLsn
+                && req.savedLsn() <= headLsn;
+        boolean secondaryMatch = secondaryReplId != 0L
+                && req.savedReplId() == secondaryReplId
+                && req.savedLsn() >= earliestLsn
+                && req.savedLsn() <= secondReplOffset
+                && req.savedLsn() <= headLsn;
 
         HiMode mode;
         long baseLsn;
-        if (req.savedReplId() == currentReplId
-                && req.savedLsn() >= earliestLsn
-                && req.savedLsn() <= headLsn) {
+        if (primaryMatch || secondaryMatch) {
             mode = HiMode.INCREMENTAL;
             baseLsn = req.savedLsn();
             session.setAckedLsn(req.savedLsn());
