@@ -1,7 +1,6 @@
 package io.velo.command;
 
 import java.util.ArrayList;
-import java.util.Set;
 
 import io.activej.net.socket.tcp.ITcpSocket;
 import org.jetbrains.annotations.VisibleForTesting;
@@ -20,17 +19,6 @@ import io.velo.reply.Reply;
  * This class is part of command organization where commands are grouped alphabetically.
  */
 public class UGroup extends BaseCommand {
-    static {
-        CommandRegistry.register(new CommandEntry(
-                "unsubscribe", -1,
-                Set.of("pubsub", "noscript", "loading", "stale"),
-                0, 0, 0,
-                Set.of("@pubsub", "@slow"),
-                "pubsub",
-                "Stop listening for messages posted to the given channels.",
-                "2.0.0", "O(N)"));
-    }
-
     /**
      * Creates a new U-group command handler.
      *

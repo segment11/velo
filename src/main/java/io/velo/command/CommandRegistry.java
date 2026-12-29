@@ -12,17 +12,13 @@ import org.slf4j.LoggerFactory;
 /**
  * Process-wide registry of every Redis-compatible command Velo implements.
  *
- * <p>Populated once during startup by the {@code static {}} blocks of the
- * {@code AGroup}–{@code ZGroup} command classes, then read (lock-free) by the
- * {@code COMMAND} subcommands implemented in {@link CommandCommand}.
+ * <p>Populated once during class initialization by {@link CommandMetadataCatalog#registerAll()},
+ * then read (lock-free) by the {@code COMMAND} subcommands implemented in {@link CommandCommand}.
  *
  * <h2>Registration contract</h2>
- * {@link #register(CommandEntry)} must be called <em>only</em> from a command
- * group's static initializer. Group classes are loaded during the serial
- * per-worker bootstrap in {@code MultiWorkerServer} (the
- * {@code RequestHandler} construction loop), which runs exactly once under the
- * JVM class-init lock and completes before any client request is served. The
- * registry must not be mutated after startup. No synchronization is required
+ * Built-in entries are registered once in this class's static initializer under the JVM
+ * class-init lock, before any client request is served. The registry must not be mutated
+ * after startup (except via {@link #clear()} in unit tests). No synchronization is required
  * because registration is confined to that single static-init phase.
  *
  * <p>Lookups ({@link #get(String)}) are case-insensitive to match Redis command
@@ -37,6 +33,10 @@ public final class CommandRegistry {
      * insertion order (rather than alphabetical) is acceptable.
      */
     private static final Map<String, CommandEntry> ALL = new LinkedHashMap<>();
+
+    static {
+        CommandMetadataCatalog.registerAll();
+    }
 
     private CommandRegistry() {
     }

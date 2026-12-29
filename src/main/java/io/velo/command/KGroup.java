@@ -1,7 +1,6 @@
 package io.velo.command;
 
 import java.util.ArrayList;
-import java.util.Set;
 
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
@@ -28,17 +27,6 @@ import io.velo.reply.Reply;
  * This includes commands like KEYS.
  */
 public class KGroup extends BaseCommand {
-    static {
-        CommandRegistry.register(new CommandEntry(
-                "keys", 2,
-                Set.of("readonly"),
-                0, 0, 0,
-                Set.of("@keyspace", "@read", "@slow", "@dangerous"),
-                "generic",
-                "Find all keys matching the given pattern.",
-                "1.0.0", "O(N)"));
-    }
-
     /**
      * Dyn config key capping the number of keys one KEYS call returns, see DynConfig.
      * The value is global, held in {@link ConfForGlobal#keysMatchMaxCount}.

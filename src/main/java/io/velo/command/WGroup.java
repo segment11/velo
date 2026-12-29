@@ -33,17 +33,6 @@ import io.velo.reply.Reply;
  * This includes the event-driven {@code WAIT} command backed by {@link DownstreamRegistry}.
  */
 public class WGroup extends BaseCommand {
-    static {
-        CommandRegistry.register(new CommandEntry(
-                "wait", 3,
-                Set.of(),
-                0, 0, 0,
-                Set.of("@connection", "@fast", "@slow"),
-                "generic",
-                "Block until the specified number of replicas have acknowledged all the writes.",
-                "3.0.0", "O(1)"));
-    }
-
     /**
      * Creates a new W-group command handler.
      *
