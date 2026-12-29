@@ -50,7 +50,7 @@ public class SeqBinlog implements NeedCleanUp {
     public static final int READ_CHANNEL_CACHE_MAX = 16;
 
     private static final byte[] META_MAGIC = "VBINLOG2".getBytes(StandardCharsets.US_ASCII);
-    private static final int META_LENGTH = META_MAGIC.length + Long.BYTES;
+    private static final int META_LENGTH = META_MAGIC.length + 3 * Long.BYTES;
     private static final String FILE_PREFIX = "binlog-";
     private static final String FILE_SUFFIX = ".log";
     private static final int FILE_LSN_DIGITS = 20;
@@ -90,6 +90,11 @@ public class SeqBinlog implements NeedCleanUp {
     private final long maxFileLength;
     private final int maxKeepFiles;
     private volatile long replId;
+    private volatile long replId2 = 0L;
+    private volatile long secondReplOffset = -1L;
+
+    private record MetaData(long replId, long replId2, long secondReplOffset) {
+    }
 
     private final TreeMap<Long, File> filesByStartLsn = new TreeMap<>();
     private final LinkedHashMap<Long, FetchWaiter> parkedWaiters = new LinkedHashMap<>();
@@ -165,10 +170,15 @@ public class SeqBinlog implements NeedCleanUp {
 
         var metaFile = new File(binlogDir, META_FILE_NAME);
         if (metaFile.exists()) {
-            this.replId = readMeta(metaFile);
+            var meta = readMeta(metaFile);
+            this.replId = meta.replId();
+            this.replId2 = meta.replId2();
+            this.secondReplOffset = meta.secondReplOffset();
         } else {
             this.replId = initialReplId != 0L ? initialReplId : generateReplId();
-            writeMeta(this.replId);
+            this.replId2 = 0L;
+            this.secondReplOffset = -1L;
+            writeMeta(this.replId, this.replId2, this.secondReplOffset);
         }
 
         discoverExistingFiles();
@@ -257,16 +267,37 @@ public class SeqBinlog implements NeedCleanUp {
     }
 
     /**
-     * Rebases this binlog onto a new replication stream ID (used when promoting a node to master).
+     * Rebases this binlog onto a new replication stream ID and resets the stream to LSN {@code 0}.
      *
-     * <p>Cancels all parked {@link FetchWaiter}s, deletes all existing binlog files, persists the new
-     * {@code replId} into {@code binlog.meta}, and resets the stream to LSN {@code 0}.
+     * <p>Cancels all parked {@link FetchWaiter}s, deletes all existing binlog files, clears PSYNC2
+     * secondary history ({@code replId2 = 0}, {@code secondReplOffset = -1}), and persists the new
+     * {@code replId} into {@code binlog.meta}.
      *
      * @param newReplId new replication stream ID; if {@code 0}, a random non-zero ID is generated
      * @throws IOException           if deleting old files, persisting metadata, or creating the fresh file fails
      * @throws IllegalStateException if this binlog has been cleaned up
      */
     public void rebase(long newReplId) throws IOException {
+        resetTo(newReplId, 0L);
+    }
+
+    /**
+     * Resets this binlog to a fresh stream starting at {@code startLsn} under {@code newReplId}.
+     *
+     * <p>Used when a replica finishes a full snapshot at {@code baseLsn} or realigns its rolling
+     * replica backlog to a master's exact LSN. Cancels parked waiters, deletes existing files,
+     * clears secondary PSYNC2 history, and creates {@code binlog-<startLsn>.log}.
+     *
+     * @param newReplId new replication stream ID; if {@code 0}, a random non-zero ID is generated
+     * @param startLsn  starting byte offset (LSN) for the new stream (must be {@code >= 0})
+     * @throws IOException              if deleting old files, persisting metadata, or opening the fresh file fails
+     * @throws IllegalArgumentException if {@code startLsn < 0}
+     * @throws IllegalStateException    if this binlog has been cleaned up
+     */
+    public void resetTo(long newReplId, long startLsn) throws IOException {
+        if (startLsn < 0L) {
+            throw new IllegalArgumentException("startLsn must be >= 0, given: " + startLsn);
+        }
         ensureOpen();
         long effectiveReplId = newReplId != 0L ? newReplId : generateReplId();
 
@@ -294,22 +325,63 @@ public class SeqBinlog implements NeedCleanUp {
             Files.deleteIfExists(file.toPath());
             it.remove();
         }
-        this.activeStartLsn = 0L;
+        this.activeStartLsn = startLsn;
         this.activeSize = 0L;
-        this.headLsn = 0L;
+        this.headLsn = startLsn;
         publishFileMetrics();
 
-        writeMeta(effectiveReplId);
+        writeMeta(effectiveReplId, 0L, -1L);
         this.replId = effectiveReplId;
+        this.replId2 = 0L;
+        this.secondReplOffset = -1L;
 
-        var freshFile = binlogFileForStartLsn(0L);
+        var freshFile = binlogFileForStartLsn(startLsn);
         var freshChannel = FileChannel.open(freshFile.toPath(),
                 StandardOpenOption.READ, StandardOpenOption.WRITE,
                 StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
 
         this.activeChannel = freshChannel;
-        this.filesByStartLsn.put(0L, freshFile);
+        this.filesByStartLsn.put(startLsn, freshFile);
         publishFileMetrics();
+    }
+
+    /**
+     * Shifts this binlog onto a new primary replication ID while keeping all existing files and
+     * {@link #headLsn()} continuous (PSYNC2 promotion).
+     *
+     * <p>Records the previous {@code replId} as {@link #replId2()} and the current {@link #headLsn()}
+     * as {@link #secondReplOffset()} (when {@code effectiveReplId != replId}), persists {@code binlog.meta},
+     * and cancels any parked waiters.
+     *
+     * @param newReplId new primary replication stream ID; if {@code 0}, a random non-zero ID is generated
+     * @throws IOException           if persisting metadata fails
+     * @throws IllegalStateException if this binlog has been cleaned up
+     */
+    public void shiftReplId(long newReplId) throws IOException {
+        ensureOpen();
+        long effectiveReplId = newReplId != 0L ? newReplId : generateReplId();
+
+        rebasing = true;
+        try {
+            cancelAllWaiters();
+        } finally {
+            rebasing = false;
+        }
+        if (closed) {
+            throw new IllegalStateException("SeqBinlog is closed for slot " + slot);
+        }
+
+        long nextReplId2 = this.replId2;
+        long nextSecondReplOffset = this.secondReplOffset;
+        if (this.replId != 0L && this.replId != effectiveReplId) {
+            nextReplId2 = this.replId;
+            nextSecondReplOffset = this.headLsn;
+        }
+
+        writeMeta(effectiveReplId, nextReplId2, nextSecondReplOffset);
+        this.replId2 = nextReplId2;
+        this.secondReplOffset = nextSecondReplOffset;
+        this.replId = effectiveReplId;
     }
 
     /**
@@ -477,6 +549,26 @@ public class SeqBinlog implements NeedCleanUp {
      */
     public long replId() {
         return replId;
+    }
+
+    /**
+     * Returns the previous replication stream identifier retained for PSYNC2 partial resync,
+     * or {@code 0} if no prior stream history is recorded.
+     *
+     * @return the secondary replication ID
+     */
+    public long replId2() {
+        return replId2;
+    }
+
+    /**
+     * Returns the highest LSN inherited from {@link #replId2()} for PSYNC2 partial resync,
+     * or {@code -1} if no prior stream history is recorded.
+     *
+     * @return the secondary replication offset cutoff
+     */
+    public long secondReplOffset() {
+        return secondReplOffset;
     }
 
     /**
@@ -790,7 +882,7 @@ public class SeqBinlog implements NeedCleanUp {
         }
     }
 
-    private static long readMeta(File metaFile) throws IOException {
+    private static MetaData readMeta(File metaFile) throws IOException {
         byte[] bytes = Files.readAllBytes(metaFile.toPath());
         if (bytes.length != META_LENGTH) {
             throw new IOException("Invalid binlog.meta length: expected " + META_LENGTH + ", actual " + bytes.length);
@@ -798,13 +890,20 @@ public class SeqBinlog implements NeedCleanUp {
         if (!Arrays.equals(bytes, 0, META_MAGIC.length, META_MAGIC, 0, META_MAGIC.length)) {
             throw new IOException("Invalid binlog.meta magic header");
         }
-        return ByteBuffer.wrap(bytes, META_MAGIC.length, Long.BYTES).getLong();
+        var buf = ByteBuffer.wrap(bytes, META_MAGIC.length, 3 * Long.BYTES);
+        long id = buf.getLong();
+        long id2 = buf.getLong();
+        long secondOffset = buf.getLong();
+        return new MetaData(id, id2, secondOffset);
     }
 
-    private void writeMeta(long id) throws IOException {
+    private void writeMeta(long id, long id2, long secondOffset) throws IOException {
         var metaBytes = new byte[META_LENGTH];
         System.arraycopy(META_MAGIC, 0, metaBytes, 0, META_MAGIC.length);
-        ByteBuffer.wrap(metaBytes, META_MAGIC.length, Long.BYTES).putLong(id);
+        var buf = ByteBuffer.wrap(metaBytes, META_MAGIC.length, 3 * Long.BYTES);
+        buf.putLong(id);
+        buf.putLong(id2);
+        buf.putLong(secondOffset);
 
         Utils.writeAtomically(new File(binlogDir, META_FILE_NAME), metaBytes);
     }

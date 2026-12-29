@@ -77,13 +77,15 @@ class SeqBinlogTest extends Specification {
         binlog.earliestLsn() == 0L
         binlog.fileCount() == 1
 
-        and: 'binlog.meta has exact 16-byte layout [8B VBINLOG2][8B big-endian replId]'
+        and: 'binlog.meta has exact 32-byte layout [8B VBINLOG2][8B replId][8B replId2][8B secondReplOffset]'
         def metaFile = new File(binlog.binlogDir(), SeqBinlog.META_FILE_NAME)
         metaFile.isFile()
         def metaBytes = Files.readAllBytes(metaFile.toPath())
-        metaBytes.length == 16
+        metaBytes.length == 32
         new String(metaBytes, 0, 8, StandardCharsets.US_ASCII) == 'VBINLOG2'
         ByteBuffer.wrap(metaBytes, 8, 8).getLong() == explicitReplId
+        ByteBuffer.wrap(metaBytes, 16, 8).getLong() == 0L
+        ByteBuffer.wrap(metaBytes, 24, 8).getLong() == -1L
 
         and: 'initial log file is zero-padded to 20 digits'
         new File(binlog.binlogDir(), 'binlog-00000000000000000000.log').isFile()
@@ -1290,5 +1292,127 @@ class SeqBinlogTest extends Specification {
 
         cleanup:
         binlog?.cleanUp()
+    }
+
+    def 'test PSYNC2 replId2 metadata, resetTo, and shiftReplId'() {
+        expect: 'PSYNC2 fields read by INFO/ROLE are volatile'
+        Modifier.isVolatile(SeqBinlog.getDeclaredField('replId2').modifiers)
+        Modifier.isVolatile(SeqBinlog.getDeclaredField('secondReplOffset').modifiers)
+
+        when: 'a truncated 16-byte binlog.meta file is opened'
+        def shortMetaSlotDir = new File(tempDir, 'slot-short-meta')
+        def shortMetaBinlogDir = new File(shortMetaSlotDir, SeqBinlog.DIR_NAME)
+        shortMetaBinlogDir.mkdirs()
+        def shortBytes = new byte[16]
+        System.arraycopy('VBINLOG2'.getBytes(StandardCharsets.US_ASCII), 0, shortBytes, 0, 8)
+        ByteBuffer.wrap(shortBytes, 8, 8).putLong(777L)
+        Files.write(new File(shortMetaBinlogDir, SeqBinlog.META_FILE_NAME).toPath(), shortBytes)
+        new SeqBinlog((short) 0, shortMetaSlotDir, 4096L, 5, 0L)
+
+        then: 'rejected with IOException'
+        thrown(IOException)
+
+        when: 'resetTo initializes a stream at a non-zero startLsn and appends records'
+        def resetSlotDir = new File(tempDir, 'slot-reset-to')
+        def resetBinlog = new SeqBinlog((short) 1, resetSlotDir, 4096L, 5, 100L)
+        resetBinlog.append(walRecord('before-reset'))
+        def resetWaiter = new RecordingWaiter()
+        resetBinlog.parkWaiter(1L, resetWaiter)
+        resetBinlog.resetTo(200L, 5000L)
+
+        then:
+        resetWaiter.cancelledCount.get() == 1
+        resetBinlog.replId() == 200L
+        resetBinlog.replId2() == 0L
+        resetBinlog.secondReplOffset() == -1L
+        resetBinlog.earliestLsn() == 5000L
+        resetBinlog.headLsn() == 5000L
+        resetBinlog.fileCount() == 1
+
+        when: 'appending after resetTo and reopening'
+        def r1 = walRecord('after-reset-1')
+        long headAfterR1 = resetBinlog.append(r1)
+        def batch = resetBinlog.readBatch(5000L, 1024)
+        resetBinlog.cleanUp()
+        def reopenedReset = new SeqBinlog((short) 1, resetSlotDir, 4096L, 5, 0L)
+
+        then:
+        headAfterR1 == 5000L + r1.encodedLength()
+        !batch.expired()
+        batch.nextLsn() == headAfterR1
+        reopenedReset.replId() == 200L
+        reopenedReset.replId2() == 0L
+        reopenedReset.secondReplOffset() == -1L
+        reopenedReset.earliestLsn() == 5000L
+        reopenedReset.headLsn() == headAfterR1
+
+        when: 'resetTo rejects negative startLsn'
+        reopenedReset.resetTo(300L, -1L)
+
+        then:
+        thrown(IllegalArgumentException)
+
+        when: 'shiftReplId preserves sealed and active files while recording replId2 and secondReplOffset'
+        def shiftSlotDir = new File(tempDir, 'slot-shift-replid')
+        def shiftBinlog = new SeqBinlog((short) 2, shiftSlotDir, 40L, 5, 1000L)
+        def s1 = walRecord('first-epoch-1')
+        def s2 = walRecord('first-epoch-2')
+        def s3 = walRecord('first-epoch-3')
+        long lsn1 = shiftBinlog.append(s1)
+        long lsn2 = shiftBinlog.append(s2)
+        long lsn3 = shiftBinlog.append(s3)
+        int filesBeforeShift = shiftBinlog.fileCount()
+        def shiftWaiter = new RecordingWaiter()
+        shiftBinlog.parkWaiter(2L, shiftWaiter)
+
+        shiftBinlog.shiftReplId(2000L)
+
+        then:
+        shiftWaiter.cancelledCount.get() == 1
+        shiftBinlog.replId() == 2000L
+        shiftBinlog.replId2() == 1000L
+        shiftBinlog.secondReplOffset() == lsn3
+        shiftBinlog.headLsn() == lsn3
+        shiftBinlog.fileCount() == filesBeforeShift
+        filesBeforeShift >= 2
+
+        when: 'appending under new replId, reading across secondReplOffset, and reopening'
+        def s4 = walRecord('second-epoch-4')
+        long lsn4 = shiftBinlog.append(s4)
+        def crossBatch = shiftBinlog.readBatch(0L, 4096)
+        shiftBinlog.cleanUp()
+        def reopenedShift = new SeqBinlog((short) 2, shiftSlotDir, 40L, 5, 0L)
+
+        then:
+        !crossBatch.expired()
+        crossBatch.nextLsn() == lsn4
+        reopenedShift.replId() == 2000L
+        reopenedShift.replId2() == 1000L
+        reopenedShift.secondReplOffset() == lsn3
+        reopenedShift.headLsn() == lsn4
+
+        when: 'shiftReplId with same replId does not overwrite replId2'
+        reopenedShift.shiftReplId(2000L)
+
+        then:
+        reopenedShift.replId() == 2000L
+        reopenedShift.replId2() == 1000L
+        reopenedShift.secondReplOffset() == lsn3
+
+        when: 'rebase clears replId2 and secondReplOffset and resets to 0'
+        reopenedShift.rebase(3000L)
+
+        then:
+        reopenedShift.replId() == 3000L
+        reopenedShift.replId2() == 0L
+        reopenedShift.secondReplOffset() == -1L
+        reopenedShift.earliestLsn() == 0L
+        reopenedShift.headLsn() == 0L
+
+        cleanup:
+        resetBinlog?.cleanUp()
+        reopenedReset?.cleanUp()
+        shiftBinlog?.cleanUp()
+        reopenedShift?.cleanUp()
     }
 }

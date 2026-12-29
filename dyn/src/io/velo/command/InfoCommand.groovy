@@ -311,10 +311,12 @@ maxmemory_human:${totalMaxHumanReadable}
 
             list << new Tuple2<String, Object>('connected_slaves', 0)
             list << new Tuple2<String, Object>('master_failover_state', roleController.masterFailoverState())
+            long replId2 = seqBinlog != null ? seqBinlog.replId2() : 0L
+            long secondReplOffset = seqBinlog != null ? seqBinlog.secondReplOffset() : -1L
             list << new Tuple2<String, Object>('master_replid', formatReplId(replId))
-            list << new Tuple2<String, Object>('master_replid2', '0' * 40)
+            list << new Tuple2<String, Object>('master_replid2', formatReplId(replId2))
             list << new Tuple2<String, Object>('master_repl_offset', masterHeadLsn)
-            list << new Tuple2<String, Object>('second_repl_offset', -1)
+            list << new Tuple2<String, Object>('second_repl_offset', secondReplOffset)
             list << new Tuple2<String, Object>('repl_backlog_active', 1)
             list << new Tuple2<String, Object>('repl_backlog_size', 1048576)
             list << new Tuple2<String, Object>('repl_backlog_first_byte_offset', earliestLsn)
@@ -341,14 +343,21 @@ maxmemory_human:${totalMaxHumanReadable}
             list << new Tuple2<String, Object>('master_port', String.valueOf(announcedHp.port))
 
             list << new Tuple2<String, Object>('master_failover_state', roleController.masterFailoverState())
+            long replId2 = seqBinlog != null ? seqBinlog.replId2() : 0L
+            long secondReplOffset = seqBinlog != null ? seqBinlog.secondReplOffset() : -1L
             list << new Tuple2<String, Object>('master_replid', formatReplId(replId))
-            list << new Tuple2<String, Object>('master_replid2', '0' * 40)
+            list << new Tuple2<String, Object>('master_replid2', formatReplId(replId2))
             list << new Tuple2<String, Object>('master_repl_offset', headLsn)
-            list << new Tuple2<String, Object>('second_repl_offset', -1)
+            list << new Tuple2<String, Object>('second_repl_offset', secondReplOffset)
             list << new Tuple2<String, Object>('repl_backlog_active', 1)
             list << new Tuple2<String, Object>('repl_backlog_size', 1048576)
             list << new Tuple2<String, Object>('repl_backlog_first_byte_offset', earliestLsn)
             list << new Tuple2<String, Object>('repl_backlog_histlen', histlen)
+        }
+
+        def flowMonitor = localPersist.getReplFlowMonitor()
+        if (flowMonitor != null) {
+            list << new Tuple2<String, Object>('repl_transfer_bytes_per_sec', flowMonitor.transferredBytesPerSecond())
         }
 
         def sb = new StringBuilder()

@@ -231,6 +231,59 @@ public class DownstreamRegistry implements NeedCleanUp {
         }
     }
 
+    private final class PendingThrottle {
+        final long sessionId;
+        final CompletableFuture<WireReply> future = new CompletableFuture<>();
+        final AtomicBoolean completed = new AtomicBoolean(false);
+        final AtomicBoolean timerCancelled = new AtomicBoolean(false);
+        volatile @Nullable Cancellable timerHandle;
+        volatile boolean fired;
+
+        PendingThrottle(long sessionId) {
+            this.sessionId = sessionId;
+        }
+
+        void setTimerHandle(@Nullable Cancellable handle) {
+            this.timerHandle = handle;
+            if (completed.get() && !fired) {
+                cancelTimerOnce();
+            }
+        }
+
+        void cancelTimerOnce() {
+            var handle = this.timerHandle;
+            if (handle != null && timerCancelled.compareAndSet(false, true)) {
+                try {
+                    handle.cancel();
+                } catch (RuntimeException e) {
+                    log.warn("Failed to cancel throttle timer for slot {}, sessionId={}", oneSlot.slot(), sessionId, e);
+                }
+            }
+        }
+
+        void onTimerFire(Supplier<WireReply> replySupplier) {
+            if (!completed.compareAndSet(false, true)) {
+                return;
+            }
+            fired = true;
+            pendingThrottles.remove(sessionId, this);
+            try {
+                future.complete(replySupplier.get());
+            } catch (RuntimeException e) {
+                future.complete(errorReply(ReplErrorCode.INTERNAL, "Throttled reply failed: " + e.getMessage()));
+            }
+        }
+
+        void onCancelled() {
+            if (!completed.compareAndSet(false, true)) {
+                return;
+            }
+            pendingThrottles.remove(sessionId, this);
+            cancelTimerOnce();
+            future.complete(errorReply(ReplErrorCode.RETRYABLE, "Throttled request cancelled"));
+        }
+    }
+
     private final OneSlot oneSlot;
     private final SeqBinlog binlog;
     private final short slotNumber;
@@ -238,11 +291,14 @@ public class DownstreamRegistry implements NeedCleanUp {
     private final BooleanSupplier serveSlotSupplier;
     private final LongSupplier clockMs;
     private final int bigStringChunkSize;
+    private final @Nullable ReplFlowMonitor flowMonitor;
+    private final long catchUpLagBytes;
     private final Supplier<SnapshotReader> snapshotReaderFactory;
 
     private final LinkedHashMap<Long, DownstreamSession> sessions = new LinkedHashMap<>();
     private volatile List<DownstreamSession> sessionsSnapshotCache = List.of();
     private final HashMap<Long, PendingFetch> pendingFetches = new HashMap<>();
+    private final HashMap<Long, PendingThrottle> pendingThrottles = new HashMap<>();
     private final LinkedHashMap<Long, Runnable> ackListeners = new LinkedHashMap<>();
     private final LinkedHashMap<Long, Runnable> closeListeners = new LinkedHashMap<>();
 
@@ -286,6 +342,35 @@ public class DownstreamRegistry implements NeedCleanUp {
             @NotNull LongSupplier clockMs,
             int bigStringChunkSize
     ) {
+        this(oneSlot, binlog, slotNumber, serveSlotSupplier, clockMs, bigStringChunkSize,
+                null, UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES);
+    }
+
+    /**
+     * Creates a new downstream registry with explicit topology, serving-state predicate, clock,
+     * inline big-string chunk size, optional node-wide {@link ReplFlowMonitor}, and catch-up lag threshold.
+     *
+     * @param oneSlot            the owning slot
+     * @param binlog             the slot's sequential binlog
+     * @param slotNumber         total configured slot count (must be {@code > 0})
+     * @param serveSlotSupplier  supplier indicating whether this node is actively serving this slot
+     * @param clockMs            millisecond clock supplier for session activity tracking and idle eviction
+     * @param bigStringChunkSize maximum inline big-string chunk size in bytes
+     * @param flowMonitor        optional node-wide replication bandwidth monitor/limiter ({@code null} = unlimited)
+     * @param catchUpLagBytes    byte lag threshold below which live {@code FETCH} bypasses throttling
+     * @throws IllegalArgumentException if {@code slotNumber <= 0}, {@code bigStringChunkSize} is out of bounds,
+     *                                  or {@code catchUpLagBytes < 0}
+     */
+    public DownstreamRegistry(
+            @NotNull OneSlot oneSlot,
+            @NotNull SeqBinlog binlog,
+            short slotNumber,
+            @NotNull BooleanSupplier serveSlotSupplier,
+            @NotNull LongSupplier clockMs,
+            int bigStringChunkSize,
+            @Nullable ReplFlowMonitor flowMonitor,
+            long catchUpLagBytes
+    ) {
         this.oneSlot = Objects.requireNonNull(oneSlot, "oneSlot must not be null");
         this.binlog = Objects.requireNonNull(binlog, "binlog must not be null");
         if (slotNumber <= 0) {
@@ -299,7 +384,12 @@ public class DownstreamRegistry implements NeedCleanUp {
             throw new IllegalArgumentException("bigStringChunkSize must be in [1, "
                     + WireBigChunkItem.MAX_CHUNK_BYTES + "], got " + bigStringChunkSize);
         }
+        if (catchUpLagBytes < 0L) {
+            throw new IllegalArgumentException("catchUpLagBytes must be >= 0, got " + catchUpLagBytes);
+        }
         this.bigStringChunkSize = bigStringChunkSize;
+        this.flowMonitor = flowMonitor;
+        this.catchUpLagBytes = catchUpLagBytes;
         this.snapshotReaderFactory = () -> new SnapshotReader(oneSlot, DictMap.getInstance(), bigStringChunkSize);
     }
 
@@ -341,12 +431,22 @@ public class DownstreamRegistry implements NeedCleanUp {
 
         long earliestLsn = binlog.earliestLsn();
         long headLsn = binlog.headLsn();
+        long secondaryReplId = binlog.replId2();
+        long secondReplOffset = binlog.secondReplOffset();
+
+        boolean primaryMatch = req.savedReplId() != 0L
+                && req.savedReplId() == currentReplId
+                && req.savedLsn() >= earliestLsn
+                && req.savedLsn() <= headLsn;
+        boolean secondaryMatch = secondaryReplId != 0L
+                && req.savedReplId() == secondaryReplId
+                && req.savedLsn() >= earliestLsn
+                && req.savedLsn() <= secondReplOffset
+                && req.savedLsn() <= headLsn;
 
         HiMode mode;
         long baseLsn;
-        if (req.savedReplId() == currentReplId
-                && req.savedLsn() >= earliestLsn
-                && req.savedLsn() <= headLsn) {
+        if (primaryMatch || secondaryMatch) {
             mode = HiMode.INCREMENTAL;
             baseLsn = req.savedLsn();
             session.setAckedLsn(req.savedLsn());
@@ -377,34 +477,102 @@ public class DownstreamRegistry implements NeedCleanUp {
      * @return {@link ReplMessageType#SNAPSHOT_DATA} or {@link ReplMessageType#ERROR}
      */
     public WireReply handleSnapshotNext(long sessionId, @NotNull SnapshotNextPayload req) {
+        var result = handleSnapshotNext(sessionId, req, null);
+        return ((SyncResult) result).reply();
+    }
+
+    /**
+     * Handles a slave-to-master {@link ReplMessageType#SNAPSHOT_NEXT} pull request with optional
+     * non-blocking {@link ReplFlowMonitor} pacing via {@code timerScheduler}.
+     *
+     * @param sessionId      unique session identifier
+     * @param req            decoded {@link SnapshotNextPayload}
+     * @param timerScheduler optional timer scheduler used to defer when the node-wide transfer budget is exhausted
+     * @return {@link SyncResult} or {@link DeferredResult}
+     */
+    public HandleResult handleSnapshotNext(long sessionId, @NotNull SnapshotNextPayload req,
+                                           @Nullable TimerScheduler timerScheduler) {
         Objects.requireNonNull(req, "req must not be null");
+        cancelPendingThrottle(sessionId);
 
         var session = sessions.get(sessionId);
         if (session == null) {
             // the session was dropped (a stale disconnect of an older connection of the same slave
             // purged the registration): the slave re-handshakes instead of losing the slot
-            return errorReply(ReplErrorCode.RETRYABLE, "Unknown session: " + sessionId);
+            return new SyncResult(errorReply(ReplErrorCode.RETRYABLE, "Unknown session: " + sessionId));
         }
 
         if (!serveSlotSupplier.getAsBoolean()) {
             onDisconnect(sessionId);
-            return errorReply(ReplErrorCode.NOT_SERVING, "Slot " + oneSlot.slot() + " is not serving");
+            return new SyncResult(errorReply(ReplErrorCode.NOT_SERVING, "Slot " + oneSlot.slot() + " is not serving"));
         }
 
         session.touch(clockMs.getAsLong());
 
         var cursor = session.snapshotCursor();
         if (cursor == null) {
-            return errorReply(ReplErrorCode.INTERNAL, "No active snapshot cursor for session " + sessionId);
+            return new SyncResult(errorReply(ReplErrorCode.INTERNAL, "No active snapshot cursor for session " + sessionId));
         }
 
-        var batch = cursor.nextBatch(req.maxBytes());
+        if (flowMonitor != null && flowMonitor.isEnabled()) {
+            int allowed = flowMonitor.acquireBudget(req.maxBytes());
+            if (allowed == 0 && timerScheduler != null) {
+                long delayMs = flowMonitor.millisUntilNextWindow();
+                return scheduleThrottled(sessionId, delayMs, timerScheduler, () -> executeDeferredSnapshotNext(sessionId, req.maxBytes()));
+            }
+            int effectiveMax = allowed > 0 ? allowed : req.maxBytes();
+            var reply = readSnapshotBatch(session, cursor, effectiveMax);
+            if (allowed > 0 && reply.payload() instanceof SnapshotDataPayload dataPayload) {
+                int unused = allowed - dataPayload.batchBytes().length;
+                if (unused > 0) {
+                    flowMonitor.refund(unused);
+                }
+            }
+            return new SyncResult(reply);
+        }
+
+        var reply = readSnapshotBatch(session, cursor, req.maxBytes());
+        if (flowMonitor != null && reply.payload() instanceof SnapshotDataPayload dataPayload) {
+            flowMonitor.recordUnthrottled(dataPayload.batchBytes().length);
+        }
+        return new SyncResult(reply);
+    }
+
+    private WireReply executeDeferredSnapshotNext(long sessionId, int requestedMaxBytes) {
+        var session = sessions.get(sessionId);
+        if (session == null) {
+            return errorReply(ReplErrorCode.RETRYABLE, "Unknown session: " + sessionId);
+        }
+        if (!serveSlotSupplier.getAsBoolean()) {
+            onDisconnect(sessionId);
+            return errorReply(ReplErrorCode.NOT_SERVING, "Slot " + oneSlot.slot() + " is not serving");
+        }
+        session.touch(clockMs.getAsLong());
+        var cursor = session.snapshotCursor();
+        if (cursor == null) {
+            return errorReply(ReplErrorCode.INTERNAL, "No active snapshot cursor for session " + sessionId);
+        }
+        int allowed = flowMonitor != null && flowMonitor.isEnabled()
+                ? flowMonitor.acquireBudget(requestedMaxBytes)
+                : requestedMaxBytes;
+        int effectiveMax = allowed > 0 ? allowed : requestedMaxBytes;
+        var reply = readSnapshotBatch(session, cursor, effectiveMax);
+        if (flowMonitor != null && allowed > 0 && reply.payload() instanceof SnapshotDataPayload dataPayload) {
+            int unused = allowed - dataPayload.batchBytes().length;
+            if (unused > 0) {
+                flowMonitor.refund(unused);
+            }
+        }
+        return reply;
+    }
+
+    private WireReply readSnapshotBatch(DownstreamSession session, SnapshotReader cursor, int maxBytes) {
+        var batch = cursor.nextBatch(maxBytes);
         byte[] batchBytes = batch.encode();
         if (batch.done()) {
             session.setSnapshotCursor(null);
             session.setInSnapshot(false);
         }
-
         return new WireReply(ReplMessageType.SNAPSHOT_DATA, new SnapshotDataPayload(batch.done(), batchBytes));
     }
 
@@ -440,6 +608,7 @@ public class DownstreamRegistry implements NeedCleanUp {
 
         session.touch(clockMs.getAsLong());
         cancelPendingFetch(sessionId);
+        cancelPendingThrottle(sessionId);
 
         if (!serveSlotSupplier.getAsBoolean()) {
             return new SyncResult(new WireReply(ReplMessageType.FETCH_BATCH,
@@ -486,7 +655,30 @@ public class DownstreamRegistry implements NeedCleanUp {
         }
 
         if (req.fromLsn() < headLsn) {
-            return new SyncResult(buildFetchReply(req.fromLsn(), req.maxBytes()));
+            boolean catchingUp = (headLsn - req.fromLsn()) > catchUpLagBytes;
+            if (catchingUp && flowMonitor != null && flowMonitor.isEnabled()) {
+                int allowed = flowMonitor.acquireBudget(req.maxBytes());
+                if (allowed == 0 && timerScheduler != null) {
+                    long delayMs = flowMonitor.millisUntilNextWindow();
+                    long expectedReplId = binlog.replId();
+                    return scheduleThrottled(sessionId, delayMs, timerScheduler,
+                            () -> executeDeferredFetch(sessionId, req.fromLsn(), req.maxBytes(), expectedReplId));
+                }
+                int effectiveMax = allowed > 0 ? allowed : req.maxBytes();
+                var reply = buildFetchReply(req.fromLsn(), effectiveMax);
+                if (allowed > 0 && reply.payload() instanceof FetchBatchPayload batchPayload) {
+                    int unused = allowed - batchPayload.recordBytes().length;
+                    if (unused > 0) {
+                        flowMonitor.refund(unused);
+                    }
+                }
+                return new SyncResult(reply);
+            }
+            var reply = buildFetchReply(req.fromLsn(), req.maxBytes());
+            if (flowMonitor != null && reply.payload() instanceof FetchBatchPayload batchPayload) {
+                flowMonitor.recordUnthrottled(batchPayload.recordBytes().length);
+            }
+            return new SyncResult(reply);
         }
 
         // Caught up: fromLsn == headLsn
@@ -550,6 +742,7 @@ public class DownstreamRegistry implements NeedCleanUp {
      */
     public void onDisconnect(long sessionId) {
         cancelPendingFetch(sessionId);
+        cancelPendingThrottle(sessionId);
         var removed = sessions.remove(sessionId);
         if (removed != null) {
             removed.setSnapshotCursor(null);
@@ -747,6 +940,10 @@ public class DownstreamRegistry implements NeedCleanUp {
         for (var id : remainingPendingIds) {
             cancelPendingFetch(id);
         }
+        var remainingThrottleIds = new ArrayList<>(pendingThrottles.keySet());
+        for (var id : remainingThrottleIds) {
+            cancelPendingThrottle(id);
+        }
         sessions.clear();
         refreshSessionsSnapshot();
         var pendingAckListeners = new ArrayList<>(ackListeners.values());
@@ -875,6 +1072,59 @@ public class DownstreamRegistry implements NeedCleanUp {
         }
         items.add(WireRecordItem.fromRecord(rec));
         return items;
+    }
+
+    private DeferredResult scheduleThrottled(long sessionId, long delayMs, TimerScheduler timerScheduler,
+                                             Supplier<WireReply> replySupplier) {
+        var pending = new PendingThrottle(sessionId);
+        pendingThrottles.put(sessionId, pending);
+        try {
+            var handle = timerScheduler.schedule(delayMs, () -> pending.onTimerFire(replySupplier));
+            pending.setTimerHandle(handle);
+        } catch (RuntimeException e) {
+            cancelPendingThrottle(sessionId);
+            throw e;
+        }
+        return new DeferredResult(pending.future);
+    }
+
+    private WireReply executeDeferredFetch(long sessionId, long fromLsn, int requestedMaxBytes, long expectedReplId) {
+        var session = sessions.get(sessionId);
+        if (session == null) {
+            return errorReply(ReplErrorCode.RETRYABLE, "Unknown session: " + sessionId);
+        }
+        if (binlog.replId() != expectedReplId || session.replId() != binlog.replId()) {
+            onDisconnect(sessionId);
+            return errorReply(ReplErrorCode.REPLID_MISMATCH, "Replication ID changed");
+        }
+        if (!serveSlotSupplier.getAsBoolean()) {
+            return new WireReply(ReplMessageType.FETCH_BATCH,
+                    new FetchBatchPayload(binlog.replId(), binlog.headLsn(), fromLsn,
+                            oneSlot.isReadonly(), false, new byte[0]));
+        }
+        if (fromLsn > binlog.headLsn()) {
+            return errorReply(ReplErrorCode.REPLID_MISMATCH,
+                    "Requested LSN " + fromLsn + " exceeds headLsn " + binlog.headLsn());
+        }
+        int allowed = flowMonitor != null && flowMonitor.isEnabled()
+                ? flowMonitor.acquireBudget(requestedMaxBytes)
+                : requestedMaxBytes;
+        int effectiveMax = allowed > 0 ? allowed : requestedMaxBytes;
+        var reply = buildFetchReply(fromLsn, effectiveMax);
+        if (flowMonitor != null && allowed > 0 && reply.payload() instanceof FetchBatchPayload batchPayload) {
+            int unused = allowed - batchPayload.recordBytes().length;
+            if (unused > 0) {
+                flowMonitor.refund(unused);
+            }
+        }
+        return reply;
+    }
+
+    private void cancelPendingThrottle(long sessionId) {
+        var pending = pendingThrottles.remove(sessionId);
+        if (pending != null) {
+            pending.onCancelled();
+        }
     }
 
     private void cancelPendingFetch(long sessionId) {

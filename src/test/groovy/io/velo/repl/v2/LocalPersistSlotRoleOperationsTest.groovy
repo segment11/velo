@@ -548,4 +548,33 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
         cleanup:
         cleanUpNode(localPersist)
     }
+
+    def 'test commitSlotAsMaster preserves replica SeqBinlog files and records PSYNC2 replId2 and secondReplOffset'() {
+        given: 'a 2-slot node whose slot 0 has mirrored records under old master replId=5555'
+        def localPersist = prepareTwoSlotNode()
+        def ops = new LocalPersistSlotRoleOperations(localPersist)
+        def s0 = localPersist.oneSlot(slot0)
+        def binlog = s0.getSeqBinlog()
+        binlog.resetTo(5555L, 100L)
+        long lsn1 = binlog.append(new BinlogPayloadCodec.UpdateSeqPayload(1L, 1000L).toRecord())
+        long lsn2 = binlog.append(new BinlogPayloadCodec.UpdateSeqPayload(2L, 2000L).toRecord())
+
+        when: 'slot 0 is committed as master with newReplId=6666'
+        ops.commitSlotAsMaster(slot0, 6666L)
+
+        then: 'SeqBinlog retains prior records, shifts replId to 6666, and records replId2=5555 at secondReplOffset=lsn2'
+        binlog.replId() == 6666L
+        binlog.replId2() == 5555L
+        binlog.secondReplOffset() == lsn2
+        binlog.headLsn() == lsn2
+        binlog.earliestLsn() == 100L
+        !binlog.readBatch(100L, 4096).expired()
+        binlog.readBatch(100L, 4096).nextLsn() == lsn2
+        !s0.isReadonly()
+        s0.isCanRead()
+        s0.getDynConfig().isBinlogOn()
+
+        cleanup:
+        cleanUpNode(localPersist)
+    }
 }

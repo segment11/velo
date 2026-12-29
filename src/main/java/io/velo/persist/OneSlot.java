@@ -281,7 +281,9 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                 slotNumber,
                 this::isServingSlotForDownstream,
                 System::currentTimeMillis,
-                BigStringStaging.DEFAULT_CHUNK_SIZE);
+                BigStringStaging.DEFAULT_CHUNK_SIZE,
+                LocalPersist.getInstance().getReplFlowMonitor(),
+                UpstreamSession.DEFAULT_CATCH_UP_LAG_BYTES);
         initBigKeyTopK(10);
 
         this.initTasks();
@@ -2742,7 +2744,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     public void commitAsMasterRole(long newReplId) throws IOException {
         checkOwner();
         if (seqBinlog != null) {
-            seqBinlog.rebase(newReplId);
+            seqBinlog.shiftReplId(newReplId);
         }
         if (metaChunkSegmentIndex != null) {
             metaChunkSegmentIndex.clearUpstreamCheckpoint();
