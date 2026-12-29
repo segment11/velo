@@ -271,7 +271,11 @@ maxmemory_human:${totalMaxHumanReadable}
     }
 
     private String replication() {
-        def firstOneSlot = localPersist.currentThreadFirstOneSlot()
+        OneSlot firstOneSlot = localPersist.firstOneSlot()
+        if (firstOneSlot == null) {
+            def initializedSlots = localPersist.initializedOneSlots()
+            firstOneSlot = initializedSlots.isEmpty() ? null : initializedSlots.get(0)
+        }
         def roleController = RoleController.getInstance()
         def seqBinlog = firstOneSlot?.getSeqBinlog()
         long earliestLsn = seqBinlog != null ? seqBinlog.earliestLsn() : 0L

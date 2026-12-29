@@ -427,4 +427,41 @@ class InfoCommandTest extends Specification {
         cleanup:
         harness.stop()
     }
+
+    def 'test info replication succeeds when current thread owns no initialized slot'() {
+        given: 'a 2-slot persist where no slot is owned by the current thread (simulating worker 0 on a non-slot-0 cluster shard)'
+        def localPersist = LocalPersist.instance
+        LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
+        long otherTid = Thread.currentThread().threadId() + 99999L
+        localPersist.fixSlotThreadId((short) 0, otherTid)
+        localPersist.fixSlotThreadId((short) 1, otherTid)
+
+        def iGroup = new IGroup('info', null, null)
+        iGroup.from(BaseCommand.mockAGroup())
+        def infoCommand = new InfoCommand(iGroup)
+
+        when: 'INFO replication is executed on a thread owning no slots'
+        def replReply = infoCommand.execute('info replication')
+
+        then: 'it returns the replication section without throwing IllegalStateException'
+        replReply instanceof BulkReply
+        def replStr = (replReply as BulkReply).asString()
+        replStr.contains('# Replication')
+        replStr.contains('role:master')
+
+        when: 'cluster mode is enabled and firstOneSlot() returns null (fallback to initializedOneSlots)'
+        def prevCluster = io.velo.ConfForGlobal.clusterEnabled
+        io.velo.ConfForGlobal.clusterEnabled = true
+        assert localPersist.firstOneSlot() == null
+        def clusterReplReply = infoCommand.execute('info replication')
+
+        then: 'it falls back to initializedOneSlots() and still returns valid replication info'
+        clusterReplReply instanceof BulkReply
+        (clusterReplReply as BulkReply).asString().contains('role:master')
+
+        cleanup:
+        io.velo.ConfForGlobal.clusterEnabled = prevCluster
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
 }
