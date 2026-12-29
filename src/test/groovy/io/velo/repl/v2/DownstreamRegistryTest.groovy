@@ -1741,4 +1741,104 @@ class DownstreamRegistryTest extends Specification {
         registry.cleanUp()
         oneSlot.cleanUp()
     }
+
+    def 'test deferred throttle re-schedules on zero budget and accounts overshoot, dynamic disable, and sync fallback'() {
+        given: 'a slot with 10 keys and a ReplFlowMonitor with dynamic limit initially 200 B/s'
+        def oneSlot = createIsolatedSlot('bug102_2_slot')
+        oneSlot.dynConfig.binlogOn = true
+        for (int i = 0; i < 10; i++) {
+            def key = "k${i}"
+            def kh = KeyHash.hash(key.bytes)
+            def bi = (int) (Math.abs(kh) % oneSlot.getBucketsPerSlot())
+            def cv = new CompressedValue()
+            cv.seq = i + 1L
+            cv.keyHash = kh
+            cv.compressedData = ("v-${i}-" + ('a' * 200)).bytes
+            oneSlot.putIfSeqBigger(key, bi, cv, true)
+        }
+
+        def clock = new AtomicLong(10_000L)
+        def limitBps = new AtomicLong(200L)
+        def monitor = new ReplFlowMonitor({ limitBps.get() } as LongSupplier, { clock.get() } as LongSupplier)
+        def timers = new FakeTimerScheduler()
+        def registry = new DownstreamRegistry(
+                oneSlot, oneSlot.seqBinlog, SLOT_NUMBER,
+                { true } as BooleanSupplier, { clock.get() } as LongSupplier,
+                BigStringStaging.DEFAULT_CHUNK_SIZE, monitor, 0L)
+
+        long replId = oneSlot.seqBinlog.replId()
+        int buckets = oneSlot.getBucketsPerSlot()
+        registry.handleHello(101L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7381', replId, 0L))
+        registry.handleHello(102L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7382', replId, 0L))
+        registry.handleHello(103L, new HelloPayload(SLOT_NUMBER, buckets, '127.0.0.1:7383', 0L, 0L))
+
+        when: 'window 1 is exhausted and both FETCH sessions defer'
+        assert monitor.acquireBudget(200) == 200
+        def resA = registry.handleFetch(101L, new FetchPayload(0L, 2048, 0), timers)
+        def resB = registry.handleFetch(102L, new FetchPayload(0L, 2048, 0), timers)
+        assert resA instanceof DeferredResult
+        assert resB instanceof DeferredResult
+        def timerA = timers.scheduled[timers.scheduled.size() - 2]
+        def timerB = timers.scheduled[timers.scheduled.size() - 1]
+
+        and: 'window 2 opens; timerA fires and consumes the budget (with single-unit overshoot), then timerB fires in the same window'
+        clock.addAndGet(1000L)
+        timerA.fire()
+        timerB.fire()
+
+        then: 'session A completes with 1 record, while session B re-defers to window 3 instead of bypassing'
+        (resA as DeferredResult).future().isDone()
+        !(resB as DeferredResult).future().isDone()
+        int bytesA = ((resA as DeferredResult).future().get(1, TimeUnit.SECONDS).payload() as FetchBatchPayload).recordBytes().length
+        bytesA > 200 // single mandatory record overshoots 200B budget
+
+        when: 'window 3 opens; window 2 reported throughput includes the full single-unit overshoot, and session B now completes'
+        clock.addAndGet(1000L)
+        long window2Bps = monitor.transferredBytesPerSecond()
+        timers.last().fire()
+
+        then: 'window 2 bps accounts for full bytesA (including overshoot) and session B completes in window 3'
+        window2Bps == bytesA
+        (resB as DeferredResult).future().isDone()
+
+        when: 'SNAPSHOT_NEXT defers in an exhausted window, fires 1ms early, then fires after window rolls'
+        clock.addAndGet(1000L)
+        assert monitor.acquireBudget(200) == 200
+        def resSnap = registry.handleSnapshotNext(103L, new SnapshotNextPayload(2048), timers)
+        assert resSnap instanceof DeferredResult
+        clock.addAndGet(999L) // still in same window
+        timers.last().fire()
+
+        then: 'early timer wakeup re-defers instead of bypassing'
+        !(resSnap as DeferredResult).future().isDone()
+
+        when: 'limit is dynamically disabled (0) while snapshot is deferred, and timer fires'
+        limitBps.set(0L)
+        timers.last().fire()
+        def snapReply = (resSnap as DeferredResult).future().get(1, TimeUnit.SECONDS)
+        int snapBytes = (snapReply.payload() as SnapshotDataPayload).batchBytes().length
+        clock.addAndGet(1000L)
+        long dynDisableWindowBps = monitor.transferredBytesPerSecond()
+
+        then: 'dynamic disable does NOT refund/wipe windowUsedBytes and records transmitted snapshot bytes'
+        snapReply.type() == ReplMessageType.SNAPSHOT_DATA
+        dynDisableWindowBps == 200L + snapBytes
+
+        when: 'limit is re-enabled and sync path (timerScheduler == null) runs with exhausted window'
+        limitBps.set(200L)
+        clock.addAndGet(1000L)
+        assert monitor.acquireBudget(200) == 200
+        def syncSnap = registry.handleSnapshotNext(103L, new SnapshotNextPayload(2048), null)
+        assert syncSnap instanceof SyncResult
+        int syncBytes = ((syncSnap as SyncResult).reply().payload() as SnapshotDataPayload).batchBytes().length
+        clock.addAndGet(1000L)
+        long syncWindowBps = monitor.transferredBytesPerSecond()
+
+        then: 'sync fallback records transmitted bytes in flowMonitor'
+        syncWindowBps == 200L + syncBytes
+
+        cleanup:
+        registry.cleanUp()
+        oneSlot.cleanUp()
+    }
 }

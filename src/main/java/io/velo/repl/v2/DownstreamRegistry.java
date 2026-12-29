@@ -235,9 +235,7 @@ public class DownstreamRegistry implements NeedCleanUp {
         final long sessionId;
         final CompletableFuture<WireReply> future = new CompletableFuture<>();
         final AtomicBoolean completed = new AtomicBoolean(false);
-        final AtomicBoolean timerCancelled = new AtomicBoolean(false);
         volatile @Nullable Cancellable timerHandle;
-        volatile boolean fired;
 
         PendingThrottle(long sessionId) {
             this.sessionId = sessionId;
@@ -245,14 +243,15 @@ public class DownstreamRegistry implements NeedCleanUp {
 
         void setTimerHandle(@Nullable Cancellable handle) {
             this.timerHandle = handle;
-            if (completed.get() && !fired) {
-                cancelTimerOnce();
+            if (completed.get()) {
+                cancelTimer();
             }
         }
 
-        void cancelTimerOnce() {
+        void cancelTimer() {
             var handle = this.timerHandle;
-            if (handle != null && timerCancelled.compareAndSet(false, true)) {
+            this.timerHandle = null;
+            if (handle != null) {
                 try {
                     handle.cancel();
                 } catch (RuntimeException e) {
@@ -261,16 +260,40 @@ public class DownstreamRegistry implements NeedCleanUp {
             }
         }
 
-        void onTimerFire(Supplier<WireReply> replySupplier) {
-            if (!completed.compareAndSet(false, true)) {
+        void onTimerFire(Supplier<@Nullable WireReply> replySupplier, TimerScheduler timerScheduler) {
+            if (completed.get()) {
                 return;
             }
-            fired = true;
-            pendingThrottles.remove(sessionId, this);
+            this.timerHandle = null;
+            final WireReply reply;
             try {
-                future.complete(replySupplier.get());
+                reply = replySupplier.get();
             } catch (RuntimeException e) {
-                future.complete(errorReply(ReplErrorCode.INTERNAL, "Throttled reply failed: " + e.getMessage()));
+                if (completed.compareAndSet(false, true)) {
+                    pendingThrottles.remove(sessionId, this);
+                    future.complete(errorReply(ReplErrorCode.INTERNAL, "Throttled reply failed: " + e.getMessage()));
+                }
+                return;
+            }
+            if (reply == null) {
+                if (completed.get()) {
+                    return;
+                }
+                long delayMs = flowMonitor != null ? flowMonitor.millisUntilNextWindow() : 1L;
+                try {
+                    var handle = timerScheduler.schedule(delayMs, () -> onTimerFire(replySupplier, timerScheduler));
+                    setTimerHandle(handle);
+                } catch (RuntimeException e) {
+                    if (completed.compareAndSet(false, true)) {
+                        pendingThrottles.remove(sessionId, this);
+                        future.complete(errorReply(ReplErrorCode.INTERNAL, "Throttle reschedule failed: " + e.getMessage()));
+                    }
+                }
+                return;
+            }
+            if (completed.compareAndSet(false, true)) {
+                pendingThrottles.remove(sessionId, this);
+                future.complete(reply);
             }
         }
 
@@ -279,7 +302,7 @@ public class DownstreamRegistry implements NeedCleanUp {
                 return;
             }
             pendingThrottles.remove(sessionId, this);
-            cancelTimerOnce();
+            cancelTimer();
             future.complete(errorReply(ReplErrorCode.RETRYABLE, "Throttled request cancelled"));
         }
     }
@@ -524,11 +547,8 @@ public class DownstreamRegistry implements NeedCleanUp {
             }
             int effectiveMax = allowed > 0 ? allowed : req.maxBytes();
             var reply = readSnapshotBatch(session, cursor, effectiveMax);
-            if (allowed > 0 && reply.payload() instanceof SnapshotDataPayload dataPayload) {
-                int unused = allowed - dataPayload.batchBytes().length;
-                if (unused > 0) {
-                    flowMonitor.refund(unused);
-                }
+            if (reply.payload() instanceof SnapshotDataPayload dataPayload) {
+                recordFlowUsage(allowed, dataPayload.batchBytes().length);
             }
             return new SyncResult(reply);
         }
@@ -540,8 +560,8 @@ public class DownstreamRegistry implements NeedCleanUp {
         return new SyncResult(reply);
     }
 
-    private WireReply executeDeferredSnapshotNext(long sessionId, DownstreamSession expectedSession,
-                                                  int requestedMaxBytes) {
+    private @Nullable WireReply executeDeferredSnapshotNext(long sessionId, DownstreamSession expectedSession,
+                                                            int requestedMaxBytes) {
         var session = sessions.get(sessionId);
         if (session == null || session != expectedSession) {
             return errorReply(ReplErrorCode.RETRYABLE, "Unknown session: " + sessionId);
@@ -555,16 +575,18 @@ public class DownstreamRegistry implements NeedCleanUp {
         if (cursor == null) {
             return errorReply(ReplErrorCode.INTERNAL, "No active snapshot cursor for session " + sessionId);
         }
-        int allowed = flowMonitor != null && flowMonitor.isEnabled()
-                ? flowMonitor.acquireBudget(requestedMaxBytes)
-                : requestedMaxBytes;
-        int effectiveMax = allowed > 0 ? allowed : requestedMaxBytes;
-        var reply = readSnapshotBatch(session, cursor, effectiveMax);
-        if (flowMonitor != null && allowed > 0 && reply.payload() instanceof SnapshotDataPayload dataPayload) {
-            int unused = allowed - dataPayload.batchBytes().length;
-            if (unused > 0) {
-                flowMonitor.refund(unused);
+        int allowed = 0;
+        int effectiveMax = requestedMaxBytes;
+        if (flowMonitor != null && flowMonitor.isEnabled()) {
+            allowed = flowMonitor.acquireBudget(requestedMaxBytes);
+            if (allowed == 0) {
+                return null;
             }
+            effectiveMax = allowed;
+        }
+        var reply = readSnapshotBatch(session, cursor, effectiveMax);
+        if (reply.payload() instanceof SnapshotDataPayload dataPayload) {
+            recordFlowUsage(allowed, dataPayload.batchBytes().length);
         }
         return reply;
     }
@@ -669,11 +691,8 @@ public class DownstreamRegistry implements NeedCleanUp {
                 }
                 int effectiveMax = allowed > 0 ? allowed : req.maxBytes();
                 var reply = buildFetchReply(req.fromLsn(), effectiveMax);
-                if (allowed > 0 && reply.payload() instanceof FetchBatchPayload batchPayload) {
-                    int unused = allowed - batchPayload.recordBytes().length;
-                    if (unused > 0) {
-                        flowMonitor.refund(unused);
-                    }
+                if (reply.payload() instanceof FetchBatchPayload batchPayload) {
+                    recordFlowUsage(allowed, batchPayload.recordBytes().length);
                 }
                 return new SyncResult(reply);
             }
@@ -1078,11 +1097,11 @@ public class DownstreamRegistry implements NeedCleanUp {
     }
 
     private DeferredResult scheduleThrottled(long sessionId, long delayMs, TimerScheduler timerScheduler,
-                                             Supplier<WireReply> replySupplier) {
+                                             Supplier<@Nullable WireReply> replySupplier) {
         var pending = new PendingThrottle(sessionId);
         pendingThrottles.put(sessionId, pending);
         try {
-            var handle = timerScheduler.schedule(delayMs, () -> pending.onTimerFire(replySupplier));
+            var handle = timerScheduler.schedule(delayMs, () -> pending.onTimerFire(replySupplier, timerScheduler));
             pending.setTimerHandle(handle);
         } catch (RuntimeException e) {
             cancelPendingThrottle(sessionId);
@@ -1091,8 +1110,8 @@ public class DownstreamRegistry implements NeedCleanUp {
         return new DeferredResult(pending.future);
     }
 
-    private WireReply executeDeferredFetch(long sessionId, DownstreamSession expectedSession,
-                                           long fromLsn, int requestedMaxBytes, long expectedReplId) {
+    private @Nullable WireReply executeDeferredFetch(long sessionId, DownstreamSession expectedSession,
+                                                     long fromLsn, int requestedMaxBytes, long expectedReplId) {
         var session = sessions.get(sessionId);
         if (session == null || session != expectedSession) {
             return errorReply(ReplErrorCode.RETRYABLE, "Unknown session: " + sessionId);
@@ -1110,18 +1129,35 @@ public class DownstreamRegistry implements NeedCleanUp {
             return errorReply(ReplErrorCode.REPLID_MISMATCH,
                     "Requested LSN " + fromLsn + " exceeds headLsn " + binlog.headLsn());
         }
-        int allowed = flowMonitor != null && flowMonitor.isEnabled()
-                ? flowMonitor.acquireBudget(requestedMaxBytes)
-                : requestedMaxBytes;
-        int effectiveMax = allowed > 0 ? allowed : requestedMaxBytes;
-        var reply = buildFetchReply(fromLsn, effectiveMax);
-        if (flowMonitor != null && allowed > 0 && reply.payload() instanceof FetchBatchPayload batchPayload) {
-            int unused = allowed - batchPayload.recordBytes().length;
-            if (unused > 0) {
-                flowMonitor.refund(unused);
+        int allowed = 0;
+        int effectiveMax = requestedMaxBytes;
+        if (flowMonitor != null && flowMonitor.isEnabled()) {
+            allowed = flowMonitor.acquireBudget(requestedMaxBytes);
+            if (allowed == 0) {
+                return null;
             }
+            effectiveMax = allowed;
+        }
+        var reply = buildFetchReply(fromLsn, effectiveMax);
+        if (reply.payload() instanceof FetchBatchPayload batchPayload) {
+            recordFlowUsage(allowed, batchPayload.recordBytes().length);
         }
         return reply;
+    }
+
+    private void recordFlowUsage(int allowed, int actualBytes) {
+        if (flowMonitor == null) {
+            return;
+        }
+        if (allowed > 0) {
+            if (actualBytes < allowed) {
+                flowMonitor.refund(allowed - actualBytes);
+            } else if (actualBytes > allowed) {
+                flowMonitor.recordUnthrottled(actualBytes - allowed);
+            }
+        } else {
+            flowMonitor.recordUnthrottled(actualBytes);
+        }
     }
 
     private void cancelPendingThrottle(long sessionId) {
