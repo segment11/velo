@@ -3,6 +3,8 @@ package io.velo.dyn
 import io.velo.Utils
 import spock.lang.Specification
 
+import java.nio.file.Files
+
 class CachedGroovyClassLoaderTest extends Specification {
     def 'parse class'() {
         given:
@@ -10,8 +12,14 @@ class CachedGroovyClassLoaderTest extends Specification {
         def classpath = Utils.projectPath('/dyn/src')
         loader.init(GroovyClassLoader.getClass().classLoader, classpath, null)
 
-        def clz = loader.gcl.parseClass(new File('dyn/src/Test.groovy'))
-        def clz2 = loader.gcl.parseClass(new File('dyn/src/Test.groovy'))
+        // dyn/src/Test.groovy was removed as a leftover sample; the loader only needs a
+        // parseable file, so build the fixture in a temp dir instead of the repo tree
+        def tempDir = Files.createTempDirectory('velo-gcl-parse').toFile()
+        def groovyFile = new File(tempDir, 'Test.groovy')
+        groovyFile.text = 'class Test { String hi() { \'hi kerry\' } }'
+
+        def clz = loader.gcl.parseClass(groovyFile)
+        def clz2 = loader.gcl.parseClass(groovyFile)
         println clz
         println clz2
         def obj = clz.newInstance()
@@ -29,11 +37,14 @@ def name = super.binding.getProperty('name')
 '''
         then:
         loader.eval(sss, [name: 'kerry']) == 'hi kerry'
+
+        cleanup:
+        tempDir.deleteDir()
     }
 
     def 'recompiling a modified groovy file invalidates cached wrapper scripts'() {
         given:
-        def tempDir = java.nio.file.Files.createTempDirectory('velo-gcl-reload').toFile()
+        def tempDir = Files.createTempDirectory('velo-gcl-reload').toFile()
         def groovyFile = new File(tempDir, 'ReloadSample.groovy')
         groovyFile.text = 'class ReloadSample { static String val() { return "v1" } }'
 
