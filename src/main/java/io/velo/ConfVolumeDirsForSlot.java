@@ -1,10 +1,10 @@
 package io.velo;
 
+import java.io.File;
+
 import io.activej.config.Config;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
-import java.io.File;
 
 /**
  * Configuration for volume directories assigned to slots in the Velo application.

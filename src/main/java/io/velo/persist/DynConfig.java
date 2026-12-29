@@ -1,20 +1,5 @@
 package io.velo.persist;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.velo.ConfForGlobal;
-import io.velo.MultiWorkerServer;
-import io.velo.SocketInspector;
-import io.velo.TrainSampleJob;
-import io.velo.Utils;
-import io.velo.monitor.BigKeyTopK;
-import io.velo.type.RedisHashKeys;
-import io.velo.type.RedisList;
-import io.velo.type.RedisZSet;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.TestOnly;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -24,6 +9,22 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.TestOnly;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import io.velo.ConfForGlobal;
+import io.velo.MultiWorkerServer;
+import io.velo.SocketInspector;
+import io.velo.TrainSampleJob;
+import io.velo.Utils;
+import io.velo.monitor.BigKeyTopK;
+import io.velo.type.RedisHashKeys;
+import io.velo.type.RedisList;
+import io.velo.type.RedisZSet;
 
 /**
  * Manages dynamic configuration settings for a Velo slot.

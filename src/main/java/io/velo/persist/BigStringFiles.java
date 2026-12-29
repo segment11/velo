@@ -1,20 +1,5 @@
 package io.velo.persist;
 
-import io.velo.CompressedValue;
-import io.velo.ConfForGlobal;
-import io.velo.ConfForSlot;
-import io.velo.KeyHash;
-import io.velo.NullableOnlyTest;
-import io.velo.metric.InSlotMetricCollector;
-import org.apache.commons.collections4.map.LRUMap;
-import org.apache.commons.io.FileUtils;
-import org.apache.lucene.util.RamUsageEstimator;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.TestOnly;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -25,6 +10,22 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+
+import org.apache.commons.collections4.map.LRUMap;
+import org.apache.commons.io.FileUtils;
+import org.apache.lucene.util.RamUsageEstimator;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import io.velo.CompressedValue;
+import io.velo.ConfForGlobal;
+import io.velo.ConfForSlot;
+import io.velo.KeyHash;
+import io.velo.NullableOnlyTest;
+import io.velo.metric.InSlotMetricCollector;
 
 /**
  * Manages big string files stored in the file system or in-memory.

@@ -1,11 +1,12 @@
 package io.velo.type
 
-import io.velo.ShardOwner
-import io.velo.*
-import io.velo.persist.Consts
+import java.nio.ByteBuffer
+
 import spock.lang.Specification
 
-import java.nio.ByteBuffer
+import io.velo.*
+import io.velo.ShardOwner
+import io.velo.persist.Consts
 
 class RedisHHTest extends Specification {
     def 'hash'() {

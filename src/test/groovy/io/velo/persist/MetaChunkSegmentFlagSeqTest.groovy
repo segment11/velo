@@ -1,9 +1,8 @@
 package io.velo.persist
 
-import io.velo.ConfForSlot
 import spock.lang.Specification
 
-import static Consts.getSlotDir
+import io.velo.ConfForSlot
 
 class MetaChunkSegmentFlagSeqTest extends Specification {
     final short slot = 0

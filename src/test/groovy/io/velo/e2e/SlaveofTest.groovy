@@ -1,7 +1,8 @@
 package io.velo.e2e
 
-import io.velo.test.tools.VeloServer
 import spock.lang.Specification
+
+import io.velo.test.tools.VeloServer
 
 class SlaveofTest extends Specification {
     def 'test slaveof'() {

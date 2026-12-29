@@ -1,10 +1,10 @@
 package io.velo.type
 
+import java.nio.charset.Charset
+
 import com.google.common.hash.BloomFilter
 import com.google.common.hash.Funnels
 import spock.lang.Specification
-
-import java.nio.charset.Charset
 
 class BFSerializerTest extends Specification {
     def 'test all'() {

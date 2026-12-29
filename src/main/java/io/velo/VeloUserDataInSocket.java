@@ -1,15 +1,16 @@
 package io.velo;
 
-import io.activej.eventloop.Eventloop;
-import io.velo.repl.v2.UpstreamSession;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.TestOnly;
-
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+
+import io.activej.eventloop.Eventloop;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
+
+import io.velo.repl.v2.UpstreamSession;
 
 /**
  * A class to store user-specific data for a socket connection in the Velo system.

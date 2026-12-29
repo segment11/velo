@@ -1,11 +1,11 @@
 package io.velo
 
-import spock.lang.Specification
-import spock.lang.Timeout
-
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
+
+import spock.lang.Specification
+import spock.lang.Timeout
 
 class SliceTest extends Specification {
 

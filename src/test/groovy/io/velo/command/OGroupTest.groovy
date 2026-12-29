@@ -1,8 +1,9 @@
 package io.velo.command
 
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.reply.ErrorReply
-import spock.lang.Specification
 
 class OGroupTest extends Specification {
     def _OGroup = new OGroup(null, null, null)

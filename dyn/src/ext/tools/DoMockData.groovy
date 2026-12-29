@@ -1,8 +1,9 @@
 package ext.tools
 
-import io.velo.repl.support.ExtendProtocolCommand
 import redis.clients.jedis.DefaultJedisClientConfig
 import redis.clients.jedis.Jedis
+
+import io.velo.repl.support.ExtendProtocolCommand
 
 def host = System.getProperty('velo.host') ?: 'localhost'
 int port = System.getProperty('velo.port')?.toInteger() ?: 7379

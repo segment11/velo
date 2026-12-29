@@ -1,9 +1,9 @@
 package io.velo.repl.cluster;
 
+import java.util.ArrayList;
+
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-
-import java.util.ArrayList;
 
 /**
  * Represents a shard in the cluster containing nodes and slot ranges.

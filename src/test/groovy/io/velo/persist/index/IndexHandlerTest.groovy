@@ -1,9 +1,9 @@
 package io.velo.persist.index
 
+import java.time.Duration
+
 import io.activej.eventloop.Eventloop
 import spock.lang.Specification
-
-import java.time.Duration
 
 class IndexHandlerTest extends Specification {
     def 'test run'() {

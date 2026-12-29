@@ -1,21 +1,22 @@
 package io.velo.persist;
 
-import com.github.luben.zstd.Zstd;
-import io.netty.buffer.Unpooled;
-import io.velo.CompressedValue;
-import io.velo.ConfForSlot;
-import io.velo.KeyHash;
-import io.velo.SnowFlake;
-import io.velo.metric.InSlotMetricCollector;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.TestOnly;
-import org.jetbrains.annotations.VisibleForTesting;
-
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+
+import com.github.luben.zstd.Zstd;
+import io.netty.buffer.Unpooled;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.TestOnly;
+import org.jetbrains.annotations.VisibleForTesting;
+
+import io.velo.CompressedValue;
+import io.velo.ConfForSlot;
+import io.velo.KeyHash;
+import io.velo.SnowFlake;
+import io.velo.metric.InSlotMetricCollector;
 
 /**
  * Batch of data segments for persistence (no segment compression mode).

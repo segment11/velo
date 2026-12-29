@@ -1,13 +1,17 @@
 package io.velo.command
 
+import java.lang.management.MemoryUsage
+
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
 import io.velo.ConfForSlot
 import io.velo.MultiWorkerServer
+import io.velo.MultiWorkerTestHarness
 import io.velo.SocketInspector
 import io.velo.monitor.RuntimeCpuCollector
 import io.velo.persist.Consts
-import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.repl.v2.BinlogPayloadCodec
@@ -18,9 +22,6 @@ import io.velo.repl.v2.UpstreamSession
 import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.AsyncReply
 import io.velo.reply.BulkReply
-import spock.lang.Specification
-
-import java.lang.management.MemoryUsage
 
 class InfoCommandTest extends Specification {
     def _InfoCommand = new InfoCommand()

@@ -1,8 +1,9 @@
 package io.velo.decode
 
 import io.netty.buffer.Unpooled
-import io.velo.ConfForGlobal
 import spock.lang.Specification
+
+import io.velo.ConfForGlobal
 
 class RESPTest extends Specification {
     def 'test decode normal'() {

@@ -1,11 +1,12 @@
 package io.velo.persist
 
-import io.velo.*
+import java.nio.ByteBuffer
+import java.util.Arrays
+
 import org.apache.commons.io.FileUtils
 import spock.lang.Specification
 
-import java.nio.ByteBuffer
-import java.util.Arrays
+import io.velo.*
 
 class WalTest extends Specification {
     final short slot = 0

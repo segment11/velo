@@ -1,8 +1,8 @@
 package io.velo
 
-import spock.lang.Specification
-
 import java.nio.file.Paths
+
+import spock.lang.Specification
 
 class ValkeyRawConfSupportTest extends Specification {
     def 'test all'() {

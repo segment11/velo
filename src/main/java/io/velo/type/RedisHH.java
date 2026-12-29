@@ -1,14 +1,15 @@
 package io.velo.type;
 
-import io.velo.CompressedValue;
-import io.velo.Dict;
-import io.velo.persist.Wal;
+import java.util.HashMap;
+
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.annotations.VisibleForTesting;
 
-import java.util.HashMap;
+import io.velo.CompressedValue;
+import io.velo.Dict;
+import io.velo.persist.Wal;
 
 /**
  * Hash map with Zstd compression support.

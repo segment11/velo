@@ -1,11 +1,19 @@
 package io.velo.command
 
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
 import io.activej.eventloop.Eventloop
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.ConfForSlot
-import io.velo.SocketInspector
 import io.velo.MultiWorkerTestHarness
+import io.velo.SocketInspector
 import io.velo.SocketInspectorTest
+import io.velo.decode.Request
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
@@ -21,13 +29,6 @@ import io.velo.reply.CommandResult
 import io.velo.reply.ErrorReply
 import io.velo.reply.IntegerReply
 import io.velo.reply.Reply
-import io.velo.decode.Request
-import spock.lang.Specification
-
-import java.time.Duration
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 class WGroupTest extends Specification {
     final short slot = 0

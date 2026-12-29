@@ -1,20 +1,21 @@
 package io.velo.repl.cluster.watch
 
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
 import com.github.kevinsawicki.http.HttpRequest
 import com.segment.common.Conf
 import com.segment.common.Utils
 import io.prometheus.client.exporter.HTTPServer
 import io.prometheus.client.hotspot.DefaultExports
-import io.velo.ConfForGlobal
-import io.velo.repl.support.JedisPoolHolder
 import org.segment.web.RouteRefreshLoader
 import org.segment.web.RouteServer
 import org.segment.web.common.CachedGroovyClassLoader
 import org.segment.web.handler.ChainHandler
 import org.slf4j.LoggerFactory
 
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
+import io.velo.ConfForGlobal
+import io.velo.repl.support.JedisPoolHolder
 
 def log = LoggerFactory.getLogger(this.getClass())
 

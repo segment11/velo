@@ -2,8 +2,9 @@ package io.velo;
 
 import java.util.List;
 
-import io.velo.persist.OneSlot;
 import org.jetbrains.annotations.Nullable;
+
+import io.velo.persist.OneSlot;
 
 /**
  * The target worker's view, handed to a {@link ShardFn} as a parameter.

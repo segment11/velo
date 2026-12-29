@@ -1,12 +1,13 @@
 package io.velo.repl
 
+import java.nio.ByteBuffer
+
 import io.netty.buffer.Unpooled
+import spock.lang.Specification
+
 import io.velo.repl.v2.ReplErrorCode
 import io.velo.repl.v2.ReplMessageType
 import io.velo.repl.v2.ReplPayloads
-import spock.lang.Specification
-
-import java.nio.ByteBuffer
 
 class ReplTest extends Specification {
     def 'test all'() {

@@ -1,15 +1,12 @@
 package io.velo
 
-import io.velo.persist.Consts
+import org.apache.commons.io.FileUtils
+import spock.lang.Specification
+
 import io.velo.MultiWorkerTestHarness
-import io.velo.BaseCommand
+import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
-import io.velo.repl.v2.SeqBinlog
-import io.velo.repl.v2.SeqBinlogRecord
-import org.apache.commons.io.FileUtils
-import org.jetbrains.annotations.NotNull
-import spock.lang.Specification
 
 class DictMapTest extends Specification {
     def 'test all'() {

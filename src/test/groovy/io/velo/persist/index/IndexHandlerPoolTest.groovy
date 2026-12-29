@@ -1,8 +1,9 @@
 package io.velo.persist.index
 
 import io.activej.config.Config
-import io.velo.persist.Consts
 import spock.lang.Specification
+
+import io.velo.persist.Consts
 
 class IndexHandlerPoolTest extends Specification {
     def 'test start and clean up'() {

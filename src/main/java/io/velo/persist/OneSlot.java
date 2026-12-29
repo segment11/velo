@@ -1,14 +1,36 @@
 package io.velo.persist;
 
-import io.activej.async.callback.AsyncComputation;
-import io.activej.common.function.RunnableEx;
-import io.activej.common.function.SupplierEx;
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.lang.management.ManagementFactory;
+import java.lang.management.OperatingSystemMXBean;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Random;
+import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
+
 import io.activej.config.Config;
 import io.activej.eventloop.Eventloop;
-import io.activej.promise.Promise;
-import io.activej.promise.SettablePromise;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import org.apache.commons.collections4.map.LRUMap;
+import org.apache.commons.io.FileUtils;
+import org.apache.lucene.util.RamUsageEstimator;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
+import org.jetbrains.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import io.velo.CompressedValue;
 import io.velo.ConfForGlobal;
 import io.velo.ConfForSlot;
@@ -38,33 +60,6 @@ import io.velo.repl.v2.UpstreamSession;
 import io.velo.repl.v2.UpstreamTransport;
 import io.velo.task.ITask;
 import io.velo.task.TaskChain;
-import org.apache.commons.collections4.map.LRUMap;
-import org.apache.commons.io.FileUtils;
-import org.apache.lucene.util.RamUsageEstimator;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.TestOnly;
-import org.jetbrains.annotations.VisibleForTesting;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import java.io.File;
-import java.io.IOException;
-import java.io.RandomAccessFile;
-import java.lang.management.ManagementFactory;
-import java.lang.management.OperatingSystemMXBean;
-import java.nio.ByteBuffer;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.LinkedList;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Random;
-import java.util.TreeMap;
-import java.util.concurrent.CompletableFuture;
 
 import static io.activej.config.converter.ConfigConverters.ofBoolean;
 import static io.velo.persist.Chunk.SegmentFlag;
@@ -1635,14 +1630,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             segmentBytes = SegmentBatch.decompressSegmentBytesFromOneSubBlock(slot, segmentBytes, pvm, chunk);
         }
         var nettyBuf = Unpooled.wrappedBuffer(segmentBytes);
-//        SegmentBatch2.iterateFromSegmentBytes(segmentBytes, new SegmentBatch2.ForDebugCvCallback());
-
-//        // crc check
-//        var segmentSeq = buf.readLong();
-//        var cvCount = buf.readInt();
-//        var segmentMaskedValue = buf.readInt();
-//        buf.skipBytes(SEGMENT_HEADER_LENGTH);
-
         nettyBuf.readerIndex(pvm.segmentOffset);
 
         // skip key header or check key

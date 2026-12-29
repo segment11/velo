@@ -1,11 +1,11 @@
 package io.velo.persist
 
 
+import java.nio.ByteBuffer
+
 import org.apache.commons.compress.compressors.lz4.FramedLZ4CompressorOutputStream
 import org.apache.commons.compress.compressors.snappy.FramedSnappyCompressorInputStream
 import org.apache.commons.compress.compressors.snappy.FramedSnappyCompressorOutputStream
-
-import java.nio.ByteBuffer
 
 def blockSize = FramedLZ4CompressorOutputStream.BlockSize.K64
 //def blockSize = FramedLZ4CompressorOutputStream.BlockSize.K256

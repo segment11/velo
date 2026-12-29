@@ -1,31 +1,30 @@
 package io.velo
 
-import io.activej.async.callback.AsyncComputation
-import io.activej.bytebuf.ByteBuf
-import io.activej.common.function.SupplierEx
-import io.activej.eventloop.Eventloop
-import io.activej.net.socket.tcp.TcpSocket
-import io.velo.command.BlockingList
-import io.velo.command.BlockingZSet
-import io.velo.persist.BigStringFiles
-import io.velo.MultiWorkerTestHarness
-import io.velo.BaseCommand
-import io.velo.persist.LocalPersist
-import io.velo.persist.OneSlot
-import io.velo.repl.v2.BigStringStaging
-import io.velo.repl.v2.DownstreamRegistry
-import io.velo.repl.v2.ReplPayloads
-import io.velo.repl.v2.SeqBinlog
-import io.velo.repl.v2.UpstreamSession
-import io.velo.repl.v2.UpstreamTransport
-import io.velo.reply.BulkReply
-import spock.lang.Specification
-
 import java.nio.channels.SocketChannel
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+
+import io.activej.async.callback.AsyncComputation
+import io.activej.bytebuf.ByteBuf
+import io.activej.common.function.SupplierEx
+import io.activej.eventloop.Eventloop
+import io.activej.net.socket.tcp.TcpSocket
+import spock.lang.Specification
+
+import io.velo.MultiWorkerTestHarness
+import io.velo.command.BlockingList
+import io.velo.command.BlockingZSet
+import io.velo.persist.BigStringFiles
+import io.velo.persist.LocalPersist
+import io.velo.persist.OneSlot
+import io.velo.repl.v2.BigStringStaging
+import io.velo.repl.v2.DownstreamRegistry
+import io.velo.repl.v2.ReplPayloads
+import io.velo.repl.v2.UpstreamSession
+import io.velo.repl.v2.UpstreamTransport
+import io.velo.reply.BulkReply
 
 class SocketInspectorTest extends Specification {
     static TcpSocket mockTcpSocket(Eventloop eventloop = null, int port = 46379) {

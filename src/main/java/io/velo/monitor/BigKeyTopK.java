@@ -1,10 +1,10 @@
 package io.velo.monitor;
 
-import org.jetbrains.annotations.NotNull;
-
 import java.util.Comparator;
 import java.util.List;
 import java.util.PriorityQueue;
+
+import org.jetbrains.annotations.NotNull;
 
 /**
  * Tracks the top k biggest keys by byte length using a priority queue.

@@ -2,8 +2,6 @@ package io.velo.persist
 
 import spock.lang.Specification
 
-import static Consts.getSlotDir
-
 class MetaChunkSegmentIndexTest extends Specification {
     final short slot = 0
 

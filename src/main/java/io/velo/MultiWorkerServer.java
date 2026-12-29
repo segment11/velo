@@ -1,5 +1,22 @@
 package io.velo;
 
+import java.io.File;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.file.StandardOpenOption;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
 import groovy.lang.GroovyClassLoader;
 import groovy.lang.Tuple2;
 import io.activej.bytebuf.ByteBuf;
@@ -36,6 +53,14 @@ import io.prometheus.client.hotspot.BufferPoolsExports;
 import io.prometheus.client.hotspot.GarbageCollectorExports;
 import io.prometheus.client.hotspot.MemoryPoolsExports;
 import io.prometheus.client.hotspot.StandardExports;
+import jnr.ffi.Platform;
+import org.apache.lucene.util.NamedThreadFactory;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.TestOnly;
+import org.jetbrains.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import io.velo.acl.AclUsers;
 import io.velo.acl.Category;
 import io.velo.command.BlockingList;
@@ -48,7 +73,6 @@ import io.velo.dyn.RefreshLoader;
 import io.velo.monitor.RuntimeCpuCollector;
 import io.velo.persist.LocalPersist;
 import io.velo.persist.Wal;
-import io.velo.repl.cluster.Shard;
 import io.velo.repl.cluster.ShardView;
 import io.velo.repl.support.JedisPoolHolder;
 import io.velo.repl.v2.RoleController;
@@ -61,30 +85,6 @@ import io.velo.reply.PongReply;
 import io.velo.reply.Reply;
 import io.velo.task.PrimaryTaskRunnable;
 import io.velo.task.TaskRunnable;
-import jnr.ffi.Platform;
-import org.apache.lucene.util.NamedThreadFactory;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.TestOnly;
-import org.jetbrains.annotations.VisibleForTesting;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import java.io.File;
-import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
-import java.nio.file.StandardOpenOption;
-import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
 
 import static io.activej.config.Config.ofClassPathProperties;
 import static io.activej.config.Config.ofProperties;
@@ -1402,7 +1402,6 @@ public class MultiWorkerServer extends Launcher {
             }
 
             log.info("Primary eventloop wake up");
-//            primaryEventloop.breakEventloop();
             primaryEventloop.execute(() -> {
                 log.info("Primary eventloop stopping");
             });

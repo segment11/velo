@@ -1,9 +1,10 @@
 package io.velo.reply;
 
-import io.activej.bytebuf.ByteBuf;
-import io.velo.CompressedValue;
-
 import java.util.Objects;
+
+import io.activej.bytebuf.ByteBuf;
+
+import io.velo.CompressedValue;
 
 /**
  * Error reply with server error messages.

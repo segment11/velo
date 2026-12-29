@@ -9,7 +9,6 @@ import java.nio.file.Paths;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -43,7 +42,6 @@ import groovyjarjarasm.asm.tree.MethodInsnNode;
 import groovyjarjarasm.asm.tree.MethodNode;
 import groovyjarjarasm.asm.tree.MultiANewArrayInsnNode;
 import groovyjarjarasm.asm.tree.TableSwitchInsnNode;
-import groovyjarjarasm.asm.tree.TryCatchBlockNode;
 import groovyjarjarasm.asm.tree.TypeInsnNode;
 import groovyjarjarasm.asm.tree.VarInsnNode;
 import org.codehaus.groovy.ast.ClassCodeVisitorSupport;
@@ -1325,6 +1323,18 @@ public class SlotHubCaptureCheck {
     }
 
     /**
+     * Exposes the superclass-chain walk, whose cycle guard cannot be reached from a {@code .groovy} source
+     * fixture: the Groovy semantic phase rejects cyclic inheritance before the walk runs.
+     *
+     * @param cn the Groovy class node
+     * @return the same answer {@link #extendsHandOffOwner} gives
+     */
+    @TestOnly
+    public static boolean extendsHandOffOwnerForTest(org.codehaus.groovy.ast.ClassNode cn) {
+        return extendsHandOffOwner(cn);
+    }
+
+    /**
      * Whether a Groovy class node inherits hand-off members from {@code io.velo.BaseCommand} or
      * {@code io.velo.RequestHandler}.
      * <p>
@@ -1337,18 +1347,6 @@ public class SlotHubCaptureCheck {
      * @param cn the Groovy class node
      * @return true when the superclass chain reaches a hand-off owner, or cannot be decided
      */
-    /**
-     * Exposes the superclass-chain walk, whose cycle guard cannot be reached from a {@code .groovy} source
-     * fixture: the Groovy semantic phase rejects cyclic inheritance before the walk runs.
-     *
-     * @param cn the Groovy class node
-     * @return the same answer {@link #extendsHandOffOwner} gives
-     */
-    @TestOnly
-    public static boolean extendsHandOffOwnerForTest(org.codehaus.groovy.ast.ClassNode cn) {
-        return extendsHandOffOwner(cn);
-    }
-
     private static boolean extendsHandOffOwner(org.codehaus.groovy.ast.ClassNode cn) {
         var seen = new HashSet<String>();
         var cur = cn.getSuperClass();

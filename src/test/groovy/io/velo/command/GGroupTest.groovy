@@ -1,19 +1,20 @@
 package io.velo.command
 
+import java.time.Duration
+import java.util.concurrent.TimeUnit
+
 import io.activej.eventloop.Eventloop
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.CompressedValue
+import io.velo.MultiWorkerTestHarness
 import io.velo.TypeMismatchException
 import io.velo.mock.InMemoryGetSet
-import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.persist.Mock
 import io.velo.reply.*
 import io.velo.type.RedisGeo
-import spock.lang.Specification
-
-import java.time.Duration
-import java.util.concurrent.TimeUnit
 
 class GGroupTest extends Specification {
     def _GGroup = new GGroup(null, null, null)

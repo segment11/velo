@@ -1,16 +1,5 @@
 package io.velo;
 
-import io.velo.metric.SimpleGauge;
-import io.velo.ShardServices;
-import io.velo.SlotHub;
-import io.velo.persist.LocalPersist;
-import io.velo.repl.v2.BinlogPayloadCodec;
-import org.apache.commons.io.FileUtils;
-import org.jetbrains.annotations.TestOnly;
-import org.jetbrains.annotations.VisibleForTesting;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.io.DataInputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -21,6 +10,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+
+import org.apache.commons.io.FileUtils;
+import org.jetbrains.annotations.TestOnly;
+import org.jetbrains.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import io.velo.ShardServices;
+import io.velo.SlotHub;
+import io.velo.metric.SimpleGauge;
+import io.velo.persist.LocalPersist;
+import io.velo.repl.v2.BinlogPayloadCodec;
 
 /**
  * Manages a map of dictionaries used for compression and decompression.

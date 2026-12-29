@@ -1,10 +1,10 @@
 package io.velo.metric
 
 
-import spock.lang.Specification
-
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+
+import spock.lang.Specification
 
 class SimpleGaugeTest extends Specification {
     def 'concurrent collect and raw getter mutation does not throw'() {

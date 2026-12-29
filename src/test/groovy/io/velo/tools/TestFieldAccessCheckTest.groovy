@@ -1,12 +1,13 @@
 package io.velo.tools
 
-import spock.lang.Specification
-import spock.lang.TempDir
-
-import javax.tools.ToolProvider
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+
+import javax.tools.ToolProvider
+
+import spock.lang.Specification
+import spock.lang.TempDir
 
 class TestFieldAccessCheckTest extends Specification {
 

@@ -1,6 +1,7 @@
 package io.velo.type
 
 import java.nio.ByteBuffer
+
 import spock.lang.Specification
 
 class RedisListTest extends Specification {

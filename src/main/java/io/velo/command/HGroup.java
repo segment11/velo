@@ -1,7 +1,18 @@
 package io.velo.command;
 
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
+
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.net.socket.tcp.TcpSocket;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.VisibleForTesting;
+
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.ConfForGlobal;
@@ -10,11 +21,11 @@ import io.velo.DictMap;
 import io.velo.ShardContext;
 import io.velo.ShardOpts;
 import io.velo.ShardStorage;
-import io.velo.persist.LocalPersist;
 import io.velo.SocketInspector;
 import io.velo.TrainSampleJob;
 import io.velo.acl.AclUsers;
 import io.velo.persist.KeyLoader;
+import io.velo.persist.LocalPersist;
 import io.velo.persist.Wal;
 import io.velo.reply.BulkReply;
 import io.velo.reply.ErrorReply;
@@ -25,16 +36,6 @@ import io.velo.reply.OKReply;
 import io.velo.reply.Reply;
 import io.velo.type.RedisHH;
 import io.velo.type.RedisHashKeys;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.VisibleForTesting;
-
-import java.math.BigDecimal;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.Set;
-import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Handles Redis commands starting with letter 'H'.
@@ -793,13 +794,6 @@ public class HGroup extends BaseCommand {
         var field = new String(fieldBytes);
         var fieldKey = RedisHashKeys.fieldKey(key, field);
         return exists(slot(fieldKey)) ? IntegerReply.REPLY_1 : IntegerReply.REPLY_0;
-
-//        var rhk = getRedisHashKeys(keyBytes);
-//        if (rhk == null) {
-//            return IntegerReply.REPLY_0;
-//        }
-//
-//        return rhk.contains(new String(fieldBytes)) ? IntegerReply.REPLY_1 : IntegerReply.REPLY_0;
     }
 
     private Reply hexists2(byte[] fieldBytes) {
@@ -2594,7 +2588,6 @@ public class HGroup extends BaseCommand {
 
         if (exists(slotWithKeyHashThisField)) {
             throw new IllegalStateException("Hash field cv exists, key=" + key + ", field=" + field);
-//            return IntegerReply.REPLY_0;
         }
 
         set(fieldValueBytes, slotWithKeyHashThisField);

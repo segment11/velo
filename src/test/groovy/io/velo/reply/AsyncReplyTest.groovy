@@ -1,13 +1,5 @@
 package io.velo.reply
 
-import io.activej.async.callback.Callback
-import io.activej.eventloop.Eventloop
-import io.activej.promise.Promise
-import io.activej.promise.SettablePromise
-import io.velo.MultiWorkerServer
-import io.velo.decode.Request
-import spock.lang.Specification
-
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
@@ -16,6 +8,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+
+import io.activej.async.callback.Callback
+import io.activej.eventloop.Eventloop
+import io.activej.promise.Promise
+import io.activej.promise.SettablePromise
+import spock.lang.Specification
+
+import io.velo.MultiWorkerServer
+import io.velo.decode.Request
 
 class AsyncReplyTest extends Specification {
     def 'test cross-reactor completion settles on consumer reactor thread'() {

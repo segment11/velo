@@ -12,9 +12,10 @@ import java.util.function.Consumer;
 import io.activej.async.callback.AsyncComputation;
 import io.activej.promise.Promise;
 import io.activej.reactor.Reactor;
-import io.velo.persist.LocalPersist;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import io.velo.persist.LocalPersist;
 
 /**
  * The single cross-shard hand-off primitive.

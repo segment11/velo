@@ -1,18 +1,19 @@
 package io.velo.task
 
-import io.activej.eventloop.Eventloop
-import io.activej.reactor.schedule.ScheduledPriorityQueue
-import io.velo.RequestHandler
-import io.velo.persist.Consts
-import io.velo.persist.OneSlot
-import spock.lang.Specification
-
 import java.lang.reflect.Modifier
 import java.time.Duration
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+
+import io.activej.eventloop.Eventloop
+import io.activej.reactor.schedule.ScheduledPriorityQueue
+import spock.lang.Specification
+
+import io.velo.RequestHandler
+import io.velo.persist.Consts
+import io.velo.persist.OneSlot
 
 class TaskRunnableTest extends Specification {
     def 'test scheduler fields published to foreign threads are volatile'() {

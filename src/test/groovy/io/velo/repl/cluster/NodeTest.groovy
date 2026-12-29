@@ -1,8 +1,9 @@
 package io.velo.repl.cluster
 
+import spock.lang.Specification
+
 import io.velo.repl.support.JedisPoolHolder
 import io.velo.test.tools.RedisServer
-import spock.lang.Specification
 
 class NodeTest extends Specification {
     def 'test base'() {

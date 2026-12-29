@@ -1,8 +1,5 @@
 package io.velo.repl.v2
 
-import spock.lang.Specification
-import spock.lang.TempDir
-
 import java.lang.reflect.Modifier
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
@@ -13,6 +10,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+
+import spock.lang.Specification
+import spock.lang.TempDir
 
 class SeqBinlogTest extends Specification {
 

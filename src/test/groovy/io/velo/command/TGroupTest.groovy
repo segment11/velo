@@ -1,5 +1,7 @@
 package io.velo.command
 
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.CompressedValue
 import io.velo.mock.InMemoryGetSet
@@ -8,9 +10,7 @@ import io.velo.reply.BulkReply
 import io.velo.reply.ErrorReply
 import io.velo.reply.IntegerReply
 import io.velo.reply.MultiBulkReply
-import io.velo.reply.NilReply
 import io.velo.type.RedisHashKeys
-import spock.lang.Specification
 
 class TGroupTest extends Specification {
     def _TGroup = new TGroup(null, null, null)

@@ -1,10 +1,10 @@
 package io.velo
 
-import spock.lang.Specification
-
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+
+import spock.lang.Specification
 
 class TrainSampleJobTest extends Specification {
 

@@ -1,8 +1,9 @@
 package io.velo.command
 
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.reply.BulkReply
-import spock.lang.Specification
 
 class ExtendCommandTest extends Specification {
     def _ExtendCommand = new ExtendCommand()

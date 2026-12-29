@@ -1,9 +1,10 @@
 package io.velo.persist
 
-import io.velo.*
+import java.nio.ByteBuffer
+
 import spock.lang.Specification
 
-import java.nio.ByteBuffer
+import io.velo.*
 
 class KeyLoaderTest extends Specification {
     static KeyLoader prepareKeyLoader(boolean deleteFiles = true) {

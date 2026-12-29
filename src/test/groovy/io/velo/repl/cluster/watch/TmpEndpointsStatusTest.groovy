@@ -1,8 +1,9 @@
 package io.velo.repl.cluster.watch
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import io.velo.HostAndPort
 import spock.lang.Specification
+
+import io.velo.HostAndPort
 
 class TmpEndpointsStatusTest extends Specification {
     def 'test all'() {

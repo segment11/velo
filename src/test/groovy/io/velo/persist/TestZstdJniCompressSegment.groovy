@@ -1,9 +1,10 @@
 package io.velo.persist
 
 import com.github.luben.zstd.Zstd
+import org.apache.commons.compress.compressors.lz4.FramedLZ4CompressorOutputStream
+
 import io.velo.TrainSampleJob
 import io.velo.TrainSampleJob.TrainSampleKV
-import org.apache.commons.compress.compressors.lz4.FramedLZ4CompressorOutputStream
 
 def blockSize = FramedLZ4CompressorOutputStream.BlockSize.K64
 //def blockSize = FramedLZ4CompressorOutputStream.BlockSize.K256

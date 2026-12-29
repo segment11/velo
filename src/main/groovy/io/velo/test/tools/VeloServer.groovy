@@ -1,10 +1,11 @@
 package io.velo.test.tools
 
+import java.util.concurrent.TimeUnit
+
 import com.segment.common.Conf
-import io.velo.ConfForGlobal
 import redis.clients.jedis.Jedis
 
-import java.util.concurrent.TimeUnit
+import io.velo.ConfForGlobal
 
 /**
  * Helper for starting and stopping a real Velo server process during integration tests.

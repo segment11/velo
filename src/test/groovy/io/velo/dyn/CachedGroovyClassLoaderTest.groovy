@@ -1,9 +1,10 @@
 package io.velo.dyn
 
-import io.velo.Utils
+import java.nio.file.Files
+
 import spock.lang.Specification
 
-import java.nio.file.Files
+import io.velo.Utils
 
 class CachedGroovyClassLoaderTest extends Specification {
     def 'parse class'() {

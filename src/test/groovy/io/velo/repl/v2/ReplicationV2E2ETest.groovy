@@ -1,12 +1,13 @@
 package io.velo.repl.v2
 
-import io.velo.repl.support.ExtendProtocolCommand
-import io.velo.test.tools.VeloServer
+import java.nio.charset.StandardCharsets
+
 import redis.clients.jedis.Jedis
 import redis.clients.jedis.exceptions.JedisDataException
 import spock.lang.Specification
 
-import java.nio.charset.StandardCharsets
+import io.velo.repl.support.ExtendProtocolCommand
+import io.velo.test.tools.VeloServer
 
 class ReplicationV2E2ETest extends Specification {
     private static final String HOST = '127.0.0.1'

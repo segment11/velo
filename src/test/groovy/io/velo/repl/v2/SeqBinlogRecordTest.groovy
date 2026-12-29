@@ -1,12 +1,12 @@
 package io.velo.repl.v2
 
-import spock.lang.Specification
-import spock.lang.Unroll
-
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.util.zip.CRC32
+
+import spock.lang.Specification
+import spock.lang.Unroll
 
 class SeqBinlogRecordTest extends Specification {
 

@@ -1,8 +1,9 @@
 package io.velo.persist
 
-import io.velo.ConfForSlot
 import org.apache.commons.io.FileUtils
 import spock.lang.Specification
+
+import io.velo.ConfForSlot
 
 class KeyBucketFdReadWriteTest extends Specification {
     def 'test write and read'() {

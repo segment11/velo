@@ -1,11 +1,12 @@
 package io.velo.command;
 
+import java.util.ArrayList;
+
 import io.activej.net.socket.tcp.ITcpSocket;
+
 import io.velo.BaseCommand;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.Reply;
-
-import java.util.ArrayList;
 
 /**
  * Handles Redis commands starting with letter 'J'.

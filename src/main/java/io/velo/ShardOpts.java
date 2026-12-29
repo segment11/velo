@@ -1,9 +1,10 @@
 package io.velo;
 
 import io.activej.net.socket.tcp.ITcpSocket;
+import org.jetbrains.annotations.Nullable;
+
 import io.velo.decode.BigStringNoMemoryCopy;
 import io.velo.mock.ByPassGetSet;
-import org.jetbrains.annotations.Nullable;
 
 /**
  * The origin's non-worker-owned storage options, as one immutable value.

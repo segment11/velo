@@ -1,6 +1,7 @@
 package io.velo.command
 
 import groovy.transform.CompileStatic
+
 import io.velo.BaseCommand
 import io.velo.MultiWorkerServer
 import io.velo.reply.BulkReply
@@ -45,7 +46,6 @@ class ConfigCommand extends BaseCommand {
 
         if (data.length < 2) {
             return ErrorReply.FORMAT
-//            return new ErrorReply('wrong number of arguments for \'config\' command')
         }
 
         def subCmd = new String(data[1]).toLowerCase()

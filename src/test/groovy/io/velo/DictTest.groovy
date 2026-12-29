@@ -1,10 +1,11 @@
 package io.velo
 
+import java.nio.ByteBuffer
+
 import com.github.luben.zstd.Zstd
-import io.velo.persist.Consts
 import spock.lang.Specification
 
-import java.nio.ByteBuffer
+import io.velo.persist.Consts
 
 class DictTest extends Specification {
     def 'test all'() {

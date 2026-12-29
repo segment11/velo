@@ -1,20 +1,30 @@
 package io.velo.command
 
-import io.velo.ShardOwner
-import io.activej.eventloop.Eventloop
-import io.activej.bytebuf.ByteBuf
-import io.activej.promise.Promise
-import io.velo.MultiWorkerServer
-import io.velo.RequestHandler
-import io.velo.SocketInspectorTest
-import io.velo.decode.Request
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
 import com.github.luben.zstd.Zstd
 import com.github.luben.zstd.ZstdOutputStream
+import io.activej.bytebuf.ByteBuf
+import io.activej.eventloop.Eventloop
+import io.activej.promise.Promise
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.CompressedValue
+import io.velo.MultiWorkerServer
+import io.velo.MultiWorkerTestHarness
+import io.velo.RequestHandler
+import io.velo.ShardOwner
+import io.velo.SocketInspectorTest
+import io.velo.decode.Request
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.Consts
-import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
@@ -23,15 +33,6 @@ import io.velo.reply.*
 import io.velo.type.RedisBF
 import io.velo.type.RedisList
 import io.velo.type.RedisZSet
-import spock.lang.Specification
-
-import java.nio.ByteBuffer
-import java.io.ByteArrayOutputStream
-import java.time.Duration
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 class BGroupTest extends Specification {
     def _BGroup = new BGroup(null, null, null)

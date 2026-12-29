@@ -1,6 +1,10 @@
 package io.velo.persist
 
+import java.nio.file.Files
+
 import com.fasterxml.jackson.databind.ObjectMapper
+import spock.lang.Specification
+
 import io.velo.MultiWorkerServer
 import io.velo.SocketInspector
 import io.velo.TrainSampleJob
@@ -8,9 +12,6 @@ import io.velo.monitor.BigKeyTopK
 import io.velo.type.RedisHashKeys
 import io.velo.type.RedisList
 import io.velo.type.RedisZSet
-import spock.lang.Specification
-
-import java.nio.file.Files
 
 class DynConfigTest extends Specification {
     final short slot = 0

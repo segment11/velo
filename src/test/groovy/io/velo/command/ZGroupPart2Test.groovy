@@ -1,13 +1,20 @@
 package io.velo.command
 
+import java.time.Duration
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
 import io.activej.eventloop.Eventloop
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.CompressedValue
+import io.velo.MultiWorkerTestHarness
 import io.velo.TypeMismatchException
 import io.velo.decode.Request
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.Consts
-import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
@@ -16,12 +23,6 @@ import io.velo.persist.ReadonlyException
 import io.velo.reply.*
 import io.velo.type.RedisHashKeys
 import io.velo.type.RedisZSet
-import spock.lang.Specification
-
-import java.time.Duration
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 class ZGroupPart2Test extends Specification {
     final short slot = 0

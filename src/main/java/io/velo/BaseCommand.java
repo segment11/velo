@@ -1,26 +1,12 @@
 package io.velo;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import com.github.luben.zstd.Zstd;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.net.socket.tcp.TcpSocket;
 import io.activej.reactor.Reactor;
-import io.velo.acl.AclUsers;
-import io.velo.acl.U;
-import io.velo.command.AGroup;
-import io.velo.command.XGroup;
-import io.velo.decode.BigStringNoMemoryCopy;
-import io.velo.decode.Request;
-import io.velo.mock.ByPassGetSet;
-import io.velo.persist.BigStringFileMissingException;
-import io.velo.persist.CannotReadException;
-import io.velo.persist.KeyLoader;
-import io.velo.persist.LocalPersist;
-import io.velo.persist.OneSlot;
-import io.velo.persist.ReadonlyException;
-import io.velo.persist.Wal;
-import io.velo.repl.cluster.MultiShard;
-import io.velo.reply.CommandResult;
-import io.velo.reply.Reply;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
@@ -29,11 +15,21 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import redis.clients.jedis.util.JedisClusterCRC16;
 
-import java.nio.ByteBuffer;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashSet;
-import java.util.List;
+import io.velo.acl.AclUsers;
+import io.velo.acl.U;
+import io.velo.command.AGroup;
+import io.velo.command.XGroup;
+import io.velo.decode.BigStringNoMemoryCopy;
+import io.velo.decode.Request;
+import io.velo.mock.ByPassGetSet;
+import io.velo.persist.CannotReadException;
+import io.velo.persist.KeyLoader;
+import io.velo.persist.LocalPersist;
+import io.velo.persist.OneSlot;
+import io.velo.persist.Wal;
+import io.velo.repl.cluster.MultiShard;
+import io.velo.reply.CommandResult;
+import io.velo.reply.Reply;
 
 import static io.velo.CompressedValue.KEY_MAX_LENGTH;
 import static io.velo.CompressedValue.VALUE_MAX_LENGTH;
@@ -538,14 +534,6 @@ public abstract class BaseCommand {
         this.request = null;
         return this;
     }
-
-    /**
-     * Resolves the {@link RequestHandler} bound to the owning worker of {@code slot}, or {@code null}
-     * when running with {@code byPassGetSet} or on an unbound/uninitialized slot (unit tests).
-     *
-     * @param slot the target slot index
-     * @return the owning worker's request handler, or {@code null}
-     */
 
     /**
      * Parses the target slots and key hashes for the command.

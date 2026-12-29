@@ -1,6 +1,8 @@
 package io.velo.command
 
 import io.activej.config.Config
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.RequestHandler
 import io.velo.SnowFlake
@@ -9,7 +11,6 @@ import io.velo.reply.ErrorReply
 import io.velo.reply.IntegerReply
 import io.velo.reply.MultiBulkReply
 import io.velo.reply.NilReply
-import spock.lang.Specification
 
 class CommandCommandTest extends Specification {
     def _CommandCommand = new CommandCommand()

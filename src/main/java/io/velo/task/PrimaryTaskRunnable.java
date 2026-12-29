@@ -1,10 +1,10 @@
 package io.velo.task;
 
+import java.util.function.Consumer;
+
 import io.activej.eventloop.Eventloop;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
-import java.util.function.Consumer;
 
 /**
  * Runnable task that executes repeatedly with 1s delay on the primary Eventloop.

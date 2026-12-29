@@ -1,11 +1,5 @@
 package io.velo.dyn;
 
-import groovy.lang.GroovyClassLoader;
-import io.velo.Utils;
-import org.apache.commons.io.FileUtils;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
@@ -13,6 +7,13 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+
+import groovy.lang.GroovyClassLoader;
+import org.apache.commons.io.FileUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import io.velo.Utils;
 
 /**
  * Dynamically loads and refreshes Groovy scripts.

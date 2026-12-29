@@ -1,16 +1,17 @@
 package io.velo.repl.cluster.watch
 
+import java.util.concurrent.TimeUnit
+
 import groovy.transform.CompileStatic
 import groovy.util.logging.Slf4j
-import io.velo.ConfForGlobal
-import io.velo.HostAndPort
 import org.apache.curator.framework.CuratorFramework
 import org.apache.curator.framework.CuratorFrameworkFactory
 import org.apache.curator.framework.recipes.leader.LeaderLatch
 import org.apache.curator.framework.state.ConnectionState
 import org.apache.curator.retry.ExponentialBackoffRetry
 
-import java.util.concurrent.TimeUnit
+import io.velo.ConfForGlobal
+import io.velo.HostAndPort
 
 /**
  * Self-contained ZooKeeper / Curator leader-latch client used solely by the standalone

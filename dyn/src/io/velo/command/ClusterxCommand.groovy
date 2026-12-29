@@ -1,31 +1,31 @@
 package io.velo.command
 
-import io.activej.promise.Promise
-
 import java.io.IOException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
+import java.util.function.UnaryOperator
 
 import groovy.transform.CompileStatic
-import io.activej.common.function.RunnableEx
-import io.activej.common.function.SupplierEx
+import io.activej.promise.Promise
+import org.apache.commons.codec.digest.DigestUtils
+import org.jetbrains.annotations.VisibleForTesting
+import redis.clients.jedis.util.JedisClusterCRC16
+
 import io.velo.BaseCommand
+import io.velo.ConfForGlobal
 import io.velo.ShardContext
 import io.velo.ShardFn
 import io.velo.SlotHub
-import io.velo.ConfForGlobal
-import io.velo.HostAndPort
 import io.velo.persist.LocalPersist
 import io.velo.persist.Wal
 import io.velo.repl.cluster.MigrationState
 import io.velo.repl.cluster.MultiShard
-import io.velo.repl.cluster.TopologyBuilder
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.NodeView
 import io.velo.repl.cluster.Shard
 import io.velo.repl.cluster.ShardView
 import io.velo.repl.cluster.SlotRange
-import io.velo.repl.cluster.TopologyService
+import io.velo.repl.cluster.TopologyBuilder
 import io.velo.repl.v2.RoleController
 import io.velo.repl.v2.UpstreamSession
 import io.velo.reply.AsyncReply
@@ -35,11 +35,6 @@ import io.velo.reply.ErrorReply
 import io.velo.reply.IntegerReply
 import io.velo.reply.MultiBulkReply
 import io.velo.reply.Reply
-import org.apache.commons.codec.digest.DigestUtils
-import org.jetbrains.annotations.VisibleForTesting
-import redis.clients.jedis.util.JedisClusterCRC16
-
-import java.util.function.UnaryOperator
 
 // act same as kvrocks clusterx commands
 /**

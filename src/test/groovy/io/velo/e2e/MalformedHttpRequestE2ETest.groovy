@@ -1,11 +1,12 @@
 package io.velo.e2e
 
-import io.velo.test.tools.VeloServer
-import spock.lang.Specification
-
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
+
+import spock.lang.Specification
+
+import io.velo.test.tools.VeloServer
 
 class MalformedHttpRequestE2ETest extends Specification {
     def 'test malformed complete http request line does not hang server'() {

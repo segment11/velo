@@ -1,16 +1,17 @@
 package io.velo.decode
 
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+
 import io.activej.bytebuf.ByteBuf
 import io.activej.bytebuf.ByteBufs
 import io.activej.common.exception.MalformedDataException
+import spock.lang.Specification
+
 import io.velo.ConfForGlobal
 import io.velo.repl.Repl
 import io.velo.repl.v2.ReplMessageType
 import io.velo.repl.v2.ReplPayloads
-import spock.lang.Specification
-
-import java.nio.ByteBuffer
-import java.nio.charset.StandardCharsets
 
 class RequestDecoderTest extends Specification {
     def "test decode"() {

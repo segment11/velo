@@ -1,14 +1,15 @@
 package io.velo.type;
 
-import io.velo.CompressedValue;
-import io.velo.Dict;
-import io.velo.persist.Wal;
-import org.jetbrains.annotations.VisibleForTesting;
-
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.TreeSet;
+
+import org.jetbrains.annotations.VisibleForTesting;
+
+import io.velo.CompressedValue;
+import io.velo.Dict;
+import io.velo.persist.Wal;
 
 /**
  * Hash keys set with Zstd compression support.

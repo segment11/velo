@@ -1,11 +1,11 @@
 package io.velo.type
 
-import io.velo.BaseCommand
-import io.velo.CompressedValue
-import io.velo.KeyHash
+import java.nio.ByteBuffer
+
 import spock.lang.Specification
 
-import java.nio.ByteBuffer
+import io.velo.BaseCommand
+import io.velo.CompressedValue
 
 class RedisHashKeysTest extends Specification {
     private static short slot(String key) {

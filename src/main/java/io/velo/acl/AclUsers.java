@@ -1,12 +1,5 @@
 package io.velo.acl;
 
-import io.activej.eventloop.Eventloop;
-import io.velo.ValkeyRawConfSupport;
-import org.apache.commons.io.FileUtils;
-import org.jetbrains.annotations.TestOnly;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.io.IOException;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -15,6 +8,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+
+import io.activej.eventloop.Eventloop;
+import org.apache.commons.io.FileUtils;
+import org.jetbrains.annotations.TestOnly;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import io.velo.ValkeyRawConfSupport;
 
 /**
  * Singleton managing user ACLs using a copy-on-write immutable snapshot.

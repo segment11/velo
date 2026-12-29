@@ -1,10 +1,10 @@
 package io.velo.test.tools
 
+import java.util.concurrent.TimeUnit
+
 import org.apache.commons.net.telnet.TelnetClient
 import org.slf4j.LoggerFactory
 import redis.clients.jedis.Jedis
-
-import java.util.concurrent.TimeUnit
 
 /**
  * Helper for starting and stopping a real {@code redis-server} process during integration tests.

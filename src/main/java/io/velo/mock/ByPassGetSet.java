@@ -1,8 +1,9 @@
 package io.velo.mock;
 
+import org.jetbrains.annotations.TestOnly;
+
 import io.velo.CompressedValue;
 import io.velo.persist.OneSlot;
-import org.jetbrains.annotations.TestOnly;
 
 /**
  * Interface for manipulating data in storage bypassing normal get/set mechanisms.

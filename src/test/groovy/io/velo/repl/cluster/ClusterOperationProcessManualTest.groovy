@@ -1,10 +1,10 @@
 package io.velo.repl.cluster
 
-import redis.clients.jedis.exceptions.JedisDataException
-import spock.lang.IgnoreIf
-
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+
+import redis.clients.jedis.exceptions.JedisDataException
+import spock.lang.IgnoreIf
 
 /**
  * Opt-in process-level cluster operation tests that exercise cluster operations end-to-end against

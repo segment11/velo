@@ -1,6 +1,7 @@
 package io.velo.command
 
 import groovy.transform.CompileStatic
+
 import io.velo.BaseCommand
 import io.velo.reply.BulkReply
 import io.velo.reply.Reply

@@ -1,11 +1,16 @@
 package io.velo.command
 
-import io.velo.ShardOwner
+import java.util.concurrent.TimeUnit
+
 import io.activej.config.Config
+import redis.clients.jedis.Jedis
+import spock.lang.Specification
+
 import io.velo.*
-import io.velo.persist.Consts
-import io.velo.MultiWorkerTestHarness
 import io.velo.BaseCommand
+import io.velo.MultiWorkerTestHarness
+import io.velo.ShardOwner
+import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
@@ -13,12 +18,7 @@ import io.velo.persist.OneSlot
 import io.velo.persist.Wal
 import io.velo.repl.cluster.MultiShard
 import io.velo.repl.cluster.Shard
-import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.*
-import redis.clients.jedis.Jedis
-import spock.lang.Specification
-
-import java.util.concurrent.TimeUnit
 
 class ManageCommandTest extends Specification {
     def _ManageCommand = new ManageCommand()

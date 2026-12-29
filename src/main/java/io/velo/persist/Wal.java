@@ -1,18 +1,5 @@
 package io.velo.persist;
 
-import io.velo.CompressedValue;
-import io.velo.ConfForSlot;
-import io.velo.NullableOnlyTest;
-import io.velo.SnowFlake;
-import io.velo.Utils;
-import org.apache.lucene.util.RamUsageEstimator;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.TestOnly;
-import org.jetbrains.annotations.VisibleForTesting;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -26,6 +13,20 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+
+import org.apache.lucene.util.RamUsageEstimator;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
+import org.jetbrains.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import io.velo.CompressedValue;
+import io.velo.ConfForSlot;
+import io.velo.NullableOnlyTest;
+import io.velo.SnowFlake;
+import io.velo.Utils;
 
 import static io.velo.CompressedValue.NO_EXPIRE;
 
@@ -369,8 +370,6 @@ public class Wal implements InMemoryEstimate {
      * For latency, do not configure too large.
      */
     public static final List<Integer> VALID_ONE_CHARGE_BUCKET_NUMBER_LIST = List.of(16, 32, 64);
-    // 1 file max 2GB, 2GB / 64K = 32K wal groups
-//    public static final int MAX_WAL_GROUP_NUMBER = (int) (2L * 1024 * 1024 * 1024 / (LocalPersist.PAGE_SIZE * VALID_ONE_CHARGE_BUCKET_NUMBER_LIST.getFirst()));
 
     private static final Logger log = LoggerFactory.getLogger(Wal.class);
 

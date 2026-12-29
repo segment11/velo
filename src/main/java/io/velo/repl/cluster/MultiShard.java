@@ -1,9 +1,13 @@
 package io.velo.repl.cluster;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.velo.ConfForGlobal;
-import io.velo.Utils;
-import io.velo.persist.LocalPersist;
 import org.apache.commons.io.FileUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -12,12 +16,8 @@ import org.jetbrains.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.CompletableFuture;
+import io.velo.ConfForGlobal;
+import io.velo.Utils;
 
 /**
  * Manages multiple shards in the cluster.
@@ -205,9 +205,6 @@ vars currentEpoch 0 lastVoteEpoch 0
 
             var node = new Node();
             var hostAndPort = ConfForGlobal.announcedHostPort();
-//            if (hostAndPort == null) {
-//                throw new RuntimeException("Repl clusterx parse host and port failed=" + ConfForGlobal.netListenAddress);
-//            }
             node.setMaster(true);
             node.host = hostAndPort.host;
             node.port = hostAndPort.port;

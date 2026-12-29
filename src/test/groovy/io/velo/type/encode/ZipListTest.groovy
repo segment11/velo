@@ -1,10 +1,10 @@
 package io.velo.type.encode
 
-import io.netty.buffer.Unpooled
-import spock.lang.Specification
-
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+
+import io.netty.buffer.Unpooled
+import spock.lang.Specification
 
 class ZipListTest extends Specification {
 

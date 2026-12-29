@@ -1,13 +1,14 @@
 package io.velo.e2e
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import redis.clients.jedis.exceptions.JedisException
+import redis.clients.jedis.util.JedisClusterCRC16
+import spock.lang.Specification
+
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
 import io.velo.repl.cluster.TmpForJson
 import io.velo.test.tools.VeloServer
-import redis.clients.jedis.exceptions.JedisException
-import redis.clients.jedis.util.JedisClusterCRC16
-import spock.lang.Specification
 
 class ClusterMovedSlotTest extends Specification {
     def 'test moved reply uses redis client slot instead of inner velo slot'() {

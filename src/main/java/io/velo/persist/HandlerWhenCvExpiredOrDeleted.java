@@ -1,8 +1,9 @@
 package io.velo.persist;
 
-import io.velo.CompressedValue;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+
+import io.velo.CompressedValue;
 
 /**
  * Handles deletion or expiration of a compressed value.

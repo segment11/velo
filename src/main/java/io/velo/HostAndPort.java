@@ -1,9 +1,9 @@
 package io.velo;
 
+import java.util.Objects;
+
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
-
-import java.util.Objects;
 
 /**
  * Immutable host:port pair. The single value type for network endpoints throughout Velo.

@@ -1,13 +1,14 @@
 package io.velo.persist
 
-import io.velo.CompressedValue
-import io.velo.ConfForGlobal
-import io.velo.KeyHash
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
+
 import org.apache.commons.io.FileUtils
 import spock.lang.Specification
 
-import java.nio.file.Files
-import java.nio.file.attribute.PosixFilePermissions
+import io.velo.CompressedValue
+import io.velo.ConfForGlobal
+import io.velo.KeyHash
 
 class BigStringFilesTest extends Specification {
     final short slot = 0

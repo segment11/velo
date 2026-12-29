@@ -1,36 +1,33 @@
 package io.velo.persist
 
+import java.lang.reflect.Modifier
+import java.nio.file.Paths
+import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
 import com.kenai.jffi.PageManager
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
+import spock.lang.Specification
+
 import io.velo.ConfForGlobal
-import io.velo.ConfForSlot
-import io.velo.ShardOwner
 import io.velo.MultiWorkerTestHarness
 import io.velo.ShardFn
-import io.velo.reply.AsyncReply
+import io.velo.ShardOwner
 import io.velo.ShardServices
 import io.velo.SlotHub
 import io.velo.SnowFlake
-import io.velo.tools.SlotHubCaptureCheck
 import io.velo.repl.RoleTransitionState
-import io.velo.repl.v2.ReplPayloads
-import io.velo.repl.v2.UpstreamTransport
 import io.velo.repl.cluster.MultiShard
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
+import io.velo.reply.AsyncReply
 import io.velo.reply.IntegerReply
 import io.velo.task.TaskRunnable
-import spock.lang.Specification
-
-import java.lang.reflect.Modifier
-
-import java.time.Duration
-import java.nio.file.Paths
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
+import io.velo.tools.SlotHubCaptureCheck
 
 class LocalPersistTest extends Specification {
     static void prepareLocalPersist(byte netWorkers = 1, short slotNumber = 1) {

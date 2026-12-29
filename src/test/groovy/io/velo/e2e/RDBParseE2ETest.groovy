@@ -1,10 +1,17 @@
 package io.velo.e2e
 
+import java.nio.file.Files
+
 import com.moilioncircle.redis.replicator.util.ByteArray
 import com.moilioncircle.redis.replicator.util.CRC64
 import com.moilioncircle.redis.replicator.util.Lzf
 import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
+import redis.clients.jedis.Jedis
+import redis.clients.jedis.StreamEntryID
+import spock.lang.Shared
+import spock.lang.Specification
+
 import io.velo.command.RDBCallback
 import io.velo.command.VeloRDBImporter
 import io.velo.rdb.RDBParser
@@ -13,12 +20,6 @@ import io.velo.type.RedisHH
 import io.velo.type.RedisHashKeys
 import io.velo.type.RedisList
 import io.velo.type.RedisZSet
-import redis.clients.jedis.Jedis
-import redis.clients.jedis.StreamEntryID
-import spock.lang.Shared
-import spock.lang.Specification
-
-import java.nio.file.Files
 
 /**
  * End to end test for {@link RDBParser}: a real redis-server writes a dump.rdb,

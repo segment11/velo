@@ -1,8 +1,8 @@
 package io.velo.type.encode;
 
-import io.netty.buffer.ByteBuf;
-
 import java.util.function.BiConsumer;
+
+import io.netty.buffer.ByteBuf;
 
 /**
  * ListPack encoding/decoding implementation (Redis listpack format).

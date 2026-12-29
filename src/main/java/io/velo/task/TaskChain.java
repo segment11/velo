@@ -1,9 +1,9 @@
 package io.velo.task;
 
+import java.util.ArrayList;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
-import java.util.ArrayList;
 
 /**
  * Chain of tasks executed based on loop count.

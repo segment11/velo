@@ -1,14 +1,18 @@
 package io.velo.command
 
+import java.util.concurrent.atomic.AtomicInteger
+
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.CompressedValue
 import io.velo.Dict
+import io.velo.MultiWorkerTestHarness
 import io.velo.SocketInspectorTest
 import io.velo.acl.AclUsers
 import io.velo.acl.U
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.Consts
-import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
@@ -16,9 +20,6 @@ import io.velo.persist.OneSlot
 import io.velo.reply.*
 import io.velo.type.RedisHH
 import io.velo.type.RedisHashKeys
-import spock.lang.Specification
-
-import java.util.concurrent.atomic.AtomicInteger
 
 class HGroupTest extends Specification {
     def _HGroup = new HGroup(null, null, null)

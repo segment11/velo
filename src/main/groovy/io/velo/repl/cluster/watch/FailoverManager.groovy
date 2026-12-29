@@ -1,20 +1,21 @@
 package io.velo.repl.cluster.watch
 
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentSkipListSet
+
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.github.kevinsawicki.http.HttpRequest
 import groovy.transform.CompileStatic
 import groovy.util.logging.Slf4j
+import org.jetbrains.annotations.TestOnly
+import org.jetbrains.annotations.VisibleForTesting
+
 import io.velo.ConfForGlobal
 import io.velo.HostAndPort
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
 import io.velo.repl.support.ExtendProtocolCommand
 import io.velo.repl.support.JedisPoolHolder
-import org.jetbrains.annotations.TestOnly
-import org.jetbrains.annotations.VisibleForTesting
-
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentSkipListSet
 
 /**
  * The FailoverManager class is responsible for managing failover operations in a cluster environment.

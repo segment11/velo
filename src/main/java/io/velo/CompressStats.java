@@ -1,10 +1,11 @@
 package io.velo;
 
-import io.velo.metric.SimpleGauge;
-import org.jetbrains.annotations.VisibleForTesting;
-
 import java.util.HashMap;
 import java.util.List;
+
+import org.jetbrains.annotations.VisibleForTesting;
+
+import io.velo.metric.SimpleGauge;
 
 /**
  * Represents compression statistics for monitoring and analysis.

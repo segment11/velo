@@ -1,13 +1,14 @@
 package io.velo.type;
 
-import io.velo.KeyHash;
-import io.velo.persist.Wal;
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.Locale;
+
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.VisibleForTesting;
 
-import java.nio.ByteBuffer;
-import java.util.Locale;
-import java.util.HashMap;
+import io.velo.KeyHash;
+import io.velo.persist.Wal;
 
 /**
  * Geographic points collection with distance calculation and encoding.

@@ -1,10 +1,10 @@
 package io.velo.reply
 
+import java.util.concurrent.CompletableFuture
+
 import io.activej.bytebuf.ByteBuf
 import io.activej.promise.Promise
 import spock.lang.Specification
-
-import java.util.concurrent.CompletableFuture
 
 class RESPReplyTest extends Specification {
     def 'test static'() {

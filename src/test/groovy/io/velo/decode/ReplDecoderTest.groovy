@@ -1,14 +1,15 @@
 package io.velo.decode
 
+import java.nio.ByteBuffer
+
 import io.activej.bytebuf.ByteBuf
 import io.activej.bytebuf.ByteBufs
 import io.activej.common.exception.MalformedDataException
+import spock.lang.Specification
+
 import io.velo.repl.Repl
 import io.velo.repl.v2.ReplMessageType
 import io.velo.repl.v2.ReplPayloads
-import spock.lang.Specification
-
-import java.nio.ByteBuffer
 
 class ReplDecoderTest extends Specification {
     def 'test decode'() {

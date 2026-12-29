@@ -1,49 +1,48 @@
 package io.velo
 
+import java.lang.reflect.Modifier
+import java.nio.channels.FileChannel
+import java.nio.charset.StandardCharsets
+import java.nio.file.StandardOpenOption
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
 import io.activej.bytebuf.ByteBuf
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
-import io.activej.net.socket.tcp.ITcpSocket
 import io.activej.inject.binding.OptionalDependency
+import io.activej.net.socket.tcp.ITcpSocket
+import org.jetbrains.annotations.NotNull
+import spock.lang.Specification
+
 import io.velo.acl.AclUsers
 import io.velo.acl.RCmd
 import io.velo.acl.U
 import io.velo.decode.Request
 import io.velo.persist.*
 import io.velo.repl.ReplRequest
+import io.velo.repl.cluster.MultiSlotRange
+import io.velo.repl.cluster.Node
+import io.velo.repl.cluster.Shard
 import io.velo.repl.v2.DownstreamRegistry
 import io.velo.repl.v2.ReplMessageType
 import io.velo.repl.v2.ReplPayloads
 import io.velo.repl.v2.UpstreamSession
 import io.velo.repl.v2.UpstreamTransport
-import io.velo.repl.cluster.MultiSlotRange
-import io.velo.repl.cluster.Node
-import io.velo.repl.cluster.Shard
 import io.velo.reply.AsyncReply
+import io.velo.reply.BulkReply
 import io.velo.reply.CommandResult
+import io.velo.reply.ErrorReply
+import io.velo.reply.IntegerReply
+import io.velo.reply.NilReply
+import io.velo.reply.NullArrayReply
 import io.velo.reply.OKReply
 import io.velo.reply.Reply
-import io.velo.reply.NullArrayReply
-import io.velo.reply.BulkReply
-import io.velo.reply.IntegerReply
-import io.velo.reply.ErrorReply
-import io.velo.reply.NilReply
 import io.velo.task.TaskRunnable
-import org.jetbrains.annotations.NotNull
-import spock.lang.Specification
-
-import java.lang.reflect.Modifier
-import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
-import java.nio.channels.FileLock
-import java.nio.charset.StandardCharsets
-import java.nio.file.StandardOpenOption
-import java.time.Duration
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 class MultiWorkerServerTest extends Specification {
     final short slot0 = 0

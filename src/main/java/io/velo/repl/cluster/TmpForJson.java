@@ -1,8 +1,8 @@
 package io.velo.repl.cluster;
 
-import org.jetbrains.annotations.NotNull;
-
 import java.util.ArrayList;
+
+import org.jetbrains.annotations.NotNull;
 
 /**
  * Temporary class for JSON serialization of cluster metadata.

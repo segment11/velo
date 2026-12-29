@@ -1,41 +1,42 @@
 package io.velo.command;
 
-import io.activej.net.socket.tcp.ITcpSocket;
-import io.activej.promise.Promise;
-import io.activej.promise.Promises;
-import io.velo.BaseCommand;
-import io.velo.CompressedValue;
-import io.velo.Dict;
-import io.velo.DictMap;
-import io.velo.TrainSampleJob;
-import io.velo.TypeMismatchException;
-import io.velo.ShardContext;
-import io.velo.ShardOpts;
-import io.velo.ShardStorage;
-import io.velo.SlotHub;
-import io.velo.Utils;
-import io.velo.persist.KeyLoader;
-import io.velo.persist.ReadonlyException;
-import io.velo.reply.AsyncReply;
-import io.velo.reply.BulkReply;
-import io.velo.reply.NullArrayReply;
-import io.velo.reply.CommandResult;
-import io.velo.reply.ErrorReply;
-import io.velo.reply.IntegerReply;
-import io.velo.reply.MultiBulkReply;
-import io.velo.reply.NilReply;
-import io.velo.reply.Reply;
-import io.velo.type.RedisHashKeys;
-import io.velo.type.RedisZSet;
-import org.jetbrains.annotations.TestOnly;
-import org.jetbrains.annotations.VisibleForTesting;
-
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Set;
+
+import io.activej.net.socket.tcp.ITcpSocket;
+import io.activej.promise.Promise;
+import io.activej.promise.Promises;
+import org.jetbrains.annotations.TestOnly;
+import org.jetbrains.annotations.VisibleForTesting;
+
+import io.velo.BaseCommand;
+import io.velo.CompressedValue;
+import io.velo.Dict;
+import io.velo.DictMap;
+import io.velo.ShardContext;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
+import io.velo.SlotHub;
+import io.velo.TrainSampleJob;
+import io.velo.TypeMismatchException;
+import io.velo.Utils;
+import io.velo.persist.KeyLoader;
+import io.velo.persist.ReadonlyException;
+import io.velo.reply.AsyncReply;
+import io.velo.reply.BulkReply;
+import io.velo.reply.CommandResult;
+import io.velo.reply.ErrorReply;
+import io.velo.reply.IntegerReply;
+import io.velo.reply.MultiBulkReply;
+import io.velo.reply.NilReply;
+import io.velo.reply.NullArrayReply;
+import io.velo.reply.Reply;
+import io.velo.type.RedisHashKeys;
+import io.velo.type.RedisZSet;
 
 /**
  * Handles Redis commands starting with letter 'Z'.
@@ -378,10 +379,6 @@ public class ZGroup extends BaseCommand {
             }
 
             // reuse zdiff method, need to keep the order, exclude dst key
-//            var dstKeyBytes = data[1];
-//            var dstSlotWithKeyHash = slot(dstKeyBytes, slotNumber);
-//            slotWithKeyHashList.add(dstSlotWithKeyHash);
-
             var numKeysBytes = data[2];
             int numKeys;
             try {
@@ -1380,9 +1377,6 @@ public class ZGroup extends BaseCommand {
         if (dd.length < numKeys + 2) {
             return ErrorReply.SYNTAX;
         }
-
-        // already checked when parse slots
-//        int numKeys = Integer.parseInt(new String(dd[1]));
 
         boolean isAggregateSum = true;
         boolean isAggregateMin = false;

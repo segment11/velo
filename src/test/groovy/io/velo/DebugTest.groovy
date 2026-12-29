@@ -1,8 +1,8 @@
 package io.velo
 
-import spock.lang.Specification
-
 import java.lang.reflect.Modifier
+
+import spock.lang.Specification
 
 class DebugTest extends Specification {
     def 'test all'() {

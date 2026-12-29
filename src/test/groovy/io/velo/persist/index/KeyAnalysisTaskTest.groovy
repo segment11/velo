@@ -1,15 +1,16 @@
 package io.velo.persist.index
 
+import java.time.Duration
+
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
-import io.velo.ConfForGlobal
-import io.velo.persist.Consts
-import io.velo.persist.LocalPersist
 import org.rocksdb.WriteBatch
 import org.rocksdb.WriteOptions
 import spock.lang.Specification
 
-import java.time.Duration
+import io.velo.ConfForGlobal
+import io.velo.persist.Consts
+import io.velo.persist.LocalPersist
 
 class KeyAnalysisTaskTest extends Specification {
     def 'test all'() {

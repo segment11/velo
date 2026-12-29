@@ -1,11 +1,12 @@
 package io.velo.repl.cluster.watch
 
-import io.velo.HostAndPort
+import java.lang.reflect.Modifier
+import java.util.concurrent.TimeUnit
+
 import spock.lang.Specification
 import spock.lang.Timeout
 
-import java.lang.reflect.Modifier
-import java.util.concurrent.TimeUnit
+import io.velo.HostAndPort
 
 class ClusterWatchZkClientTest extends Specification {
     def 'test client and leaderLatch are volatile and hasLeadership does not block on synchronized monitor'() {

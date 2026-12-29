@@ -1,10 +1,10 @@
 package io.velo.repl.cluster;
 
-import org.jetbrains.annotations.NotNull;
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.TreeSet;
+
+import org.jetbrains.annotations.NotNull;
 
 /**
  * Represents multiple slot ranges.

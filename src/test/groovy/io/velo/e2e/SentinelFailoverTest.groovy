@@ -1,9 +1,10 @@
 package io.velo.e2e
 
-import io.velo.test.tools.RedisServer
-import io.velo.test.tools.VeloServer
 import redis.clients.jedis.Jedis
 import spock.lang.Specification
+
+import io.velo.test.tools.RedisServer
+import io.velo.test.tools.VeloServer
 
 /**
  * Black-box auto-failover test driven by a real Redis Sentinel process pool.

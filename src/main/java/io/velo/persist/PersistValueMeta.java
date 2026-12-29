@@ -1,8 +1,9 @@
 package io.velo.persist;
 
 import io.activej.bytebuf.ByteBuf;
-import io.velo.CompressedValue;
 import org.jetbrains.annotations.VisibleForTesting;
+
+import io.velo.CompressedValue;
 
 import static io.velo.CompressedValue.NO_EXPIRE;
 

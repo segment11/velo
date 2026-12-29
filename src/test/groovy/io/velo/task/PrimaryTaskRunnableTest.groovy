@@ -1,12 +1,12 @@
 package io.velo.task
 
-import io.activej.eventloop.Eventloop
-import io.activej.reactor.schedule.ScheduledPriorityQueue
-import spock.lang.Specification
-
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+
+import io.activej.eventloop.Eventloop
+import io.activej.reactor.schedule.ScheduledPriorityQueue
+import spock.lang.Specification
 
 class PrimaryTaskRunnableTest extends Specification {
     def 'test stopped runnable does not execute task callback'() {

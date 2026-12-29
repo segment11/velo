@@ -1,12 +1,13 @@
 package io.velo.decode
 
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.acl.AclUsers
 import io.velo.acl.RCmd
 import io.velo.acl.U
 import io.velo.repl.ReplRequest
 import io.velo.repl.v2.ReplMessageType
-import spock.lang.Specification
 
 class RequestTest extends Specification {
     def 'test all'() {

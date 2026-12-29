@@ -1,16 +1,17 @@
 package io.velo.repl.cluster
 
-import io.velo.ConfForGlobal
-import io.velo.repl.support.ExtendProtocolCommand
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
 import redis.clients.jedis.Jedis
 import redis.clients.jedis.exceptions.JedisDataException
 import redis.clients.jedis.util.JedisClusterCRC16
 import spock.lang.Specification
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+import io.velo.ConfForGlobal
+import io.velo.repl.support.ExtendProtocolCommand
 
 abstract class ClusterxBase extends Specification {
     protected static final String HOST = '127.0.0.1'

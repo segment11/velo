@@ -1,8 +1,8 @@
 package io.velo.type
 
-import spock.lang.Specification
-
 import java.nio.ByteBuffer
+
+import spock.lang.Specification
 
 class RedisZSetTest extends Specification {
     def 'zset'() {

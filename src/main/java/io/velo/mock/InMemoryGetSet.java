@@ -1,10 +1,11 @@
 package io.velo.mock;
 
-import io.velo.CompressedValue;
-import io.velo.persist.OneSlot;
+import java.util.HashMap;
+
 import org.jetbrains.annotations.TestOnly;
 
-import java.util.HashMap;
+import io.velo.CompressedValue;
+import io.velo.persist.OneSlot;
 
 /**
  * In-memory implementation of {@link ByPassGetSet} for testing.

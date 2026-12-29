@@ -1,15 +1,5 @@
 package io.velo;
 
-import com.github.luben.zstd.Zstd;
-import com.github.luben.zstd.ZstdCompressCtx;
-import com.github.luben.zstd.ZstdDecompressCtx;
-import io.velo.persist.Wal;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.TestOnly;
-import org.jetbrains.annotations.VisibleForTesting;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -19,6 +9,17 @@ import java.util.Date;
 import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.atomic.LongAdder;
+
+import com.github.luben.zstd.Zstd;
+import com.github.luben.zstd.ZstdCompressCtx;
+import com.github.luben.zstd.ZstdDecompressCtx;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.TestOnly;
+import org.jetbrains.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import io.velo.persist.Wal;
 
 /**
  * Represents a dictionary used for compression and decompression with Zstd.
@@ -225,12 +226,6 @@ public class Dict implements Serializable {
         }
     }
 
-    /**
-     * Compresses a byte array.
-     *
-     * @param src the source byte array to compress
-     * @return the compressed byte array
-     */
     /**
      * Resolves the slot worker index of the calling thread from its bound {@link ShardOwner}.
      *

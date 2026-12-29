@@ -1,8 +1,9 @@
 package io.velo.persist
 
+import spock.lang.Specification
+
 import io.velo.ConfForSlot
 import io.velo.SnowFlake
-import spock.lang.Specification
 
 class ChunkTest extends Specification {
     static Chunk prepareOne(short slot, boolean withKeyLoader = false) {

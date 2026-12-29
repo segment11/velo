@@ -1,7 +1,8 @@
 package io.velo.command
 
-import io.velo.persist.ScanCursor
 import spock.lang.Specification
+
+import io.velo.persist.ScanCursor
 
 class ScanCursorTest extends Specification {
     def 'test base'() {

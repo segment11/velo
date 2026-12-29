@@ -1,6 +1,10 @@
 package io.velo.command
 
+import java.time.Duration
+
 import io.activej.eventloop.Eventloop
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.SocketInspector
 import io.velo.SocketInspectorTest
@@ -12,9 +16,6 @@ import io.velo.reply.IntegerReply
 import io.velo.reply.MultiBulkReply
 import io.velo.reply.MultiFrameReply
 import io.velo.reply.NilReply
-import spock.lang.Specification
-
-import java.time.Duration
 
 class UGroupTest extends Specification {
     def _UGroup = new UGroup(null, null, null)

@@ -1,8 +1,8 @@
 package io.velo
 
-import spock.lang.Specification
-
 import java.util.concurrent.atomic.AtomicReference
+
+import spock.lang.Specification
 
 class ShardOwnerTest extends Specification {
 

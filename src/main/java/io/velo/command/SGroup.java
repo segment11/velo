@@ -1,20 +1,33 @@
 package io.velo.command;
 
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
+import org.jetbrains.annotations.VisibleForTesting;
+
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.ConfForSlot;
 import io.velo.Dict;
 import io.velo.DictMap;
-import io.velo.SnowFlake;
-import io.velo.SocketInspector;
-import io.velo.TrainSampleJob;
 import io.velo.ShardContext;
 import io.velo.ShardOpts;
 import io.velo.ShardStorage;
 import io.velo.SlotHub;
+import io.velo.SnowFlake;
+import io.velo.SocketInspector;
+import io.velo.TrainSampleJob;
 import io.velo.Utils;
 import io.velo.VeloUserDataInSocket;
 import io.velo.persist.KeyLoader;
@@ -36,18 +49,6 @@ import io.velo.type.RedisBitSet;
 import io.velo.type.RedisHashKeys;
 import io.velo.type.RedisList;
 import io.velo.type.RedisZSet;
-import org.jetbrains.annotations.VisibleForTesting;
-
-import java.nio.ByteBuffer;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.List;
-import java.util.Set;
-import java.util.TreeSet;
-import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 import static io.velo.CompressedValue.NO_EXPIRE;
 
@@ -940,7 +941,6 @@ public class SGroup extends BaseCommand {
             } else if (isExAt) {
                 exAt = value;
             } else {
-//            } else if (isPxAt) {
                 pxAt = value;
             }
 

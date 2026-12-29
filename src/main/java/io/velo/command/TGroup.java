@@ -1,6 +1,12 @@
 package io.velo.command;
 
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Set;
+
 import io.activej.net.socket.tcp.ITcpSocket;
+import org.jetbrains.annotations.VisibleForTesting;
+
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.persist.Wal;
@@ -10,11 +16,6 @@ import io.velo.reply.IntegerReply;
 import io.velo.reply.MultiBulkReply;
 import io.velo.reply.Reply;
 import io.velo.type.RedisHashKeys;
-import org.jetbrains.annotations.VisibleForTesting;
-
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Set;
 
 /**
  * Handles Redis commands starting with letter 'T'.

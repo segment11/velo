@@ -1,8 +1,14 @@
 package io.velo.command;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Set;
+import java.util.stream.Collectors;
+
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
+
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.ShardOpts;
@@ -17,11 +23,6 @@ import io.velo.reply.CommandResult;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.IntegerReply;
 import io.velo.reply.Reply;
-
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * Handles Redis commands starting with letter 'E'.

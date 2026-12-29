@@ -1,16 +1,17 @@
 package io.velo.repl.cluster
 
-import io.velo.ConfForGlobal
-import io.velo.persist.Consts
-import io.velo.persist.LocalPersist
-import io.velo.persist.LocalPersistTest
-import spock.lang.Specification
-
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+
+import spock.lang.Specification
+
+import io.velo.ConfForGlobal
+import io.velo.persist.Consts
+import io.velo.persist.LocalPersist
+import io.velo.persist.LocalPersistTest
 
 class MultiShardTest extends Specification {
     def 'test shard lookup by slot'() {

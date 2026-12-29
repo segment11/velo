@@ -1,6 +1,10 @@
 package io.velo
 
+import java.util.concurrent.TimeUnit
+
 import io.activej.net.socket.tcp.ITcpSocket
+import spock.lang.Specification
+
 import io.velo.command.BlockingList
 import io.velo.decode.Request
 import io.velo.persist.LocalPersist
@@ -10,9 +14,6 @@ import io.velo.reply.ErrorReply
 import io.velo.reply.IntegerReply
 import io.velo.reply.MultiBulkReply
 import io.velo.reply.Reply
-import spock.lang.Specification
-
-import java.util.concurrent.TimeUnit
 
 /**
  * Phase 1 exit criterion: every historical cross-thread bug class throws {@link OwnershipViolationException}

@@ -1,5 +1,9 @@
 package io.velo.perf;
 
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.HashMap;
+
 import io.activej.async.callback.AsyncComputation;
 import io.activej.bytebuf.ByteBuf;
 import io.activej.config.Config;
@@ -26,6 +30,7 @@ import io.activej.worker.WorkerPoolModule;
 import io.activej.worker.WorkerPools;
 import io.activej.worker.annotation.Worker;
 import io.activej.worker.annotation.WorkerId;
+
 import io.velo.BaseCommand;
 import io.velo.decode.Request;
 import io.velo.decode.RequestDecoder;
@@ -34,10 +39,6 @@ import io.velo.reply.BulkReply;
 import io.velo.reply.NilReply;
 import io.velo.reply.OKReply;
 import io.velo.reply.PongReply;
-
-import java.net.InetSocketAddress;
-import java.util.ArrayList;
-import java.util.HashMap;
 
 import static io.activej.config.Config.ofClassPathProperties;
 import static io.activej.config.Config.ofSystemProperties;

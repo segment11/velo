@@ -1,10 +1,11 @@
 package io.velo.type
 
-import io.velo.Dict
-import spock.lang.Specification
-
 import java.lang.reflect.Modifier
 import java.nio.ByteBuffer
+
+import spock.lang.Specification
+
+import io.velo.Dict
 
 class TypeValueCodecTest extends Specification {
     def 'runtime-mutable static type limits are volatile'() {

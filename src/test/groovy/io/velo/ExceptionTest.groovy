@@ -1,11 +1,12 @@
 package io.velo
 
 
+import spock.lang.Specification
+
 import io.velo.persist.BucketFullException
 import io.velo.persist.CannotReadException
 import io.velo.persist.ReadonlyException
 import io.velo.persist.SegmentOverflowException
-import spock.lang.Specification
 
 class ExceptionTest extends Specification {
     // just for coverage

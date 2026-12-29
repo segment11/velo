@@ -1,12 +1,13 @@
 package io.velo.persist
 
-import io.velo.CompressedValue
-import io.velo.KeyHash
-import io.velo.SnowFlake
+import java.nio.ByteBuffer
+
 import org.jetbrains.annotations.NotNull
 import spock.lang.Specification
 
-import java.nio.ByteBuffer
+import io.velo.CompressedValue
+import io.velo.KeyHash
+import io.velo.SnowFlake
 
 class KeyBucketTest extends Specification {
     final short slot = 0

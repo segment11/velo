@@ -1,10 +1,10 @@
 package io.velo.persist
 
 
+import java.util.function.Function
+
 import io.velo.CompressedValue
 import io.velo.KeyHash
-
-import java.util.function.Function
 
 class Mock {
     static List<String> prepareTargetBucketIndexKeyList(int n, int bucketIndex = 0) {

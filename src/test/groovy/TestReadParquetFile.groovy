@@ -1,5 +1,4 @@
 import com.fasterxml.jackson.databind.ObjectMapper
-import io.velo.ingest.ParquetGroupToValue
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.example.data.Group
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
@@ -8,6 +7,8 @@ import org.apache.parquet.hadoop.ParquetReader
 import org.apache.parquet.hadoop.example.ExampleParquetWriter
 import org.apache.parquet.hadoop.example.GroupReadSupport
 import org.apache.parquet.schema.MessageTypeParser
+
+import io.velo.ingest.ParquetGroupToValue
 
 def schemaString = '''
     message example {

@@ -1,28 +1,23 @@
 package io.velo.command
 
-import io.activej.eventloop.Eventloop
+import java.nio.file.Paths
+
 import io.activej.config.Config
+import org.apache.commons.codec.digest.DigestUtils
+import spock.lang.Specification
+
 import io.velo.*
+import io.velo.BaseCommand
+import io.velo.MultiWorkerTestHarness
 import io.velo.acl.AclUsers
 import io.velo.acl.RCmd
 import io.velo.acl.RKey
 import io.velo.acl.U
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.Consts
-import io.velo.MultiWorkerTestHarness
-import io.velo.BaseCommand
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
-import io.velo.persist.DynConfig
-import io.velo.repl.v2.SeqBinlog
-import io.velo.repl.v2.SeqBinlogRecord
 import io.velo.reply.*
-import org.apache.commons.codec.digest.DigestUtils
-import spock.lang.Specification
-
-import java.nio.file.Files
-import java.nio.file.Paths
-import java.util.concurrent.atomic.AtomicInteger
 
 class AGroupTest extends Specification {
     def _AGroup = new AGroup(null, null, null)

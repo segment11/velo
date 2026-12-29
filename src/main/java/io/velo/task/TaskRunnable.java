@@ -1,13 +1,14 @@
 package io.velo.task;
 
+import java.util.concurrent.CopyOnWriteArrayList;
+
 import io.activej.eventloop.Eventloop;
-import io.velo.RequestHandler;
-import io.velo.persist.OneSlot;
 import org.jetbrains.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.concurrent.CopyOnWriteArrayList;
+import io.velo.RequestHandler;
+import io.velo.persist.OneSlot;
 
 /**
  * Runnable task for slot workers that processes slots in a loop.

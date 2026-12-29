@@ -1,8 +1,9 @@
 package io.velo.reply;
 
 import io.activej.bytebuf.ByteBuf;
-import io.velo.Slice;
 import org.jetbrains.annotations.TestOnly;
+
+import io.velo.Slice;
 
 /**
  * Multi-bulk reply in RESP format for arrays of values.

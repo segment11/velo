@@ -1,21 +1,32 @@
 package io.velo.command;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.reactor.Reactor;
 import io.netty.buffer.Unpooled;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.VisibleForTesting;
+
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.ConfForGlobal;
 import io.velo.ConfForSlot;
 import io.velo.Debug;
 import io.velo.HostAndPort;
-import io.velo.SocketInspector;
-import io.velo.SlotHub;
 import io.velo.ShardContext;
 import io.velo.ShardOpts;
 import io.velo.ShardStorage;
-import io.velo.decode.Request;
+import io.velo.SlotHub;
+import io.velo.SocketInspector;
 import io.velo.Utils;
+import io.velo.decode.Request;
 import io.velo.persist.OneSlot;
 import io.velo.persist.ReadonlyException;
 import io.velo.persist.Wal;
@@ -35,16 +46,6 @@ import io.velo.type.RedisHH;
 import io.velo.type.RedisHashKeys;
 import io.velo.type.RedisList;
 import io.velo.type.RedisZSet;
-import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.VisibleForTesting;
-
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Random;
-import java.util.Set;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Consumer;
 
 /**
  * Handles Redis commands starting with letter 'R'.
@@ -594,7 +595,6 @@ public class RGroup extends BaseCommand {
 
         var slotWithKeyHash = slotWithKeyHashListParsed.getFirst();
         // check if key exists, redis checks the busy key before the ttl
-//        replace = true;
         if (!replace) {
             // only the existence of the key matters here, do not read the value
             if (exists(slotWithKeyHash)) {

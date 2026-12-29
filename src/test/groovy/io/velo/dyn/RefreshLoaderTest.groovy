@@ -1,13 +1,14 @@
 package io.velo.dyn
 
-import io.velo.Utils
-import spock.lang.Specification
-
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+
+import spock.lang.Specification
+
+import io.velo.Utils
 
 class RefreshLoaderTest extends Specification {
     def 'concurrent getScriptText does not throw ConcurrentModificationException'() {

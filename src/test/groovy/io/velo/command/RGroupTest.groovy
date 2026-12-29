@@ -1,13 +1,24 @@
 package io.velo.command
 
-import io.velo.ShardOwner
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
 import io.activej.eventloop.Eventloop
+import spock.lang.Specification
+
 import io.velo.*
+import io.velo.ConfForSlot
+import io.velo.ShardOwner
 import io.velo.decode.Request
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.*
 import io.velo.rdb.RDBParser
-import io.velo.ConfForSlot
 import io.velo.repl.v2.DownstreamRegistry
 import io.velo.repl.v2.ReplPayloads
 import io.velo.repl.v2.RoleController
@@ -18,16 +29,6 @@ import io.velo.type.RedisHH
 import io.velo.type.RedisHashKeys
 import io.velo.type.RedisList
 import io.velo.type.RedisZSet
-import spock.lang.Specification
-
-import java.time.Duration
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 class RGroupTest extends Specification {
     final short slot = 0

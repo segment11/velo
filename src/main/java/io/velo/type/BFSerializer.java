@@ -1,12 +1,12 @@
 package io.velo.type;
 
-import com.google.common.hash.BloomFilter;
-import com.google.common.hash.Funnels;
-
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+
+import com.google.common.hash.BloomFilter;
+import com.google.common.hash.Funnels;
 
 import static com.google.common.hash.BloomFilter.readFrom;
 

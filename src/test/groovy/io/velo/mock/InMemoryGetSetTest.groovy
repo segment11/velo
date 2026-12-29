@@ -1,7 +1,8 @@
 package io.velo.mock
 
-import io.velo.persist.Mock
 import spock.lang.Specification
+
+import io.velo.persist.Mock
 
 class InMemoryGetSetTest extends Specification {
     def 'test set and get'() {

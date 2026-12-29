@@ -1,5 +1,7 @@
 package io.velo.command
 
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.MultiWorkerServer
 import io.velo.SocketInspector
@@ -7,7 +9,6 @@ import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.reply.*
-import spock.lang.Specification
 
 class ConfigCommandTest extends Specification {
     def _ConfigCommand = new ConfigCommand()

@@ -1,14 +1,15 @@
 package io.velo.decode;
 
+import java.util.ArrayList;
+
 import io.activej.bytebuf.ByteBufs;
 import io.activej.common.exception.MalformedDataException;
 import io.activej.csp.binary.decoder.ByteBufsDecoder;
-import io.velo.repl.Repl;
-import io.velo.repl.ReplRequest;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.VisibleForTesting;
 
-import java.util.ArrayList;
+import io.velo.repl.Repl;
+import io.velo.repl.ReplRequest;
 
 /**
  * Decoder for incoming Velo replication protocol requests.

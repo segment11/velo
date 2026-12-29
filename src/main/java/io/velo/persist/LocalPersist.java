@@ -1,39 +1,5 @@
 package io.velo.persist;
 
-import io.velo.ShardServices;
-import io.velo.SlotHub;
-import com.kenai.jffi.PageManager;
-import io.activej.config.Config;
-import io.activej.eventloop.Eventloop;
-import io.activej.promise.Promise;
-import io.activej.promise.Promises;
-import io.activej.promise.SettablePromise;
-import io.velo.ConfForGlobal;
-import io.velo.ConfVolumeDirsForSlot;
-import io.velo.NeedCleanUp;
-import io.velo.RequestHandler;
-import io.velo.ConfForSlot;
-import io.velo.ShardOwner;
-import io.velo.SnowFlake;
-import io.velo.SocketInspector;
-import io.velo.persist.index.IndexHandlerPool;
-import io.velo.repl.RoleTransitionState;
-import io.velo.Utils;
-import io.velo.repl.cluster.MultiShard;
-import io.velo.repl.cluster.SlotRange;
-import io.velo.repl.cluster.TopologyService;
-import io.velo.repl.v2.LocalPersistSlotRoleOperations;
-import io.velo.repl.v2.ReplFlowMonitor;
-import io.velo.repl.v2.RoleController;
-import io.velo.reply.AsyncReply;
-import io.velo.reply.Reply;
-import io.velo.task.TaskRunnable;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.TestOnly;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -41,7 +7,36 @@ import java.util.List;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.function.Function;
+
+import com.kenai.jffi.PageManager;
+import io.activej.config.Config;
+import io.activej.eventloop.Eventloop;
+import io.activej.promise.Promises;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import io.velo.ConfForGlobal;
+import io.velo.ConfForSlot;
+import io.velo.ConfVolumeDirsForSlot;
+import io.velo.NeedCleanUp;
+import io.velo.RequestHandler;
+import io.velo.ShardOwner;
+import io.velo.ShardServices;
+import io.velo.SlotHub;
+import io.velo.SnowFlake;
+import io.velo.SocketInspector;
+import io.velo.persist.index.IndexHandlerPool;
+import io.velo.repl.RoleTransitionState;
+import io.velo.repl.cluster.MultiShard;
+import io.velo.repl.cluster.SlotRange;
+import io.velo.repl.cluster.TopologyService;
+import io.velo.repl.v2.LocalPersistSlotRoleOperations;
+import io.velo.repl.v2.ReplFlowMonitor;
+import io.velo.repl.v2.RoleController;
+import io.velo.task.TaskRunnable;
 
 import static io.activej.config.converter.ConfigConverters.ofBoolean;
 

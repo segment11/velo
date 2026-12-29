@@ -1,15 +1,16 @@
 package io.velo.type;
 
-import io.velo.Dict;
-import io.velo.persist.Wal;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.VisibleForTesting;
-
 import java.nio.ByteBuffer;
 import java.util.NavigableMap;
 import java.util.NavigableSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
+
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.VisibleForTesting;
+
+import io.velo.Dict;
+import io.velo.persist.Wal;
 
 /**
  * Sorted set with Zstd compression support.

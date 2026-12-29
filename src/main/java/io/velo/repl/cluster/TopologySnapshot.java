@@ -1,9 +1,9 @@
 package io.velo.repl.cluster;
 
+import java.util.List;
+
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-
-import java.util.List;
 
 /**
  * The immutable, published cluster topology. Readers on any thread take a {@code TopologySnapshot} via

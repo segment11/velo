@@ -1,6 +1,16 @@
 package io.velo.command;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
+
 import io.activej.net.socket.tcp.ITcpSocket;
+import org.apache.commons.io.FileUtils;
+
 import io.velo.BaseCommand;
 import io.velo.ShardServices;
 import io.velo.SlotHub;
@@ -24,15 +34,6 @@ import io.velo.reply.MultiBulkReply;
 import io.velo.reply.NilReply;
 import io.velo.reply.OKReply;
 import io.velo.reply.Reply;
-import org.apache.commons.io.FileUtils;
-
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Paths;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-import java.util.Set;
 
 import static java.util.stream.Collectors.toSet;
 

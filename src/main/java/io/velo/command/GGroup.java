@@ -1,14 +1,24 @@
 package io.velo.command;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Set;
+
 import io.activej.net.socket.tcp.ITcpSocket;
+import org.jetbrains.annotations.VisibleForTesting;
+
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
-import io.velo.TypeMismatchException;
 import io.velo.DictMap;
 import io.velo.ShardContext;
 import io.velo.ShardOpts;
 import io.velo.ShardStorage;
 import io.velo.SlotHub;
+import io.velo.TypeMismatchException;
 import io.velo.Utils;
 import io.velo.reply.AsyncReply;
 import io.velo.reply.BulkReply;
@@ -21,15 +31,6 @@ import io.velo.reply.Reply;
 import io.velo.type.RedisBitSet;
 import io.velo.type.RedisGeo;
 import io.velo.type.RedisZSet;
-import org.jetbrains.annotations.VisibleForTesting;
-
-import java.math.BigDecimal;
-import java.math.RoundingMode;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Comparator;
-import java.util.List;
-import java.util.Set;
 
 import static io.velo.CompressedValue.NO_EXPIRE;
 
@@ -441,9 +442,6 @@ public class GGroup extends BaseCommand {
         if (!startEnd.valid()) {
             return BLANK_REPLY;
         }
-
-        // use utf-8 ? or use bytes
-//        var value = new String(valueBytes);
 
         var subBytes = new byte[startEnd.end() - startEnd.start() + 1];
         System.arraycopy(valueBytes, startEnd.start(), subBytes, 0, subBytes.length);

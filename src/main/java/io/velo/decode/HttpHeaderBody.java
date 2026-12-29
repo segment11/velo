@@ -1,11 +1,11 @@
 package io.velo.decode;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import org.jetbrains.annotations.VisibleForTesting;
-
-import java.util.HashMap;
-import java.util.Map;
 
 /**
  * HTTP header and body parser for incoming requests.

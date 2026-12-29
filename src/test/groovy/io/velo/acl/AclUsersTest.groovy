@@ -1,15 +1,15 @@
 package io.velo.acl
 
+import java.nio.file.Paths
+import java.time.Duration
+import java.util.concurrent.atomic.AtomicBoolean
+
 import io.activej.async.callback.AsyncComputation
 import io.activej.common.function.SupplierEx
 import io.activej.eventloop.Eventloop
-import io.velo.ValkeyRawConfSupport
 import spock.lang.Specification
 
-import java.nio.file.Paths
-import java.time.Duration
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
+import io.velo.ValkeyRawConfSupport
 
 class AclUsersTest extends Specification {
     def 'test all'() {

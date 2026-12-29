@@ -1,7 +1,11 @@
 package io.velo
 
+import java.time.Duration
+
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
+import spock.lang.Specification
+
 import io.velo.acl.AclUsers
 import io.velo.acl.U
 import io.velo.command.AGroup
@@ -20,10 +24,6 @@ import io.velo.reply.ErrorReply
 import io.velo.reply.MultiBulkReply
 import io.velo.reply.NilReply
 import io.velo.reply.OKReply
-import spock.lang.Specification
-
-import java.nio.ByteBuffer
-import java.time.Duration
 
 class RequestHandlerTest extends Specification {
     final short slot = 0

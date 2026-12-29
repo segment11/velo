@@ -1,7 +1,8 @@
 package io.velo.persist
 
-import io.velo.ConfForSlot
 import spock.lang.Specification
+
+import io.velo.ConfForSlot
 
 class ChunkFdReadWriteTest extends Specification {
     def 'test write and read'() {

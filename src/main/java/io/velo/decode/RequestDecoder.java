@@ -1,21 +1,22 @@
 package io.velo.decode;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Map;
+
 import io.activej.bytebuf.ByteBufs;
 import io.activej.common.exception.MalformedDataException;
 import io.activej.csp.binary.decoder.ByteBufsDecoder;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
-import io.velo.repl.Repl;
-import io.velo.repl.ReplRequest;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.net.URLDecoder;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Map;
-import java.nio.charset.StandardCharsets;
+import io.velo.repl.Repl;
+import io.velo.repl.ReplRequest;
 
 /**
  * Decoder for incoming requests supporting both HTTP and RESP protocols.
@@ -183,8 +184,6 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
                 if (replRequest == null) {
                     return null;
                 }
-                // slave send repl request is always small
-//                assert replRequest.isFullyRead();
                 // wait for next time
                 if (!replRequest.isFullyRead()) {
                     log.warn("Repl request not fully read, left to read={}, repl type={}", replRequest.leftToRead(), replRequest.getType());

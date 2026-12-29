@@ -1,12 +1,13 @@
 package io.velo.persist
 
+import org.jetbrains.annotations.NotNull
+import org.jetbrains.annotations.Nullable
+import spock.lang.Specification
+
 import io.velo.CompressedValue
 import io.velo.ConfForSlot
 import io.velo.KeyHash
 import io.velo.SnowFlake
-import org.jetbrains.annotations.NotNull
-import org.jetbrains.annotations.Nullable
-import spock.lang.Specification
 
 class ChunkWalGroupRebuildTest extends Specification {
     final short slot = 0

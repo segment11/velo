@@ -1,8 +1,9 @@
 package io.velo.command
 
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.reply.ErrorReply
-import spock.lang.Specification
 
 class JGroupTest extends Specification {
     def _JGroup = new JGroup(null, null, null)

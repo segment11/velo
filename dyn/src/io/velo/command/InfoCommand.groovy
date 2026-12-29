@@ -1,13 +1,19 @@
 package io.velo.command
 
+import java.lang.management.ManagementFactory
+import java.lang.management.MemoryUsage
+
 import groovy.transform.CompileStatic
+import org.apache.lucene.util.RamUsageEstimator
+import oshi.SystemInfo
+
 import io.velo.BaseCommand
-import io.velo.ShardContext
-import io.velo.ShardFn
-import io.velo.SlotHub
 import io.velo.ConfForGlobal
 import io.velo.HostAndPort
 import io.velo.MultiWorkerServer
+import io.velo.ShardContext
+import io.velo.ShardFn
+import io.velo.SlotHub
 import io.velo.monitor.RuntimeCpuCollector
 import io.velo.persist.OneSlot
 import io.velo.repl.v2.DownstreamSession
@@ -16,11 +22,6 @@ import io.velo.repl.v2.UpstreamSession
 import io.velo.reply.AsyncReply
 import io.velo.reply.BulkReply
 import io.velo.reply.CommandResult
-import org.apache.lucene.util.RamUsageEstimator
-import oshi.SystemInfo
-
-import java.lang.management.ManagementFactory
-import java.lang.management.MemoryUsage
 
 /**
  * Implements the INFO command, returning server statistics and runtime information sections.

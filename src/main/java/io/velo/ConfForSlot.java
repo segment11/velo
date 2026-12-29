@@ -1,10 +1,10 @@
 package io.velo;
 
-import io.velo.persist.KeyBucket;
-import io.velo.persist.Wal;
-
 import java.util.Arrays;
 import java.util.List;
+
+import io.velo.persist.KeyBucket;
+import io.velo.persist.Wal;
 
 import static io.velo.persist.LocalPersist.PAGE_SIZE;
 

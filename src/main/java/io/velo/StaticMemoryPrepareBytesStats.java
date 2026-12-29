@@ -1,8 +1,8 @@
 package io.velo;
 
-import org.jetbrains.annotations.VisibleForTesting;
-
 import java.util.ArrayList;
+
+import org.jetbrains.annotations.VisibleForTesting;
 
 /**
  * Manages and tracks static memory requirements for different types of memory usage.

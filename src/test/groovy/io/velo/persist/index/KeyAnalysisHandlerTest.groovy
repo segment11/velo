@@ -1,16 +1,17 @@
 package io.velo.persist.index
 
-import io.activej.config.Config
-import io.activej.eventloop.Eventloop
-import io.activej.reactor.schedule.ScheduledPriorityQueue
-import io.velo.ConfForGlobal
-import io.velo.persist.Consts
-import spock.lang.Specification
-
 import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+
+import io.activej.config.Config
+import io.activej.eventloop.Eventloop
+import io.activej.reactor.schedule.ScheduledPriorityQueue
+import spock.lang.Specification
+
+import io.velo.ConfForGlobal
+import io.velo.persist.Consts
 
 class KeyAnalysisHandlerTest extends Specification {
     def 'test cleanUp unregisters metrics collector'() {

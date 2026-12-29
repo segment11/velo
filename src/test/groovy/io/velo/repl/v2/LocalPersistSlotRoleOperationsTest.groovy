@@ -1,18 +1,19 @@
 package io.velo.repl.v2
 
-import io.activej.eventloop.Eventloop
-import io.velo.HostAndPort
-import io.velo.persist.Consts
-import io.velo.persist.LocalPersist
-import io.velo.persist.LocalPersistTest
-import io.velo.repl.RoleTransitionState
-import spock.lang.Specification
-
 import java.io.IOException
 import java.io.UncheckedIOException
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+
+import io.activej.eventloop.Eventloop
+import spock.lang.Specification
+
+import io.velo.HostAndPort
+import io.velo.persist.Consts
+import io.velo.persist.LocalPersist
+import io.velo.persist.LocalPersistTest
+import io.velo.repl.RoleTransitionState
 
 class LocalPersistSlotRoleOperationsTest extends Specification {
     final short slot0 = 0

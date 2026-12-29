@@ -1,17 +1,18 @@
 package io.velo.repl.cluster.watch
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+import spock.lang.Specification
+
 import io.velo.ConfForGlobal
 import io.velo.HostAndPort
 import io.velo.persist.Consts
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
 import io.velo.repl.support.JedisPoolHolder
-import spock.lang.Specification
-
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 class FailoverManagerTest extends Specification {
     def setupSpec() {

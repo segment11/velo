@@ -4,8 +4,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 
-import io.velo.KeyHash;
 import org.jetbrains.annotations.NotNull;
+
+import io.velo.KeyHash;
 
 /**
  * Rebuilds one WAL group's key-bucket index from chunk segments.

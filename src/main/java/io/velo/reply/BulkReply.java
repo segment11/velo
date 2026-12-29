@@ -1,11 +1,11 @@
 package io.velo.reply;
 
+import java.util.Arrays;
+import java.util.Objects;
+
 import io.activej.bytebuf.ByteBuf;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.TestOnly;
-
-import java.util.Arrays;
-import java.util.Objects;
 
 /**
  * Bulk reply in Redis protocol for binary-safe data.

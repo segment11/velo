@@ -1,10 +1,10 @@
 package io.velo
 
+import java.nio.ByteBuffer
+
 import io.activej.bytebuf.ByteBuf
 import io.netty.buffer.Unpooled
 import spock.lang.Specification
-
-import java.nio.ByteBuffer
 
 class CompressedValueTest extends Specification {
 

@@ -1,8 +1,9 @@
 package io.velo.repl
 
 import io.netty.buffer.Unpooled
-import io.velo.repl.v2.ReplMessageType
 import spock.lang.Specification
+
+import io.velo.repl.v2.ReplMessageType
 
 class ReplRequestTest extends Specification {
     final short slot = 0

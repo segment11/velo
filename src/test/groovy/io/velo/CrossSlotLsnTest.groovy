@@ -1,9 +1,10 @@
 package io.velo
 
+import spock.lang.Specification
+
 import io.velo.command.SGroup
 import io.velo.persist.LocalPersist
 import io.velo.type.RedisHashKeys
-import spock.lang.Specification
 
 /**
  * A cross-slot write through a {@code save*} {@code ShardContext} overload must <b>return</b> the

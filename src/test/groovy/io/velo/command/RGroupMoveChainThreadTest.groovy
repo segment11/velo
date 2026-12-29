@@ -4,14 +4,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.CompressedValue
 import io.velo.Dict
-import io.velo.type.RedisList
 import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.reply.AsyncReply
-import spock.lang.Specification
+import io.velo.type.RedisList
 
 /**
  * The RGroup move chain must keep each hop's continuation on the loop that executed the previous

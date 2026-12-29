@@ -1,25 +1,35 @@
 package io.velo.command
 
+import java.util.concurrent.CompletionException
+
 import com.fasterxml.jackson.databind.ObjectMapper
 import groovy.transform.CompileStatic
 import groovy.transform.TupleConstructor
 import io.activej.config.Config
 import io.activej.promise.Promise
 import io.activej.promise.Promises
+import org.apache.commons.io.FileUtils
+import org.apache.hadoop.fs.Path
+import org.apache.parquet.example.data.Group
+import org.apache.parquet.hadoop.ParquetReader
+import org.apache.parquet.hadoop.example.GroupReadSupport
+import org.apache.parquet.schema.MessageTypeParser
+import org.jetbrains.annotations.VisibleForTesting
+import org.slf4j.LoggerFactory
+
 import io.velo.BaseCommand
-import io.velo.ShardContext
-import io.velo.ShardFn
-import io.velo.SlotHub
 import io.velo.CompressedValue
 import io.velo.ConfForGlobal
 import io.velo.ConfForSlot
 import io.velo.Debug
+import io.velo.ShardContext
+import io.velo.ShardFn
+import io.velo.SlotHub
 import io.velo.TrainSampleJob
 import io.velo.Utils
 import io.velo.ingest.ParquetGroupToValue
 import io.velo.persist.Chunk
 import io.velo.persist.ChunkWalGroupRebuilder
-import io.velo.persist.LocalPersist
 import io.velo.persist.OneSlot
 import io.velo.persist.Wal
 import io.velo.repl.cluster.MigrationState
@@ -39,16 +49,6 @@ import io.velo.type.RedisHH
 import io.velo.type.RedisHashKeys
 import io.velo.type.RedisList
 import io.velo.type.RedisZSet
-import org.apache.commons.io.FileUtils
-import org.apache.hadoop.fs.Path
-import org.apache.parquet.example.data.Group
-import org.apache.parquet.hadoop.ParquetReader
-import org.apache.parquet.hadoop.example.GroupReadSupport
-import org.apache.parquet.schema.MessageTypeParser
-import org.jetbrains.annotations.VisibleForTesting
-import org.slf4j.LoggerFactory
-
-import java.util.concurrent.CompletionException
 
 import static io.velo.TrainSampleJob.MIN_TRAIN_SAMPLE_SIZE
 
@@ -606,7 +606,6 @@ class ManageCommand extends BaseCommand {
         }
 
         def innerSlot = slotWithKeyHashListParsed.first.slot()
-//        def innerSlot = MultiShard.asInnerSlotByToClientSlot(toClientSlot)
 
         // run on the first initialized slot's worker (do not assume slot 0 exists in cluster mode,
         // where this node may own only a higher slot range); fall back to the target slot itself
@@ -758,13 +757,6 @@ class ManageCommand extends BaseCommand {
         log.warn 'Train new dict result, sample value count={}, dict count={}', data.length - 4, trainSampleCacheDict.size()
         // will overwrite same key prefix dict exists
         dictMap.putDict(keyPrefixOrSuffixGiven, onlyOneDict)
-
-//            def oldDict = dictMap.putDict(keyPrefixOrSuffixGiven, onlyOneDict)
-//            if (oldDict != null) {
-//                // keep old dict in persist, because may be used by other worker
-//                // when start server, early dict will be overwritten by new dict with same key prefix, need not persist again?
-//                dictMap.putDict(keyPrefixOrSuffixGiven + '_' + new Random().nextInt(10000), oldDict)
-//            }
 
         // show compress ratio use dict just trained
         long totalBytes = 0

@@ -57,9 +57,6 @@ public class SnowFlake {
     private final static long DATACENTER_LEFT = SEQUENCE_BIT + MACHINE_BIT;
 
     /**
-     * Left shift bits for timestamp.
-     */
-    /**
      * Left shift bits for the timestamp, also the count of the low sequence / datacenter / machine bits.
      */
     public final static long TIMESTAMP_LEFT = DATACENTER_LEFT + DATACENTER_BIT;

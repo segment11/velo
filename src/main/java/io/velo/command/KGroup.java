@@ -1,8 +1,13 @@
 package io.velo.command;
 
+import java.util.ArrayList;
+import java.util.Set;
+
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
+import org.jetbrains.annotations.VisibleForTesting;
+
 import io.velo.BaseCommand;
 import io.velo.ConfForGlobal;
 import io.velo.ShardServices;
@@ -17,10 +22,6 @@ import io.velo.reply.CommandResult;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.MultiBulkReply;
 import io.velo.reply.Reply;
-import org.jetbrains.annotations.VisibleForTesting;
-
-import java.util.ArrayList;
-import java.util.Set;
 
 /**
  * Handles Redis commands starting with letter 'K'.

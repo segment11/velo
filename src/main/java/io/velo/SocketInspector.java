@@ -1,22 +1,5 @@
 package io.velo;
 
-import io.activej.reactor.Reactor;
-import io.activej.bytebuf.ByteBuf;
-import io.activej.eventloop.Eventloop;
-import io.activej.net.socket.tcp.ITcpSocket;
-import io.activej.net.socket.tcp.TcpSocket;
-import io.velo.command.BlockingList;
-import io.velo.command.BlockingZSet;
-import io.velo.ShardServices;
-import io.velo.SlotHub;
-import io.velo.persist.LocalPersist;
-import io.velo.reply.Reply;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.TestOnly;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.FileSystems;
@@ -26,6 +9,24 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+
+import io.activej.bytebuf.ByteBuf;
+import io.activej.eventloop.Eventloop;
+import io.activej.net.socket.tcp.ITcpSocket;
+import io.activej.net.socket.tcp.TcpSocket;
+import io.activej.reactor.Reactor;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import io.velo.ShardServices;
+import io.velo.SlotHub;
+import io.velo.command.BlockingList;
+import io.velo.command.BlockingZSet;
+import io.velo.persist.LocalPersist;
+import io.velo.reply.Reply;
 
 /**
  * Inspects and manages TCP sockets for a Velo server.

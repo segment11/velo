@@ -1,12 +1,12 @@
 package io.velo.repl.v2
 
-import spock.lang.Specification
-
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.function.LongSupplier
+
+import spock.lang.Specification
 
 class ReplFlowMonitorTest extends Specification {
 

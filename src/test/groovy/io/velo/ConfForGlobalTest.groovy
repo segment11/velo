@@ -1,7 +1,8 @@
 package io.velo
 
-import io.velo.acl.AclUsers
 import spock.lang.Specification
+
+import io.velo.acl.AclUsers
 
 class ConfForGlobalTest extends Specification {
     // only for coverage

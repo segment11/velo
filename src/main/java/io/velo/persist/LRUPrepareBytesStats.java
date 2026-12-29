@@ -1,8 +1,8 @@
 package io.velo.persist;
 
-import org.jetbrains.annotations.NotNull;
-
 import java.util.concurrent.CopyOnWriteArrayList;
+
+import org.jetbrains.annotations.NotNull;
 
 /**
  * Tracks memory usage statistics for LRU cache data structures.

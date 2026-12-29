@@ -1,14 +1,15 @@
 package io.velo.decode;
 
+import java.util.Locale;
+
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.util.ByteProcessor;
 import io.netty.util.CharsetUtil;
-import io.velo.ConfForGlobal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.Locale;
+import io.velo.ConfForGlobal;
 
 /**
  * Decoder for RESP (Redis Serialization Protocol) messages.

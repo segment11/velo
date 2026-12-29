@@ -1,8 +1,9 @@
 package io.velo.tools
 
-import io.velo.persist.ScanCursor
 import redis.clients.jedis.Jedis
 import redis.clients.jedis.params.ScanParams
+
+import io.velo.persist.ScanCursor
 
 def jedis = new Jedis('localhost', 7379)
 

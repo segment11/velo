@@ -1,9 +1,10 @@
 package io.velo.acl
 
-import io.velo.BaseCommand
-import io.velo.reply.MultiBulkReply
 import org.apache.commons.codec.digest.DigestUtils
 import spock.lang.Specification
+
+import io.velo.BaseCommand
+import io.velo.reply.MultiBulkReply
 
 class UTest extends Specification {
     def 'test base'() {

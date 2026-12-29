@@ -1,8 +1,8 @@
 package io.velo.type
 
-import spock.lang.Specification
-
 import java.nio.ByteBuffer
+
+import spock.lang.Specification
 
 class RedisBFTest extends Specification {
     def items = (0..<100).collect { 'item:' + it }

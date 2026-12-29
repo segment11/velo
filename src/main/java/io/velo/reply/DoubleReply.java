@@ -1,9 +1,9 @@
 package io.velo.reply;
 
+import java.math.BigDecimal;
+
 import io.activej.bytebuf.ByteBuf;
 import org.jetbrains.annotations.TestOnly;
-
-import java.math.BigDecimal;
 
 /**
  * RESP3 double reply backed by a BigDecimal for precision.

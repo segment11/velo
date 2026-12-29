@@ -1,16 +1,23 @@
 package io.velo.command
 
-import io.activej.common.function.SupplierEx
+import java.time.Duration
+import java.util.concurrent.CompletionException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
-import io.activej.promise.Promise
+import org.apache.commons.codec.digest.DigestUtils
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
 import io.velo.ConfForSlot
+import io.velo.MultiWorkerTestHarness
 import io.velo.SnowFlake
 import io.velo.SocketInspectorTest
 import io.velo.persist.Consts
-import io.velo.MultiWorkerTestHarness
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
@@ -19,21 +26,10 @@ import io.velo.repl.cluster.MigrationState
 import io.velo.repl.cluster.MultiShard
 import io.velo.repl.cluster.Node
 import io.velo.repl.cluster.Shard
-import io.velo.repl.v2.DownstreamRegistry
 import io.velo.repl.v2.LocalPersistSlotRoleOperations
 import io.velo.repl.v2.ReplPayloads
 import io.velo.repl.v2.RoleController
-import io.velo.repl.v2.UpstreamSession
-import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.*
-import org.apache.commons.codec.digest.DigestUtils
-import spock.lang.Specification
-
-import java.time.Duration
-import java.util.concurrent.CompletionException
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 class ClusterxCommandTest extends Specification {
     def _ClusterxCommand = new ClusterxCommand()

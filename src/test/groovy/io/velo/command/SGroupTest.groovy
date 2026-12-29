@@ -1,30 +1,26 @@
 package io.velo.command
 
+import java.nio.ByteBuffer
+import java.time.Duration
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
 import io.activej.eventloop.Eventloop
+import spock.lang.Specification
+
 import io.velo.*
 import io.velo.acl.AclUsers
 import io.velo.acl.RPubSub
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.*
-import io.velo.repl.v2.LocalPersistSlotRoleOperations
 import io.velo.repl.v2.RoleController
-import io.velo.repl.v2.UpstreamTransport
 import io.velo.reply.*
 import io.velo.type.RedisHH
 import io.velo.type.RedisHashKeys
 import io.velo.type.RedisList
 import io.velo.type.RedisZSet
-import spock.lang.Specification
-
-import java.nio.ByteBuffer
-import java.time.Duration
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
-import java.util.function.Consumer
 
 class SGroupTest extends Specification {
     final short slot = 0

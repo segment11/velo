@@ -1,12 +1,17 @@
 package io.velo.command
 
+import java.time.Duration
+import java.util.concurrent.CompletableFuture
+
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
 import io.velo.ConfForSlot
-import io.velo.persist.Consts
 import io.velo.MultiWorkerTestHarness
+import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.index.IndexHandlerPool
@@ -17,10 +22,6 @@ import io.velo.repl.v2.ReplErrorCode
 import io.velo.repl.v2.ReplPayloads
 import io.velo.repl.v2.RoleController
 import io.velo.reply.*
-import spock.lang.Specification
-
-import java.time.Duration
-import java.util.concurrent.CompletableFuture
 
 class FGroupTest extends Specification {
     def _FGroup = new FGroup(null, null, null)

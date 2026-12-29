@@ -1,34 +1,5 @@
 package io.velo.command;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.activej.net.socket.tcp.ITcpSocket;
-import io.velo.ShardOpts;
-import io.velo.ShardStorage;
-import io.velo.SlotHub;
-import io.velo.Utils;
-import io.velo.BaseCommand;
-import io.velo.dyn.CachedGroovyClassLoader;
-import io.velo.dyn.RefreshLoader;
-import io.velo.ingest.ParquetGroupToValue;
-import io.velo.persist.Wal;
-import io.velo.rdb.RDBParser;
-import io.velo.reply.AsyncReply;
-import io.velo.reply.BulkReply;
-import io.velo.reply.CommandResult;
-import io.velo.reply.ErrorReply;
-import io.velo.reply.MultiBulkReply;
-import io.velo.reply.Reply;
-import org.apache.hadoop.fs.Path;
-import org.apache.parquet.example.data.Group;
-import org.apache.parquet.hadoop.ParquetReader;
-import org.apache.parquet.hadoop.example.GroupReadSupport;
-import org.apache.parquet.schema.MessageType;
-import org.apache.parquet.schema.MessageTypeParser;
-import org.rocksdb.Options;
-import org.rocksdb.RocksDB;
-import org.rocksdb.RocksDBException;
-import org.jetbrains.annotations.VisibleForTesting;
-
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
@@ -40,6 +11,36 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.activej.net.socket.tcp.ITcpSocket;
+import org.apache.hadoop.fs.Path;
+import org.apache.parquet.example.data.Group;
+import org.apache.parquet.hadoop.ParquetReader;
+import org.apache.parquet.hadoop.example.GroupReadSupport;
+import org.apache.parquet.schema.MessageType;
+import org.apache.parquet.schema.MessageTypeParser;
+import org.jetbrains.annotations.VisibleForTesting;
+import org.rocksdb.Options;
+import org.rocksdb.RocksDB;
+import org.rocksdb.RocksDBException;
+
+import io.velo.BaseCommand;
+import io.velo.ShardOpts;
+import io.velo.ShardStorage;
+import io.velo.SlotHub;
+import io.velo.Utils;
+import io.velo.dyn.CachedGroovyClassLoader;
+import io.velo.dyn.RefreshLoader;
+import io.velo.ingest.ParquetGroupToValue;
+import io.velo.persist.Wal;
+import io.velo.rdb.RDBParser;
+import io.velo.reply.AsyncReply;
+import io.velo.reply.BulkReply;
+import io.velo.reply.CommandResult;
+import io.velo.reply.ErrorReply;
+import io.velo.reply.MultiBulkReply;
+import io.velo.reply.Reply;
 
 /**
  * Handles Redis commands starting with letter 'I'.

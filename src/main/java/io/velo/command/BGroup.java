@@ -1,19 +1,31 @@
 package io.velo.command;
 
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
+
 import com.github.luben.zstd.Zstd;
 import com.google.common.annotations.VisibleForTesting;
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
 import io.activej.reactor.Reactor;
+
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
-import io.velo.ShardServices;
-import io.velo.SlotHub;
-import io.velo.SocketInspector;
+import io.velo.DictMap;
 import io.velo.ShardContext;
 import io.velo.ShardOpts;
+import io.velo.ShardServices;
 import io.velo.ShardStorage;
+import io.velo.SlotHub;
+import io.velo.SocketInspector;
+import io.velo.TypeMismatchException;
 import io.velo.Utils;
 import io.velo.persist.Wal;
 import io.velo.reply.AsyncReply;
@@ -25,21 +37,10 @@ import io.velo.reply.MultiBulkReply;
 import io.velo.reply.NullArrayReply;
 import io.velo.reply.OKReply;
 import io.velo.reply.Reply;
-import io.velo.DictMap;
-import io.velo.TypeMismatchException;
 import io.velo.type.RedisBF;
+import io.velo.type.RedisBitSet;
 import io.velo.type.RedisList;
 import io.velo.type.RedisZSet;
-import io.velo.type.RedisBitSet;
-
-import java.nio.ByteBuffer;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.stream.Collectors;
 
 /**
  * Handles Redis commands starting with letter 'B'.

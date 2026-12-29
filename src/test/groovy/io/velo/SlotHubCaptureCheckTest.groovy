@@ -20,8 +20,9 @@ import groovyjarjarasm.asm.tree.LabelNode
 import groovyjarjarasm.asm.tree.MethodInsnNode
 import groovyjarjarasm.asm.tree.MethodNode
 import groovyjarjarasm.asm.tree.TypeInsnNode
-import io.velo.tools.SlotHubCaptureCheck
 import spock.lang.Specification
+
+import io.velo.tools.SlotHubCaptureCheck
 
 /**
  * The R1 / R2 capture-check ratchet.

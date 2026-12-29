@@ -1,11 +1,10 @@
 package io.velo.repl.cluster;
 
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
-
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+
+import org.jetbrains.annotations.NotNull;
 
 /**
  * The mutation view of the canonical topology, confined to the {@code topology-writer} thread while a

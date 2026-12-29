@@ -3,10 +3,11 @@ package io.velo.persist.index;
 import io.activej.common.function.RunnableEx;
 import io.activej.eventloop.Eventloop;
 import io.activej.promise.Promise;
-import io.velo.NeedCleanUp;
-import io.velo.extend.BetaExtend;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import io.velo.NeedCleanUp;
+import io.velo.extend.BetaExtend;
 
 /**
  * Example handler demonstrating how to extend Velo with an alternate index/persist backend.

@@ -1,13 +1,13 @@
 package io.velo.repl.support
 
-import redis.clients.jedis.JedisPool
-import spock.lang.Specification
-
 import java.lang.reflect.Modifier
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+
+import redis.clients.jedis.JedisPool
+import spock.lang.Specification
 
 class JedisPoolHolderTest extends Specification {
     def 'test connect'() {

@@ -1,34 +1,19 @@
 package io.velo.command
 
 import io.activej.config.Config
-import io.activej.eventloop.Eventloop
+import spock.lang.Specification
+
 import io.velo.BaseCommand
+import io.velo.ConfForSlot
 import io.velo.RequestHandler
 import io.velo.decode.Request
-import io.velo.ConfForSlot
-import io.velo.SocketInspector
-import io.velo.SocketInspectorTest
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
-import io.velo.repl.Repl
-import io.velo.repl.ReplRequest
-import io.velo.repl.v2.BinlogPayloadCodec
-import io.velo.repl.v2.DownstreamRegistry
-import io.velo.repl.v2.ReplErrorCode
-import io.velo.repl.v2.ReplMessageType
 import io.velo.repl.v2.ReplPayloads
-import io.velo.reply.AsyncReply
 import io.velo.reply.BulkReply
 import io.velo.reply.ErrorReply
 import io.velo.reply.NilReply
-import spock.lang.Specification
-
-import java.time.Duration
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.CompletionException
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 class XGroupTest extends Specification {
     final short slot = 0

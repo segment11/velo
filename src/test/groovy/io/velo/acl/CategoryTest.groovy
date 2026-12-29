@@ -1,9 +1,12 @@
 package io.velo.acl
 
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.command.AGroup
 import io.velo.command.BGroup
 import io.velo.command.CGroup
+import io.velo.command.CommandRegistry
 import io.velo.command.DGroup
 import io.velo.command.EGroup
 import io.velo.command.FGroup
@@ -27,8 +30,6 @@ import io.velo.command.WGroup
 import io.velo.command.XGroup
 import io.velo.command.YGroup
 import io.velo.command.ZGroup
-import io.velo.command.CommandRegistry
-import spock.lang.Specification
 
 class CategoryTest extends Specification {
     def 'test all'() {

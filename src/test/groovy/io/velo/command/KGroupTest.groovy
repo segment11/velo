@@ -1,17 +1,18 @@
 package io.velo.command
 
+import java.util.concurrent.TimeUnit
+
+import spock.lang.Specification
+
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
 import io.velo.ConfForSlot
-import io.velo.persist.Consts
 import io.velo.MultiWorkerTestHarness
+import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
 import io.velo.reply.*
-import spock.lang.Specification
-
-import java.util.concurrent.TimeUnit
 
 class KGroupTest extends Specification {
     def _KGroup = new KGroup(null, null, null)

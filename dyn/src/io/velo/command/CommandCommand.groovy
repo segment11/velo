@@ -1,6 +1,9 @@
 package io.velo.command
 
+import java.util.regex.Pattern
+
 import groovy.transform.CompileStatic
+
 import io.velo.BaseCommand
 import io.velo.ConfForGlobal
 import io.velo.reply.BulkReply
@@ -9,8 +12,6 @@ import io.velo.reply.IntegerReply
 import io.velo.reply.MultiBulkReply
 import io.velo.reply.NilReply
 import io.velo.reply.Reply
-
-import java.util.regex.Pattern
 
 /**
  * Implements the COMMAND command, returning metadata and key extraction for supported commands.

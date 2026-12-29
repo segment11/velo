@@ -1,7 +1,8 @@
 package io.velo.command
 
-import io.velo.command.CommandEntry
 import spock.lang.Specification
+
+import io.velo.command.CommandEntry
 
 class CommandRegistryTest extends Specification {
 

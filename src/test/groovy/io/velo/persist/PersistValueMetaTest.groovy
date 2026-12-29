@@ -1,7 +1,8 @@
 package io.velo.persist
 
-import io.velo.CompressedValue
 import spock.lang.Specification
+
+import io.velo.CompressedValue
 
 class PersistValueMetaTest extends Specification {
     def 'test is pvm'() {

@@ -1,11 +1,13 @@
 package io.velo.persist.index;
 
+import java.io.File;
+import java.io.IOException;
+import java.time.Duration;
+import java.util.function.Consumer;
+
 import io.activej.config.Config;
 import io.activej.eventloop.Eventloop;
 import io.activej.promise.Promise;
-import io.velo.ConfForGlobal;
-import io.velo.NeedCleanUp;
-import io.velo.extend.BetaExtend;
 import net.openhft.affinity.AffinityStrategies;
 import net.openhft.affinity.AffinityThreadFactory;
 import org.jetbrains.annotations.TestOnly;
@@ -14,10 +16,9 @@ import org.rocksdb.RocksDBException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
-import java.io.IOException;
-import java.time.Duration;
-import java.util.function.Consumer;
+import io.velo.ConfForGlobal;
+import io.velo.NeedCleanUp;
+import io.velo.extend.BetaExtend;
 
 /**
  * Pool of {@link IndexHandler} workers backed by dedicated event loops, plus a shared

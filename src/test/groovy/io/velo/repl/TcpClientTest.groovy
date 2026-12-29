@@ -1,5 +1,11 @@
 package io.velo.repl
 
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
 import io.activej.bytebuf.ByteBuf
 import io.activej.csp.binary.BinaryChannelSupplier
 import io.activej.csp.consumer.ChannelConsumers
@@ -8,6 +14,8 @@ import io.activej.eventloop.Eventloop
 import io.activej.net.SimpleServer
 import io.activej.net.socket.tcp.TcpSocket
 import io.activej.promise.Promise
+import spock.lang.Specification
+
 import io.velo.DictMap
 import io.velo.MultiWorkerServer
 import io.velo.SocketInspector
@@ -20,13 +28,6 @@ import io.velo.repl.v2.ReplMessageType
 import io.velo.repl.v2.ReplPayloads
 import io.velo.repl.v2.UpstreamSession
 import io.velo.repl.v2.UpstreamTransport
-import spock.lang.Specification
-
-import java.time.Duration
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 class TcpClientTest extends Specification {
     def 'test connect send receive and close'() {

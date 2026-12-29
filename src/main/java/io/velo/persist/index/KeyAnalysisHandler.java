@@ -1,13 +1,22 @@
 package io.velo.persist.index;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
+
 import io.activej.async.callback.AsyncComputation;
 import io.activej.config.Config;
 import io.activej.eventloop.Eventloop;
-import io.velo.ConfForGlobal;
-import io.velo.NeedCleanUp;
-import io.velo.extend.BetaExtend;
-import io.velo.metric.SimpleGauge;
-import io.velo.persist.Wal;
 import org.apache.commons.io.FileUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -23,19 +32,11 @@ import org.rocksdb.WriteOptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.BiConsumer;
-import java.util.function.Predicate;
-import java.util.regex.Pattern;
+import io.velo.ConfForGlobal;
+import io.velo.NeedCleanUp;
+import io.velo.extend.BetaExtend;
+import io.velo.metric.SimpleGauge;
+import io.velo.persist.Wal;
 
 import static io.activej.config.converter.ConfigConverters.ofInteger;
 
@@ -119,8 +120,6 @@ public class KeyAnalysisHandler implements Runnable, NeedCleanUp {
         var rocksDBMaxOpenFiles = persistConfig.get(ofInteger(), "keyAnalysis.rocksDBMaxOpenFiles", 128);
         var rocksDBMaxBackgroundJobs = persistConfig.get(ofInteger(), "keyAnalysis.rocksDBMaxBackgroundJobs", 4);
         var rocksDBFixedLengthPrefixExtractor = persistConfig.get(ofInteger(), "keyAnalysis.rocksDBFixedLengthPrefixExtractor", 3);
-
-//        long totalEstimateKeyNumber = ConfForGlobal.estimateKeyNumber * ConfForGlobal.slotNumber;
 
         // 100 million keys, use one more cpu vcore, cost about 3GB total file size, and less than 1GB memory
         // refer to TestRocksDBConfig.groovy

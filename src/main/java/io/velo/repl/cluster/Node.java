@@ -1,10 +1,11 @@
 package io.velo.repl.cluster;
 
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
 import io.velo.Utils;
 import io.velo.repl.support.JedisCallback;
 import io.velo.repl.support.JedisPoolHolder;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 /**
  * Represents a node in the cluster.

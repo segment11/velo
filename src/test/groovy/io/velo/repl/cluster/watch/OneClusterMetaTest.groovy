@@ -1,7 +1,8 @@
 package io.velo.repl.cluster.watch
 
-import io.velo.HostAndPort
 import spock.lang.Specification
+
+import io.velo.HostAndPort
 
 class OneClusterMetaTest extends Specification {
     def 'test all'(){

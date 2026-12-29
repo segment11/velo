@@ -1,13 +1,13 @@
 package io.velo.ingest;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.parquet.example.data.Group;
 import org.apache.parquet.schema.MessageType;
 import org.apache.parquet.schema.Type;
-
-import java.util.HashMap;
-import java.util.Map;
 
 /**
  * Utility class to convert a Parquet Group object to various formats such as JSON and CSV.

@@ -1,14 +1,15 @@
 package io.velo
 
+import java.lang.reflect.Modifier
+
+import spock.lang.Specification
+
 import io.velo.persist.BigStringFiles
 import io.velo.persist.OneSlot
 import io.velo.repl.v2.BigStringStaging
 import io.velo.repl.v2.DownstreamRegistry
 import io.velo.repl.v2.UpstreamSession
 import io.velo.repl.v2.UpstreamTransport
-import spock.lang.Specification
-
-import java.lang.reflect.Modifier
 
 class VeloUserDataInSocketTest extends Specification {
     def 'test base'() {

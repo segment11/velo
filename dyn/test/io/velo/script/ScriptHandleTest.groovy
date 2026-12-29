@@ -1,5 +1,7 @@
 package io.velo.script
 
+import spock.lang.Specification
+
 import io.velo.MultiWorkerServer
 import io.velo.SocketInspector
 import io.velo.Utils
@@ -8,7 +10,6 @@ import io.velo.dyn.CachedGroovyClassLoader
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
-import spock.lang.Specification
 
 class ScriptHandleTest extends Specification {
     def 'test all'() {

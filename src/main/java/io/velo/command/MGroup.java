@@ -1,8 +1,19 @@
 package io.velo.command;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
+import org.jetbrains.annotations.VisibleForTesting;
+import redis.clients.jedis.DefaultJedisClientConfig;
+import redis.clients.jedis.Jedis;
+import redis.clients.jedis.params.RestoreParams;
+
 import io.velo.BaseCommand;
 import io.velo.CompressedValue;
 import io.velo.ShardOpts;
@@ -22,16 +33,6 @@ import io.velo.reply.MultiBulkReply;
 import io.velo.reply.NilReply;
 import io.velo.reply.OKReply;
 import io.velo.reply.Reply;
-import org.jetbrains.annotations.VisibleForTesting;
-import redis.clients.jedis.DefaultJedisClientConfig;
-import redis.clients.jedis.Jedis;
-import redis.clients.jedis.params.RestoreParams;
-
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * Handles Redis commands starting with letter 'M'.

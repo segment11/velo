@@ -1,10 +1,10 @@
 package io.velo.repl.cluster;
 
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
-
 import java.util.ArrayList;
 import java.util.List;
+
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * An immutable view of one {@link Shard} in the published {@link TopologySnapshot}.

@@ -1,7 +1,8 @@
 package io.velo.persist;
 
-import io.velo.CompressedValue;
-import io.velo.SnowFlake;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
@@ -9,8 +10,8 @@ import org.jetbrains.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.nio.ByteBuffer;
-import java.util.ArrayList;
+import io.velo.CompressedValue;
+import io.velo.SnowFlake;
 
 import static io.velo.CompressedValue.NO_EXPIRE;
 import static io.velo.persist.KeyLoader.KEY_BUCKET_ONE_COST_SIZE;
@@ -44,14 +45,6 @@ public class KeyBucket {
     private static final int SEQ_VALUE_LENGTH = 8;
     private static final int ONE_CELL_META_LENGTH = HASH_VALUE_LENGTH + EXPIRE_AT_VALUE_LENGTH + SEQ_VALUE_LENGTH;
     private static final int HEADER_LENGTH = 8 + 2 + 2;
-
-    // just make sure one page size 4096 can contain all cells when refactoring
-//    private static final int INIT_BYTES_LENGTH = HEADER_LENGTH + INIT_CAPACITY * (ONE_CELL_META_LENGTH + ONE_CELL_LENGTH);
-//    static {
-//        if (INIT_BYTES_LENGTH > KEY_BUCKET_ONE_COST_SIZE) {
-//            throw new IllegalStateException("INIT_BYTES_LENGTH > KEY_BUCKET_ONE_COST_SIZE");
-//        }
-//    }
 
     private final int capacity;
     short size;

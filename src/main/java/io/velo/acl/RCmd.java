@@ -1,8 +1,8 @@
 package io.velo.acl;
 
-import org.jetbrains.annotations.VisibleForTesting;
-
 import java.util.Locale;
+
+import org.jetbrains.annotations.VisibleForTesting;
 
 /**
  * Access control rule for commands.

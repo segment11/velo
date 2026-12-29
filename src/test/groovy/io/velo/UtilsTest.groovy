@@ -1,9 +1,9 @@
 package io.velo
 
-import spock.lang.Specification
-
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+
+import spock.lang.Specification
 
 class UtilsTest extends Specification {
     def 'test base'() {

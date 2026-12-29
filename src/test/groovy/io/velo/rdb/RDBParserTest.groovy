@@ -1,12 +1,13 @@
 package io.velo.rdb
 
 import io.netty.buffer.Unpooled
+import spock.lang.Specification
+
 import io.velo.command.RDBCallback
 import io.velo.type.RedisHH
 import io.velo.type.RedisHashKeys
 import io.velo.type.RedisList
 import io.velo.type.RedisZSet
-import spock.lang.Specification
 
 class RDBParserTest extends Specification {
     class RDBCallbackImpl implements RDBCallback {

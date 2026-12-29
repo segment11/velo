@@ -1,8 +1,16 @@
 package io.velo.command;
 
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
+import org.jetbrains.annotations.VisibleForTesting;
+
 import io.velo.BaseCommand;
 import io.velo.ShardServices;
 import io.velo.SlotHub;
@@ -13,13 +21,6 @@ import io.velo.reply.AsyncReply;
 import io.velo.reply.CommandResult;
 import io.velo.reply.ErrorReply;
 import io.velo.reply.OKReply;
-import org.jetbrains.annotations.VisibleForTesting;
-
-import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 
 /**
  * Handles Redis commands starting with letter 'F'.

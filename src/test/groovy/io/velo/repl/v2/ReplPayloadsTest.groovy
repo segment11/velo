@@ -1,11 +1,11 @@
 package io.velo.repl.v2
 
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+
 import io.activej.bytebuf.ByteBuf
 import spock.lang.Specification
 import spock.lang.Unroll
-
-import java.nio.ByteBuffer
-import java.nio.charset.StandardCharsets
 
 class ReplPayloadsTest extends Specification {
 

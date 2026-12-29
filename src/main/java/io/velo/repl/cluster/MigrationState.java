@@ -1,11 +1,11 @@
 package io.velo.repl.cluster;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Comparator;
 
 /**
  * The transient, per-shard migration flags of the published topology — the {@code importMigratingSlot} /

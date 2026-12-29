@@ -1,11 +1,12 @@
 package io.velo.persist
 
+import java.nio.ByteBuffer
+
+import spock.lang.Specification
+
 import io.velo.CompressedValue
 import io.velo.ConfForSlot
 import io.velo.SnowFlake
-import spock.lang.Specification
-
-import java.nio.ByteBuffer
 
 class SegmentBatch2Test extends Specification {
     def 'split segments write and read'() {

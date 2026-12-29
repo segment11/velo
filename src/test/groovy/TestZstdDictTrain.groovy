@@ -1,7 +1,7 @@
+import java.nio.ByteBuffer
+
 import com.github.luben.zstd.ZstdCompressCtx
 import com.github.luben.zstd.ZstdDictTrainer
-
-import java.nio.ByteBuffer
 
 def url = this.getClass().getClassLoader().getResource('data/faker-data.csv')
 if (url == null) {

@@ -1,7 +1,8 @@
 package io.velo.acl;
 
-import io.velo.persist.KeyLoader;
 import org.jetbrains.annotations.VisibleForTesting;
+
+import io.velo.persist.KeyLoader;
 
 /**
  * Access control key defining permissions for reading and/or writing to patterns.

@@ -1,13 +1,13 @@
 package io.velo.type;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+
 import com.google.common.hash.BloomFilter;
 import com.google.common.hash.Funnel;
 import com.google.common.hash.Funnels;
 import org.jetbrains.annotations.TestOnly;
-
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 
 /**
  * Bloom Filter implementation with dynamic expansion capability.

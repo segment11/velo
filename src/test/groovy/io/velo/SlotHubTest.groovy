@@ -1,19 +1,17 @@
 package io.velo
 
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-import io.activej.promise.Promise
+import spock.lang.Specification
+
 import io.velo.persist.LocalPersist
 import io.velo.persist.OneSlot
 import io.velo.reply.BulkReply
 import io.velo.reply.IntegerReply
-import spock.lang.Specification
 
 /**
  * Contract of the message-only hand-off primitive: every entry point carries an explicit

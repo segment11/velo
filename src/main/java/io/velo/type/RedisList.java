@@ -1,11 +1,12 @@
 package io.velo.type;
 
-import io.velo.Dict;
-import org.jetbrains.annotations.VisibleForTesting;
-
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.LinkedList;
+
+import org.jetbrains.annotations.VisibleForTesting;
+
+import io.velo.Dict;
 
 /**
  * List with Zstd compression support.

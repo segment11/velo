@@ -1,8 +1,20 @@
 package io.velo.repl.v2
 
+import java.lang.reflect.Modifier
+import java.nio.charset.StandardCharsets
+import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.function.BooleanSupplier
+import java.util.function.Consumer
+import java.util.function.LongSupplier
+
 import io.activej.bytebuf.ByteBuf
 import io.activej.config.Config
 import io.activej.eventloop.Eventloop
+import org.jetbrains.annotations.NotNull
+import spock.lang.Specification
+import spock.lang.TempDir
+
 import io.velo.*
 import io.velo.acl.AclUsers
 import io.velo.persist.BigStringFiles
@@ -35,17 +47,6 @@ import io.velo.repl.v2.ReplPayloads.HiMode
 import io.velo.repl.v2.ReplPayloads.HiPayload
 import io.velo.repl.v2.ReplPayloads.SnapshotDataPayload
 import io.velo.repl.v2.ReplPayloads.SnapshotNextPayload
-import org.jetbrains.annotations.NotNull
-import spock.lang.Specification
-import spock.lang.TempDir
-
-import java.lang.reflect.Modifier
-import java.nio.charset.StandardCharsets
-import java.nio.file.Path
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.function.BooleanSupplier
-import java.util.function.Consumer
-import java.util.function.LongSupplier
 
 class UpstreamSessionTest extends Specification {
     static final short SLOT = 0

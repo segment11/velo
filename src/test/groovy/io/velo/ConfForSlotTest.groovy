@@ -1,7 +1,8 @@
 package io.velo
 
-import io.velo.persist.KeyBucket
 import spock.lang.Specification
+
+import io.velo.persist.KeyBucket
 
 class ConfForSlotTest extends Specification {
     def 'test all'() {

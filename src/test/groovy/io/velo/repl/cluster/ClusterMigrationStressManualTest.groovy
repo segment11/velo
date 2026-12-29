@@ -1,10 +1,10 @@
 package io.velo.repl.cluster
 
-import redis.clients.jedis.exceptions.JedisDataException
-import spock.lang.IgnoreIf
-
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+import redis.clients.jedis.exceptions.JedisDataException
+import spock.lang.IgnoreIf
 
 /**
  * Opt-in process-level migration durability tests (data survives slot migration under stress).

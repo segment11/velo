@@ -1,6 +1,11 @@
 package io.velo.command;
 
+import java.util.ArrayList;
+import java.util.Set;
+
 import io.activej.net.socket.tcp.ITcpSocket;
+import org.jetbrains.annotations.VisibleForTesting;
+
 import io.velo.BaseCommand;
 import io.velo.reply.BulkReply;
 import io.velo.reply.ErrorReply;
@@ -9,10 +14,6 @@ import io.velo.reply.MultiBulkReply;
 import io.velo.reply.MultiFrameReply;
 import io.velo.reply.NilReply;
 import io.velo.reply.Reply;
-import org.jetbrains.annotations.VisibleForTesting;
-
-import java.util.ArrayList;
-import java.util.Set;
 
 /**
  * Handles Redis commands starting with letter 'U'.
