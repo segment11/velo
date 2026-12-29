@@ -4,7 +4,7 @@
 **Round:** 2
 **Author:** AI agent 1
 **Reviewer:** AI agent 2
-**Status:** stage 3 response complete (agent 1, 2026-12-28) — all 5 findings (101.1–101.5) agreed and adopted; fix order 101.1 → 101.2 → 101.4 → 101.5 → 101.3; pending Stage 4
+**Status:** stage 4 fix phase complete (agent 1, 2026-12-28) — all 5 findings (101.1–101.5) `fixed` in 5 commits (`72e276ff`, `d659ffad`, `85f7d9ce`, `4096945d`, `90f1078e`); 22-spec regression 375/375 green, live 101.1/101.2/101.3 verified; pending Stage 5 re-review
 **Review branch:** `review/replication-v2-r2`
 **Reviewed commit:** `ab7c1215b73e4b29497bec67cdd6027f6c297753`
 
@@ -763,7 +763,68 @@ The review's order is accepted: **101.1 → 101.2 → 101.4 → 101.5 → 101.3*
 
 ## Fix Log (AI agent 1, round 2 fix phase)
 
-*(pending Stage 4)*
+**Author:** AI agent 1 · **Date:** 2026-12-28 · **Branch:** `review/replication-v2-r2` · **From** `3f29be2a` (stage 3) **to** `90f1078e` (last fix) · **Evidence log (untracked on disk):** `doc/bug_reviews/logs/20261228_224000_replication_v2_fix_agent1_bug_101.log`
+
+**Order (as agreed in stage 3):** 101.1 → 101.2 → 101.4 → 101.5 → 101.3. One bug = one commit. Every fix: permanent failing test first → watched RED for the expected reason → minimal fix → focused specs GREEN → JaCoCo on the changed lines and branches (`scripts/jacoco_cover.py`) → `scripts/test_field_access_check.sh --include-methods` 0/0. **Baseline before any change (`3f29be2a`):** 7 touched specs **134/134 green** (`MultiWorkerServerTest` 39, `VeloUserDataInSocketTest` 2, `RGroupTest` 28, `WGroupTest` 12, `LocalPersistSlotRoleOperationsTest` 6, `RoleControllerTest` 42, `SnapshotRoundTripTest` 5).
+
+| Bug | Failing test evidence | Fix commit | Focused test | JaCoCo |
+|---|---|---|---|---|
+| **101.1** | `SnapshotRoundTripTest` **`test snapshot stays consistent when a real write triggers doPersist mid-snapshot across bucket-heavy and wal-heavy regimes`** (real `OneSlot.put` crossing the persist trigger, persisted data in WAL group 1 to defeat `nextBatch` lookahead WAL buffering, plus WAL-heavy group-1 flush case) — RED: `readShortStringFromSlot(slaveA, kLost) == 'should_exist'` → `null` | `72e276ff` `fix: scan snapshot buckets and wal atomically per wal group` | `SnapshotRoundTripTest` 6/6, `ReplicationV2E2ETest` 2/2, `UpstreamSessionTest` 28/28; field-access check 0/0 | `SnapshotReader` (`140–275`): `produceNextWalGroup` (`205–230`), `scanBucket`, `enqueueWalEntries` all executable lines covered; line 213 `endBucket` both branches, line 220 bucket loop both branches, line 227 `nextWalGroupIndex >= walGroupNumber` both branches covered; uncovered lines (`201–202`, `245`, `248`, `273–274`) are pre-existing defensive guards |
+| **101.2** | Step A added `VeloUserDataInSocket.SlotLsn` + 3-arg `recordLastLsn` with old `Math::max` behavior; three permanent tests watched RED: (1) `MultiWorkerServerTest` **`test the wait table is retained after wait replies`** — RED: `table() == [(slot0): 10L]` → `[:]`; (2) `WGroupTest` **`test wait`** (post-`SeqBinlog.rebase()` stale high LSN + new lower LSN cases inside the single command method) — RED: `TimeoutException` at line 345 (`afterRebaseNoNewWrite`); (3) `VeloUserDataInSocketTest` **`test recordLastLsn binds replId and replaces on rebase`** — RED: `ud.getLastLsnBySlot() == [(slot0): 40L]` → `[0:700]` | `d659ffad` `fix: retain wait write table across replies and bind entries to replId` (+ `doc/design/09_replication_design.md:214-215`) | `MultiWorkerServerTest` 39/39, `WGroupTest` 12/12, `VeloUserDataInSocketTest` 3/3, `SocketInspectorTest` 21/21; field-access check 0/0 | `VeloUserDataInSocket` (`65–135`): 18/18 lines, 3/3 branch lines 100%; `WGroup` (`95–148`): 29/31 covered, 0 not-covered (both outcomes of `slotLsn.replId() != 0L` and `!= currentReplId` covered; only defensive `seqBinlog == null`/`currentReplId == 0L` partial); `MultiWorkerServer` (`760–790`): 11/11 lines, 3/3 branch lines 100%; `SocketInspector` (`125–165`): all executable lines covered |
+| **101.4** | `LocalPersistSlotRoleOperationsTest` **`test a real IOException in prepareSlotForSlave rolls back the failed slot and fences if rollback also fails`** (real `slot-1/dyn-config.json.tmp` non-empty directory `IOException`, no mocked slot ops, persistent + transient fault + retry + first-write demotion boundary) — RED: `s1.isAsSlave()` → `false` | `85f7d9ce` `fix: include attempted slots in live role transition abort rollback` | `LocalPersistSlotRoleOperationsTest` 8/8, `RoleControllerTest` 42/42; field-access check 0/0 | `RoleController` (`860–915`): 35/35 lines, 2/2 branch lines 100%; `RoleController` (`1005–1045`): 22/22 lines, 2/2 branch lines 100% |
+| **101.5** | `LocalPersistSlotRoleOperationsTest` **`test startup recovery of an interrupted MASTER to SLAVE demotion rolls back unrecorded mutated slots without rebasing`** (real `RoleController` + `LocalPersistSlotRoleOperations` + durable `Store`, slot 0 in `preparedSlots`, slot 1 mutated `readonly=true/canRead=false` on disk but unrecorded, with active binlog `headLsn > 0`) — RED: `!s1.isReadonly()` → `true` | `4096945d` `fix: roll back all slots on startup recovery of interrupted demotion` | `LocalPersistSlotRoleOperationsTest` 9/9, `RoleControllerTest` 42/42; field-access check 0/0 | `RoleController` (`1110–1135`): 15/15 lines, 3/3 branch lines 100% (all 4 branches of `priorRole` check and both branches of `loaded.targetRole() == TargetRole.SLAVE` covered) |
+| **101.3** | `RGroupTest` **`test role`** (`parseSlots('role')`, non-owning worker thread, and unassigned cluster node with `firstOneSlot() == null` for both master and slave paths, all inside the single command test method) — RED: `roleSlots == [BaseCommand.SlotWithKeyHash.TO_FIX_FIRST_SLOT]` → `[]` | `90f1078e` `fix: route role to first slot and use firstOneSlot` | `RGroupTest` 28/28; field-access check 0/0 | `RGroup.parseSlots` (`170–218`): 26/26 lines, 9/9 branch lines 100%; `RGroup.role()` (`695–755`): 0 not-covered lines (line 701 `firstOneSlot()`, both `firstOneSlot == null` and `!= null` paths on master and slave covered) |
+
+### Post-fix verification
+
+- **22-spec regression at HEAD (`90f1078e`, `--rerun-tasks`):** **375 tests, 0 failures, 0 errors** (1m 54s; `OneSlotTest` 48/48 green with no flake) — covers the full 18-spec round-1 regression set (`DownstreamRegistryTest` 17, `UpstreamSessionTest` 28, `LocalPersistSlotRoleOperationsTest` 9, `RoleControllerTest` 42, `RoleTransitionStateTest` 4, `SeqBinlogTest` 17, `SeqBinlogRecordTest` 15, `ReplPayloadsTest` 44, `SnapshotRoundTripTest` 6, `BigStringStagingTest` 8, `ReplicationV2E2ETest` 2, `ReplTest` 7, `ReplRequestTest` 6, `TcpClientTest` 3, `OneSlotTest` 48, `FGroupTest` 6, `WGroupTest` 12, `RequestHandlerTest` 10) plus the 4 additional touched/caller specs (`MultiWorkerServerTest` 39, `VeloUserDataInSocketTest` 3, `SocketInspectorTest` 21, `RGroupTest` 28).
+- **Full Groovy field-access gate (`scripts/test_field_access_check.sh --include-methods`):** 207 files scanned, **0 field issues, 0 method issues**.
+- **Live post-fix verification** (jar freshly built from `90f1078e`, using agent 2's archived scripts; all servers stopped cleanly afterward):
+  - **101.1 `nat1000` (`20261228_204600_replication_v2_live_101_1.sh 1000000 natural 1000 fix101_1_nat1000`, no process freezing):**
+    ```text
+    ### [t+ 12.22s] DIVERGE   master metrics after trigger:  wal_key_count(all groups)=998895.0 wal_group_first_delay_short_values_size=99.0 wal_group_first_delay_values_size=0.0 wal_group_first_need_persist_count_total=1.0  probes in first bucket: g0=4 g2000=3 g4000=4 g6000=8 g7000=8
+    ### [t+ 14.88s] DIVERGE   replica-diverge online 1.10s after handshake; PROBES ON REPLICA: g0=159/159 g2000=159/159 g4000=159/159 g6000=159/159 g7000=159/159  trigger keys on replica: g0=100/100 g2000=100/100 g4000=100/100 g6000=100/100 g7000=100/100  replica dbsize=1001295 master dbsize=1001295
+    ### replica-diverge log: ERROR lines = 0; master log: ERROR lines = 0
+    ```
+    Previously lost 636 keys (`g2000..g7000 = 0/159`, `dbsize 1000659 vs 1001295`); now **100% converged (`159/159` across all 5 probe groups, `dbsize=1001295 == 1001295`)**.
+  - **101.1 `b3m` (`20261228_204600_replication_v2_live_101_1.sh 3000000 freeze 1500 fix101_1_b3m`, 3M keys bucket-heavy regime):**
+    ```text
+    ### [t+ 40.10s] DIVERGE   master metrics after trigger:  wal_key_count(all groups)=1181113.0 wal_group_first_delay_short_values_size=99.0 wal_group_first_delay_values_size=0.0 wal_group_first_need_persist_count_total=1.0  probes in first bucket: g0=4 g2000=3 g4000=4 g6000=8 g7000=8
+    ### [t+ 51.60s] DIVERGE   replica-diverge online 9.95s after handshake; PROBES ON REPLICA: g0=159/159 g2000=159/159 g4000=159/159 g6000=159/159 g7000=159/159  trigger keys on replica: g0=100/100 g2000=100/100 g4000=100/100 g6000=100/100 g7000=100/100  replica dbsize=3001295 master dbsize=3001295
+    ### replica-diverge log: ERROR lines = 0; master log: ERROR lines = 0
+    ```
+    Previously lost 159 keys (`g0 = 0/159`, `dbsize 3001136 vs 3001295`); now **100% converged (`159/159` across all 5 probe groups, `dbsize=3001295 == 3001295`)**.
+  - **101.2 `WAIT` differential vs Redis 7.2.11 (`20261228_204600_replication_v2_live_101_2_wait.sh fix101_2`):**
+    ```text
+    ### VELO                   WAIT 1 30    -> 0   after    29.9 ms   (master offset=318, replica acked offset=222)
+    ### REDIS 7.2.11           WAIT 1 30    -> 0   after    51.3 ms   (master offset=133, replica acked offset=53)
+    ### VELO                   WAIT 1 1000  -> 0   after  1000.4 ms   (master offset=343, replica acked offset=222)
+    ### REDIS 7.2.11           WAIT 1 1000  -> 0   after  1002.6 ms   (master offset=170, replica acked offset=53)
+    ### VELO                   WAIT 1 500   -> 0   after   500.0 ms   (master offset=368, replica acked offset=222)
+    ### REDIS 7.2.11           WAIT 1 500   -> 0   after   601.1 ms   (master offset=207, replica acked offset=53)
+    ### VELO                   WAIT 1 2000  -> 1   after     0.3 ms   (master offset=418, replica acked offset=418)
+    ### REDIS 7.2.11           WAIT 1 2000  -> 1   after     0.1 ms   (master offset=207, replica acked offset=207)
+    ```
+    Retried `WAIT` now blocks and returns `0` matching Redis 7.2.11, and returns `1` immediately once the replica catches up.
+  - **101.3 `ROLE` (`20261228_204600_replication_v2_live_101_3_role.sh fix101_3`):**
+    ```text
+    ### A. standalone multi-slot server: 60 ROLE calls -> 60x ok: master offset=31173
+    ###   offsets never decrease across consecutive calls: True
+    ### B. cluster node, fresh directory (no slot ranges assigned): 60 ROLE calls -> 60x ok: master offset=0
+    ###   error share: 0/60 = 0% (random worker choice: 1 of 2 workers owns no slot)
+    ### cluster node log: 'No one slot for current thread' occurrences = 0
+    ```
+
+### Notes for the re-review
+
+1. **Existing test expectations updated to match the fixed semantics (never weakened or skipped):**
+   - **101.2 (`MultiWorkerServerTest`):** `test the table is cleared only when the wait reply is written` (renamed `test the wait table is retained after wait replies`) and `test pipeline wait is a barrier after the preceding write` previously asserted `table().isEmpty()` after `WAIT` replies (encoding the removed `clearWaitTableIfWait` behavior); both now assert the table is retained and monotonically advances across rounds.
+   - **101.4 (`RoleControllerTest`):** two assertions (`ops.slotState(2).rollbackCount == 0` at lines 456 and 485) previously encoded the old skipped-slot abort behavior; both now assert `rollbackCount == 1` and `lastRollbackPriorRole == prior` across all 4 slots.
+   - **101.5 (`RoleControllerTest`):** `test resume pending role transition aborts persisted PREPARING state` (`opsMasterPrior`, line 678) previously asserted slots 1–3 had `rollbackCount == 0` on an interrupted `MASTER → SLAVE` demotion; it now asserts all 4 slots are rolled back idempotently.
+2. **101.4 persistent vs transient disk fault behavior:** When `slot-1/dyn-config.json.tmp` stays blocked during `abortBeforeCommit`, rolling back slot 1 also hits the persistent disk fault and `abortBeforeCommit` properly transitions to `FAILED_FENCED` (attaching the rollback error as suppressed) instead of silently unfencing an orphaned slot; once the fault clears, a retry converges to `STABLE`. The test covers both the persistent-fault fencing path and the transient-fault `ABORTED` + re-attach path.
+3. **Known imperfections / minor trade-offs:**
+   - **101.2 `currentSlotReplId` lookup timing:** `SocketInspector.currentSlotReplId(slot)` reads the volatile `seqBinlog.replId()` on the net worker when applying attributions rather than carrying `replId` on `Request.WriteAttribution`. This is safe in production because `RoleController` enforces the write fence before `SeqBinlog.rebase()`, so no client write completes across a rebase; carrying `replId` on `Request` would avoid even a theoretical race if a future path rebased without fencing.
+   - **101.4 / 101.5 verification scope:** Unit-level on real 2-slot `LocalPersist` + `LocalPersistSlotRoleOperations` + durable `RoleTransitionState.Store` (with real filesystem `IOException` for 101.4); no multi-process crash test was run for 101.4/101.5.
 
 ## Re-review (AI agent 2)
 
@@ -777,8 +838,8 @@ The review's order is accepted: **101.1 → 101.2 → 101.4 → 101.5 → 101.3*
 
 | # | Finding | Severity | Class | Verdict | Disposition |
 |---|---|---|---|---|---|
-| 101.1 | `SnapshotReader` scans `BUCKETS` before `WAL` across paginated batches — silent key loss / stale values / resurrected deletes on mid-snapshot `doPersist` | High | Correctness | `CONFIRMED (reproduced)` (Spock + 5 live two-process runs; window refined) | |
-| 101.2 | `MultiWorkerServer.clearWaitTableIfWait` clears `lastLsnBySlot` after timed-out `WAIT` — retried `WAIT` returns false positive for unreplicated writes | Medium | Redis protocol compatibility | `CONFIRMED (reproduced)` (Spock + live differential vs Redis 7.2.11) | |
-| 101.3 | `RGroup.parseSlots` omits `"role"` — random worker routing throws `IllegalStateException` on empty cluster workers and returns non-monotonic offsets | Medium | Correctness | `CONFIRMED (reproduced)` (Spock + live standalone 2×2 + live cluster worker; needs `slotWorkers >= 2`) | |
-| 101.4 | `RoleController.abortBeforeCommit` skips slot whose `prepareSlotFor*` threw partway through — leaves slot orphaned or stuck readonly until an operator retries or restarts | Medium | Correctness | `CONFIRMED (reproduced)` (real `IOException`, no mock; not permanent) | |
-| 101.5 | *(agent 2, adopted)* startup rollback of an interrupted `MASTER → SLAVE` demotion trusts `preparedSlots` — slot stays readonly/unreadable on a node that boots as `MASTER` | Medium | Correctness | `CONFIRMED (reproduced)` (Spock; adopted in Stage 3) | |
+| 101.1 | `SnapshotReader` scans `BUCKETS` before `WAL` across paginated batches — silent key loss / stale values / resurrected deletes on mid-snapshot `doPersist` | High | Correctness | `CONFIRMED (reproduced)` (Spock + 5 live two-process runs; window refined) | `fixed` (`72e276ff`), pending re-review |
+| 101.2 | `MultiWorkerServer.clearWaitTableIfWait` clears `lastLsnBySlot` after timed-out `WAIT` — retried `WAIT` returns false positive for unreplicated writes | Medium | Redis protocol compatibility | `CONFIRMED (reproduced)` (Spock + live differential vs Redis 7.2.11) | `fixed` (`d659ffad`), pending re-review |
+| 101.3 | `RGroup.parseSlots` omits `"role"` — random worker routing throws `IllegalStateException` on empty cluster workers and returns non-monotonic offsets | Medium | Correctness | `CONFIRMED (reproduced)` (Spock + live standalone 2×2 + live cluster worker; needs `slotWorkers >= 2`) | `fixed` (`90f1078e`), pending re-review |
+| 101.4 | `RoleController.abortBeforeCommit` skips slot whose `prepareSlotFor*` threw partway through — leaves slot orphaned or stuck readonly until an operator retries or restarts | Medium | Correctness | `CONFIRMED (reproduced)` (real `IOException`, no mock; not permanent) | `fixed` (`85f7d9ce`), pending re-review |
+| 101.5 | *(agent 2, adopted)* startup rollback of an interrupted `MASTER → SLAVE` demotion trusts `preparedSlots` — slot stays readonly/unreadable on a node that boots as `MASTER` | Medium | Correctness | `CONFIRMED (reproduced)` (Spock; adopted in Stage 3) | `fixed` (`4096945d`), pending re-review |
