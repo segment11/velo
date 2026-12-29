@@ -15,7 +15,9 @@ import org.slf4j.LoggerFactory;
 import io.velo.CompressedValue;
 import io.velo.Dict;
 import io.velo.DictMap;
+import io.velo.persist.KeyLoader;
 import io.velo.persist.OneSlot;
+import io.velo.persist.Wal;
 import io.velo.repl.v2.SnapshotItem.BigChunkItem;
 import io.velo.repl.v2.SnapshotItem.DictItem;
 import io.velo.repl.v2.SnapshotItem.KvEntryItem;
@@ -24,14 +26,14 @@ import io.velo.repl.v2.SnapshotItem.SnapshotBatch;
 /**
  * Single-phase logical snapshot cursor over a {@link OneSlot}.
  *
- * <p>Advances deterministically through four stages:
+ * <p>Advances deterministically through three stages:
  * <ol>
  *   <li>{@code DICTS}: Zstd dictionaries from {@link DictMap}, ordered superseded-first and active-last
  *       (ascending by {@code seq} within each group) while preserving {@code keyPrefixOrSuffix}.</li>
- *   <li>{@code BUCKETS}: Persisted entries across {@code KeyBucket}s (and referenced {@code Chunk} segments),
- *       skipping expired keys and missing big-string backing files.</li>
- *   <li>{@code WAL}: Buffered WAL entries and delete tombstones across all WAL groups so WAL updates and
- *       deletes override earlier bucket entries.</li>
+ *   <li>{@code WAL_GROUPS}: Atomic per-WAL-group units across {@code 0..walGroupNumber-1}. Each unit
+ *       captures the group's buffered WAL entries first, scans the group's {@code KeyBucket}s, and
+ *       enqueues bucket items before the captured WAL items so concurrent {@code doPersist} flushes
+ *       between {@code nextBatch} calls can never lose WAL entries or emit WAL before buckets.</li>
  *   <li>{@code DONE}: Terminal state returning empty done batches.</li>
  * </ol>
  *
@@ -42,8 +44,7 @@ public class SnapshotReader {
 
     private enum Stage {
         DICTS,
-        BUCKETS,
-        WAL,
+        WAL_GROUPS,
         DONE
     }
 
@@ -55,9 +56,9 @@ public class SnapshotReader {
     private final int bigStringChunkSize;
     private final int bucketsPerSlot;
     private final int walGroupNumber;
+    private final int oneChargeBucketNumber;
 
     private Stage stage = Stage.DICTS;
-    private int nextBucketIndex = 0;
     private int nextWalGroupIndex = 0;
     private final ArrayDeque<SnapshotItem> pendingItems = new ArrayDeque<>();
 
@@ -97,6 +98,7 @@ public class SnapshotReader {
         this.bigStringChunkSize = bigStringChunkSize;
         this.bucketsPerSlot = oneSlot.getBucketsPerSlot();
         this.walGroupNumber = oneSlot.getWalGroupNumber();
+        this.oneChargeBucketNumber = Math.max(1, bucketsPerSlot / Math.max(1, walGroupNumber));
     }
 
     /**
@@ -146,10 +148,9 @@ public class SnapshotReader {
         switch (stage) {
             case DICTS -> {
                 enqueueDicts();
-                stage = Stage.BUCKETS;
+                stage = Stage.WAL_GROUPS;
             }
-            case BUCKETS -> produceNextBucket();
-            case WAL -> produceNextWalGroup();
+            case WAL_GROUPS -> produceNextWalGroup();
             case DONE -> {
                 // terminal stage
             }
@@ -195,17 +196,41 @@ public class SnapshotReader {
         }
     }
 
-    private void produceNextBucket() {
-        var keyLoader = oneSlot.getKeyLoader();
-        if (keyLoader == null || nextBucketIndex >= bucketsPerSlot) {
-            stage = Stage.WAL;
+    private void produceNextWalGroup() {
+        if (nextWalGroupIndex >= walGroupNumber) {
+            stage = Stage.DONE;
             return;
         }
 
-        int bucketIndex = nextBucketIndex++;
-        var keyBuckets = keyLoader.readKeyBuckets(bucketIndex);
+        int walGroupIndex = nextWalGroupIndex++;
+        // Capture WAL before scanning buckets on this single-threaded slot worker, then emit bucket
+        // items first and WAL items second so WAL updates/tombstones always override bucket entries
+        // and no mid-snapshot doPersist can move WAL entries into already-scanned buckets.
+        var wal = oneSlot.getWalByGroupIndex(walGroupIndex);
+        var walEntries = wal != null ? wal.snapshotEntries() : List.<Wal.V>of();
+
+        int startBucket = walGroupIndex * oneChargeBucketNumber;
+        int endBucket = (walGroupIndex == walGroupNumber - 1)
+                ? bucketsPerSlot
+                : Math.min(bucketsPerSlot, startBucket + oneChargeBucketNumber);
         long nowMs = System.currentTimeMillis();
 
+        var keyLoader = oneSlot.getKeyLoader();
+        if (keyLoader != null) {
+            for (int bucketIndex = startBucket; bucketIndex < endBucket; bucketIndex++) {
+                scanBucket(keyLoader, bucketIndex, nowMs);
+            }
+        }
+
+        enqueueWalEntries(walEntries, nowMs);
+
+        if (nextWalGroupIndex >= walGroupNumber) {
+            stage = Stage.DONE;
+        }
+    }
+
+    private void scanBucket(KeyLoader keyLoader, int bucketIndex, long nowMs) {
+        var keyBuckets = keyLoader.readKeyBuckets(bucketIndex);
         for (var keyBucket : keyBuckets) {
             if (keyBucket == null) {
                 continue;
@@ -226,49 +251,30 @@ public class SnapshotReader {
                 enqueueLiveCv(bucketIndex, keyHash, key, cv);
             });
         }
-
-        if (nextBucketIndex >= bucketsPerSlot) {
-            stage = Stage.WAL;
-        }
     }
 
-    private void produceNextWalGroup() {
-        if (nextWalGroupIndex >= walGroupNumber) {
-            stage = Stage.DONE;
-            return;
-        }
-
-        int walGroupIndex = nextWalGroupIndex++;
-        var wal = oneSlot.getWalByGroupIndex(walGroupIndex);
-        if (wal != null) {
-            var entries = wal.snapshotEntries();
-            long nowMs = System.currentTimeMillis();
-            for (var v : entries) {
-                // Check delete tombstones BEFORE expiry because tombstones carry EXPIRE_NOW (-1)
-                if (v.isRemove()) {
-                    pendingItems.addLast(new KvEntryItem(
-                            v.seq(), v.bucketIndex(), v.keyHash(), v.expireAt(),
-                            v.spType(), v.key(), v.cvEncoded()));
-                    continue;
-                }
-
-                if (v.expireAt() != CompressedValue.NO_EXPIRE && v.expireAt() <= nowMs) {
-                    emitTombstoneIfShadowingBucket(v.seq(), v.bucketIndex(), v.keyHash(), v.key());
-                    continue;
-                }
-
-                var cv = CompressedValue.decode(v.cvEncoded(), v.keyBytes(), v.keyHash());
-                if (cv.getExpireAt() != CompressedValue.NO_EXPIRE && cv.getExpireAt() <= nowMs) {
-                    emitTombstoneIfShadowingBucket(v.seq(), v.bucketIndex(), v.keyHash(), v.key());
-                    continue;
-                }
-
-                enqueueLiveCv(v.bucketIndex(), v.keyHash(), v.key(), cv);
+    private void enqueueWalEntries(List<Wal.V> entries, long nowMs) {
+        for (var v : entries) {
+            // Check delete tombstones BEFORE expiry because tombstones carry EXPIRE_NOW (-1)
+            if (v.isRemove()) {
+                pendingItems.addLast(new KvEntryItem(
+                        v.seq(), v.bucketIndex(), v.keyHash(), v.expireAt(),
+                        v.spType(), v.key(), v.cvEncoded()));
+                continue;
             }
-        }
 
-        if (nextWalGroupIndex >= walGroupNumber) {
-            stage = Stage.DONE;
+            if (v.expireAt() != CompressedValue.NO_EXPIRE && v.expireAt() <= nowMs) {
+                emitTombstoneIfShadowingBucket(v.seq(), v.bucketIndex(), v.keyHash(), v.key());
+                continue;
+            }
+
+            var cv = CompressedValue.decode(v.cvEncoded(), v.keyBytes(), v.keyHash());
+            if (cv.getExpireAt() != CompressedValue.NO_EXPIRE && cv.getExpireAt() <= nowMs) {
+                emitTombstoneIfShadowingBucket(v.seq(), v.bucketIndex(), v.keyHash(), v.key());
+                continue;
+            }
+
+            enqueueLiveCv(v.bucketIndex(), v.keyHash(), v.key(), cv);
         }
     }
 

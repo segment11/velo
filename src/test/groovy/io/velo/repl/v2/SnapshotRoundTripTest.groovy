@@ -11,6 +11,7 @@ import spock.lang.Specification
 import spock.lang.TempDir
 
 import io.velo.CompressedValue
+import io.velo.ConfForSlot
 import io.velo.Dict
 import io.velo.DictMap
 import io.velo.KeyHash
@@ -754,5 +755,176 @@ class SnapshotRoundTripTest extends Specification {
 
         cleanup:
         slot?.cleanUp()
+    }
+
+    private static List<String> findKeysInWalGroup(int targetWalGroup, int count, String prefix) {
+        def found = new ArrayList<String>(count)
+        for (int i = 0; i < 8_000_000 && found.size() < count; i++) {
+            String k = prefix + i
+            int b = KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes(k)))
+            if (Wal.calcWalGroupIndex(b) == targetWalGroup) {
+                found.add(k)
+            }
+        }
+        assert found.size() == count
+        return found
+    }
+
+    private static CompressedValue makeShortStringCv(String key, long seq, String val) {
+        def bytes = val.getBytes(StandardCharsets.UTF_8)
+        assert bytes.length <= CompressedValue.SP_TYPE_SHORT_STRING_MIN_LEN
+        return makeStringCv(key, seq, bytes, CompressedValue.NO_EXPIRE, CompressedValue.SP_TYPE_SHORT_STRING)
+    }
+
+    private static String readShortStringFromSlot(OneSlot slot, String key) {
+        def cv = readCvFromSlot(slot, key)
+        return cv == null ? null : new String(cv.getCompressedData(), StandardCharsets.UTF_8)
+    }
+
+    def 'test snapshot stays consistent when a real write triggers doPersist mid-snapshot across bucket-heavy and wal-heavy regimes'() {
+        given: 'default 1M-key slot layout (65536 buckets, 2048 WAL groups, shortValueSizeTrigger=200)'
+        def savedGlobal = ConfForSlot.global
+        ConfForSlot.global = ConfForSlot.from(1_000_000L)
+        def g0 = findKeysInWalGroup(0, 700, 's101_g0_')
+        def g1 = findKeysInWalGroup(1, 500, 's101_g1_')
+
+        def masterA = createIsolatedSlot('m101_bucket_heavy')
+        def slaveA = createIsolatedSlot('s101_bucket_heavy')
+        masterA.getDynConfig().setBinlogOn(true)
+
+        def it0 = g0.iterator()
+        long seqA = 1L
+        def phaseAKeys = new ArrayList<String>()
+        def putPhaseA = { String k, String v ->
+            int b = KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes(k)))
+            masterA.put(k, b, makeShortStringCv(k, seqA++, v), true)
+            phaseAKeys.add(k)
+        }
+
+        // Phase A: fill WAL group 0 via ordinary puts until doPersist flushes into key buckets 0..31.
+        for (int i = 0; i < 180; i++) {
+            putPhaseA(it0.next(), 'a')
+        }
+        String kOverwrite = it0.next()
+        putPhaseA(kOverwrite, 'v1')
+        String kDeleted = it0.next()
+        putPhaseA(kDeleted, 'd1')
+        int guard = 0
+        while (masterA.getWalByGroupIndex(0).getKeyCount() != 0) {
+            putPhaseA(it0.next(), 'a')
+            assert ++guard <= 600
+        }
+
+        // Persisted data in WAL group 1 (buckets 32..63) is required so SnapshotReader.nextBatch's
+        // empty-unit lookahead cannot scan past all remaining empty buckets and buffer WAL group 0
+        // inside the same nextBatch call before the mid-snapshot trigger write lands.
+        def it1 = g1.iterator()
+        int group1Count = 0
+        while (group1Count < 1 || masterA.getWalByGroupIndex(1).getKeyCount() != 0) {
+            String k = it1.next()
+            int b = KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes(k)))
+            masterA.put(k, b, makeShortStringCv(k, seqA++, 'g1'), true)
+            group1Count++
+            assert group1Count <= 1000
+        }
+
+        // Phase B: buffer 159 pre-HELLO entries in WAL group 0 (one below the 0.8 * 200 persist trigger).
+        String kLost = it0.next()
+        masterA.put(kLost, KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes(kLost))),
+                makeShortStringCv(kLost, seqA++, 'should_exist'), true)
+        masterA.put(kOverwrite, KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes(kOverwrite))),
+                makeShortStringCv(kOverwrite, seqA++, 'v2'), true)
+        masterA.removeIfSeqBigger(kDeleted, KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes(kDeleted))),
+                KeyHash.hash(Wal.keyBytes(kDeleted)), seqA++, true)
+        for (int i = 0; i < 156; i++) {
+            String k = it0.next()
+            masterA.put(k, KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes(k))),
+                    makeShortStringCv(k, seqA++, 'b'), true)
+        }
+        assert masterA.getWalByGroupIndex(0).getKeyCount() == 159
+
+        when: 'bucket-heavy snapshot drains group 0 bucket items and a real put triggers doPersist on group 0'
+        def readerA = new SnapshotReader(masterA)
+        def applierA = new SnapshotApplier(slaveA, new BigStringStaging(slaveA.getBigStringFiles()))
+        int appliedA = 0
+        while (appliedA < phaseAKeys.size()) {
+            def batch = readerA.nextBatch(64)
+            assert !batch.done()
+            applierA.applyBatch(batch)
+            appliedA += batch.items().size()
+        }
+
+        // One ordinary put crosses the persist trigger and flushes WAL group 0 -> buckets 0..31.
+        String kTriggerA = it0.next()
+        masterA.put(kTriggerA, KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes(kTriggerA))),
+                makeShortStringCv(kTriggerA, seqA++, 'trigger'), true)
+        assert masterA.getWalByGroupIndex(0).getKeyCount() == 0
+
+        while (true) {
+            def batch = readerA.nextBatch(1024 * 1024)
+            applierA.applyBatch(batch)
+            if (batch.done()) {
+                break
+            }
+        }
+
+        then: 'replica converges on kLost, kOverwrite, and kDeleted despite mid-snapshot persist'
+        readShortStringFromSlot(masterA, kLost) == 'should_exist'
+        readShortStringFromSlot(masterA, kOverwrite) == 'v2'
+        readShortStringFromSlot(masterA, kDeleted) == null
+        readShortStringFromSlot(slaveA, kLost) == 'should_exist'
+        readShortStringFromSlot(slaveA, kOverwrite) == 'v2'
+        readShortStringFromSlot(slaveA, kDeleted) == null
+
+        when: 'WAL-heavy regime: buckets are empty, cursor is draining WAL group 0, and a real put flushes WAL group 1'
+        def masterB = createIsolatedSlot('m101_wal_heavy')
+        def slaveB = createIsolatedSlot('s101_wal_heavy')
+        masterB.getDynConfig().setBinlogOn(true)
+        long seqB = 1L
+        for (int i = 0; i < 40; i++) {
+            String k = g0[i]
+            masterB.put(k, KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes(k))),
+                    makeShortStringCv(k, seqB++, 'w0'), true)
+        }
+        String kLostG1 = g1[0]
+        masterB.put(kLostG1, KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes(kLostG1))),
+                makeShortStringCv(kLostG1, seqB++, 'should_exist_g1'), true)
+        for (int i = 1; i < 159; i++) {
+            String k = g1[i]
+            masterB.put(k, KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes(k))),
+                    makeShortStringCv(k, seqB++, 'w1'), true)
+        }
+        assert masterB.getWalByGroupIndex(1).getKeyCount() == 159
+
+        def readerB = new SnapshotReader(masterB)
+        def applierB = new SnapshotApplier(slaveB, new BigStringStaging(slaveB.getBigStringFiles()))
+        def firstBatchB = readerB.nextBatch(64)
+        assert !firstBatchB.done()
+        applierB.applyBatch(firstBatchB)
+
+        // One ordinary put into WAL group 1 flushes group 1 -> buckets 32..63 while cursor is still on group 0.
+        String kTriggerB = g1[159]
+        masterB.put(kTriggerB, KeyHash.bucketIndex(KeyHash.hash(Wal.keyBytes(kTriggerB))),
+                makeShortStringCv(kTriggerB, seqB++, 'trigger_g1'), true)
+        assert masterB.getWalByGroupIndex(1).getKeyCount() == 0
+
+        while (true) {
+            def batch = readerB.nextBatch(1024 * 1024)
+            applierB.applyBatch(batch)
+            if (batch.done()) {
+                break
+            }
+        }
+
+        then: 'replica receives WAL group 1 keys that were flushed into buckets before group 1 was scanned'
+        readShortStringFromSlot(masterB, kLostG1) == 'should_exist_g1'
+        readShortStringFromSlot(slaveB, kLostG1) == 'should_exist_g1'
+
+        cleanup:
+        masterA?.cleanUp()
+        slaveA?.cleanUp()
+        masterB?.cleanUp()
+        slaveB?.cleanUp()
+        ConfForSlot.global = savedGlobal
     }
 }
