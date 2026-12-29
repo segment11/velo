@@ -98,8 +98,6 @@ class WalTest extends Specification {
         Wal.calcWalGroupIndex(ConfForSlot.global.confWal.oneChargeBucketNumber) == 1
         Wal.calcWalGroupNumber() == 4096 / 32
         wal.groupIndex == 0
-        wal.lastSeqAfterPut == 0
-        wal.lastSeqShortValueAfterPut == 0
         wal.writePosition == 0
         wal.writePositionShortValue == 0
         wal.toSlaveExistsOneWalGroupBytes() == null
@@ -141,7 +139,6 @@ class WalTest extends Specification {
         then:
         toMap.size() == 10
         wal.keyCount == 10
-        wal.lastSeqShortValueAfterPut == vList[-1].seq()
         oneSlot.bigStringFiles.bigStringUuidByKey.size() == 1
         oneSlot.bigStringFiles.bigStringUuidByKey.containsValue 1234L
 
@@ -276,8 +273,6 @@ class WalTest extends Specification {
         then:
         wal.delayToKeyBucketValues.size() == 0
         wal.delayToKeyBucketShortValues.size() == 0
-        wal.lastSeqAfterPut == 0
-        wal.lastSeqShortValueAfterPut == 0
 
         cleanup:
         wal.clear()

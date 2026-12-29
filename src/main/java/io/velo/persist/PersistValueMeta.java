@@ -48,8 +48,6 @@ public class PersistValueMeta {
     long expireAt = NO_EXPIRE;
     /** Unique sequence number. */
     long seq;
-    /** Length of value bytes. */
-    int valueBytesLength;
     /** Associated key. */
     String key;
     /** Key hash for quick comparison. */
@@ -58,8 +56,6 @@ public class PersistValueMeta {
     int bucketIndex;
     /** Extended metadata bytes. */
     byte[] extendBytes;
-    /** Whether created from a merge operation. */
-    boolean isFromMerge;
 
     /**
      * @return the cost of storing this metadata entry in a key bucket

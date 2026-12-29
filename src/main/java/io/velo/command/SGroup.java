@@ -17,7 +17,6 @@ import io.velo.ShardStorage;
 import io.velo.SlotHub;
 import io.velo.Utils;
 import io.velo.VeloUserDataInSocket;
-import io.velo.dyn.CachedGroovyClassLoader;
 import io.velo.persist.KeyLoader;
 import io.velo.persist.ReadonlyException;
 import io.velo.persist.ScanCursor;
@@ -765,8 +764,6 @@ public class SGroup extends BaseCommand {
 
         return scanResultToReply(rKeyBuckets.scanCursor(), keys, veloUserData);
     }
-
-    private final CachedGroovyClassLoader cl = CachedGroovyClassLoader.getInstance();
 
     private Reply sentinel() {
         return ErrorReply.NOT_SUPPORT;

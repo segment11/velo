@@ -10,23 +10,22 @@ import java.nio.charset.StandardCharsets
 class ReplPayloadsTest extends Specification {
 
     @Unroll
-    def 'test ReplMessageType code and direction for #type'() {
+    def 'test ReplMessageType code and lookup for #type'() {
         expect:
         type.code == expectedCode
-        type.isMasterToSlaveResponse == expectedResponse
         ReplMessageType.fromCode(expectedCode) == type
 
         where:
-        type                          | expectedCode | expectedResponse
-        ReplMessageType.HELLO         | (byte) 1     | false
-        ReplMessageType.HI            | (byte) 2     | true
-        ReplMessageType.SNAPSHOT_NEXT | (byte) 3     | false
-        ReplMessageType.SNAPSHOT_DATA | (byte) 4     | true
-        ReplMessageType.FETCH         | (byte) 5     | false
-        ReplMessageType.FETCH_BATCH   | (byte) 6     | true
-        ReplMessageType.BYE           | (byte) 7     | false
-        ReplMessageType.BYE_ACK       | (byte) 8     | true
-        ReplMessageType.ERROR         | (byte) 9     | true
+        type                          | expectedCode
+        ReplMessageType.HELLO         | (byte) 1
+        ReplMessageType.HI            | (byte) 2
+        ReplMessageType.SNAPSHOT_NEXT | (byte) 3
+        ReplMessageType.SNAPSHOT_DATA | (byte) 4
+        ReplMessageType.FETCH         | (byte) 5
+        ReplMessageType.FETCH_BATCH   | (byte) 6
+        ReplMessageType.BYE           | (byte) 7
+        ReplMessageType.BYE_ACK       | (byte) 8
+        ReplMessageType.ERROR         | (byte) 9
     }
 
     def 'test ReplMessageType rejects unknown codes'() {

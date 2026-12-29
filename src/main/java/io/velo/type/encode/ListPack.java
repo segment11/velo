@@ -17,26 +17,21 @@ public class ListPack {
 
     private static final int ListPack13BitIntMask = 0xE0;
     private static final int ListPack13BitInt = 0xC0;
-    private static final int ListPack13BitIntEntrySize = 3;
 
     private static final int ListPack12BitStringMask = 0xF0;
     private static final int ListPack12BitString = 0xE0;
 
     private static final int ListPack16BitIntMask = 0xFF;
     private static final int ListPack16BitInt = 0xF1;
-    private static final int ListPack16BitIntEntrySize = 4;
 
     private static final int ListPack24BitIntMask = 0xFF;
     private static final int ListPack24BitInt = 0xF2;
-    private static final int ListPack24BitIntEntrySize = 5;
 
     private static final int ListPack32BitIntMask = 0xFF;
     private static final int ListPack32BitInt = 0xF3;
-    private static final int ListPack32BitIntEntrySize = 6;
 
     private static final int ListPack64BitIntMask = 0xFF;
     private static final int ListPack64BitInt = 0xF4;
-    private static final int ListPack64BitIntEntrySize = 10;
 
     private static final int ListPack32BitStringMask = 0xFF;
     private static final int ListPack32BitString = 0xF0;

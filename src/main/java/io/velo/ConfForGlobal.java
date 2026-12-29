@@ -90,11 +90,6 @@ public class ConfForGlobal {
     public static String netListenAddress = "localhost:7379";
 
     /**
-     * Directory path for data storage (default is "/tmp/velo-data").
-     */
-    public static String dirPath = "/tmp/velo-data";
-
-    /**
      * Number of slots (default is 1).
      */
     public static short slotNumber = 1;

@@ -215,7 +215,6 @@ public class TestFieldAccessCheck {
     private static final class FieldInfo {
         String owner;
         String pkg;
-        String name;
         int access;
         String typeInternal;
         String descriptor;
@@ -1002,7 +1001,6 @@ public class TestFieldAccessCheck {
                         var fi = new FieldInfo();
                         fi.owner = ci.internalName;
                         fi.pkg = ci.pkg;
-                        fi.name = name;
                         fi.access = access;
                         fi.typeInternal = typeDescToInternal(descriptor);
                         fi.descriptor = descriptor;

@@ -6,8 +6,6 @@ import io.velo.SnowFlake;
 import io.velo.metric.InSlotMetricCollector;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.VisibleForTesting;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -57,8 +55,6 @@ public class SegmentBatch implements InSlotMetricCollector {
     private long beforeTightSegmentCountTotal;
     @VisibleForTesting
     long afterTightSegmentCountTotal;
-
-    private static final Logger log = LoggerFactory.getLogger(SegmentBatch.class);
 
     /**
      * @param snowFlake the SnowFlake ID generator for segment sequences

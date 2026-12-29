@@ -7,41 +7,37 @@ package io.velo.repl.v2;
  */
 public enum ReplMessageType {
     /** Handshake request sent from slave to master. */
-    HELLO((byte) 1, false),
+    HELLO((byte) 1),
 
     /** Handshake response sent from master to slave. */
-    HI((byte) 2, true),
+    HI((byte) 2),
 
     /** Snapshot batch pull request sent from slave to master. */
-    SNAPSHOT_NEXT((byte) 3, false),
+    SNAPSHOT_NEXT((byte) 3),
 
     /** Snapshot batch response sent from master to slave. */
-    SNAPSHOT_DATA((byte) 4, true),
+    SNAPSHOT_DATA((byte) 4),
 
     /** Long-poll incremental binlog fetch request sent from slave to master. */
-    FETCH((byte) 5, false),
+    FETCH((byte) 5),
 
     /** Incremental binlog batch response sent from master to slave. */
-    FETCH_BATCH((byte) 6, true),
+    FETCH_BATCH((byte) 6),
 
     /** Bidirectional session teardown request. */
-    BYE((byte) 7, false),
+    BYE((byte) 7),
 
     /** Bidirectional session teardown acknowledgement. */
-    BYE_ACK((byte) 8, true),
+    BYE_ACK((byte) 8),
 
     /** Structured error response sent from master to slave. */
-    ERROR((byte) 9, true);
+    ERROR((byte) 9);
 
     /** Explicit 1-byte wire opcode. */
     public final byte code;
 
-    /** {@code true} for response/error frames, {@code false} for request frames. */
-    public final boolean isMasterToSlaveResponse;
-
-    ReplMessageType(byte code, boolean isMasterToSlaveResponse) {
+    ReplMessageType(byte code) {
         this.code = code;
-        this.isMasterToSlaveResponse = isMasterToSlaveResponse;
     }
 
     /**

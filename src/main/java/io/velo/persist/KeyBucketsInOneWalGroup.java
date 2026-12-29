@@ -475,7 +475,6 @@ public class KeyBucketsInOneWalGroup {
         pvm.key = v.key();
         pvm.keyHash = v.keyHash();
         pvm.bucketIndex = v.bucketIndex();
-        pvm.isFromMerge = v.isFromMerge();
         pvm.extendBytes = v.cvEncoded();
         return pvm;
     }

@@ -2,8 +2,6 @@ package io.velo.repl.cluster;
 
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -32,8 +30,6 @@ public class TopologyService implements AutoCloseable {
      * The name of the single writer thread; mutation state is confined to it.
      */
     public static final String WRITER_THREAD_NAME = "topology-writer";
-
-    private static final Logger log = LoggerFactory.getLogger(TopologyService.class);
 
     /**
      * Persists the canonical topology. Called on the writer thread before anything is published, so a

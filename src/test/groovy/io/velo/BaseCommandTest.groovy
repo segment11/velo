@@ -177,11 +177,6 @@ class BaseCommandTest extends Specification {
         BaseCommand.KeyIndexBegin2.isKeyBytes(3)
         !BaseCommand.KeyIndexBegin2.isKeyBytes(1)
 
-        BaseCommand.KeyIndexBegin2Step2.isKeyBytes(2)
-        !BaseCommand.KeyIndexBegin2Step2.isKeyBytes(3)
-        BaseCommand.KeyIndexBegin2Step2.isKeyBytes(4)
-        !BaseCommand.KeyIndexBegin2Step2.isKeyBytes(5)
-
         when:
         def data3 = new byte[3][0]
         data3[0] = 'get'.bytes

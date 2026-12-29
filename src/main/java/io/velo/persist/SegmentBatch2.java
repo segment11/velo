@@ -200,7 +200,6 @@ public class SegmentBatch2 implements InSlotMetricCollector {
             pvm.key = v.key();
             pvm.keyHash = v.keyHash();
             pvm.bucketIndex = v.bucketIndex();
-            pvm.isFromMerge = v.isFromMerge();
 
             pvm.shortType = KeyLoader.transferToShortType(v.spType());
             // tmp 0, then update
@@ -210,7 +209,6 @@ public class SegmentBatch2 implements InSlotMetricCollector {
             pvm.segmentOffset = offsetInThisSegment;
             pvm.expireAt = v.expireAt();
             pvm.seq = v.seq();
-            pvm.valueBytesLength = length;
             returnPvmList.add(pvm);
 
             offsetInThisSegment += length;

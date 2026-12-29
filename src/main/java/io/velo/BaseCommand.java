@@ -70,8 +70,6 @@ public abstract class BaseCommand {
     protected static final FromToKeyIndex KeyIndexBegin1Step2 = new FromToKeyIndex(1, -1, 2);
     /** Keys begin at index 2 to the end, every index is a key. */
     protected static final FromToKeyIndex KeyIndexBegin2 = new FromToKeyIndex(2, -1, 1);
-    /** Keys begin at index 2, every 2nd index is a key. */
-    protected static final FromToKeyIndex KeyIndexBegin2Step2 = new FromToKeyIndex(2, -1, 2);
 
     /**
      * Adds slot-key hash mappings for relevant keys in the command data array.

@@ -40,8 +40,6 @@ public class RoleController implements NeedCleanUp {
     public static final String NO_FAILOVER = "no-failover";
     /** Failover state string while a promotion to master is executing. */
     public static final String FAILOVER_PROMOTION_IN_PROGRESS = "promotion-in-progress";
-    /** Failover state string while waiting for replica synchronization. */
-    public static final String FAILOVER_WAITING_FOR_SYNC = "waiting-for-sync";
     /** Failover state string while demoting to slave. */
     public static final String FAILOVER_WAITING_FOR_PROMOTION = "waiting-for-promotion";
     /** Failover state string when a commit-phase failure left the node write-fenced. */

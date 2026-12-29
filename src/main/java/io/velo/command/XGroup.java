@@ -54,11 +54,6 @@ public class XGroup extends BaseCommand {
     public static final String X_REPL_AS_GET_CMD_KEY_PREFIX_FOR_DISPATCH = "x_repl";
 
     /**
-     * Pub/Sub channel bytes for master switch notifications.
-     */
-    public static final byte[] X_MASTER_SWITCH_PUBLISH_CHANNEL_BYTES = "+switch-master".getBytes(StandardCharsets.UTF_8);
-
-    /**
      * @param cmd    the command string
      * @param data   the command arguments
      * @param socket the TCP socket

@@ -216,10 +216,6 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
 
     // you can change here, the bigger, key buckets will split more times, like load factor
     // compare to KeyBucket.INIT_CAPACITY
-    /**
-     * The key or cell cost tolerance count when checking splits.
-     */
-    static final int KEY_OR_CELL_COST_TOLERANCE_COUNT_WHEN_CHECK_SPLIT = 0;
 
     /**
      * The array of file descriptor read/write managers, indexed by split index.

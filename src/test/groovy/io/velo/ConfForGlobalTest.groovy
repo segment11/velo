@@ -18,7 +18,6 @@ class ConfForGlobalTest extends Specification {
 
         println ConfForGlobal.netListenAddress
 
-        println ConfForGlobal.dirPath
         println ConfForGlobal.slotNumber
         println ConfForGlobal.slotWorkers
         println ConfForGlobal.netWorkers

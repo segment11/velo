@@ -210,7 +210,6 @@ public class MultiWorkerServer extends Launcher {
      */
     static File dirFile(Config config, boolean doFileLock) {
         var dirPath = config.get(ofString(), "dir", "/tmp/velo-data");
-        ConfForGlobal.dirPath = dirPath;
         log.warn("Global config, dirPath={}", dirPath);
 
         var dirFile = new File(dirPath);
@@ -1227,8 +1226,6 @@ public class MultiWorkerServer extends Launcher {
         }
         logger.info("Slot worker eventloop scheduler started");
 
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners = slotWorkerOwners;
-
         var aclUsers = AclUsers.getInstance();
         aclUsers.initBySlotWorkerEventloopArray(slotWorkerEventloopArray);
         aclUsers.loadAclFile();
@@ -1787,20 +1784,6 @@ public class MultiWorkerServer extends Launcher {
          * The socket inspector for managing socket connections.
          */
         public volatile SocketInspector socketInspector;
-
-        /**
-         * Array of slot worker thread IDs.
-         * This array is immutable.
-         */
-        public volatile ShardOwner[] slotWorkerOwners;
-
-        /**
-         * Current failover state for {@code INFO replication} {@code master_failover_state}.
-         * Defaults to {@code no-failover}. Set to {@code waiting-for-promotion} or
-         * {@code promotion-in-progress} from {@code RoleController} during role transitions
-         * when managed by Redis Sentinel.
-         */
-        public volatile String masterFailoverState = "no-failover";
 
         /**
          * List of information about the server.

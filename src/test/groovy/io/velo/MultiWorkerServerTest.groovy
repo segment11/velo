@@ -1091,8 +1091,8 @@ class MultiWorkerServerTest extends Specification {
         AclUsers.instance.initForTest()
 
         expect: 'one owner per slot worker, each bound on its own worker thread'
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners.length == 2
-        MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners.eachWithIndex { owner, i ->
+        m.slotWorkerOwners.length == 2
+        m.slotWorkerOwners.eachWithIndex { owner, i ->
             assert owner.workerId() == i
             def current = new AtomicReference<ShardOwner>()
             def latched = new CountDownLatch(1)
@@ -1103,7 +1103,7 @@ class MultiWorkerServerTest extends Specification {
             assert latched.await(2, TimeUnit.SECONDS)
             assert current.get().is(owner)
         }
-        LocalPersist.instance.oneSlot((short) 0).owner().is(MultiWorkerServer.STATIC_GLOBAL_V.slotWorkerOwners[0])
+        LocalPersist.instance.oneSlot((short) 0).owner().is(m.slotWorkerOwners[0])
 
         cleanup:
         MultiWorkerServer.STATIC_GLOBAL_V.socketInspector = oldSocketInspector

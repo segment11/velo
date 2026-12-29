@@ -324,15 +324,9 @@ public class DictMap implements NeedCleanUp {
     private static final String FILE_NAME = "dict-map.dat";
 
     /**
-     * Directory file for storing dictionary files.
-     */
-    private File dirFile;
-
-    /**
      * @param dirFile the directory file to initialize from
      */
     public synchronized void initDictMap(File dirFile) throws IOException {
-        this.dirFile = dirFile;
         var file = new File(dirFile, FILE_NAME);
         if (!file.exists()) {
             FileUtils.touch(file);

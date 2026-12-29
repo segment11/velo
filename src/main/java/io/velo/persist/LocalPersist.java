@@ -102,8 +102,6 @@ public class LocalPersist implements NeedCleanUp {
     private volatile OneSlot[] oneSlots;
 
     // saved by initSlots(...) so ensureOneSlotInitialized(short) can construct slots lazily later
-    // netWorkers is write-only: it is kept for the 5-arg initSlots delegate and its legacy call sites
-    private byte netWorkers;
     private byte slotWorkersForSnowFlake;
     private short slotNumber;
     private SnowFlake[] snowFlakes;
@@ -438,7 +436,6 @@ public class LocalPersist implements NeedCleanUp {
                 && pendingRoleTransition.phase() != RoleTransitionState.Phase.STABLE
                 && pendingRoleTransition.phase() != RoleTransitionState.Phase.ABORTED;
 
-        this.netWorkers = netWorkers;
         this.slotWorkersForSnowFlake = slotWorkersForSnowFlake;
         this.slotNumber = slotNumber;
         this.snowFlakes = snowFlakes;
@@ -910,7 +907,6 @@ public class LocalPersist implements NeedCleanUp {
 
         // lazy-init cached state — must be cleared so a later test session does not construct
         // slots with stale worker bindings / task runnables from a previous session
-        netWorkers = 0;
         slotWorkersForSnowFlake = 0;
         slotNumber = 0;
         snowFlakes = null;

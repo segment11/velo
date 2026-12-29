@@ -396,9 +396,6 @@ public class Wal implements InMemoryEstimate {
 
     final long fileToWriteIndex;
 
-    long lastSeqAfterPut;
-    long lastSeqShortValueAfterPut;
-
     /**
      * @return the number of keys in the WAL
      */
@@ -607,10 +604,8 @@ public class Wal implements InMemoryEstimate {
 
         if (isShortValue) {
             writePositionShortValue = position;
-            lastSeqShortValueAfterPut = lastSeq;
         } else {
             writePosition = position;
-            lastSeqAfterPut = lastSeq;
         }
         return n;
     }
@@ -666,10 +661,8 @@ public class Wal implements InMemoryEstimate {
     void resetWritePositionsOnly(boolean isShortValue) {
         if (isShortValue) {
             writePositionShortValue = 0;
-            lastSeqShortValueAfterPut = 0L;
         } else {
             writePosition = 0;
-            lastSeqAfterPut = 0L;
         }
     }
 
@@ -823,13 +816,9 @@ public class Wal implements InMemoryEstimate {
         if (isValueShort) {
             delayToKeyBucketShortValues.put(v.key, v);
             delayToKeyBucketValues.remove(v.key);
-
-            lastSeqShortValueAfterPut = v.seq;
         } else {
             delayToKeyBucketValues.put(v.key, v);
             delayToKeyBucketShortValues.remove(v.key);
-
-            lastSeqAfterPut = v.seq;
         }
     }
 
@@ -892,8 +881,6 @@ public class Wal implements InMemoryEstimate {
                 var encodeLength = v.encodeLength(keyBytes);
                 offset += encodeLength;
                 assert offset < ONE_GROUP_BUFFER_SIZE;
-
-                lastSeqAfterPut = v.seq;
             }
             writePosition = offset;
         }
@@ -908,8 +895,6 @@ public class Wal implements InMemoryEstimate {
                 var encodeLength = v.encodeLength(keyBytes);
                 offset += encodeLength;
                 assert offset < ONE_GROUP_BUFFER_SIZE;
-
-                lastSeqShortValueAfterPut = v.seq;
             }
             writePositionShortValue = offset;
         }
@@ -983,8 +968,6 @@ public class Wal implements InMemoryEstimate {
             delayToKeyBucketShortValues.put(key, v);
             delayToKeyBucketValues.remove(key);
 
-            lastSeqShortValueAfterPut = v.seq;
-
             var needPersist = checkNeedPersistAndUpdateStats(
                     delayToKeyBucketShortValues.size(), ConfForSlot.global.confWal.shortValueSizeTrigger,
                     lastPersistTimeMs, writePositionShortValue);
@@ -997,8 +980,6 @@ public class Wal implements InMemoryEstimate {
         delayToKeyBucketValues.put(key, v);
         delayToKeyBucketShortValues.remove(key);
         if (bsf != null) bsf.removeBigStringUuid(key);
-
-        lastSeqAfterPut = v.seq;
 
         var needPersist = checkNeedPersistAndUpdateStats(
                 delayToKeyBucketValues.size(), ConfForSlot.global.confWal.valueSizeTrigger,

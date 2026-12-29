@@ -2,8 +2,6 @@ package io.velo;
 
 import io.velo.persist.KeyBucket;
 import io.velo.persist.Wal;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.Arrays;
 import java.util.List;
@@ -17,11 +15,6 @@ public enum ConfForSlot {
     debugMode(100_000),
     c1m(1_000_000L),
     c10m(10_000_000L);
-
-    /**
-     * Logger for logging messages.
-     */
-    public static final Logger log = LoggerFactory.getLogger(ConfForSlot.class);
 
     /**
      * Configuration for buckets.
