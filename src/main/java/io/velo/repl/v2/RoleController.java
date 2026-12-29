@@ -862,35 +862,35 @@ public class RoleController implements NeedCleanUp {
 
         applyWriteFence(slotOps, allSlots, true);
 
-        var preparedInMemory = ConcurrentHashMap.<Short>newKeySet();
+        var attemptedInMemory = ConcurrentHashMap.<Short>newKeySet();
         var prepareError = new AtomicReference<Exception>();
         dispatchOnSlots(slotOps, allSlots, slot -> {
+            attemptedInMemory.add(slot);
             if (initialState.targetRole() == RoleTransitionState.TargetRole.MASTER) {
                 slotOps.prepareSlotForMaster(slot);
             } else {
                 slotOps.prepareSlotForSlave(slot);
             }
-            preparedInMemory.add(slot);
             synchronized (transitionLock) {
                 var current = Objects.requireNonNull(currentTransitionState);
                 var updated = current.withPreparedSlot(slot);
                 transitionStore.save(updated);
                 currentTransitionState = updated;
             }
-        }, prepareError, () -> onPrepareComplete(slotOps, transitionStore, allSlots, preparedInMemory,
+        }, prepareError, () -> onPrepareComplete(slotOps, transitionStore, allSlots, attemptedInMemory,
                 prevFailoverState, wasFenced, prepareError.get(), cb));
     }
 
     private void onPrepareComplete(@NotNull SlotRoleOperations slotOps,
                                    @NotNull RoleTransitionState.Store transitionStore,
                                    short[] allSlots,
-                                   @NotNull Set<Short> preparedInMemory,
+                                   @NotNull Set<Short> attemptedInMemory,
                                    @NotNull String prevFailoverState,
                                    boolean wasFenced,
                                    @Nullable Exception prepareFailure,
                                    @Nullable Consumer<Exception> cb) {
         if (prepareFailure != null) {
-            abortBeforeCommit(slotOps, transitionStore, allSlots, preparedInMemory,
+            abortBeforeCommit(slotOps, transitionStore, allSlots, attemptedInMemory,
                     prevFailoverState, wasFenced, prepareFailure, cb);
             return;
         }
@@ -904,7 +904,7 @@ public class RoleController implements NeedCleanUp {
                 currentTransitionState = prepared;
             }
         } catch (IOException ex) {
-            abortBeforeCommit(slotOps, transitionStore, allSlots, preparedInMemory,
+            abortBeforeCommit(slotOps, transitionStore, allSlots, attemptedInMemory,
                     prevFailoverState, wasFenced, ex, cb);
             return;
         }
@@ -1008,25 +1008,25 @@ public class RoleController implements NeedCleanUp {
     private void abortBeforeCommit(@NotNull SlotRoleOperations slotOps,
                                    @NotNull RoleTransitionState.Store transitionStore,
                                    short[] allSlots,
-                                   @NotNull Set<Short> preparedInMemory,
+                                   @NotNull Set<Short> attemptedInMemory,
                                    @NotNull String prevFailoverState,
                                    boolean wasFenced,
                                    @NotNull Exception cause,
                                    @Nullable Consumer<Exception> cb) {
-        final short[] preparedSlots;
+        final short[] slotsToRollback;
         final RoleTransitionState.TargetRole failedTarget;
         final RoleTransitionState.PriorRole priorRole;
         synchronized (transitionLock) {
             var current = Objects.requireNonNull(currentTransitionState);
-            var combinedPrepared = new HashSet<Short>(current.preparedSlots());
-            combinedPrepared.addAll(preparedInMemory);
-            preparedSlots = toSortedSlotArray(allSlots, combinedPrepared);
+            var combined = new HashSet<Short>(current.preparedSlots());
+            combined.addAll(attemptedInMemory);
+            slotsToRollback = toSortedSlotArray(allSlots, combined);
             failedTarget = current.targetRole();
             priorRole = current.priorRole();
         }
 
         var rollbackError = new AtomicReference<Exception>();
-        dispatchOnSlots(slotOps, preparedSlots,
+        dispatchOnSlots(slotOps, slotsToRollback,
                 slot -> slotOps.rollbackSlotOnAbort(slot, failedTarget, priorRole),
                 rollbackError,
                 () -> {

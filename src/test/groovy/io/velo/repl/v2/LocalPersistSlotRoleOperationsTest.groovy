@@ -10,6 +10,7 @@ import spock.lang.Specification
 
 import java.io.IOException
 import java.io.UncheckedIOException
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -365,6 +366,135 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
         localPersist.oneSlot(slot1).isAsSlave()
 
         cleanup:
+        cleanUpNode(localPersist)
+    }
+
+    def 'test a real IOException in prepareSlotForSlave rolls back the failed slot and fences if rollback also fails'() {
+        given: 'a real 2-slot node that is a slave of master A with slot 1 in dual-role migration state'
+        def localPersist = prepareTwoSlotNode()
+        def ops = new LocalPersistSlotRoleOperations(localPersist)
+        def controller = new RoleController(ops)
+        int portA = freeClosedPort()
+        int portB = freeClosedPort()
+        def err = new AtomicReference<Exception>()
+
+        controller.demoteToSlave('127.0.0.1', portA, { e -> err.set(e) })
+        assert err.get() == null
+        assert localPersist.oneSlot(slot0).isAsSlave()
+        assert localPersist.oneSlot(slot1).isAsSlave()
+
+        localPersist.oneSlot(slot1).getDynConfig().setBinlogOn(true)
+
+        and: 'slot 1 dyn-config.json.tmp is blocked by a non-empty directory so prepareSlotForSlave throws a real IOException'
+        def slot1Dir = new File(Consts.persistDir, 'slot-1')
+        def tmpDir = new File(slot1Dir, 'dyn-config.json.tmp')
+        Files.createDirectories(tmpDir.toPath())
+        new File(tmpDir, 'keep').text = 'x'
+
+        when: 'retargeting SLAVE A -> SLAVE B fails partway through prepareSlotForSlave(1) with the disk fault still present'
+        err.set(null)
+        controller.demoteToSlave('127.0.0.1', portB, { e -> err.set(e) })
+
+        then: 'abortBeforeCommit attempts to roll back slot 1 too; because the disk fault persists it fences (FAILED_FENCED) instead of silently unfencing an orphaned slot'
+        err.get() != null
+        err.get().message.contains('prepareSlotForSlave failed for slot=1')
+        err.get().getSuppressed().any { it.message?.contains('rollbackSlotOnAbort failed for slot=1') }
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.FAILED_FENCED
+        controller.isWriteFenced()
+        !controller.currentTransitionState().preparedSlots().contains(slot1)
+
+        when: 'the disk fault is cleared and the operator retries the retarget'
+        new File(tmpDir, 'keep').delete()
+        Files.deleteIfExists(tmpDir.toPath())
+        err.set(null)
+        controller.demoteToSlave('127.0.0.1', portB, { e -> err.set(e) })
+
+        then: 'both slots converge to SLAVE of B'
+        err.get() == null
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.STABLE
+        !controller.isWriteFenced()
+        localPersist.oneSlot(slot0).getUpstreamSession().masterPort() == portB
+        localPersist.oneSlot(slot1).getUpstreamSession().masterPort() == portB
+
+        when: 'a transient prepareSlotForSlave(1) IOException happens after closing upstream and clears before rollback'
+        def s1 = localPersist.oneSlot(slot1)
+        s1.getDynConfig().setBinlogOn(true)
+        def transientOps = new LocalPersistSlotRoleOperations(localPersist) {
+            @Override
+            void prepareSlotForSlave(short slot) {
+                if (slot == slot1) {
+                    // Simulate a real partial prepare that closes upstream and fails on dyn-config write,
+                    // then the transient fault clears before rollback runs.
+                    Files.createDirectories(tmpDir.toPath())
+                    new File(tmpDir, 'keep').text = 'x'
+                    try {
+                        super.prepareSlotForSlave(slot)
+                    } finally {
+                        new File(tmpDir, 'keep').delete()
+                        Files.deleteIfExists(tmpDir.toPath())
+                    }
+                } else {
+                    super.prepareSlotForSlave(slot)
+                }
+            }
+        }
+        def controller2 = new RoleController(transientOps)
+        controller2.resumePendingRoleTransition({ e -> err.set(e) })
+        assert err.get() == null
+        err.set(null)
+        controller2.demoteToSlave('127.0.0.1', portA, { e -> err.set(e) })
+
+        then: 'abortBeforeCommit rolls back slot 1 as well as slot 0 and re-attaches both to master B'
+        err.get() != null
+        err.get().message.contains('prepareSlotForSlave failed for slot=1')
+        controller2.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
+        !controller2.isWriteFenced()
+        controller2.role() == RoleController.Role.SLAVE
+        !controller2.currentTransitionState().preparedSlots().contains(slot1)
+        localPersist.oneSlot(slot0).isAsSlave()
+        localPersist.oneSlot(slot0).getUpstreamSession().masterPort() == portB
+        localPersist.oneSlot(slot1).isAsSlave()
+        localPersist.oneSlot(slot1).getUpstreamSession().masterPort() == portB
+
+        cleanup:
+        new File(tmpDir, 'keep').delete()
+        Files.deleteIfExists(tmpDir.toPath())
+        cleanUpNode(localPersist)
+    }
+
+    def 'test a real first-write failure during MASTER to SLAVE demotion leaves clean master state'() {
+        given: 'a real 2-slot master node (binlog on) whose slot 1 dyn-config cannot be persisted'
+        def localPersist = prepareTwoSlotNode()
+        for (short s : [slot0, slot1] as short[]) {
+            localPersist.oneSlot(s).getDynConfig().setBinlogOn(true)
+        }
+        def ops = new LocalPersistSlotRoleOperations(localPersist)
+        def controller = new RoleController(ops)
+        int portB = freeClosedPort()
+        def err = new AtomicReference<Exception>()
+
+        def s1 = localPersist.oneSlot(slot1)
+        def slot1Dir = new File(Consts.persistDir, 'slot-1')
+        def tmpDir = new File(slot1Dir, 'dyn-config.json.tmp')
+        Files.createDirectories(tmpDir.toPath())
+        new File(tmpDir, 'keep').text = 'x'
+
+        when: 'demotion fails on slot 1 first dyn-config write'
+        controller.demoteToSlave('127.0.0.1', portB, { e -> err.set(e) })
+
+        then: 'transition aborts and slot 1 remains clean writable master'
+        err.get() != null
+        controller.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
+        !controller.isWriteFenced()
+        controller.role() == RoleController.Role.MASTER
+        !s1.isReadonly()
+        s1.isCanRead()
+        s1.getDynConfig().isBinlogOn()
+        !s1.isAsSlave()
+
+        cleanup:
+        new File(tmpDir, 'keep').delete()
+        Files.deleteIfExists(tmpDir.toPath())
         cleanUpNode(localPersist)
     }
 }
