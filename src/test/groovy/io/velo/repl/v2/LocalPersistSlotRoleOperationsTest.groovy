@@ -497,4 +497,55 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
         Files.deleteIfExists(tmpDir.toPath())
         cleanUpNode(localPersist)
     }
+
+    def 'test startup recovery of an interrupted MASTER to SLAVE demotion rolls back unrecorded mutated slots without rebasing'() {
+        given: 'a real 2-slot master node with an active binlog on slot 1, crashed in PREPARING after slot 1 persisted readonly/canRead=false before being recorded'
+        def localPersist = prepareTwoSlotNode()
+        def ops = new LocalPersistSlotRoleOperations(localPersist)
+        int portB = freeClosedPort()
+
+        def s0 = localPersist.oneSlot(slot0)
+        def s1 = localPersist.oneSlot(slot1)
+        s0.getDynConfig().setBinlogOn(true)
+        s1.getDynConfig().setBinlogOn(true)
+        long headLsnBefore = s1.getSeqBinlog().append(new BinlogPayloadCodec.UpdateSeqPayload(1L, 0L).toRecord())
+        long replIdBefore = s1.getSeqBinlog().replId()
+        assert headLsnBefore > 0L
+
+        // Crash state left on disk: both slots already persisted readonly=true / canRead=false,
+        // but role-transition.json only recorded slot 0 in preparedSlots.
+        s0.setReadonly(true)
+        s0.setCanRead(false)
+        s1.setReadonly(true)
+        s1.setCanRead(false)
+        def store = new RoleTransitionState.Store(localPersist.persistDir)
+        store.save(RoleTransitionState.begin(7L, RoleTransitionState.TargetRole.SLAVE, '127.0.0.1', portB, Map.of(),
+                new RoleTransitionState.PriorRole(RoleTransitionState.TargetRole.MASTER, '', 0))
+                .withPreparedSlot(slot0))
+
+        and: 'a fresh RoleController representing the restarted process'
+        def restarted = new RoleController(ops)
+        def err = new AtomicReference<Exception>()
+
+        when: 'startup resume rolls back the interrupted PREPARING demotion'
+        restarted.resumePendingRoleTransition({ e -> err.set(e) })
+
+        then: 'the node boots as unfenced MASTER and both slot 0 and unrecorded slot 1 are writable again with binlog intact'
+        err.get() == null
+        restarted.role() == RoleController.Role.MASTER
+        !restarted.isWriteFenced()
+        restarted.masterFailoverState() == RoleController.NO_FAILOVER
+        restarted.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
+        !s0.isReadonly()
+        s0.isCanRead()
+        !ops.needsPromotion(slot0)
+        !s1.isReadonly()
+        s1.isCanRead()
+        !ops.needsPromotion(slot1)
+        s1.getSeqBinlog().replId() == replIdBefore
+        s1.getSeqBinlog().headLsn() == headLsnBefore
+
+        cleanup:
+        cleanUpNode(localPersist)
+    }
 }

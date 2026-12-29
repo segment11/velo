@@ -1112,9 +1112,13 @@ public class RoleController implements NeedCleanUp {
         var priorRole = loaded.priorRole();
         // On a slave restart no slot holds an in-memory upstream session yet, so every slot not already
         // attached to priorRole must be re-attached (mirroring Phase.STABLE startup), not only preparedSlots.
+        // On an interrupted demotion (target SLAVE), prepareForSlaveRole persists readonly/canRead=false to
+        // dyn-config before preparedSlots is saved, so roll back all slots (idempotently) to close the crash window.
         var slotsToRollback = priorRole != null && priorRole.role() == RoleTransitionState.TargetRole.SLAVE
                 ? slotsNotSlaveOf(slotOps, allSlots, priorRole.upstreamHost(), priorRole.upstreamPort())
-                : toSortedSlotArray(allSlots, loaded.preparedSlots());
+                : (loaded.targetRole() == RoleTransitionState.TargetRole.SLAVE
+                        ? allSlots
+                        : toSortedSlotArray(allSlots, loaded.preparedSlots()));
         var rollbackError = new AtomicReference<Exception>();
         dispatchOnSlots(slotOps, slotsToRollback,
                 slot -> slotOps.rollbackSlotOnAbort(slot, loaded.targetRole(), priorRole),
