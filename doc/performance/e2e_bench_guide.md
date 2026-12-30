@@ -10,7 +10,8 @@ This guide documents how to run repeatable end-to-end benchmarks against Velo us
 - `redis-cli` and `curl`
 - `python3`
 - `memtier_benchmark` built at `~/ws/memtier_benchmark/memtier_benchmark` (override with `--memtier`)
-  supporting `--faker-text-data` (or pass `--no-faker-text-data`)
+  from [segment11/memtier_benchmark (`kerry/generate-faker-value`)](https://github.com/segment11/memtier_benchmark/tree/kerry/generate-faker-value)
+  for `--faker-text-data` support (or pass `--no-faker-text-data`)
 - Velo JAR built via `./gradlew jar` (or pass `--build`)
 
 ## Quick Start
