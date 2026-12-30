@@ -3,7 +3,6 @@ package io.velo.type.encode
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-import io.netty.buffer.Unpooled
 import spock.lang.Specification
 
 class ZipListTest extends Specification {
@@ -29,7 +28,7 @@ class ZipListTest extends Specification {
 
         buf.put((byte) 0xFF)
 
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         List<byte[]> results = []
@@ -63,7 +62,7 @@ class ZipListTest extends Specification {
 
         buf.put((byte) 0xFF)
 
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         List<byte[]> results = []
@@ -94,7 +93,7 @@ class ZipListTest extends Specification {
 
         buf.put((byte) 0xFF)
 
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         List<byte[]> results = []
@@ -128,7 +127,7 @@ class ZipListTest extends Specification {
 
         buf.put((byte) 0xFF)
 
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         List<byte[]> results = []
@@ -143,7 +142,7 @@ class ZipListTest extends Specification {
 
     def 'test decode rejects truncated ziplist header'() {
         when:
-        ZipList.decode(Unpooled.wrappedBuffer(new byte[5]), { b, i -> })
+        ZipList.decode(ByteBuffer.wrap(new byte[5]), { b, i -> })
 
         then:
         thrown(IllegalArgumentException)
@@ -168,7 +167,7 @@ class ZipListTest extends Specification {
         given:
         // 0xFFFF means "count unknown, scan to the 0xFF end marker" (UINT16_MAX sentinel)
         def zipListBytes = buildZipListWithCount(0xFFFF, 65536)
-        def nettyBuf = Unpooled.wrappedBuffer(zipListBytes)
+        def nettyBuf = ByteBuffer.wrap(zipListBytes)
 
         when:
         int decoded = 0
@@ -193,7 +192,7 @@ class ZipListTest extends Specification {
         buf.put((byte) 0xFF)
         buf.put((byte) 0xFF)
         buf.put((byte) 0xFF)
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         ZipList.decode(nettyBuf, { valueBytes, index -> })
@@ -213,7 +212,7 @@ class ZipListTest extends Specification {
         buf.putShort((short) 1)
         buf.put((byte) 0)
         buf.put((byte) 0x3F)
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         ZipList.decode(nettyBuf, { valueBytes, index -> })
@@ -235,7 +234,7 @@ class ZipListTest extends Specification {
             buf.put((byte) 0x00)
             buf.put((byte) 0x00)
         }
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         int decoded = 0

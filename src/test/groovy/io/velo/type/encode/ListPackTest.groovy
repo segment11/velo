@@ -3,7 +3,6 @@ package io.velo.type.encode
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-import io.netty.buffer.Unpooled
 import spock.lang.Specification
 
 class ListPackTest extends Specification {
@@ -43,7 +42,7 @@ class ListPackTest extends Specification {
         given:
         def payload = 'A' * 300
         def listPackBytes = buildListPackWith12BitString(payload.getBytes())
-        def nettyBuf = Unpooled.wrappedBuffer(listPackBytes)
+        def nettyBuf = ByteBuffer.wrap(listPackBytes)
 
         when:
         List<byte[]> results = []
@@ -64,7 +63,7 @@ class ListPackTest extends Specification {
         def payloadBytes = new byte[64]
         Arrays.fill(payloadBytes, (byte) 'X')
         def listPackBytes = buildListPackWith12BitString(payloadBytes)
-        def nettyBuf = Unpooled.wrappedBuffer(listPackBytes)
+        def nettyBuf = ByteBuffer.wrap(listPackBytes)
 
         when:
         List<byte[]> results = []
@@ -83,7 +82,7 @@ class ListPackTest extends Specification {
         def payloadBytes = new byte[4095]
         Arrays.fill(payloadBytes, (byte) 'Z')
         def listPackBytes = buildListPackWith12BitString(payloadBytes)
-        def nettyBuf = Unpooled.wrappedBuffer(listPackBytes)
+        def nettyBuf = ByteBuffer.wrap(listPackBytes)
 
         when:
         List<byte[]> results = []
@@ -115,7 +114,7 @@ class ListPackTest extends Specification {
         buf.put(backLenBytes)
         buf.put((byte) 0xFF)
 
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         List<byte[]> results = []
@@ -157,7 +156,7 @@ class ListPackTest extends Specification {
         for (def e : elemDataList) buf.put(e)
         buf.put((byte) 0xFF)
 
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         List<byte[]> results = []
@@ -192,7 +191,7 @@ class ListPackTest extends Specification {
         given:
         // 40000 = 0x9C40 >= 0x8000 — a signed short read makes the loop never run
         def listPackBytes = buildListPackWithCount(40000, 100)
-        def nettyBuf = Unpooled.wrappedBuffer(listPackBytes)
+        def nettyBuf = ByteBuffer.wrap(listPackBytes)
 
         when:
         List<byte[]> results = []
@@ -206,7 +205,7 @@ class ListPackTest extends Specification {
         given:
         // 0xFFFF means "count unknown, scan to the 0xFF end marker" (LP_HDR_NUMELE_UNKNOWN)
         def listPackBytes = buildListPackWithCount(0xFFFF, 65536)
-        def nettyBuf = Unpooled.wrappedBuffer(listPackBytes)
+        def nettyBuf = ByteBuffer.wrap(listPackBytes)
 
         when:
         int decoded = 0
@@ -225,7 +224,7 @@ class ListPackTest extends Specification {
         buf.put((byte) 0xF0)
         buf.putInt(-1)
         buf.put((byte) 0xFF)
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         ListPack.decode(nettyBuf, { valueBytes, index -> })
@@ -244,7 +243,7 @@ class ListPackTest extends Specification {
         buf.put((byte) 0xF0)
         buf.putInt(0x08000000)
         buf.put((byte) 0xFF)
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         ListPack.decode(nettyBuf, { valueBytes, index -> })
@@ -264,7 +263,7 @@ class ListPackTest extends Specification {
         buf.put((byte) 0xEF)
         buf.put((byte) 0xFF)
         buf.put((byte) 0xFF)
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         ListPack.decode(nettyBuf, { valueBytes, index -> })
@@ -283,7 +282,7 @@ class ListPackTest extends Specification {
         buf.putShort((short) 1)
         buf.put((byte) 0xBF)
         buf.put((byte) 0xFF)
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         ListPack.decode(nettyBuf, { valueBytes, index -> })
@@ -307,7 +306,7 @@ class ListPackTest extends Specification {
         buf.put(payloadBytes)
         buf.put(backLenBytes)
         buf.put((byte) 0xFF)
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         List<byte[]> results = []
@@ -329,7 +328,7 @@ class ListPackTest extends Specification {
             buf.put((byte) 0x01)
             buf.put((byte) 0x02)
         }
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         int decoded = 0
@@ -347,7 +346,7 @@ class ListPackTest extends Specification {
         buf.putInt(totalBytes)
         buf.putShort((short) 1)
         buf.put((byte) 0xF5)
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuffer.wrap(buf.array())
 
         when:
         ListPack.decode(nettyBuf, { valueBytes, index -> })

@@ -1,10 +1,11 @@
 package io.velo.rdb;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
 import com.moilioncircle.redis.replicator.util.ByteArray;
 import com.moilioncircle.redis.replicator.util.CRC64;
 import com.moilioncircle.redis.replicator.util.Lzf;
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
 
 import io.velo.Slice;
 import io.velo.command.RDBCallback;
@@ -53,87 +54,88 @@ public class RDBParser {
     /**
      * Read an entry from the RDB format bytes buffer.
      *
-     * @param nettyBuf the RDB format bytes buffer
+     * @param buf      the RDB format bytes buffer
      * @param callback the callback to handle the entry
      */
-    public void readEntry(ByteBuf nettyBuf, RDBCallback callback) {
-        int type = nettyBuf.readUnsignedByte();
+    public void readEntry(ByteBuffer buf, RDBCallback callback) {
+        buf.order(ByteOrder.LITTLE_ENDIAN);
+        int type = buf.get() & 0xFF;
         switch (type) {
             case RDB_TYPE_STRING:
-                var decoded = decodeRdbString(nettyBuf);
+                var decoded = decodeRdbString(buf);
                 callback.onString(decoded);
                 break;
             case RDB_TYPE_LIST:
                 var list = new RedisList();
-                var listSize = decodeLength(nettyBuf, new int[1]);
+                var listSize = decodeLength(buf, new int[1]);
                 for (int i = 0; i < (int) listSize; i++) {
-                    list.addLast(decodeRdbString(nettyBuf));
+                    list.addLast(decodeRdbString(buf));
                 }
                 callback.onList(list);
                 break;
             case RDB_TYPE_LIST_ZIP_LIST: {
                 var listZipList = new RedisList();
-                var listZipListBuf = Unpooled.wrappedBuffer(decodeRdbString(nettyBuf));
+                var listZipListBuf = ByteBuffer.wrap(decodeRdbString(buf));
                 ZipList.decode(listZipListBuf, (valueBytes, index) -> listZipList.addLast(valueBytes));
                 callback.onList(listZipList);
                 break;
             }
             case RDB_TYPE_LIST_QUICK_LIST, RDB_TYPE_LIST_QUICK_LIST2:
                 var listQuickList = new RedisList();
-                decodeListQuickList(nettyBuf, type, listQuickList);
+                decodeListQuickList(buf, type, listQuickList);
                 callback.onList(listQuickList);
                 break;
             case RDB_TYPE_SET:
                 var set = new RedisHashKeys();
-                var setSize = decodeLength(nettyBuf, new int[1]);
+                var setSize = decodeLength(buf, new int[1]);
                 for (int i = 0; i < (int) setSize; i++) {
-                    set.add(new String(decodeRdbString(nettyBuf)));
+                    set.add(new String(decodeRdbString(buf)));
                 }
                 callback.onSet(set);
                 break;
             case RDB_TYPE_SET_INT_SET:
                 var setIntSet = new RedisHashKeys();
-                decodeIntSet(nettyBuf, setIntSet);
+                decodeIntSet(buf, setIntSet);
                 callback.onSet(setIntSet);
                 break;
             case RDB_TYPE_SET_LIST_PACK:
                 var setListPack = new RedisHashKeys();
-                decodeSetListPack(nettyBuf, setListPack);
+                decodeSetListPack(buf, setListPack);
                 callback.onSet(setListPack);
                 break;
             case RDB_TYPE_ZSET, RDB_TYPE_ZSET2:
                 var zset = new RedisZSet();
-                decodeZSet(nettyBuf, type, zset);
+                decodeZSet(buf, type, zset);
                 callback.onZSet(zset);
                 break;
             case RDB_TYPE_ZSET_ZIP_LIST:
                 var zsetZipList = new RedisZSet();
-                decodeZSetZipList(nettyBuf, zsetZipList);
+                decodeZSetZipList(buf, zsetZipList);
                 callback.onZSet(zsetZipList);
                 break;
             case RDB_TYPE_ZSET_LIST_PACK:
                 var zsetListPack = new RedisZSet();
-                decodeZSetListPack(nettyBuf, zsetListPack);
+                decodeZSetListPack(buf, zsetListPack);
                 callback.onZSet(zsetListPack);
                 break;
             case RDB_TYPE_HASH:
                 var hash = new RedisHH();
-                var hashSize = decodeLength(nettyBuf, new int[1]);
+                var hashSize = decodeLength(buf, new int[1]);
                 for (int i = 0; i < (int) hashSize; i++) {
-                    var field = new String(decodeRdbString(nettyBuf));
-                    var value = decodeRdbString(nettyBuf);
+                    var field = new String(decodeRdbString(buf));
+                    var value = decodeRdbString(buf);
                     hash.put(field, value);
                 }
                 callback.onHash(hash);
                 break;
             case RDB_TYPE_HASH_ZIP_MAP:
                 var hashZipMap = new RedisHH();
-                decodeHashZipMap(nettyBuf, hashZipMap);
+                decodeHashZipMap(buf, hashZipMap);
                 callback.onHash(hashZipMap);
                 break;
             case RDB_TYPE_HASH_ZIP_LIST: {
                 var hashZipList = new RedisHH();
-                var hashBuf = Unpooled.wrappedBuffer(decodeRdbString(nettyBuf));
+                var hashBuf = ByteBuffer.wrap(decodeRdbString(buf));
                 final String[] fieldArray = new String[1];
                 ZipList.decode(hashBuf, (valueBytes, index) -> {
                     if (index % 2 == 0) {
@@ -147,7 +149,7 @@ public class RDBParser {
             }
             case RDB_TYPE_HASH_LIST_PACK:
                 var hashListPack = new RedisHH();
-                decodeHashListPack(nettyBuf, hashListPack);
+                decodeHashListPack(buf, hashListPack);
                 callback.onHash(hashListPack);
                 break;
             case RDB_TYPE_STREAM_LIST_PACK, RDB_TYPE_STREAM_LIST_PACK2, RDB_TYPE_STREAM_LIST_PACK3:
@@ -160,36 +162,36 @@ public class RDBParser {
     private static final long MAX_RDB_STRING_LENGTH = 512L * 1024 * 1024;
 
     // Utility: decode RDB string (length-prefixed, integer, or LZF-compressed)
-    private byte[] decodeRdbString(ByteBuf nettyBuf) {
+    private byte[] decodeRdbString(ByteBuffer buf) {
         int[] lenType = new int[1];
-        long len = decodeLength(nettyBuf, lenType);
+        long len = decodeLength(buf, lenType);
         if (lenType[0] == 0) { // plain string
-            if (len < 0 || len > MAX_RDB_STRING_LENGTH || len > nettyBuf.readableBytes()) {
+            if (len < 0 || len > MAX_RDB_STRING_LENGTH || len > buf.remaining()) {
                 throw new IllegalArgumentException("Invalid RDB string length: " + len);
             }
             var out = new byte[(int) len];
-            nettyBuf.readBytes(out);
+            buf.get(out);
             return out;
         } else if (lenType[0] == 1) { // integer
             // Integer encoding: 8, 16, 32 bit
             int encType = (int) len;
             if (encType == 0) { // 8 bit
-                return Integer.toString(nettyBuf.readByte()).getBytes();
+                return Integer.toString(buf.get()).getBytes();
             } else if (encType == 1) { // 16 bit
-                return Integer.toString(nettyBuf.readShortLE()).getBytes();
+                return Integer.toString(buf.getShort()).getBytes();
             } else if (encType == 2) { // 32 bit
-                return Integer.toString(nettyBuf.readIntLE()).getBytes();
+                return Integer.toString(buf.getInt()).getBytes();
             } else {
                 throw new IllegalArgumentException("Unknown integer encoding: " + encType);
             }
         } else if (lenType[0] == 2) { // LZF compressed
-            long clen = decodeLength(nettyBuf, new int[1]);
-            long ulen = decodeLength(nettyBuf, new int[1]);
-            if (clen < 0 || clen > nettyBuf.readableBytes() || ulen < 0 || ulen > MAX_RDB_STRING_LENGTH) {
+            long clen = decodeLength(buf, new int[1]);
+            long ulen = decodeLength(buf, new int[1]);
+            if (clen < 0 || clen > buf.remaining() || ulen < 0 || ulen > MAX_RDB_STRING_LENGTH) {
                 throw new IllegalArgumentException("Invalid LZF RDB string lengths: clen=" + clen + ", ulen=" + ulen);
             }
             var cdata = new byte[(int) clen];
-            nettyBuf.readBytes(cdata);
+            buf.get(cdata);
             var outByteArray = Lzf.decode(new ByteArray(cdata), ulen);
             var it = outByteArray.iterator();
             byte[] out = null;
@@ -214,22 +216,26 @@ public class RDBParser {
     }
 
     // Utility: decode RDB length (returns value, sets lenType[0]: 0=plain, 1=integer, 2=LZF)
-    private long decodeLength(ByteBuf nettyBuf, int[] lenType) {
-        int first = nettyBuf.readUnsignedByte();
+    private long decodeLength(ByteBuffer buf, int[] lenType) {
+        int first = buf.get() & 0xFF;
         int type = (first & 0xC0) >> 6;
         if (type == 0) { // 6 bit
             lenType[0] = 0;
             return first & 0x3F;
         } else if (type == 1) { // 14 bit
             lenType[0] = 0;
-            int second = nettyBuf.readUnsignedByte();
+            int second = buf.get() & 0xFF;
             return ((first & 0x3F) << 8) | second;
-        } else if (type == 2) { // 32 bit
+        } else if (type == 2) { // 32 bit (big-endian)
             lenType[0] = 0;
-            if (nettyBuf.readableBytes() < 4) {
+            if (buf.remaining() < 4) {
                 throw new IllegalArgumentException("Truncated 32-bit RDB length");
             }
-            return nettyBuf.readUnsignedInt();
+            int b0 = buf.get() & 0xFF;
+            int b1 = buf.get() & 0xFF;
+            int b2 = buf.get() & 0xFF;
+            int b3 = buf.get() & 0xFF;
+            return Integer.toUnsignedLong((b0 << 24) | (b1 << 16) | (b2 << 8) | b3);
         } else { // special encoding
             int enc = first & 0x3F;
             if (enc == 0) { // 8 bit int
@@ -250,39 +256,38 @@ public class RDBParser {
         }
     }
 
-
     // Quick list node encoding
     private static final int QuickListNodeContainerPlain = 1;
     private static final int QuickListNodeContainerPacked = 2;
 
-    private void decodeListQuickList(ByteBuf nettyBuf, int type, RedisList list) {
-        long len = decodeLength(nettyBuf, new int[1]);
+    private void decodeListQuickList(ByteBuffer buf, int type, RedisList list) {
+        long len = decodeLength(buf, new int[1]);
 
         long container = QuickListNodeContainerPacked;
         for (int i = 0; i < (int) len; i++) {
             if (type == RDB_TYPE_LIST_QUICK_LIST2) {
-                container = decodeLength(nettyBuf, new int[1]);
+                container = decodeLength(buf, new int[1]);
                 if (container != QuickListNodeContainerPlain && container != QuickListNodeContainerPacked) {
                     throw new IllegalArgumentException("Unknown quick list node container type: " + container);
                 }
             }
 
             if (container == QuickListNodeContainerPlain) {
-                var element = decodeRdbString(nettyBuf);
+                var element = decodeRdbString(buf);
                 list.addLast(element);
                 continue;
             }
 
-            var encodedBytes = decodeRdbString(nettyBuf);
+            var encodedBytes = decodeRdbString(buf);
             if (type == RDB_TYPE_LIST_QUICK_LIST2) {
                 // list pack
-                var listPackBuf = Unpooled.wrappedBuffer(encodedBytes);
+                var listPackBuf = ByteBuffer.wrap(encodedBytes);
                 ListPack.decode(listPackBuf, (valueBytes, index) -> {
                     list.addLast(valueBytes);
                 });
             } else {
                 // zip list
-                var zipListBuf = Unpooled.wrappedBuffer(encodedBytes);
+                var zipListBuf = ByteBuffer.wrap(encodedBytes);
                 ZipList.decode(zipListBuf, (valueBytes, index) -> {
                     list.addLast(valueBytes);
                 });
@@ -290,11 +295,11 @@ public class RDBParser {
         }
     }
 
-    private void decodeIntSet(ByteBuf nettyBuf, RedisHashKeys set) {
-        var setBuf = Unpooled.wrappedBuffer(decodeRdbString(nettyBuf));
-        int size = setBuf.readableBytes();
-        int memberSize = setBuf.readIntLE();
-        int len = setBuf.readIntLE();
+    private void decodeIntSet(ByteBuffer buf, RedisHashKeys set) {
+        var setBuf = ByteBuffer.wrap(decodeRdbString(buf)).order(ByteOrder.LITTLE_ENDIAN);
+        int size = setBuf.remaining();
+        int memberSize = setBuf.getInt();
+        int len = setBuf.getInt();
 
         if (memberSize == 0) {
             throw new IllegalArgumentException("Invalid intset encoding");
@@ -307,29 +312,29 @@ public class RDBParser {
 
         for (int i = 0; i < len; i++) {
             switch (memberSize) {
-                case 2 -> set.add(String.valueOf(setBuf.readShortLE()));
-                case 4 -> set.add(String.valueOf(setBuf.readIntLE()));
-                case 8 -> set.add(String.valueOf(setBuf.readLongLE()));
+                case 2 -> set.add(String.valueOf(setBuf.getShort()));
+                case 4 -> set.add(String.valueOf(setBuf.getInt()));
+                case 8 -> set.add(String.valueOf(setBuf.getLong()));
                 default -> throw new IllegalArgumentException("Invalid intset encoding");
             }
         }
     }
 
-    private void decodeSetListPack(ByteBuf nettyBuf, RedisHashKeys set) {
-        var setBuf = Unpooled.wrappedBuffer(decodeRdbString(nettyBuf));
+    private void decodeSetListPack(ByteBuffer buf, RedisHashKeys set) {
+        var setBuf = ByteBuffer.wrap(decodeRdbString(buf));
         ListPack.decode(setBuf, (valueBytes, index) -> {
             set.add(new String(valueBytes));
         });
     }
 
-    private void decodeZSet(ByteBuf nettyBuf, int type, RedisZSet zset) {
-        var zsetLen = decodeLength(nettyBuf, new int[1]);
+    private void decodeZSet(ByteBuffer buf, int type, RedisZSet zset) {
+        var zsetLen = decodeLength(buf, new int[1]);
         for (int i = 0; i < (int) zsetLen; i++) {
-            var member = new String(decodeRdbString(nettyBuf));
+            var member = new String(decodeRdbString(buf));
             double score;
             if (type == RDB_TYPE_ZSET) {
                 // the legacy format stores a 1 byte length, then the ascii score
-                var lenForDouble = nettyBuf.readUnsignedByte();
+                var lenForDouble = buf.get() & 0xFF;
                 if (lenForDouble == 255) {
                     score = Double.NEGATIVE_INFINITY;
                 } else if (lenForDouble == 254) {
@@ -338,19 +343,19 @@ public class RDBParser {
                     score = Double.NaN;
                 } else {
                     var x = new byte[lenForDouble];
-                    nettyBuf.readBytes(x);
+                    buf.get(x);
                     score = Double.parseDouble(new String(x));
                 }
             } else {
                 // ZSET2 stores the raw 8 bytes of the double, in little-endian byte order
-                score = nettyBuf.readDoubleLE();
+                score = buf.getDouble();
             }
             zset.add(score, member);
         }
     }
 
-    private void decodeZSetZipList(ByteBuf nettyBuf, RedisZSet zset) {
-        var zsetBuf = Unpooled.wrappedBuffer(decodeRdbString(nettyBuf));
+    private void decodeZSetZipList(ByteBuffer buf, RedisZSet zset) {
+        var zsetBuf = ByteBuffer.wrap(decodeRdbString(buf));
 
         final String[] memberArray = new String[1];
         ZipList.decode(zsetBuf, (valueBytes, index) -> {
@@ -362,8 +367,8 @@ public class RDBParser {
         });
     }
 
-    private void decodeZSetListPack(ByteBuf nettyBuf, RedisZSet zset) {
-        var zsetBuf = Unpooled.wrappedBuffer(decodeRdbString(nettyBuf));
+    private void decodeZSetListPack(ByteBuffer buf, RedisZSet zset) {
+        var zsetBuf = ByteBuffer.wrap(decodeRdbString(buf));
 
         final String[] memberArray = new String[1];
         ListPack.decode(zsetBuf, (valueBytes, index) -> {
@@ -390,11 +395,11 @@ public class RDBParser {
         };
     }
 
-    private static int readZipMapLen(ByteBuf hashBuf, boolean allowEnd) {
-        if (!hashBuf.isReadable()) {
+    private static int readZipMapLen(ByteBuffer hashBuf, boolean allowEnd) {
+        if (!hashBuf.hasRemaining()) {
             throw new IllegalArgumentException("Truncated zipmap length");
         }
-        int first = hashBuf.readUnsignedByte();
+        int first = hashBuf.get() & 0xFF;
         if (first == 0xFF) {
             if (allowEnd) {
                 return -1;
@@ -402,11 +407,11 @@ public class RDBParser {
             throw new IllegalArgumentException("Unexpected zipmap end marker");
         }
         if (first == 0xFE) {
-            if (hashBuf.readableBytes() < 4) {
+            if (hashBuf.remaining() < 4) {
                 throw new IllegalArgumentException("Truncated 32-bit zipmap length");
             }
-            long len = hashBuf.readUnsignedIntLE();
-            if (len > hashBuf.readableBytes()) {
+            long len = Integer.toUnsignedLong(hashBuf.getInt());
+            if (len > hashBuf.remaining()) {
                 throw new IllegalArgumentException("Invalid zipmap length: " + len);
             }
             return (int) len;
@@ -414,48 +419,48 @@ public class RDBParser {
         return first;
     }
 
-    private void decodeHashZipMap(ByteBuf nettyBuf, RedisHH hash) {
-        var hashBuf = Unpooled.wrappedBuffer(decodeRdbString(nettyBuf));
-        if (!hashBuf.isReadable()) {
+    private void decodeHashZipMap(ByteBuffer buf, RedisHH hash) {
+        var hashBuf = ByteBuffer.wrap(decodeRdbString(buf)).order(ByteOrder.LITTLE_ENDIAN);
+        if (!hashBuf.hasRemaining()) {
             throw new IllegalArgumentException("Truncated zipmap header");
         }
 
         // zmlen < 254 gives exact entry count; >= 254 means scan until 0xFF end marker
-        int zmlen = hashBuf.readUnsignedByte();
+        int zmlen = hashBuf.get() & 0xFF;
         int limit = zmlen < 254 ? zmlen : Integer.MAX_VALUE;
 
-        for (int i = 0; i < limit && hashBuf.isReadable(); i++) {
+        for (int i = 0; i < limit && hashBuf.hasRemaining(); i++) {
             int fieldLen = readZipMapLen(hashBuf, true);
             if (fieldLen == -1) {
                 break;
             }
-            if (fieldLen > hashBuf.readableBytes()) {
+            if (fieldLen > hashBuf.remaining()) {
                 throw new IllegalArgumentException("Invalid zipmap field length: " + fieldLen);
             }
             var field = new byte[fieldLen];
-            hashBuf.readBytes(field);
+            hashBuf.get(field);
 
             int valueLen = readZipMapLen(hashBuf, false);
-            if (!hashBuf.isReadable()) {
+            if (!hashBuf.hasRemaining()) {
                 throw new IllegalArgumentException("Truncated zipmap free byte");
             }
-            int free = hashBuf.readUnsignedByte();
-            if ((long) valueLen + free > hashBuf.readableBytes()) {
+            int free = hashBuf.get() & 0xFF;
+            if ((long) valueLen + free > hashBuf.remaining()) {
                 throw new IllegalArgumentException("Invalid zipmap value length: " + valueLen + ", free=" + free);
             }
 
             var value = new byte[valueLen];
-            hashBuf.readBytes(value);
+            hashBuf.get(value);
             if (free > 0) {
-                hashBuf.skipBytes(free);
+                hashBuf.position(hashBuf.position() + free);
             }
 
             hash.put(new String(field), value);
         }
     }
 
-    private void decodeHashListPack(ByteBuf nettyBuf, RedisHH hash) {
-        var hashBuf = Unpooled.wrappedBuffer(decodeRdbString(nettyBuf));
+    private void decodeHashListPack(ByteBuffer buf, RedisHH hash) {
+        var hashBuf = ByteBuffer.wrap(decodeRdbString(buf));
         final String[] fieldArray = new String[1];
         ListPack.decode(hashBuf, (valueBytes, index) -> {
             if (index % 2 == 0) {

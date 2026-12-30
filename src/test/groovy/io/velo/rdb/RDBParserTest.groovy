@@ -1,6 +1,6 @@
 package io.velo.rdb
 
-import io.netty.buffer.Unpooled
+import java.nio.ByteBuffer
 import spock.lang.Specification
 
 import io.velo.command.RDBCallback
@@ -64,7 +64,7 @@ class RDBParserTest extends Specification {
                 (byte) 0x98, (byte) 0xFB, (byte) 0xBE, '#',
                 (byte) 0x92, (byte) 0xB0, 'O', (byte) 0xFD
         }
-        parser.readEntry(Unpooled.wrappedBuffer(aBytes), callback)
+        parser.readEntry(ByteBuffer.wrap(aBytes), callback)
         then:
         1 == 1
 
@@ -76,7 +76,7 @@ class RDBParserTest extends Specification {
                 (byte) 0x81, (byte) 0x98, (byte) 0x1D,
                 (byte) 0xB5, (byte) 0x99
         }
-        parser.readEntry(Unpooled.wrappedBuffer(bBytes), callback)
+        parser.readEntry(ByteBuffer.wrap(bBytes), callback)
         then:
         1 == 1
 
@@ -87,7 +87,7 @@ class RDBParserTest extends Specification {
                 (byte) 0x98, (byte) 0xFB, (byte) 0xBE, '#',
                 (byte) 0x92, (byte) 0xB0, 'O', (byte) 0xFD
         }
-        parser.readEntry(Unpooled.wrappedBuffer(cBytes), callback)
+        parser.readEntry(ByteBuffer.wrap(cBytes), callback)
         then:
         1 == 1
 
@@ -102,7 +102,7 @@ class RDBParserTest extends Specification {
                 (byte) 0xCC, (byte) 0x06,
                 '['
         }
-        parser.readEntry(Unpooled.wrappedBuffer(dBytes), callback)
+        parser.readEntry(ByteBuffer.wrap(dBytes), callback)
         then:
         1 == 1
 
@@ -112,7 +112,7 @@ class RDBParserTest extends Specification {
                 40, 9, 6, 97, 98, 99, 100, 101, 102, 103, -32, 66, 6, 1, 102, 103, 11, 0, 92,
                 -50, -102, -30, -48, 48, -109, 59
         }
-        parser.readEntry(Unpooled.wrappedBuffer(lzfBytes), callback)
+        parser.readEntry(ByteBuffer.wrap(lzfBytes), callback)
         then:
         1 == 1
 
@@ -120,7 +120,7 @@ class RDBParserTest extends Specification {
         def quickListBytes = new byte[]{
                 18, 1, 2, 13, 13, 0, 0, 0, 3, 0, 3, 1, 2, 1, 1, 1, -1, 11, 0, -41, 54, 8, 47, -114, -101, -61, 115
         }
-        parser.readEntry(Unpooled.wrappedBuffer(quickListBytes), callback)
+        parser.readEntry(ByteBuffer.wrap(quickListBytes), callback)
         then:
         callback.result instanceof RedisList
         (callback.result as RedisList).size() == 3
@@ -130,7 +130,7 @@ class RDBParserTest extends Specification {
                 18, 1, 2, -61, 27, 58, 7, 58, 0, 0, 0, 3, 0, -86, 120, -32, 10, 0, 0, 121, -32, 12, 0, 8, 43, 123,
                 1, -125, 97, 98, 99, 4, -1, 11, 0, -97, -87, -115, -24, 84, 76, 89, -41
         }
-        parser.readEntry(Unpooled.wrappedBuffer(quickListBytes2), callback)
+        parser.readEntry(ByteBuffer.wrap(quickListBytes2), callback)
         then:
         callback.result instanceof RedisList
         (callback.result as RedisList).size() == 3
@@ -139,7 +139,7 @@ class RDBParserTest extends Specification {
         def intSetBytes = new byte[]{
                 11, 16, 2, 0, 0, 0, 4, 0, 0, 0, 1, 0, 2, 0, 3, 0, 57, 48, 11, 0, 35, 37, -93, -95, 90, -94, 52, -1
         }
-        parser.readEntry(Unpooled.wrappedBuffer(intSetBytes), callback)
+        parser.readEntry(ByteBuffer.wrap(intSetBytes), callback)
         then:
         callback.result instanceof RedisHashKeys
         (callback.result as RedisHashKeys).set.size() == 4
@@ -149,7 +149,7 @@ class RDBParserTest extends Specification {
                 20, 14, 14, 0, 0, 0, 2, 0, -125, 97, 98, 99, 4, 123, 1, -1, 11, 0, -88, 69, 96, -99, 43, -117, 76,
                 105
         }
-        parser.readEntry(Unpooled.wrappedBuffer(listPackSetBytes), callback)
+        parser.readEntry(ByteBuffer.wrap(listPackSetBytes), callback)
         then:
         callback.result instanceof RedisHashKeys
         (callback.result as RedisHashKeys).set.size() == 2
@@ -159,7 +159,7 @@ class RDBParserTest extends Specification {
                 16, 22, 22, 0, 0, 0, 4, 0, -125, 97, 98, 99, 4, 123, 1, -125, 120, 121, 122, 4, -63, -56, 2, -1, 11,
                 0, -45, -126, 97, -43, 63, 50, 75, -103
         }
-        parser.readEntry(Unpooled.wrappedBuffer(listPackHashBytes), callback)
+        parser.readEntry(ByteBuffer.wrap(listPackHashBytes), callback)
         then:
         callback.result instanceof RedisHH
         (callback.result as RedisHH).map.size() == 2
@@ -169,7 +169,7 @@ class RDBParserTest extends Specification {
                 17, 21, 21, 0, 0, 0, 4, 0, -125, 97, 97, 97, 4, 1, 1, -125, 98, 98, 98, 4, 2, 1, -1, 11, 0, 68, 51,
                 25, 105, 59, 101, 71, -54
         }
-        parser.readEntry(Unpooled.wrappedBuffer(listPackZSetBytes), callback)
+        parser.readEntry(ByteBuffer.wrap(listPackZSetBytes), callback)
         then:
         callback.result instanceof RedisZSet
         (callback.result as RedisZSet).set.size() == 2
@@ -182,31 +182,31 @@ class RDBParserTest extends Specification {
 
         when:
         def bytesByte = RDBParser.dumpString('12'.bytes)
-        parser.readEntry(Unpooled.wrappedBuffer(bytesByte), callback)
+        parser.readEntry(ByteBuffer.wrap(bytesByte), callback)
         then:
         callback.result as byte[] == '12'.bytes
 
         when:
         def bytesShort = RDBParser.dumpString('123'.bytes)
-        parser.readEntry(Unpooled.wrappedBuffer(bytesShort), callback)
+        parser.readEntry(ByteBuffer.wrap(bytesShort), callback)
         then:
         callback.result as byte[] == '123'.bytes
 
         when:
         def bytesInt = RDBParser.dumpString('1234'.bytes)
-        parser.readEntry(Unpooled.wrappedBuffer(bytesInt), callback)
+        parser.readEntry(ByteBuffer.wrap(bytesInt), callback)
         then:
         callback.result as byte[] == '1234'.bytes
 
         when:
         def bytesLong = RDBParser.dumpString('1234567890'.bytes)
-        parser.readEntry(Unpooled.wrappedBuffer(bytesLong), callback)
+        parser.readEntry(ByteBuffer.wrap(bytesLong), callback)
         then:
         callback.result as byte[] == '1234567890'.bytes
 
         when:
         def bytes = RDBParser.dumpString('hello world'.bytes)
-        parser.readEntry(Unpooled.wrappedBuffer(bytes), callback)
+        parser.readEntry(ByteBuffer.wrap(bytes), callback)
         then:
         callback.result as byte[] == 'hello world'.bytes
     }
@@ -324,7 +324,7 @@ class RDBParserTest extends Specification {
         rhk.add('member0')
         rhk.add('member1')
         def bytesSet = RDBParser.dumpSet(rhk)
-        parser.readEntry(Unpooled.wrappedBuffer(bytesSet), callback)
+        parser.readEntry(ByteBuffer.wrap(bytesSet), callback)
         then:
         callback.result instanceof RedisHashKeys
         (callback.result as RedisHashKeys).set.size() == 2
@@ -335,7 +335,7 @@ class RDBParserTest extends Specification {
         rhh.put('field0', 'value0'.bytes)
         rhh.put('field1', 'value1'.bytes)
         def bytesHash = RDBParser.dumpHash(rhh)
-        parser.readEntry(Unpooled.wrappedBuffer(bytesHash), callback)
+        parser.readEntry(ByteBuffer.wrap(bytesHash), callback)
         then:
         callback.result instanceof RedisHH
         (callback.result as RedisHH).map.size() == 2
@@ -346,7 +346,7 @@ class RDBParserTest extends Specification {
         rl.addLast('value0'.bytes)
         rl.addLast('value1'.bytes)
         def bytesList = RDBParser.dumpList(rl)
-        parser.readEntry(Unpooled.wrappedBuffer(bytesList), callback)
+        parser.readEntry(ByteBuffer.wrap(bytesList), callback)
         then:
         callback.result instanceof RedisList
         (callback.result as RedisList).size() == 2
@@ -357,7 +357,7 @@ class RDBParserTest extends Specification {
         rz.add(0.1, 'member0')
         rz.add(0.2, 'member1')
         def bytesZSet = RDBParser.dumpZSet(rz)
-        parser.readEntry(Unpooled.wrappedBuffer(bytesZSet), callback)
+        parser.readEntry(ByteBuffer.wrap(bytesZSet), callback)
         then:
         callback.result instanceof RedisZSet
         (callback.result as RedisZSet).set.size() == 2
@@ -369,12 +369,12 @@ class RDBParserTest extends Specification {
         def callback = new RDBCallbackImpl()
 
         when: 'plain string declares length 50 with only 3 bytes remaining'
-        parser.readEntry(Unpooled.wrappedBuffer([0, 50, (byte) 'a', (byte) 'b', (byte) 'c'] as byte[]), callback)
+        parser.readEntry(ByteBuffer.wrap([0, 50, (byte) 'a', (byte) 'b', (byte) 'c'] as byte[]), callback)
         then:
         thrown(IllegalArgumentException)
 
         when: '32-bit length with MSB set (0x80 FF FF FF FF) must not become negative array size'
-        parser.readEntry(Unpooled.wrappedBuffer([0, (byte) 0x80, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF] as byte[]), callback)
+        parser.readEntry(ByteBuffer.wrap([0, (byte) 0x80, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF] as byte[]), callback)
         then:
         thrown(IllegalArgumentException)
 
@@ -394,7 +394,7 @@ class RDBParserTest extends Specification {
         rdbZipMap[0] = 9 // RDB_TYPE_HASH_ZIP_MAP
         rdbZipMap[1] = (byte) zipmapPayload.length
         System.arraycopy(zipmapPayload, 0, rdbZipMap, 2, zipmapPayload.length)
-        parser.readEntry(Unpooled.wrappedBuffer(rdbZipMap), callback)
+        parser.readEntry(ByteBuffer.wrap(rdbZipMap), callback)
 
         then:
         callback.result instanceof RedisHH
@@ -423,7 +423,7 @@ class RDBParserTest extends Specification {
         rdbZm2[1] = (byte) (0x40 | ((zmBytes.length >> 8) & 0x3F))
         rdbZm2[2] = (byte) (zmBytes.length & 0xFF)
         System.arraycopy(zmBytes, 0, rdbZm2, 3, zmBytes.length)
-        parser.readEntry(Unpooled.wrappedBuffer(rdbZm2), callback)
+        parser.readEntry(ByteBuffer.wrap(rdbZm2), callback)
         then:
         callback.result instanceof RedisHH
         (callback.result as RedisHH).get('f') == bigVal

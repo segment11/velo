@@ -1,6 +1,6 @@
 package io.velo.command
 
-import io.netty.buffer.Unpooled
+import java.nio.ByteBuffer
 import spock.lang.Specification
 
 import io.velo.type.RedisHH
@@ -63,34 +63,32 @@ class VeloRDBImporterTest extends Specification {
                 (byte) 0x98, (byte) 0xFB, (byte) 0xBE, '#',
                 (byte) 0x92, (byte) 0xB0, 'O', (byte) 0xFD
         }
-        v.restore(Unpooled.wrappedBuffer(aBytes), callback)
+        v.restore(ByteBuffer.wrap(aBytes), callback)
         then:
         callback.result != null
 
         when: 'buffer is sliced with non-zero arrayOffset and non-zero readerIndex'
         def padded = new byte[4 + aBytes.length + 3]
         System.arraycopy(aBytes, 0, padded, 4, aBytes.length)
-        def sliced = Unpooled.wrappedBuffer(padded, 4, aBytes.length)
+        def sliced = ByteBuffer.wrap(padded, 4, aBytes.length).slice()
         def cbSliced = new RDBCallbackImpl()
         v.restore(sliced, cbSliced)
 
         and: 'buffer has non-zero readerIndex on a heap buffer'
-        def shifted = Unpooled.buffer(4 + aBytes.length)
-        shifted.writeBytes(new byte[4])
-        shifted.writeBytes(aBytes)
-        shifted.skipBytes(4)
+        def shifted = ByteBuffer.allocate(4 + aBytes.length)
+        shifted.put(new byte[4])
+        shifted.put(aBytes)
+        shifted.flip()
+        shifted.position(4)
         def cbShifted = new RDBCallbackImpl()
         v.restore(shifted, cbShifted)
 
         and: 'buffer is a direct (off-heap) ByteBuf without a backing array'
-        def direct = Unpooled.directBuffer(aBytes.length)
-        direct.writeBytes(aBytes)
+        def direct = ByteBuffer.allocateDirect(aBytes.length)
+        direct.put(aBytes)
+        direct.flip()
         def cbDirect = new RDBCallbackImpl()
-        try {
-            v.restore(direct, cbDirect)
-        } finally {
-            direct.release()
-        }
+        v.restore(direct, cbDirect)
 
         then:
         cbSliced.result == callback.result

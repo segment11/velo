@@ -1,5 +1,6 @@
 package io.velo.command;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -9,7 +10,6 @@ import java.util.function.Consumer;
 
 import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.reactor.Reactor;
-import io.netty.buffer.Unpooled;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.VisibleForTesting;
 
@@ -494,13 +494,13 @@ public class RGroup extends BaseCommand {
             }
         }
 
-        var nettyBuf = Unpooled.wrappedBuffer(serializedValue);
+        var buf = ByteBuffer.wrap(serializedValue);
         var rdbImporter = new VeloRDBImporter();
         try {
             final long finalExpireAt = expireAt;
             final RGroup _rGroup = this;
 
-            rdbImporter.restore(nettyBuf, new RDBCallback() {
+            rdbImporter.restore(buf, new RDBCallback() {
                 @Override
                 public void onString(byte[] valueBytes) {
                     set(valueBytes, slotWithKeyHash, CompressedValue.NULL_DICT_SEQ, finalExpireAt);

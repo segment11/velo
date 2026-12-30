@@ -5,8 +5,8 @@ import java.nio.file.Files
 import com.moilioncircle.redis.replicator.util.ByteArray
 import com.moilioncircle.redis.replicator.util.CRC64
 import com.moilioncircle.redis.replicator.util.Lzf
-import io.netty.buffer.ByteBuf
-import io.netty.buffer.Unpooled
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import redis.clients.jedis.Jedis
 import redis.clients.jedis.StreamEntryID
 import spock.lang.Shared
@@ -329,7 +329,7 @@ class RDBParseE2ETest extends Specification {
         when:
         def broken = payload.clone()
         broken[broken.length - 1] = (broken[broken.length - 1] ^ 0x01) as byte
-        new VeloRDBImporter().restore(Unpooled.wrappedBuffer(broken), new CollectCallback())
+        new VeloRDBImporter().restore(ByteBuffer.wrap(broken), new CollectCallback())
 
         then:
         def e = thrown(IllegalArgumentException)
@@ -433,7 +433,7 @@ class RDBParseE2ETest extends Specification {
      */
     private static Object restoreOne(VeloRDBImporter importer, byte[] payload) {
         def callback = new CollectCallback()
-        importer.restore(Unpooled.wrappedBuffer(payload), callback)
+        importer.restore(ByteBuffer.wrap(payload), callback)
         callback.lastValue
     }
 
@@ -455,16 +455,16 @@ class RDBParseE2ETest extends Specification {
         bytes
     }
 
-    private static long readLength(ByteBuf buf) {
-        int first = buf.readUnsignedByte()
+    private static long readLength(ByteBuffer buf) {
+        int first = (buf.get() & 0xFF)
         int type = (first & 0xC0) >> 6
         switch (type) {
             case 0:
                 return first & 0x3F
             case 1:
-                return ((first & 0x3F) << 8) | buf.readUnsignedByte()
+                return ((first & 0x3F) << 8) | (buf.get() & 0xFF)
             case 2:
-                return buf.readInt() & 0xFFFFFFFFL
+                return (((buf.get() & 0xFF) << 24) | ((buf.get() & 0xFF) << 16) | ((buf.get() & 0xFF) << 8) | (buf.get() & 0xFF)) & 0xFFFFFFFFL
             default:
                 int enc = first & 0x3F
                 assert enc >= 0 && enc <= 3: "unknown special encoding $enc"
@@ -472,30 +472,30 @@ class RDBParseE2ETest extends Specification {
         }
     }
 
-    private static byte[] readRdbString(ByteBuf buf) {
-        int first = buf.getUnsignedByte(buf.readerIndex())
+    private static byte[] readRdbString(ByteBuffer buf) {
+        int first = (buf.get(buf.position()) & 0xFF)
         boolean isSpecial = (first & 0xC0) == 0xC0
         long len = readLength(buf)
         if (isSpecial) {
             switch ((int) len) {
                 case 0:
-                    return Integer.toString(buf.readByte()).bytes
+                    return Integer.toString(buf.get()).bytes
                 case 1:
-                    return Integer.toString(buf.readShortLE()).bytes
+                    return Integer.toString(buf.order(ByteOrder.LITTLE_ENDIAN).getShort()).bytes
                 case 2:
-                    return Integer.toString(buf.readIntLE()).bytes
+                    return Integer.toString(buf.order(ByteOrder.LITTLE_ENDIAN).getInt()).bytes
                 case 3:
                     int compressedLen = (int) readLength(buf)
                     int uncompressedLen = (int) readLength(buf)
                     def compressed = new byte[compressedLen]
-                    buf.readBytes(compressed)
+                    buf.get(compressed)
                     return concat(Lzf.decode(new ByteArray(compressed), uncompressedLen).iterator(), uncompressedLen)
                 default:
                     throw new IllegalArgumentException("Unknown integer encoding: $len")
             }
         }
         def out = new byte[(int) len]
-        buf.readBytes(out)
+        buf.get(out)
         out
     }
 
@@ -523,10 +523,10 @@ class RDBParseE2ETest extends Specification {
         def crc = CRC64.crc64(allBytes, 0, allBytes.length - 8)
         def expectedCrc = readLongLE(allBytes, allBytes.length - 8)
 
-        def buf = Unpooled.wrappedBuffer(allBytes)
+        def buf = ByteBuffer.wrap(allBytes)
 
-        assert buf.readableBytes() > 9
-        buf.readBytes(header)
+        assert buf.remaining() > 9
+        buf.get(header)
         def version = (header[5] & 0xFF) * 100 + (header[6] & 0xFF) * 10 + (header[7] & 0xFF)
         assert new String(header, 0, 5) == 'REDIS'
         assert version >= RDBParser.RDB_MIN_VERSION
@@ -537,8 +537,8 @@ class RDBParseE2ETest extends Specification {
         def parseResult = new ParseResult()
         parseResult.result = callback.result // same map, the callback fills it
         Long expireAt = null
-        while (buf.isReadable()) {
-            int type = buf.readUnsignedByte()
+        while (buf.hasRemaining()) {
+            int type = (buf.get() & 0xFF)
             if (type == 0xFF) { // eof
                 break
             } else if (type == 0xFE) { // select db
@@ -547,16 +547,16 @@ class RDBParseE2ETest extends Specification {
                 readLength(buf)
                 readLength(buf)
             } else if (type == 0xFC) { // expire time in ms
-                expireAt = buf.readLongLE()
+                expireAt = buf.order(ByteOrder.LITTLE_ENDIAN).getLong()
             } else if (type == 0xFD) { // expire time in s
                 expireAt = readLength(buf) * 1000
             } else if (type == 0xFA) { // aux field
                 readRdbString(buf)
                 readRdbString(buf)
             } else if (type == 0xF9) { // lfu freq
-                buf.skipBytes(1)
+                buf.position(buf.position() + 1)
             } else if (type == 0xF8) { // lru idle time
-                buf.skipBytes(1)
+                buf.position(buf.position() + 1)
             } else if (type == 0xF7) { // module aux
                 readRdbString(buf)
             } else if (type == 0xF5) { // function
@@ -566,17 +566,18 @@ class RDBParseE2ETest extends Specification {
                 readLength(buf)
             } else {
                 // not an opcode, so this byte is the type of a `<type><key><value>` pair
-                buf.readerIndex(buf.readerIndex() - 1)
-                int typeByte = buf.readUnsignedByte()
+                buf.position(buf.position() - 1)
+                int typeByte = (buf.get() & 0xFF)
                 callback.key = new String(readRdbString(buf))
                 // RDBParser.readEntry reads `<type><value>`, so replay the type byte
                 // in front of the value bytes without copying the rest of the file
-                int entryStart = buf.readerIndex()
-                def valueBuf = buf.slice(buf.readerIndex(), buf.readableBytes())
-                def entryBuf = Unpooled.wrappedUnmodifiableBuffer(
-                        Unpooled.wrappedBuffer([(byte) typeByte] as byte[]), valueBuf)
+                int entryStart = buf.position()
+                def entryBytes = new byte[1 + buf.remaining()]
+                entryBytes[0] = (byte) typeByte
+                buf.get(entryBytes, 1, buf.remaining())
+                def entryBuf = ByteBuffer.wrap(entryBytes).order(ByteOrder.LITTLE_ENDIAN)
                 parser.readEntry(entryBuf, callback)
-                buf.readerIndex(entryStart + entryBuf.readerIndex() - 1) // -1, the type byte is only replayed
+                buf.position(entryStart + entryBuf.position() - 1) // -1, the type byte is only replayed
                 if (expireAt != null) {
                     parseResult.expireAt.put(callback.key, expireAt)
                     expireAt = null
@@ -585,7 +586,7 @@ class RDBParseE2ETest extends Specification {
         }
 
         // only the crc64 checksum should be left
-        assert buf.readableBytes() == 8
+        assert buf.remaining() == 8
 
         parseResult
     }
