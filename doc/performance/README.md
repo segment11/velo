@@ -14,8 +14,3 @@ TIPS: Use fio to test your disk performance, for example:
 ```shell
 fio --name=randread --ioengine=libaio --iodepth=32 --rw=randread --bs=4k --direct=1 --size=1G --numjobs=1 --runtime=60
 ```
-
-## Perf CPU Flame Graphs
-
-- get: [arthas-profiler-get-20260203.html](./arthas-profiler-get-20260203.html)
-- set: [arthas-profiler-set-20260203.html](./arthas-profiler-set-20260203.html)
