@@ -552,11 +552,11 @@ public class MultiWorkerServer extends Launcher {
      * @return a promise of the response as a ByteBuf
      */
     Promise<ByteBuf> handleRequest(Request request, ITcpSocket socket) {
-        return handleRequest(request, socket, null);
+        return handleRequest(request, socket, null, 0);
     }
 
     private Promise<ByteBuf> handleRequest(Request request, ITcpSocket socket,
-                                           @Nullable ArrayList<PendingSlotTask>[] pendingByWorker) {
+                                           @Nullable ArrayList<PendingSlotTask>[] pendingByWorker, int pipelineIndex) {
         if (request.isRepl()) {
             return handleReplRequest(request, socket);
         }
@@ -672,14 +672,13 @@ public class MultiWorkerServer extends Launcher {
 
         var otherNetWorkerEventloop = slotWorkerEventloopArray[i];
         if (pendingByWorker != null && !isMockHandle) {
-            var promise = new SettablePromise<ByteBuf>();
             var batch = pendingByWorker[i];
             if (batch == null) {
-                batch = new ArrayList<>();
+                batch = new ArrayList<>(8);
                 pendingByWorker[i] = batch;
             }
-            batch.add(new PendingSlotTask(request, promise));
-            return promise;
+            batch.add(new PendingSlotTask(pipelineIndex, request));
+            return null;
         }
         return getByteBufPromiseByOtherEventloop(request, socket, targetHandler, otherNetWorkerEventloop);
     }
@@ -765,11 +764,13 @@ public class MultiWorkerServer extends Launcher {
         });
     }
 
-    private record PendingSlotTask(Request request, SettablePromise<ByteBuf> promise) {
+    private record PendingSlotTask(int index, Request request) {
     }
 
     private void completeBatchOnReactor(Reactor reactor, ArrayList<PendingSlotTask> batch, ITcpSocket socket,
-                                        Object[] results, Exception[] errors) {
+                                        Object[] results, Exception[] errors,
+                                        ByteBuf[] outBufs, int[] pipelineRemaining,
+                                        SettablePromise<ByteBuf> outPromise) {
         Runnable finish = () -> {
             var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
             for (int k = 0; k < batch.size(); k++) {
@@ -796,7 +797,11 @@ public class MultiWorkerServer extends Launcher {
                 } else {
                     buf = serializeReply(request, reply, veloUserData.isResp3);
                 }
-                task.promise().set(buf);
+                outBufs[task.index()] = buf;
+            }
+            pipelineRemaining[0] -= batch.size();
+            if (pipelineRemaining[0] == 0) {
+                outPromise.trySet(mergePipelineByteBufs(outBufs));
             }
         };
         if (reactor == null || reactor.inReactorThread()) {
@@ -808,15 +813,9 @@ public class MultiWorkerServer extends Launcher {
 
     private void dispatchSlotBatch(ArrayList<PendingSlotTask> batch, ITcpSocket socket,
                                    RequestHandler targetHandler, Eventloop targetEventloop,
-                                   Reactor callerReactor) {
+                                   Reactor callerReactor, ByteBuf[] outBufs, int[] pipelineRemaining,
+                                   SettablePromise<ByteBuf> outPromise) {
         int n = batch.size();
-        if (n == 1) {
-            var task = batch.getFirst();
-            getByteBufPromiseByOtherEventloop(task.request(), socket, targetHandler, targetEventloop)
-                    .whenComplete((buf, ex) -> task.promise().trySet(buf, ex));
-            return;
-        }
-
         var results = new Object[n];
         var errors = new Exception[n];
         var remaining = new AtomicInteger(n);
@@ -828,27 +827,31 @@ public class MultiWorkerServer extends Launcher {
                     switch (targetHandler.handle(req, socket)) {
                         case null -> {
                             if (remaining.decrementAndGet() == 0) {
-                                completeBatchOnReactor(callerReactor, batch, socket, results, errors);
+                                completeBatchOnReactor(callerReactor, batch, socket, results, errors,
+                                        outBufs, pipelineRemaining, outPromise);
                             }
                         }
                         case Reply reply -> {
                             results[idx] = reply;
                             if (remaining.decrementAndGet() == 0) {
-                                completeBatchOnReactor(callerReactor, batch, socket, results, errors);
+                                completeBatchOnReactor(callerReactor, batch, socket, results, errors,
+                                        outBufs, pipelineRemaining, outPromise);
                             }
                         }
                         case AsyncReply asyncReply -> asyncReply.pipeTo((reply, ex) -> {
                             results[idx] = reply;
                             errors[idx] = ex;
                             if (remaining.decrementAndGet() == 0) {
-                                completeBatchOnReactor(callerReactor, batch, socket, results, errors);
+                                completeBatchOnReactor(callerReactor, batch, socket, results, errors,
+                                        outBufs, pipelineRemaining, outPromise);
                             }
                         });
                     }
                 } catch (Throwable t) {
                     errors[idx] = t instanceof Exception ex ? ex : new RuntimeException(t);
                     if (remaining.decrementAndGet() == 0) {
-                        completeBatchOnReactor(callerReactor, batch, socket, results, errors);
+                        completeBatchOnReactor(callerReactor, batch, socket, results, errors,
+                                outBufs, pipelineRemaining, outPromise);
                     }
                 }
             }
@@ -994,24 +997,50 @@ public class MultiWorkerServer extends Launcher {
         }
 
         if (!hasConnectionStateCommand) {
-            Promise<ByteBuf>[] promiseN = new Promise[pipeline.size()];
+            int size = pipeline.size();
             if (!isReuseNetWorkerEventloop && !isMockHandle) {
+                var outBufs = new ByteBuf[size];
+                var remaining = new int[]{size};
+                var outPromise = new SettablePromise<ByteBuf>();
                 @SuppressWarnings("unchecked")
                 ArrayList<PendingSlotTask>[] pendingByWorker = new ArrayList[requestHandlerArray.length];
-                for (int i = 0; i < pipeline.size(); i++) {
-                    promiseN[i] = handleRequest(pipeline.get(i), socket, pendingByWorker);
+                for (int i = 0; i < size; i++) {
+                    var p = handleRequest(pipeline.get(i), socket, pendingByWorker, i);
+                    if (p != null) {
+                        final int idx = i;
+                        if (p.isComplete()) {
+                            outBufs[idx] = p.getResult();
+                            remaining[0]--;
+                        } else {
+                            p.whenComplete((buf, ex) -> {
+                                if (ex != null) {
+                                    outPromise.trySetException(ex);
+                                    return;
+                                }
+                                outBufs[idx] = buf;
+                                if (--remaining[0] == 0) {
+                                    outPromise.trySet(mergePipelineByteBufs(outBufs));
+                                }
+                            });
+                        }
+                    }
                 }
                 var callerReactor = Reactor.getCurrentReactorOrNull();
                 for (int w = 0; w < pendingByWorker.length; w++) {
                     var batch = pendingByWorker[w];
                     if (batch != null) {
-                        dispatchSlotBatch(batch, socket, requestHandlerArray[w], slotWorkerEventloopArray[w], callerReactor);
+                        dispatchSlotBatch(batch, socket, requestHandlerArray[w], slotWorkerEventloopArray[w],
+                                callerReactor, outBufs, remaining, outPromise);
                     }
                 }
-            } else {
-                for (int i = 0; i < pipeline.size(); i++) {
-                    promiseN[i] = handleRequest(pipeline.get(i), socket);
+                if (remaining[0] == 0 && !outPromise.isComplete()) {
+                    outPromise.set(mergePipelineByteBufs(outBufs));
                 }
+                return outPromise;
+            }
+            Promise<ByteBuf>[] promiseN = new Promise[size];
+            for (int i = 0; i < size; i++) {
+                promiseN[i] = handleRequest(pipeline.get(i), socket);
             }
             return allPipelineByteBuf(promiseN);
         }
@@ -1099,27 +1128,29 @@ public class MultiWorkerServer extends Launcher {
      */
     public static Promise<ByteBuf> allPipelineByteBuf(Promise<ByteBuf>[] promiseN) {
         return Promises.toArray(ByteBuf.class, promiseN)
-                .map(bufs -> {
-                    int totalN = 0;
-                    for (var buf : bufs) {
-                        if (buf == null) {
-                            continue;
-                        }
-                        totalN += buf.readRemaining();
-                    }
-                    if (totalN == 0) {
-                        return ByteBuf.empty();
-                    }
+                .map(MultiWorkerServer::mergePipelineByteBufs);
+    }
 
-                    var multiBuf = ByteBuf.wrapForWriting(new byte[totalN]);
-                    for (var buf : bufs) {
-                        if (buf == null) {
-                            continue;
-                        }
-                        multiBuf.put(buf);
-                    }
-                    return multiBuf;
-                });
+    private static ByteBuf mergePipelineByteBufs(ByteBuf[] bufs) {
+        int totalN = 0;
+        for (var buf : bufs) {
+            if (buf == null) {
+                continue;
+            }
+            totalN += buf.readRemaining();
+        }
+        if (totalN == 0) {
+            return ByteBuf.empty();
+        }
+
+        var multiBuf = ByteBuf.wrapForWriting(new byte[totalN]);
+        for (var buf : bufs) {
+            if (buf == null) {
+                continue;
+            }
+            multiBuf.put(buf);
+        }
+        return multiBuf;
     }
 
     /**
