@@ -1,5 +1,6 @@
 package io.velo.decode;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -386,8 +387,51 @@ public class Request {
         if (data == null || data.length == 0 || data[0] == null) {
             return "";
         }
-        cmd = new String(data[0]).toLowerCase(Locale.ROOT);
+        cmd = fastCmd(data[0]);
         return cmd;
+    }
+
+    /**
+     * Parses a Redis command name from ASCII bytes into its canonical lowercase string,
+     * avoiding allocations for the hottest commands.
+     *
+     * @param cmdBytes raw command bytes
+     * @return lowercase command name
+     */
+    public static String fastCmd(byte[] cmdBytes) {
+        int len = cmdBytes.length;
+        if (len == 3) {
+            int b0 = cmdBytes[0] | 0x20;
+            int b1 = cmdBytes[1] | 0x20;
+            int b2 = cmdBytes[2] | 0x20;
+            if (b0 == 'g' && b1 == 'e' && b2 == 't') {
+                return "get";
+            }
+            if (b0 == 's' && b1 == 'e' && b2 == 't') {
+                return "set";
+            }
+            if (b0 == 'd' && b1 == 'e' && b2 == 'l') {
+                return "del";
+            }
+        } else if (len == 4) {
+            int b0 = cmdBytes[0] | 0x20;
+            int b1 = cmdBytes[1] | 0x20;
+            int b2 = cmdBytes[2] | 0x20;
+            int b3 = cmdBytes[3] | 0x20;
+            if (b0 == 'p' && b1 == 'i' && b2 == 'n' && b3 == 'g') {
+                return "ping";
+            }
+            if (b0 == 'm' && b1 == 'g' && b2 == 'e' && b3 == 't') {
+                return "mget";
+            }
+            if (b0 == 'h' && b1 == 'g' && b2 == 'e' && b3 == 't') {
+                return "hget";
+            }
+            if (b0 == 'h' && b1 == 's' && b2 == 'e' && b3 == 't') {
+                return "hset";
+            }
+        }
+        return new String(cmdBytes, StandardCharsets.US_ASCII).toLowerCase(Locale.ROOT);
     }
 
     @Override

@@ -1,7 +1,5 @@
 package io.velo.decode;
 
-import java.util.Locale;
-
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.util.ByteProcessor;
@@ -222,7 +220,7 @@ public class RESP {
 
                             if (i == 0) {
                                 // must be ASCII
-                                cmd = new String(bytes[0]).toLowerCase(Locale.ROOT);
+                                cmd = Request.fastCmd(bytes[0]);
                             }
                         }
                     } else {
