@@ -3,7 +3,7 @@ package io.velo.repl;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
-import io.netty.buffer.ByteBuf;
+import io.activej.bytebuf.ByteBuf;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -201,17 +201,17 @@ public class Repl {
     /**
      * Decodes an X-REPL v2 frame header and any currently readable payload bytes from {@code buf}.
      *
-     * @param buf source Netty byte buffer
+     * @param buf source ActiveJ byte buffer
      * @return a decoded (or partially read) {@link ReplRequest}, or {@code null} if fewer than
      * {@link #HEADER_LENGTH} bytes are available
      */
     public static ReplRequest decode(ByteBuf buf) {
-        if (buf.readableBytes() < HEADER_LENGTH) {
+        if (buf.readRemaining() < HEADER_LENGTH) {
             return null;
         }
 
         var protocolBytes = new byte[PROTOCOL_KEYWORD_BYTES.length];
-        buf.readBytes(protocolBytes);
+        buf.read(protocolBytes);
         if (!Arrays.equals(protocolBytes, PROTOCOL_KEYWORD_BYTES)) {
             log.warn("Invalid protocol keyword");
             throw new IllegalArgumentException("Invalid protocol keyword");
@@ -228,10 +228,10 @@ public class Repl {
         var dataLength = buf.readInt();
         validateContentLength(dataLength);
 
-        var readLength = Math.min(buf.readableBytes(), dataLength);
+        var readLength = Math.min(buf.readRemaining(), dataLength);
         if (readLength != 0) {
             var bytes = new byte[readLength];
-            buf.readBytes(bytes);
+            buf.read(bytes);
             return new ReplRequest(sessionId, slot, messageType, bytes, dataLength);
         } else {
             return new ReplRequest(sessionId, slot, messageType, new byte[0], dataLength);

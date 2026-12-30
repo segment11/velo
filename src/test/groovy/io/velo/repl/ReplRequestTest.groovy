@@ -1,6 +1,6 @@
 package io.velo.repl
 
-import io.netty.buffer.Unpooled
+import io.activej.bytebuf.ByteBuf
 import spock.lang.Specification
 
 import io.velo.repl.v2.ReplMessageType
@@ -21,7 +21,7 @@ class ReplRequestTest extends Specification {
         req.leftToRead() == 10
 
         when:
-        req.nextRead(Unpooled.wrappedBuffer(new byte[10]), 10)
+        req.nextRead(ByteBuf.wrapForReading(new byte[10]), 10)
         then:
         req.fullyRead
 
@@ -70,7 +70,7 @@ class ReplRequestTest extends Specification {
         def req = new ReplRequest(1L, slot, ReplMessageType.HELLO, new byte[5], 10)
 
         when:
-        req.nextRead(Unpooled.wrappedBuffer(new byte[1]), 0)
+        req.nextRead(ByteBuf.wrapForReading(new byte[1]), 0)
 
         then:
         thrown(IllegalArgumentException)
@@ -81,7 +81,7 @@ class ReplRequestTest extends Specification {
         def req = new ReplRequest(1L, slot, ReplMessageType.HELLO, new byte[5], 10)
 
         when:
-        req.nextRead(Unpooled.wrappedBuffer(new byte[6]), 6)
+        req.nextRead(ByteBuf.wrapForReading(new byte[6]), 6)
 
         then:
         thrown(IllegalArgumentException)
@@ -97,7 +97,7 @@ class ReplRequestTest extends Specification {
         dataRef.length == 5
 
         when:
-        req.nextRead(Unpooled.wrappedBuffer([4, 5] as byte[]), 2)
+        req.nextRead(ByteBuf.wrapForReading([4, 5] as byte[]), 2)
 
         then:
         req.fullyRead

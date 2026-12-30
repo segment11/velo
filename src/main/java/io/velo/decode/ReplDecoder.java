@@ -31,17 +31,18 @@ public class ReplDecoder implements ByteBufsDecoder<ArrayList<ReplRequest>> {
         if (buf == null) {
             return null;
         }
+        int initialHead = buf.head();
 
         if (toFullyReadRequest != null) {
             var leftN = toFullyReadRequest.leftToRead();
-            var canReadN = buf.readableBytes();
+            var canReadN = buf.readRemaining();
             if (canReadN >= leftN) {
                 toFullyReadRequest.nextRead(buf, leftN);
             } else {
                 toFullyReadRequest.nextRead(buf, canReadN);
             }
 
-            int consumedN = buf.readerIndex();
+            int consumedN = buf.head() - initialHead;
             bufs.skip(consumedN);
 
             if (toFullyReadRequest.isFullyRead()) {
@@ -60,7 +61,7 @@ public class ReplDecoder implements ByteBufsDecoder<ArrayList<ReplRequest>> {
         }
 
         // skip the bytes those were consumed during decoding
-        int consumedN = buf.readerIndex();
+        int consumedN = buf.head() - initialHead;
         bufs.skip(consumedN);
 
         if (!replRequest.isFullyRead()) {

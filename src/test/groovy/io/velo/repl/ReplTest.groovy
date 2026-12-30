@@ -2,7 +2,7 @@ package io.velo.repl
 
 import java.nio.ByteBuffer
 
-import io.netty.buffer.Unpooled
+import io.activej.bytebuf.ByteBuf
 import spock.lang.Specification
 
 import io.velo.repl.v2.ReplErrorCode
@@ -29,7 +29,7 @@ class ReplTest extends Specification {
 
         when:
         def helloBytes = reply.buffer().array()
-        def nettyBuf = Unpooled.wrappedBuffer(helloBytes)
+        def nettyBuf = ByteBuf.wrapForReading(helloBytes)
         def request = Repl.decode(nettyBuf)
         then:
         request.isFullyRead()
@@ -43,7 +43,7 @@ class ReplTest extends Specification {
         def hi = new ReplPayloads.HiPayload(ReplPayloads.HiMode.INCREMENTAL, 99L, 10L, 20L, false, true)
         def reply2 = Repl.reply(sessionId, slot, ReplMessageType.HI, hi)
         def hiBytes = reply2.buffer().array()
-        def request2 = Repl.decode(Unpooled.wrappedBuffer(hiBytes))
+        def request2 = Repl.decode(ByteBuf.wrapForReading(hiBytes))
         then:
         request2.isFullyRead()
         request2.sessionId == sessionId
@@ -53,7 +53,7 @@ class ReplTest extends Specification {
 
         when: 'negative slot in header throws'
         helloBytes[Repl.PROTOCOL_KEYWORD_BYTES.length + 8] = -1
-        nettyBuf.readerIndex(0)
+        nettyBuf.head(0)
         Repl.decode(nettyBuf)
         then:
         thrown(IllegalArgumentException)
@@ -61,7 +61,7 @@ class ReplTest extends Specification {
         when: 'unknown opcode in header throws'
         ByteBuffer.wrap(helloBytes).putShort(Repl.PROTOCOL_KEYWORD_BYTES.length + 8, (short) 0)
         helloBytes[Repl.PROTOCOL_KEYWORD_BYTES.length + 8 + 2] = (byte) -10
-        nettyBuf.readerIndex(0)
+        nettyBuf.head(0)
         Repl.decode(nettyBuf)
         then:
         thrown(IllegalArgumentException)
@@ -70,14 +70,14 @@ class ReplTest extends Specification {
         helloBytes[Repl.PROTOCOL_KEYWORD_BYTES.length + 8 + 2] = ReplMessageType.HELLO.code
         def lessBytes = new byte[helloBytes.length - 1]
         System.arraycopy(helloBytes, 0, lessBytes, 0, lessBytes.length)
-        request = Repl.decode(Unpooled.wrappedBuffer(lessBytes))
+        request = Repl.decode(ByteBuf.wrapForReading(lessBytes))
         then:
         request != null
         !request.fullyRead
         request.leftToRead() == 1
 
         when: 'fewer than HEADER_LENGTH bytes returns null'
-        def data2 = Repl.decode(Unpooled.wrappedBuffer(new byte[1]))
+        def data2 = Repl.decode(ByteBuf.wrapForReading(new byte[1]))
         then:
         data2 == null
 
@@ -106,7 +106,7 @@ class ReplTest extends Specification {
         def hello = new ReplPayloads.HelloPayload((short) 1, 1024, 'localhost:6380', 0L, 0L)
         def bytes = Repl.buffer(0L, (short) 0, ReplMessageType.HELLO, hello).array()
         bytes[0] = 'Y'.bytes[0]
-        def nettyBuf = Unpooled.wrappedBuffer(bytes)
+        def nettyBuf = ByteBuf.wrapForReading(bytes)
 
         when:
         Repl.decode(nettyBuf)
@@ -118,7 +118,7 @@ class ReplTest extends Specification {
     def 'test decode zero length payload succeeds for bye frame'() {
         given:
         def buf = Repl.buffer(7L, (short) 0, ReplMessageType.BYE, ReplPayloads.ByePayload.INSTANCE)
-        def nettyBuf = Unpooled.wrappedBuffer(buf.array())
+        def nettyBuf = ByteBuf.wrapForReading(buf.array())
 
         when:
         def request = Repl.decode(nettyBuf)
@@ -141,7 +141,7 @@ class ReplTest extends Specification {
         buffer.putShort((short) 0)
         buffer.put(ReplMessageType.HELLO.code)
         buffer.putInt(3)
-        def nettyBuf = Unpooled.wrappedBuffer(bb)
+        def nettyBuf = ByteBuf.wrapForReading(bb)
 
         when:
         def request = Repl.decode(nettyBuf)
@@ -164,7 +164,7 @@ class ReplTest extends Specification {
         negBuf.putInt(-1)
 
         when:
-        Repl.decode(Unpooled.wrappedBuffer(negBytes))
+        Repl.decode(ByteBuf.wrapForReading(negBytes))
         then:
         thrown(IllegalArgumentException)
 
@@ -176,7 +176,7 @@ class ReplTest extends Specification {
         overBuf.putShort((short) 0)
         overBuf.put(ReplMessageType.HELLO.code)
         overBuf.putInt(Repl.MAX_CONTENT_LENGTH + 1)
-        Repl.decode(Unpooled.wrappedBuffer(overBytes))
+        Repl.decode(ByteBuf.wrapForReading(overBytes))
         then:
         thrown(IllegalArgumentException)
     }
@@ -189,8 +189,8 @@ class ReplTest extends Specification {
         when:
         def errorReply = Repl.error(sessionId, slot, ReplErrorCode.INTERNAL, '你好')
         def nullErrorReply = Repl.error(sessionId, slot, ReplErrorCode.NOT_SERVING, null)
-        def decoded1 = Repl.decode(Unpooled.wrappedBuffer(errorReply.buffer().array()))
-        def decoded2 = Repl.decode(Unpooled.wrappedBuffer(nullErrorReply.buffer().array()))
+        def decoded1 = Repl.decode(ByteBuf.wrapForReading(errorReply.buffer().array()))
+        def decoded2 = Repl.decode(ByteBuf.wrapForReading(nullErrorReply.buffer().array()))
         def payload1 = ReplPayloads.ErrorPayload.decode(decoded1.data)
         def payload2 = ReplPayloads.ErrorPayload.decode(decoded2.data)
 

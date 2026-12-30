@@ -2,7 +2,7 @@ package io.velo.repl;
 
 import java.util.Arrays;
 
-import io.netty.buffer.ByteBuf;
+import io.activej.bytebuf.ByteBuf;
 import org.jetbrains.annotations.TestOnly;
 
 import io.velo.repl.v2.ReplMessageType;
@@ -156,19 +156,19 @@ public class ReplRequest {
     }
 
     /**
-     * Appends the next {@code n} payload bytes from {@code nettyBuf}.
+     * Appends the next {@code n} payload bytes from {@code buf}.
      *
-     * @param nettyBuf the source of bytes to read
-     * @param n        the number of bytes to read
+     * @param buf the source of bytes to read
+     * @param n   the number of bytes to read
      */
-    public void nextRead(ByteBuf nettyBuf, int n) {
+    public void nextRead(ByteBuf buf, int n) {
         if (n <= 0) {
             throw new IllegalArgumentException("Repl request next read length should be positive");
         }
         if (dataLength + n > expectLength) {
             throw new IllegalArgumentException("Repl request next read exceeds expected length");
         }
-        nettyBuf.readBytes(data, dataLength, n);
+        buf.read(data, dataLength, n);
         dataLength += n;
     }
 

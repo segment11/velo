@@ -1,9 +1,8 @@
 package io.velo.decode;
 
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.CompositeByteBuf;
-import io.netty.util.ByteProcessor;
-import io.netty.util.CharsetUtil;
+import java.nio.charset.StandardCharsets;
+
+import io.activej.bytebuf.ByteBuf;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -30,95 +29,64 @@ public class RESP {
     /** Maximum allowed RESP bulk string length (512 MiB, matching Redis proto-max-bulk-len). */
     public static final int MAX_BULK_SIZE = 512 * 1024 * 1024;
 
-    /** ByteProcessor that accumulates numeric values from ByteBuf. */
-    private static final class NumberProcessor implements ByteProcessor {
-        private long result;
-
-        @Override
-        public boolean process(byte value) {
-            if (value < '0' || value > '9') {
-                throw new IllegalArgumentException("Bad byte in number=" + value);
-            }
-            result = result * 10 + (value - '0');
-            return true;
-        }
-
-        /** @return the accumulated number */
-        public long content() {
-            return result;
-        }
-
-        /** Resets the accumulated number to zero. */
-        public void reset() {
-            result = 0;
-        }
-    }
-
-    private final NumberProcessor numberProcessor = new NumberProcessor();
-
     private static final Logger log = LoggerFactory.getLogger(RESP.class);
 
-    /**
-     * @param in the ByteBuf containing the number
-     * @return the parsed integer
-     */
-    private int parseRedisNumber(ByteBuf in) {
-        final int readableBytes = in.readableBytes();
-        final boolean negative = readableBytes > 0 && in.getByte(in.readerIndex()) == '-';
-        final int extraOneByteForNegative = negative ? 1 : 0;
-        if (readableBytes <= extraOneByteForNegative) {
-            throw new IllegalArgumentException("No number to parse=" + in.toString(CharsetUtil.US_ASCII));
+    private static int parseRedisNumber(byte[] arr, int start, int end) {
+        final int len = end - start;
+        final boolean negative = len > 0 && arr[start] == '-';
+        final int digitStart = negative ? start + 1 : start;
+        final int digitLen = end - digitStart;
+        if (digitLen <= 0) {
+            throw new IllegalArgumentException("No number to parse=" + new String(arr, start, len, StandardCharsets.US_ASCII));
         }
-        if (readableBytes > POSITIVE_INT_MAX_LENGTH + extraOneByteForNegative) {
+        if (digitLen > POSITIVE_INT_MAX_LENGTH) {
             throw new IllegalArgumentException("Too many characters to be a valid RESP Integer=" +
-                    in.toString(CharsetUtil.US_ASCII));
+                    new String(arr, start, len, StandardCharsets.US_ASCII));
+        }
+        long value = 0;
+        for (int i = digitStart; i < end; i++) {
+            byte b = arr[i];
+            if (b < '0' || b > '9') {
+                throw new IllegalArgumentException("Bad byte in number=" + b);
+            }
+            value = value * 10 + (b - '0');
         }
         if (negative) {
-            numberProcessor.reset();
-            in.skipBytes(extraOneByteForNegative);
-            in.forEachByte(numberProcessor);
-            long value = numberProcessor.content();
             if (value > ((long) Integer.MAX_VALUE) + 1L) {
                 throw new IllegalArgumentException("RESP Integer out of int range=" +
-                        in.toString(CharsetUtil.US_ASCII));
+                        new String(arr, start, len, StandardCharsets.US_ASCII));
             }
             return (int) -value;
         }
-        numberProcessor.reset();
-        in.forEachByte(numberProcessor);
-        long value = numberProcessor.content();
         if (value > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("RESP Integer out of int range=" +
-                    in.toString(CharsetUtil.US_ASCII));
+                    new String(arr, start, len, StandardCharsets.US_ASCII));
         }
         return (int) value;
     }
 
     /**
-     * @param in the ByteBuf to read from
-     * @return the ByteBuf slice containing the line without CRLF, or null if incomplete
+     * Finds the LF byte terminating the current CRLF line starting at {@code pos}.
+     * Returns {@code -1} if incomplete, or the index of LF.
      */
-    private ByteBuf readLine(ByteBuf in) {
-        // \r\n
-        if (!in.isReadable(2)) {
-            return null;
+    private static int findLineEnd(byte[] arr, int pos, int tail) {
+        if (tail - pos < 2) {
+            return -1;
         }
-        final int lfIndex = in.forEachByte(ByteProcessor.FIND_LF);
-        if (lfIndex < 0) {
-            return null;
+        for (int i = pos; i < tail; i++) {
+            if (arr[i] == LF) {
+                if (i == pos || arr[i - 1] != CR) {
+                    throw new IllegalArgumentException("RESP line not terminated by CRLF");
+                }
+                return i;
+            }
         }
-        if (lfIndex == in.readerIndex() || in.getByte(lfIndex - 1) != CR) {
-            throw new IllegalArgumentException("RESP line not terminated by CRLF");
-        }
-        var data = in.readSlice(lfIndex - in.readerIndex() - 1); // `-1` is for CR
-        in.skipBytes(2);
-        return data;
+        return -1;
     }
 
-    private void requireBulkStringCrlf(ByteBuf bb, int size) {
-        int crIndex = bb.readerIndex() + size;
-        int lfIndex = crIndex + 1;
-        if (bb.getByte(crIndex) != CR || bb.getByte(lfIndex) != LF) {
+    private static void requireBulkStringCrlf(byte[] arr, int pos, int size) {
+        int crIndex = pos + size;
+        if (arr[crIndex] != CR || arr[crIndex + 1] != LF) {
             throw new IllegalArgumentException("Bulk string not terminated by CRLF");
         }
     }
@@ -128,65 +96,68 @@ public class RESP {
     /**
      * Decodes a RESP array message from the given buffer.
      *
-     * @param bb the ByteBuf containing the RESP message
+     * @param bb the ActiveJ ByteBuf containing the RESP message
      * @return the 2D byte array representing the parsed RESP message
      */
     public byte[][] decode(ByteBuf bb) {
         bigStringNoMemoryCopy.reset();
         String cmd = null;
+        final byte[] arr = bb.array();
+        final int tail = bb.tail();
+        int pos = bb.head();
 
         byte[][] bytes = null;
         outerLoop:
         while (true) {
             if (bytes == null) {
-                if (bb.readableBytes() <= 0) {
+                if (pos >= tail) {
                     break;
                 }
-                int readerIndex = bb.readerIndex();
-                byte b = bb.readByte();
+                int startPos = pos;
+                byte b = arr[pos++];
                 if (b == ARRAY_MARKER) {
-                    var lineBuf = readLine(bb);
-                    if (lineBuf == null) {
-                        bb.readerIndex(readerIndex);
+                    int lfIndex = findLineEnd(arr, pos, tail);
+                    if (lfIndex < 0) {
+                        pos = startPos;
                         break;
                     }
-                    int number = parseRedisNumber(lineBuf);
+                    int number = parseRedisNumber(arr, pos, lfIndex - 1);
+                    pos = lfIndex + 1;
                     if (number < 0 || number > MAX_ARRAY_SIZE) {
                         throw new IllegalArgumentException("Invalid array size: " + number);
                     }
                     bytes = new byte[number][];
                 } else {
+                    bb.head(pos);
                     throw new IllegalArgumentException("Unexpected character=" + b);
                 }
             } else {
                 int numArgs = bytes.length;
                 for (int i = 0; i < numArgs; i++) {
-                    if (bb.readableBytes() <= 0) {
+                    if (pos >= tail) {
                         break outerLoop;
                     }
-                    int readerIndex = bb.readerIndex();
-                    byte b = bb.readByte();
+                    int startPos = pos;
+                    byte b = arr[pos++];
                     if (b == BYTES_MARKER) {
-                        var lineBuf = readLine(bb);
-                        if (lineBuf == null) {
-                            bb.readerIndex(readerIndex);
+                        int lfIndex = findLineEnd(arr, pos, tail);
+                        if (lfIndex < 0) {
+                            pos = startPos;
                             break outerLoop;
                         }
-                        int size = parseRedisNumber(lineBuf);
+                        int size = parseRedisNumber(arr, pos, lfIndex - 1);
+                        pos = lfIndex + 1;
                         if (size < 0 || size > MAX_BULK_SIZE) {
                             throw new IllegalArgumentException("Invalid bulk size: " + size);
                         }
-                        if ((long) bb.readableBytes() < (long) size + 2L) {
-                            bb.readerIndex(readerIndex);
+                        if ((long) (tail - pos) < (long) size + 2L) {
+                            pos = startPos;
                             break outerLoop;
                         }
-                        requireBulkStringCrlf(bb, size);
+                        requireBulkStringCrlf(arr, pos, size);
 
                         // for no memory copy
-                        if (size >= ConfForGlobal.bigStringNoMemoryCopySize
-                                && bb instanceof CompositeByteBuf cbb
-                                && cbb.numComponents() == 1
-                                && cbb.hasArray()) {
+                        if (size >= ConfForGlobal.bigStringNoMemoryCopySize) {
                             boolean isSetBigString = false;
                             if (cmd != null) {
                                 var isSet = cmd.equals("set");
@@ -194,42 +165,46 @@ public class RESP {
 
                                 if (isSet && i == 2) {
                                     bigStringNoMemoryCopy.readBufferInDataIndex = 2;
-                                    bytes[2] = cbb.array();
+                                    bytes[2] = arr;
                                     isSetBigString = true;
                                 } else if (isSetEx && i == 3) {
                                     bigStringNoMemoryCopy.readBufferInDataIndex = 3;
-                                    bytes[3] = cbb.array();
+                                    bytes[3] = arr;
                                     isSetBigString = true;
                                 }
                             }
 
                             if (isSetBigString) {
-                                bigStringNoMemoryCopy.offset = cbb.arrayOffset() + cbb.readerIndex();
+                                bigStringNoMemoryCopy.offset = pos;
                                 bigStringNoMemoryCopy.length = size;
-                                cbb.skipBytes(size + 2);
+                                pos += size + 2;
                             } else {
                                 log.warn("Perf bad, copy big value from read buffer, size={}, cmd={}, index={}", size, cmd, i);
-                                bytes[i] = new byte[size];
-                                cbb.readBytes(bytes[i]);
-                                cbb.skipBytes(2);
+                                var dst = new byte[size];
+                                System.arraycopy(arr, pos, dst, 0, size);
+                                bytes[i] = dst;
+                                pos += size + 2;
                             }
                         } else {
-                            bytes[i] = new byte[size];
-                            bb.readBytes(bytes[i]);
-                            bb.skipBytes(2);
+                            var dst = new byte[size];
+                            System.arraycopy(arr, pos, dst, 0, size);
+                            bytes[i] = dst;
+                            pos += size + 2;
 
                             if (i == 0) {
                                 // must be ASCII
-                                cmd = Request.fastCmd(bytes[0]);
+                                cmd = Request.fastCmd(dst);
                             }
                         }
                     } else {
+                        bb.head(pos);
                         throw new IllegalArgumentException("Unexpected character: " + b);
                     }
                 }
                 break;
             }
         }
+        bb.head(pos);
         if (bytes != null && bigStringNoMemoryCopy.length != 0) {
             for (var arg : bytes) {
                 if (arg == null) {

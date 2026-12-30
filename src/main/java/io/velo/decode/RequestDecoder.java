@@ -6,11 +6,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Map;
 
+import io.activej.bytebuf.ByteBuf;
 import io.activej.bytebuf.ByteBufs;
 import io.activej.common.exception.MalformedDataException;
 import io.activej.csp.binary.decoder.ByteBufsDecoder;
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,13 +34,14 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
     private static final byte[] NO_ARG_CMD_BYTES = "zzz".getBytes(StandardCharsets.UTF_8);
 
     private static boolean isShortPrefix(ByteBuf buf, byte[] target) {
-        int readable = buf.readableBytes();
+        int readable = buf.readRemaining();
         if (readable > target.length) {
             return false;
         }
-        int readerIndex = buf.readerIndex();
+        byte[] arr = buf.array();
+        int head = buf.head();
         for (int i = 0; i < readable; i++) {
-            if (buf.getByte(readerIndex + i) != target[i]) {
+            if (arr[head + i] != target[i]) {
                 return false;
             }
         }
@@ -56,11 +56,12 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
                 || isShortPrefix(buf, Repl.PROTOCOL_KEYWORD_BYTES);
     }
 
-    /** Full in-place match of the target bytes at the reader index, no copy. Caller ensures enough readable bytes. */
+    /** Full in-place match of the target bytes at the head index, no copy. Caller ensures enough readable bytes. */
     private static boolean matchesAt(ByteBuf buf, byte[] target) {
-        int readerIndex = buf.readerIndex();
+        byte[] arr = buf.array();
+        int head = buf.head();
         for (int i = 0; i < target.length; i++) {
-            if (buf.getByte(readerIndex + i) != target[i]) {
+            if (arr[head + i] != target[i]) {
                 return false;
             }
         }
@@ -77,34 +78,52 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
         return false;
     }
 
+    /**
+     * Returns a contiguous ActiveJ {@link ByteBuf} view over {@code bufs} without copying
+     * when only a single non-empty buffer is present.
+     */
     static ByteBuf fromBufs(ByteBufs bufs) {
-        io.netty.buffer.CompositeByteBuf compositeByteBuf = Unpooled.compositeBuffer();
-        int capacity = 0;
+        ByteBuf first = null;
+        int total = 0;
+        int nonEmptyCount = 0;
+        for (var buf : bufs) {
+            int remainingN = buf.readRemaining();
+            if (remainingN <= 0) {
+                continue;
+            }
+            if (first == null) {
+                first = buf;
+            }
+            total += remainingN;
+            nonEmptyCount++;
+        }
+        if (nonEmptyCount == 0) {
+            return null;
+        }
+        if (nonEmptyCount == 1) {
+            return ByteBuf.wrap(first.array(), first.head(), first.tail());
+        }
+
+        byte[] combined = new byte[total];
+        int offset = 0;
         for (var buf : bufs) {
             int remainingN = buf.readRemaining();
             if (remainingN > 0) {
-                capacity += remainingN;
-                compositeByteBuf.addComponent(true, Unpooled.wrappedBuffer(buf.array(), buf.head(), remainingN));
+                System.arraycopy(buf.array(), buf.head(), combined, offset, remainingN);
+                offset += remainingN;
             }
         }
-        if (capacity == 0) {
-            return null;
-        }
-
-        compositeByteBuf.readerIndex(0);
-        compositeByteBuf.writerIndex(capacity).capacity(capacity);
-        return compositeByteBuf;
+        return ByteBuf.wrapForReading(combined);
     }
 
     private final Logger log = LoggerFactory.getLogger(RequestDecoder.class);
 
     /**
-     * @param bufs the source of bytes to decode
+     * @param buf the contiguous buffer view over remaining incoming bytes
      * @return a decoded Request or null if not enough bytes
      */
-    private Request tryDecodeOne(ByteBufs bufs) throws MalformedDataException {
-        var buf = fromBufs(bufs);
-        if (buf == null) {
+    private Request tryDecodeOne(ByteBuf buf) throws MalformedDataException {
+        if (buf.readRemaining() == 0) {
             return null;
         }
 
@@ -114,19 +133,20 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
         boolean isRepl = false;
         ReplRequest replRequest = null;
         Map<String, String> httpHeaders = null;
-        if (buf.capacity() < 6) {
-            if (buf.getByte(buf.readerIndex()) != '*') {
+        if (buf.readRemaining() < 6) {
+            byte firstByte = buf.array()[buf.head()];
+            if (firstByte != '*') {
                 if (isPotentialShortHttpOrRepl(buf)) {
                     return null;
                 }
-                throw new IllegalArgumentException("Unexpected short protocol prefix=" + buf.getByte(buf.readerIndex()));
+                throw new IllegalArgumentException("Unexpected short protocol prefix=" + firstByte);
             }
             data = resp.decode(buf);
             if (data == null || hasNullArg(data)) {
                 return null;
             }
         } else {
-            // check protocol prefix in place, no copy, reader index stays at 0
+            // check protocol prefix in place, no copy, head index stays unchanged
             var isGet = matchesAt(buf, HttpHeaderBody.GET);
             var isPost = matchesAt(buf, HttpHeaderBody.POST);
             var isPut = matchesAt(buf, HttpHeaderBody.PUT);
@@ -138,7 +158,7 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
             if (isHttp) {
                 var h = httpHeaderBody;
                 h.reset();
-                h.feed(buf, buf.readableBytes(), 0);
+                h.feed(buf, buf.readRemaining(), 0);
                 if (!h.isFullyRead()) {
                     return null;
                 }
@@ -212,10 +232,6 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
             resp.bigStringNoMemoryCopy.reset();
         }
 
-        // Skip the bytes those were consumed during decoding
-        int consumedN = buf.readerIndex();
-        bufs.skip(consumedN);
-
         if (isRepl) {
             var r = new Request(null, false, true);
             r.setReplRequest(replRequest);
@@ -239,13 +255,29 @@ public class RequestDecoder implements ByteBufsDecoder<ArrayList<Request>> {
     @Override
     public @Nullable ArrayList<Request> tryDecode(ByteBufs bufs) throws MalformedDataException {
         try {
-            ArrayList<Request> pipeline = new ArrayList<>();
-            var one = tryDecodeOne(bufs);
-            while (one != null) {
-                pipeline.add(one);
-                one = tryDecodeOne(bufs);
+            var buf = fromBufs(bufs);
+            if (buf == null) {
+                return null;
             }
-            return pipeline.isEmpty() ? null : pipeline;
+            int initialHead = buf.head();
+            ArrayList<Request> pipeline = null;
+            while (buf.readRemaining() > 0) {
+                int startHead = buf.head();
+                var one = tryDecodeOne(buf);
+                if (one == null) {
+                    buf.head(startHead);
+                    break;
+                }
+                if (pipeline == null) {
+                    pipeline = new ArrayList<>();
+                }
+                pipeline.add(one);
+            }
+            int consumedN = buf.head() - initialHead;
+            if (consumedN > 0) {
+                bufs.skip(consumedN);
+            }
+            return pipeline;
         } catch (Exception e) {
             throw new MalformedDataException(e);
         }

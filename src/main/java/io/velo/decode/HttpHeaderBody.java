@@ -3,8 +3,7 @@ package io.velo.decode;
 import java.util.HashMap;
 import java.util.Map;
 
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
+import io.activej.bytebuf.ByteBuf;
 import org.jetbrains.annotations.VisibleForTesting;
 
 /**
@@ -214,26 +213,28 @@ public class HttpHeaderBody {
      * @param offset the offset in the byte array to start feeding from
      */
     public void feed(byte[] data, int count, int offset) {
-        feed(Unpooled.wrappedBuffer(data), count, offset);
+        feed(ByteBuf.wrapForReading(data), count, offset);
     }
 
     /**
-     * Feeds a slice of the given Netty {@link ByteBuf} into the parser.
+     * Feeds a slice of the given ActiveJ {@link ByteBuf} into the parser.
      *
-     * @param nettyBuf the ByteBuf containing the byte data
-     * @param count    the number of bytes to feed
-     * @param offset   the offset in the ByteBuf to start feeding from
+     * @param buf    the ByteBuf containing the byte data
+     * @param count  the number of bytes to feed
+     * @param offset the offset in the ByteBuf to start feeding from
      */
-    public void feed(ByteBuf nettyBuf, int count, int offset) {
+    public void feed(ByteBuf buf, int count, int offset) {
         var bf = headerBuffer;
+        var arr = buf.array();
+        int idx = buf.head() + offset;
         while (count > 0) {
             if (headerLength >= HEADER_BUFFER_LENGTH) {
                 throw new IllegalArgumentException("Http header too long");
             }
-            bf[headerLength] = nettyBuf.getByte(offset);
+            bf[headerLength] = arr[idx];
 
             headerLength++;
-            offset++;
+            idx++;
             count--;
 
             if (bf[headerLength - 1] == n) {
@@ -243,26 +244,26 @@ public class HttpHeaderBody {
                 if (action == null) {
                     action = new String(bf, startIndex, headerLength - startIndex - 2);
                     // parse action
-                    var arr = action.split(" ");
-                    if (arr.length != 3) {
+                    var arrAction = action.split(" ");
+                    if (arrAction.length != 3) {
                         throw new IllegalArgumentException("Malformed http request line: " + action);
                     }
 
-                    requestType = arr[0];
-                    url = arr[1];
-                    httpVersion = arr[2];
+                    requestType = arrAction[0];
+                    url = arrAction[1];
+                    httpVersion = arrAction[2];
                     startIndex = headerLength;
                 } else {
                     if (headerLength >= 4 && bf[headerLength - 3] == n && bf[headerLength - 4] == r) {
                         var contentLength = contentLength();
                         long totalLength = (long) headerLength + (long) contentLength;
-                        if (totalLength <= nettyBuf.readableBytes()) {
+                        if (totalLength <= buf.readRemaining()) {
                             isFullyRead = true;
-                            nettyBuf.readerIndex(nettyBuf.readerIndex() + headerLength);
+                            buf.moveHead(headerLength);
 
                             if (contentLength > 0) {
                                 body = new byte[contentLength];
-                                nettyBuf.readBytes(body);
+                                buf.read(body);
                             }
                         }
                         return;
