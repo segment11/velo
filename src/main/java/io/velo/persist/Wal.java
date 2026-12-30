@@ -610,8 +610,7 @@ public class Wal implements InMemoryEstimate {
         var targetGroupBeginOffset = targetGroupBeginOffset();
 
         var readBytes = new byte[ONE_GROUP_BUFFER_SIZE];
-        fromWalFile.seek(targetGroupBeginOffset);
-        int readN = fromWalFile.read(readBytes);
+        int readN = fromWalFile.getChannel().read(ByteBuffer.wrap(readBytes), targetGroupBeginOffset);
         if (readN == -1) {
             return 0;
         }
@@ -705,8 +704,7 @@ public class Wal implements InMemoryEstimate {
 
         var raf = isShortValue ? walSharedFileShortValue : walSharedFile;
         try {
-            raf.seek(targetGroupBeginOffset);
-            raf.write(EMPTY_BYTES_FOR_ONE_GROUP);
+            raf.getChannel().write(ByteBuffer.wrap(EMPTY_BYTES_FOR_ONE_GROUP), targetGroupBeginOffset);
         } catch (IOException e) {
             log.error("Truncate wal group error", e);
             throw new RuntimeException("Truncate wal group error", e);
@@ -884,12 +882,10 @@ public class Wal implements InMemoryEstimate {
     private void putVToFile(@NotNull V v, boolean isValueShort, int offset, long targetGroupBeginOffset, byte[] keyBytes) {
         var raf = isValueShort ? walSharedFileShortValue : walSharedFile;
         try {
-            raf.seek(targetGroupBeginOffset + offset);
-            if (offset + v.encodeLength(keyBytes) < ONE_GROUP_BUFFER_SIZE - 4) {
-                raf.write(v.encode(true, keyBytes));
-            } else {
-                raf.write(v.encode(false, keyBytes));
-            }
+            var encoded = offset + v.encodeLength(keyBytes) < ONE_GROUP_BUFFER_SIZE - 4
+                    ? v.encode(true, keyBytes)
+                    : v.encode(false, keyBytes);
+            raf.getChannel().write(ByteBuffer.wrap(encoded), targetGroupBeginOffset + offset);
         } catch (IOException e) {
             log.error("Write to file error", e);
             throw new RuntimeException("Write to file error=" + e.getMessage());
@@ -909,12 +905,10 @@ public class Wal implements InMemoryEstimate {
             int newOffset = writeBytes.length - 4;
             var targetGroupBeginOffset = targetGroupBeginOffset();
             if (isValueShort) {
-                walSharedFileShortValue.seek(targetGroupBeginOffset);
-                walSharedFileShortValue.write(writeBytes);
+                walSharedFileShortValue.getChannel().write(ByteBuffer.wrap(writeBytes), targetGroupBeginOffset);
                 writePositionShortValue = newOffset;
             } else {
-                walSharedFile.seek(targetGroupBeginOffset);
-                walSharedFile.write(writeBytes);
+                walSharedFile.getChannel().write(ByteBuffer.wrap(writeBytes), targetGroupBeginOffset);
                 writePosition = newOffset;
             }
 
@@ -1130,11 +1124,8 @@ public class Wal implements InMemoryEstimate {
 
         var targetGroupBeginOffset = targetGroupBeginOffset();
 
-        walSharedFile.seek(targetGroupBeginOffset);
-        walSharedFile.read(bytes, realDataOffset, ONE_GROUP_BUFFER_SIZE);
-
-        walSharedFileShortValue.seek(targetGroupBeginOffset);
-        walSharedFileShortValue.read(bytes, realDataOffset + ONE_GROUP_BUFFER_SIZE, ONE_GROUP_BUFFER_SIZE);
+        walSharedFile.getChannel().read(ByteBuffer.wrap(bytes, realDataOffset, ONE_GROUP_BUFFER_SIZE), targetGroupBeginOffset);
+        walSharedFileShortValue.getChannel().read(ByteBuffer.wrap(bytes, realDataOffset + ONE_GROUP_BUFFER_SIZE, ONE_GROUP_BUFFER_SIZE), targetGroupBeginOffset);
 
         return bytes;
     }
