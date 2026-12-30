@@ -1284,11 +1284,6 @@ public class MultiWorkerServer extends Launcher {
         socketInspector.initByNetWorkerEventloopArray(slotWorkerEventloopArray, netWorkerEventloopArray);
         localPersist.setSocketInspector(socketInspector);
 
-        var isWalLazyReadOk = localPersist.walLazyRead();
-        if (!isWalLazyReadOk) {
-            throw new RuntimeException("Wal lazy read from file failed");
-        }
-
         RoleController.getInstance().resumePendingRoleTransition(error -> {
             if (error != null) {
                 logger.error("Resume pending role transition failed; node remains write-fenced", error);
@@ -1712,6 +1707,12 @@ public class MultiWorkerServer extends Launcher {
             var localPersist = LocalPersist.getInstance();
             localPersist.initSlots((byte) netWorkers, (short) slotNumber, snowFlakes, persistDir,
                     config.getChild("persist"), (byte) slotWorkers);
+            // Load WAL files before PrimaryServer starts accepting connections to avoid
+            // racing walLazyReadFromFile() with slot-worker writes on the shared RandomAccessFile.
+            var isWalLazyReadOk = localPersist.walLazyRead();
+            if (!isWalLazyReadOk) {
+                throw new RuntimeException("Wal lazy read from file failed");
+            }
 
             boolean debugMode = config.get(ofBoolean(), "debugMode", false);
             if (debugMode) {
