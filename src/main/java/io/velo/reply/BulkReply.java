@@ -96,7 +96,7 @@ public class BulkReply implements Reply {
     /** Bytes representing -1 in bulk reply format with CRLF. */
     public static final byte[] NEG_ONE_WITH_CRLF = convert(-1, true);
 
-    private static final int NUM_MAP_LENGTH = 256;
+    private static final int NUM_MAP_LENGTH = 4096;
     private static final byte[][] numMap = new byte[NUM_MAP_LENGTH][];
     private static final byte[][] numMapWithCRLF = new byte[NUM_MAP_LENGTH][];
 
@@ -132,7 +132,7 @@ public class BulkReply implements Reply {
     /**
      * Converts a long value to a byte array representing a bulk reply.
      * Optionally appends CRLF to the byte array.
-     * Uses a cache for values from 0 to 255 for performance optimization.
+     * Uses a cache for values from 0 to 4095 for performance optimization.
      *
      * @param value    the long value to convert
      * @param withCRLF true if CRLF should be appended

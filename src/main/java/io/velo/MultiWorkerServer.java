@@ -818,42 +818,42 @@ public class MultiWorkerServer extends Launcher {
         int n = batch.size();
         var results = new Object[n];
         var errors = new Exception[n];
-        var remaining = new AtomicInteger(n);
         targetEventloop.execute(() -> {
+            AtomicInteger remaining = null;
+            int syncDone = 0;
             for (int k = 0; k < n; k++) {
                 final int idx = k;
                 var req = batch.get(k).request();
                 try {
                     switch (targetHandler.handle(req, socket)) {
-                        case null -> {
-                            if (remaining.decrementAndGet() == 0) {
-                                completeBatchOnReactor(callerReactor, batch, socket, results, errors,
-                                        outBufs, pipelineRemaining, outPromise);
-                            }
-                        }
+                        case null -> syncDone++;
                         case Reply reply -> {
                             results[idx] = reply;
-                            if (remaining.decrementAndGet() == 0) {
-                                completeBatchOnReactor(callerReactor, batch, socket, results, errors,
-                                        outBufs, pipelineRemaining, outPromise);
-                            }
+                            syncDone++;
                         }
-                        case AsyncReply asyncReply -> asyncReply.pipeTo((reply, ex) -> {
-                            results[idx] = reply;
-                            errors[idx] = ex;
-                            if (remaining.decrementAndGet() == 0) {
-                                completeBatchOnReactor(callerReactor, batch, socket, results, errors,
-                                        outBufs, pipelineRemaining, outPromise);
+                        case AsyncReply asyncReply -> {
+                            if (remaining == null) {
+                                remaining = new AtomicInteger(n);
                             }
-                        });
+                            final var rem = remaining;
+                            asyncReply.pipeTo((reply, ex) -> {
+                                results[idx] = reply;
+                                errors[idx] = ex;
+                                if (rem.decrementAndGet() == 0) {
+                                    completeBatchOnReactor(callerReactor, batch, socket, results, errors,
+                                            outBufs, pipelineRemaining, outPromise);
+                                }
+                            });
+                        }
                     }
                 } catch (Throwable t) {
                     errors[idx] = t instanceof Exception ex ? ex : new RuntimeException(t);
-                    if (remaining.decrementAndGet() == 0) {
-                        completeBatchOnReactor(callerReactor, batch, socket, results, errors,
-                                outBufs, pipelineRemaining, outPromise);
-                    }
+                    syncDone++;
                 }
+            }
+            if (remaining == null || remaining.addAndGet(-syncDone) == 0) {
+                completeBatchOnReactor(callerReactor, batch, socket, results, errors,
+                        outBufs, pipelineRemaining, outPromise);
             }
         });
     }
