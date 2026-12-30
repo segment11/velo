@@ -9,6 +9,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 import com.github.luben.zstd.Zstd;
+import com.github.luben.zstd.ZstdCompressCtx;
+import com.github.luben.zstd.ZstdDecompressCtx;
 import com.kenai.jffi.MemoryIO;
 import com.kenai.jffi.PageManager;
 import org.apache.commons.collections4.map.LRUMap;
@@ -254,6 +256,47 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
                 log.error("Close raf error, name={}", name, e);
             }
         }
+
+        if (zstdCompressCtx != null) {
+            zstdCompressCtx.close();
+            zstdCompressCtx = null;
+            compressDstBuf = null;
+        }
+        if (zstdDecompressCtx != null) {
+            zstdDecompressCtx.close();
+            zstdDecompressCtx = null;
+        }
+    }
+
+    private ZstdCompressCtx zstdCompressCtx;
+    private ZstdDecompressCtx zstdDecompressCtx;
+    private byte[] compressDstBuf;
+
+    private byte[] compressBucket(byte[] src) {
+        if (zstdCompressCtx == null) {
+            zstdCompressCtx = new ZstdCompressCtx();
+            zstdCompressCtx.setLevel(Zstd.defaultCompressionLevel());
+            compressDstBuf = new byte[(int) Zstd.compressBound(ONE_BUCKET_LENGTH)];
+        }
+        int compressedSize = zstdCompressCtx.compressByteArray(
+                compressDstBuf, 0, compressDstBuf.length, src, 0, src.length);
+        if (Zstd.isError(compressedSize)) {
+            throw new RuntimeException("Zstd compress key bucket error: " + Zstd.getErrorName(compressedSize));
+        }
+        return Arrays.copyOf(compressDstBuf, compressedSize);
+    }
+
+    private byte[] decompressBucket(byte[] src) {
+        if (zstdDecompressCtx == null) {
+            zstdDecompressCtx = new ZstdDecompressCtx();
+        }
+        var dst = new byte[ONE_BUCKET_LENGTH];
+        int decompressedSize = zstdDecompressCtx.decompressByteArray(
+                dst, 0, dst.length, src, 0, src.length);
+        if (Zstd.isError(decompressedSize)) {
+            throw new RuntimeException("Zstd decompress key bucket error: " + Zstd.getErrorName(decompressedSize));
+        }
+        return dst;
     }
 
     @Override
@@ -312,7 +355,7 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
                 }
 
                 var bytes = Arrays.copyOfRange(sharedBytes, start, end);
-                var compressedBytes = Zstd.compress(bytes);
+                var compressedBytes = compressBucket(bytes);
                 readN += ONE_BUCKET_LENGTH;
                 compressedN += compressedBytes.length;
 
@@ -351,7 +394,7 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
                     lruHitCounter++;
 
                     var beginT = System.nanoTime();
-                    var bytesDecompressedCached = Zstd.decompress(bytesCached, ONE_BUCKET_LENGTH);
+                    var bytesDecompressedCached = decompressBucket(bytesCached);
                     var costT = (System.nanoTime() - beginT) / 1000;
 
                     afterLRUReadDecompressTimeTotalUs += costT;
@@ -408,7 +451,7 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
 
         if (isOnlyOneBucket && isRefreshLRUCache && isLRUOn) {
             var beginT2 = System.nanoTime();
-            var bytesCompressed = Zstd.compress(bytesRead);
+            var bytesCompressed = compressBucket(bytesRead);
             var costT2 = (System.nanoTime() - beginT2) / 1000;
 
             afterReadCompressTimeTotalUs += costT2;
