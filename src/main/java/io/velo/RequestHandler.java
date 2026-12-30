@@ -302,8 +302,8 @@ public class RequestHandler {
         if (commandGroup instanceof GGroup) {
             if (data.length >= 2) {
                 var keyBytes = data[1];
-                var key = Wal.keyString(keyBytes);
-                if (key.startsWith(XGroup.X_REPL_AS_GET_CMD_KEY_PREFIX_FOR_DISPATCH)) {
+                if (startsWithBytes(keyBytes, X_REPL_PREFIX_BYTES)) {
+                    var key = Wal.keyString(keyBytes);
                     var dataTransfer = transferDataForXGroup(key);
                     // x index position is 23
                     var slotWithKeyHashListForXGroup = commandGroups[23].parseSlots(
@@ -316,6 +316,21 @@ public class RequestHandler {
 
         var slotWithKeyHashList = commandGroup.parseSlots(cmd, data, request.getSlotNumber());
         request.setSlotWithKeyHashList(slotWithKeyHashList);
+    }
+
+    private static final byte[] X_REPL_PREFIX_BYTES =
+            XGroup.X_REPL_AS_GET_CMD_KEY_PREFIX_FOR_DISPATCH.getBytes(StandardCharsets.UTF_8);
+
+    private static boolean startsWithBytes(byte[] bytes, byte[] prefix) {
+        if (bytes.length < prefix.length) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length; i++) {
+            if (bytes[i] != prefix[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static final byte[] URL_QUERY_METRICS_BYTES = "metrics".getBytes();
