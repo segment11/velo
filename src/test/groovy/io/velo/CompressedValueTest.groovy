@@ -3,7 +3,7 @@ package io.velo
 import java.nio.ByteBuffer
 
 import io.activej.bytebuf.ByteBuf
-import io.netty.buffer.Unpooled
+import io.activej.bytebuf.ByteBuf
 import spock.lang.Specification
 
 class CompressedValueTest extends Specification {
@@ -19,7 +19,7 @@ class CompressedValueTest extends Specification {
         when:
         // normal encoded form, the first byte is the seq msb >= 0
         def encoded = cv.encode()
-        def buf = Unpooled.wrappedBuffer(encoded)
+        def buf = ByteBuf.wrapForReading(encoded)
         then:
         CompressedValue.onlyReadSpType(buf) == CompressedValue.SP_TYPE_HASH
         CompressedValue.onlyReadExpireAt(buf) == CompressedValue.NO_EXPIRE
@@ -31,8 +31,8 @@ class CompressedValueTest extends Specification {
         cv.expireAt = System.currentTimeMillis() + 10_000
         encoded = cv.encode()
         then:
-        CompressedValue.onlyReadSpType(Unpooled.wrappedBuffer(encoded)) == CompressedValue.SP_TYPE_HASH
-        CompressedValue.onlyReadExpireAt(Unpooled.wrappedBuffer(encoded)) == cv.expireAt
+        CompressedValue.onlyReadSpType(ByteBuf.wrapForReading(encoded)) == CompressedValue.SP_TYPE_HASH
+        CompressedValue.onlyReadExpireAt(ByteBuf.wrapForReading(encoded)) == cv.expireAt
 
         when:
         // short string encoded form, the first byte is the sp type marker < 0
@@ -40,9 +40,9 @@ class CompressedValueTest extends Specification {
         cv.compressedData = 'abc'.bytes
         def shortEncoded = cv.encodeAsShortString()
         then:
-        CompressedValue.onlyReadSpType(Unpooled.wrappedBuffer(shortEncoded)) == CompressedValue.SP_TYPE_SHORT_STRING
-        CompressedValue.onlyReadExpireAt(Unpooled.wrappedBuffer(shortEncoded)) == cv.expireAt
-        CompressedValue.onlyReadSpType(shortEncoded) == CompressedValue.onlyReadSpType(Unpooled.wrappedBuffer(shortEncoded))
+        CompressedValue.onlyReadSpType(ByteBuf.wrapForReading(shortEncoded)) == CompressedValue.SP_TYPE_SHORT_STRING
+        CompressedValue.onlyReadExpireAt(ByteBuf.wrapForReading(shortEncoded)) == cv.expireAt
+        CompressedValue.onlyReadSpType(shortEncoded) == CompressedValue.onlyReadSpType(ByteBuf.wrapForReading(shortEncoded))
     }
 
     def 'test type'() {

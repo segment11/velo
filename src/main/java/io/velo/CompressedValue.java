@@ -4,7 +4,6 @@ import java.nio.ByteBuffer;
 
 import com.github.luben.zstd.Zstd;
 import io.activej.bytebuf.ByteBuf;
-import io.netty.buffer.Unpooled;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -788,14 +787,18 @@ public class CompressedValue {
      * @param buf the encoded bytes buffer
      * @return the Zstd dictionary ID or type marker
      */
-    public static int onlyReadSpType(io.netty.buffer.ByteBuf buf) {
-        var firstByte = buf.getByte(0);
+    public static int onlyReadSpType(ByteBuf buf) {
+        int head = buf.head();
+        var firstByte = buf.at(head);
         if (firstByte < 0) {
             return firstByte;
         } else {
             // Normal compressed value encoded.
             // Skip seq long and expire at long and key hash long.
-            return buf.getInt(8 + 8 + 8);
+            buf.head(head + 8 + 8 + 8);
+            int val = buf.readInt();
+            buf.head(head);
+            return val;
         }
     }
 
@@ -824,13 +827,17 @@ public class CompressedValue {
      * @param buf the encoded bytes buffer
      * @return the expiration time in milliseconds since epoch
      */
-    public static long onlyReadExpireAt(io.netty.buffer.ByteBuf buf) {
-        var firstByte = buf.getByte(0);
+    public static long onlyReadExpireAt(ByteBuf buf) {
+        int head = buf.head();
+        var firstByte = buf.at(head);
         if (firstByte < 0) {
-            return buf.getLong(1 + 8);
+            buf.head(head + 1 + 8);
         } else {
-            return buf.getLong(8);
+            buf.head(head + 8);
         }
+        long val = buf.readLong();
+        buf.head(head);
+        return val;
     }
 
     /**
@@ -925,46 +932,46 @@ public class CompressedValue {
      * @return the decoded compressed value
      */
     public static CompressedValue decode(byte[] valueBytes, byte[] keyBytes, long keyHash) {
-        var nettyBuf = Unpooled.wrappedBuffer(valueBytes);
-        return decode(nettyBuf, keyBytes, keyHash);
+        var buf = ByteBuf.wrapForReading(valueBytes);
+        return decode(buf, keyBytes, keyHash);
     }
 
     /**
-     * Decodes a compressed value from a Netty byte buffer.
+     * Decodes a compressed value from an ActiveJ byte buffer.
      *
-     * @param nettyBuf the buffer
+     * @param buf      the buffer
      * @param keyBytes the key bytes
      * @param keyHash  the 64-bit key hash
      * @return the decoded compressed value
      */
-    public static CompressedValue decode(io.netty.buffer.ByteBuf nettyBuf, byte[] keyBytes, long keyHash) {
+    public static CompressedValue decode(ByteBuf buf, byte[] keyBytes, long keyHash) {
         var cv = new CompressedValue();
-        var firstByte = nettyBuf.getByte(0);
+        var firstByte = buf.at(buf.head());
         if (firstByte < 0) {
             cv.dictSeqOrSpType = firstByte;
-            nettyBuf.skipBytes(1);
-            cv.seq = nettyBuf.readLong();
-            cv.expireAt = nettyBuf.readLong();
-            cv.compressedData = new byte[nettyBuf.readableBytes()];
-            nettyBuf.readBytes(cv.compressedData);
+            buf.moveHead(1);
+            cv.seq = buf.readLong();
+            cv.expireAt = buf.readLong();
+            cv.compressedData = new byte[buf.readRemaining()];
+            buf.read(cv.compressedData);
             // short form omits keyHash on the wire; trust the caller-provided hash
             cv.keyHash = keyHash;
             return cv;
         }
 
-        cv.seq = nettyBuf.readLong();
-        cv.expireAt = nettyBuf.readLong();
-        cv.keyHash = nettyBuf.readLong();
-        cv.dictSeqOrSpType = nettyBuf.readInt();
+        cv.seq = buf.readLong();
+        cv.expireAt = buf.readLong();
+        cv.keyHash = buf.readLong();
+        cv.dictSeqOrSpType = buf.readInt();
 
         if (keyHash == 0 && keyBytes != null) {
             keyHash = KeyHash.hash(keyBytes);
         }
 
         if (keyHash != 0 && cv.keyHash != keyHash) {
-            var compressedLength = nettyBuf.readInt();
+            var compressedLength = buf.readInt();
             if (compressedLength > 0) {
-                nettyBuf.skipBytes(compressedLength);
+                buf.moveHead(compressedLength);
             }
 
             // why ? todo: check
@@ -977,10 +984,10 @@ public class CompressedValue {
                     ", persisted keyHash=" + cv.keyHash);
         }
 
-        var compressedLength = nettyBuf.readInt();
+        var compressedLength = buf.readInt();
         if (compressedLength > 0) {
             cv.compressedData = new byte[compressedLength];
-            nettyBuf.readBytes(cv.compressedData);
+            buf.read(cv.compressedData);
         }
         return cv;
     }

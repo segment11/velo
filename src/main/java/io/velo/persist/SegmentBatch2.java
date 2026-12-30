@@ -7,7 +7,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import com.github.luben.zstd.Zstd;
-import io.netty.buffer.Unpooled;
+import io.activej.bytebuf.ByteBuf;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.TestOnly;
 import org.jetbrains.annotations.VisibleForTesting;
@@ -275,16 +275,16 @@ public class SegmentBatch2 implements InSlotMetricCollector {
      * @param cvCallback   the callback to be applied to each key-value pair
      */
     public static void iterateFromSegmentBytes(byte[] segmentBytes, int offset, int length, @NotNull CvCallback cvCallback) {
-        var nettyBuf = Unpooled.wrappedBuffer(segmentBytes, offset, length);
-        nettyBuf.readerIndex(SEGMENT_HEADER_LENGTH);
+        var buf = ByteBuf.wrap(segmentBytes, offset, offset + length);
+        buf.moveHead(SEGMENT_HEADER_LENGTH);
         int offsetInThisSegment = SEGMENT_HEADER_LENGTH;
         while (true) {
             // refer to comment: write 0 short, so merge loop can break, because reuse old bytes
-            if (nettyBuf.readableBytes() < 2) {
+            if (buf.readRemaining() < 2) {
                 break;
             }
 
-            var keyLength = nettyBuf.readShort();
+            var keyLength = buf.readShort();
             if (keyLength == 0) {
                 break;
             }
@@ -294,10 +294,10 @@ public class SegmentBatch2 implements InSlotMetricCollector {
             }
 
             var keyBytes = new byte[keyLength];
-            nettyBuf.readBytes(keyBytes);
+            buf.read(keyBytes);
             var key = Wal.keyString(keyBytes);
 
-            var cv = CompressedValue.decode(nettyBuf, keyBytes, 0);
+            var cv = CompressedValue.decode(buf, keyBytes, 0);
             var persistLength = Wal.V.persistLength(keyLength, cv.encodedLength());
 
             cvCallback.callback(key, cv, offsetInThisSegment);

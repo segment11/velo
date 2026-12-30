@@ -17,10 +17,9 @@ import java.util.Random;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 
+import io.activej.bytebuf.ByteBuf;
 import io.activej.config.Config;
 import io.activej.eventloop.Eventloop;
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
 import org.apache.commons.collections4.map.LRUMap;
 import org.apache.commons.io.FileUtils;
 import org.apache.lucene.util.RamUsageEstimator;
@@ -1577,7 +1576,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             if (CompressedValue.isDeleted(cvEncodedFromWal)) {
                 return null;
             }
-            return new BufOrCompressedValue(Unpooled.wrappedBuffer(cvEncodedFromWal), null);
+            return new BufOrCompressedValue(ByteBuf.wrapForReading(cvEncodedFromWal), null);
         }
 
         if (isExpiredFlagArray[0]) {
@@ -1592,7 +1591,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             kvLRUHitTotal++;
             kvLRUCvEncodedLengthTotal += cvEncodedBytesFromLRU.length;
 
-            return new BufOrCompressedValue(Unpooled.wrappedBuffer(cvEncodedBytesFromLRU), null);
+            return new BufOrCompressedValue(ByteBuf.wrapForReading(cvEncodedBytesFromLRU), null);
         }
 
         kvLRUMissTotal++;
@@ -1614,7 +1613,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         if (!PersistValueMeta.isPvm(valueBytes)) {
             // short value, just return, CompressedValue can decode
             lru.put(key, valueBytes);
-            return new BufOrCompressedValue(Unpooled.wrappedBuffer(valueBytes), null);
+            return new BufOrCompressedValue(ByteBuf.wrapForReading(valueBytes), null);
         }
 
         var pvm = PersistValueMeta.decode(valueBytes);
@@ -1629,17 +1628,17 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         if (SegmentBatch2.isSegmentBytesTight(segmentBytes, 0)) {
             segmentBytes = SegmentBatch.decompressSegmentBytesFromOneSubBlock(slot, segmentBytes, pvm, chunk);
         }
-        var nettyBuf = Unpooled.wrappedBuffer(segmentBytes);
-        nettyBuf.readerIndex(pvm.segmentOffset);
+        var buf = ByteBuf.wrapForReading(segmentBytes);
+        buf.head(pvm.segmentOffset);
 
         // skip key header or check key
-        var keyLength = nettyBuf.readShort();
+        var keyLength = buf.readShort();
         if (keyLength > CompressedValue.KEY_MAX_LENGTH || keyLength <= 0) {
             throw new IllegalStateException("Key length error, key length=" + keyLength);
         }
 
         var keyBytesRead = new byte[keyLength];
-        nettyBuf.readBytes(keyBytesRead);
+        buf.read(keyBytesRead);
 
         var keyBytes = Wal.keyBytes(key);
         if (!Arrays.equals(keyBytesRead, keyBytes)) {
@@ -1647,7 +1646,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         }
 
         // set to lru cache, just target bytes
-        var cv = CompressedValue.decode(nettyBuf, keyBytes, keyHash);
+        var cv = CompressedValue.decode(buf, keyBytes, keyHash);
         lru.put(key, cv.encode());
 
         return new BufOrCompressedValue(null, cv);
@@ -1689,25 +1688,25 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                     slot, key, pvm.segmentOffset, segmentBytes.length);
             return null;
         }
-        var nettyBuf = Unpooled.wrappedBuffer(segmentBytes);
-        nettyBuf.readerIndex(pvm.segmentOffset);
+        var buf = ByteBuf.wrapForReading(segmentBytes);
+        buf.head(pvm.segmentOffset);
 
-        var keyLength = nettyBuf.readShort();
-        if (keyLength > CompressedValue.KEY_MAX_LENGTH || keyLength <= 0 || nettyBuf.readableBytes() < keyLength) {
+        var keyLength = buf.readShort();
+        if (keyLength > CompressedValue.KEY_MAX_LENGTH || keyLength <= 0 || buf.readRemaining() < keyLength) {
             log.warn("Skip bucket entry with invalid persisted key length: slot={}, key={}, keyLength={}",
                     slot, key, keyLength);
             return null;
         }
 
         var keyBytesRead = new byte[keyLength];
-        nettyBuf.readBytes(keyBytesRead);
+        buf.read(keyBytesRead);
         if (!Arrays.equals(keyBytesRead, keyBytes)) {
             log.warn("Skip bucket entry with mismatched persisted key: slot={}, key={}, persistedKey={}",
                     slot, key, Wal.keyString(keyBytesRead));
             return null;
         }
 
-        return CompressedValue.decode(nettyBuf, keyBytes, keyHash);
+        return CompressedValue.decode(buf, keyBytes, keyHash);
     }
 
     /**
@@ -1736,17 +1735,17 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             rawSegmentBytes = segmentBytes;
         }
 
-        var nettyBuf = Unpooled.wrappedBuffer(rawSegmentBytes);
-        nettyBuf.readerIndex(pvm.segmentOffset);
+        var buf = ByteBuf.wrapForReading(rawSegmentBytes);
+        buf.head(pvm.segmentOffset);
 
         // skip key header or check key
-        var keyLength = nettyBuf.readShort();
+        var keyLength = buf.readShort();
         if (keyLength > CompressedValue.KEY_MAX_LENGTH || keyLength <= 0) {
             throw new IllegalStateException("Key length error, key length=" + keyLength);
         }
 
         var keyBytes = new byte[keyLength];
-        nettyBuf.readBytes(keyBytes);
+        buf.read(keyBytes);
         return keyBytes;
     }
 
