@@ -26,7 +26,12 @@ import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.persist.Mock
 import io.velo.persist.OneSlot
-import io.velo.reply.*
+import io.velo.reply.AsyncReply
+import io.velo.reply.BulkReply
+import io.velo.reply.ErrorReply
+import io.velo.reply.IntegerReply
+import io.velo.reply.MultiBulkReply
+import io.velo.reply.OKReply
 
 class PGroupTest extends Specification {
     def _PGroup = new PGroup(null, null, null)

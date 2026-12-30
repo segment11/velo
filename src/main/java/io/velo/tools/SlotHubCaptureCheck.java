@@ -45,8 +45,10 @@ import groovyjarjarasm.asm.tree.TableSwitchInsnNode;
 import groovyjarjarasm.asm.tree.TypeInsnNode;
 import groovyjarjarasm.asm.tree.VarInsnNode;
 import org.codehaus.groovy.ast.ClassCodeVisitorSupport;
+import org.codehaus.groovy.ast.CodeVisitorSupport;
 import org.codehaus.groovy.ast.ModuleNode;
 import org.codehaus.groovy.ast.Parameter;
+import org.codehaus.groovy.ast.Variable;
 import org.codehaus.groovy.ast.expr.ArgumentListExpression;
 import org.codehaus.groovy.ast.expr.CastExpression;
 import org.codehaus.groovy.ast.expr.ClosureExpression;
@@ -58,6 +60,7 @@ import org.codehaus.groovy.ast.expr.PropertyExpression;
 import org.codehaus.groovy.ast.expr.TupleExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.ast.stmt.ForStatement;
+import org.codehaus.groovy.ast.stmt.Statement;
 import org.codehaus.groovy.control.CompilationUnit;
 import org.codehaus.groovy.control.CompilerConfiguration;
 import org.codehaus.groovy.control.ErrorCollector;
@@ -526,7 +529,7 @@ public class SlotHubCaptureCheck {
             // no hand-off call in this method: nothing to attribute
             return;
         }
-        var indexOfInsn = new java.util.IdentityHashMap<AbstractInsnNode, Integer>(n * 2);
+        var indexOfInsn = new IdentityHashMap<AbstractInsnNode, Integer>(n * 2);
         for (int i = 0; i < n; i++) {
             indexOfInsn.put(insns.get(i), i);
         }
@@ -1491,12 +1494,12 @@ public class SlotHubCaptureCheck {
             }
         }
 
-        private void collectLocals(org.codehaus.groovy.ast.stmt.Statement st, Set<String> locals,
+        private void collectLocals(Statement st, Set<String> locals,
                                    Map<String, ClosureExpression> localClosures) {
             if (st == null) {
                 return;
             }
-            st.visit(new org.codehaus.groovy.ast.CodeVisitorSupport() {
+            st.visit(new CodeVisitorSupport() {
                 @Override
                 public void visitDeclarationExpression(DeclarationExpression de) {
                     locals.add(de.getVariableExpression().getName());
@@ -1543,7 +1546,7 @@ public class SlotHubCaptureCheck {
             }
 
             @Override
-            protected org.codehaus.groovy.control.SourceUnit getSourceUnit() {
+            protected SourceUnit getSourceUnit() {
                 return null;
             }
 
@@ -1649,7 +1652,7 @@ public class SlotHubCaptureCheck {
                 var receivers = Collections.newSetFromMap(new IdentityHashMap<Expression, Boolean>());
                 ce.getCode().visit(new ClassCodeVisitorSupport() {
                     @Override
-                    protected org.codehaus.groovy.control.SourceUnit getSourceUnit() {
+                    protected SourceUnit getSourceUnit() {
                         return null;
                     }
 
@@ -1740,7 +1743,7 @@ public class SlotHubCaptureCheck {
                 return e instanceof VariableExpression ve && "this".equals(ve.getName());
             }
 
-            private String enclosingMemberReason(String name, org.codehaus.groovy.ast.Variable accessed) {
+            private String enclosingMemberReason(String name, Variable accessed) {
                 if (GROOVY_MEMBER_ALLOWLIST.contains(name)) {
                     return null;
                 }

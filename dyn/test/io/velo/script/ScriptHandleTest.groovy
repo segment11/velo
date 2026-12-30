@@ -5,7 +5,11 @@ import spock.lang.Specification
 import io.velo.MultiWorkerServer
 import io.velo.SocketInspector
 import io.velo.Utils
-import io.velo.command.*
+import io.velo.command.CGroup
+import io.velo.command.EGroup
+import io.velo.command.IGroup
+import io.velo.command.MGroup
+import io.velo.command.SGroup
 import io.velo.dyn.CachedGroovyClassLoader
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist

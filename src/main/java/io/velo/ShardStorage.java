@@ -2,6 +2,7 @@ package io.velo;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
@@ -728,7 +729,7 @@ public final class ShardStorage {
         var removedSampleKVSeqList = trainSampleResult.removedSampleKVSeqList();
         if (!removedSampleKVSeqList.isEmpty()) {
             // remove sample already trained
-            var removedSeqSet = new java.util.HashSet<>(removedSampleKVSeqList);
+            var removedSeqSet = new HashSet<>(removedSampleKVSeqList);
             targetSampleToTrainList.removeIf(kv -> removedSeqSet.contains(kv.seq()));
         }
     }

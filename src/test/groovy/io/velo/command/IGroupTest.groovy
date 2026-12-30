@@ -23,7 +23,13 @@ import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
 import io.velo.rdb.RDBParser
-import io.velo.reply.*
+import io.velo.reply.AsyncReply
+import io.velo.reply.BulkReply
+import io.velo.reply.CommandResult
+import io.velo.reply.DoubleReply
+import io.velo.reply.ErrorReply
+import io.velo.reply.IntegerReply
+import io.velo.reply.MultiBulkReply
 import io.velo.type.RedisHashKeys
 
 class IGroupTest extends Specification {

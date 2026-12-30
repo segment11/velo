@@ -287,7 +287,7 @@ public class CompressStats {
      * Static gauge for compress stats.
      */
     @VisibleForTesting
-    final static SimpleGauge compressStatsGauge = new SimpleGauge("compress_stats", "Net worker request handle compress stats.",
+    static final SimpleGauge compressStatsGauge = new SimpleGauge("compress_stats", "Net worker request handle compress stats.",
             "name");
 
     static {

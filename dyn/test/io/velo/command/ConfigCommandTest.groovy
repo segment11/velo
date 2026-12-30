@@ -8,7 +8,11 @@ import io.velo.SocketInspector
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
-import io.velo.reply.*
+import io.velo.reply.BulkReply
+import io.velo.reply.ErrorReply
+import io.velo.reply.MultiBulkReply
+import io.velo.reply.NilReply
+import io.velo.reply.OKReply
 
 class ConfigCommandTest extends Specification {
     def _ConfigCommand = new ConfigCommand()

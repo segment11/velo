@@ -277,7 +277,7 @@ public class GGroup extends BaseCommand {
         return new BulkReply(valueBytes);
     }
 
-    private final static Reply BLANK_REPLY = new BulkReply(new byte[0]);
+    private static final Reply BLANK_REPLY = new BulkReply(new byte[0]);
 
     Reply getrange() {
         if (data.length != 4) {

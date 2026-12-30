@@ -4,8 +4,12 @@ import java.nio.ByteBuffer
 
 import spock.lang.Specification
 
-import io.velo.*
+import io.velo.CompressedValue
+import io.velo.DictMap
+import io.velo.DictMissingException
 import io.velo.ShardOwner
+import io.velo.SnowFlake
+import io.velo.TrainSampleJob
 import io.velo.persist.Consts
 
 class RedisHHTest extends Specification {

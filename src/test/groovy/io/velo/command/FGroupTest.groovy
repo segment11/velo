@@ -21,7 +21,12 @@ import io.velo.repl.v2.DownstreamRegistry
 import io.velo.repl.v2.ReplErrorCode
 import io.velo.repl.v2.ReplPayloads
 import io.velo.repl.v2.RoleController
-import io.velo.reply.*
+import io.velo.reply.AsyncReply
+import io.velo.reply.CommandResult
+import io.velo.reply.ErrorReply
+import io.velo.reply.IntegerReply
+import io.velo.reply.OKReply
+import io.velo.reply.Reply
 
 class FGroupTest extends Specification {
     def _FGroup = new FGroup(null, null, null)

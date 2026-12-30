@@ -29,7 +29,13 @@ import io.velo.repl.cluster.Shard
 import io.velo.repl.v2.LocalPersistSlotRoleOperations
 import io.velo.repl.v2.ReplPayloads
 import io.velo.repl.v2.RoleController
-import io.velo.reply.*
+import io.velo.reply.AsyncReply
+import io.velo.reply.BulkReply
+import io.velo.reply.CommandResult
+import io.velo.reply.ErrorReply
+import io.velo.reply.IntegerReply
+import io.velo.reply.MultiBulkReply
+import io.velo.reply.Reply
 
 class ClusterxCommandTest extends Specification {
     def _ClusterxCommand = new ClusterxCommand()

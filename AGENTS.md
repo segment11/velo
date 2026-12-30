@@ -95,6 +95,11 @@ java -Xmx8g -Xms8g -XX:+UseZGC -XX:+ZGenerational -XX:MaxDirectMemorySize=64m -j
 - Do not use fully qualified class names in code when a normal import is appropriate
 - Remove unused imports, but keep imports referenced by Javadoc `{@link ...}` (verify with `./gradlew javadoc`)
 - Apply the same import ordering and cleanup rules to Groovy sources (`src/main/groovy`, `dyn/src`, and tests)
+- Verify or auto-fix imports across the repo with `scripts/tidy_imports.py`:
+  ```bash
+  python3 scripts/tidy_imports.py --check-style   # dry-run audit (also checks `final static` and orphaned Javadoc)
+  python3 scripts/tidy_imports.py --fix           # auto-fix imports in place
+  ```
 
 #### Formatting
 

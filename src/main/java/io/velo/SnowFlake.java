@@ -14,52 +14,52 @@ public class SnowFlake {
     /**
      * Start timestamp for the Snowflake algorithm.
      */
-    private final static long START_STAMP = 1701354128058L;
+    private static final long START_STAMP = 1701354128058L;
 
     /**
      * Number of bits allocated for the sequence.
      */
-    private final static long SEQUENCE_BIT = 12;
+    private static final long SEQUENCE_BIT = 12;
 
     /**
      * Number of bits allocated for the machine ID.
      */
-    private final static long MACHINE_BIT = 5;
+    private static final long MACHINE_BIT = 5;
 
     /**
      * Number of bits allocated for the datacenter ID.
      */
-    private final static long DATACENTER_BIT = 5;
+    private static final long DATACENTER_BIT = 5;
 
     /**
      * Maximum number of datacenters.
      */
-    private final static long MAX_DATACENTER_NUM = ~(-1L << DATACENTER_BIT);
+    private static final long MAX_DATACENTER_NUM = ~(-1L << DATACENTER_BIT);
 
     /**
      * Maximum number of machines.
      */
-    private final static long MAX_MACHINE_NUM = ~(-1L << MACHINE_BIT);
+    private static final long MAX_MACHINE_NUM = ~(-1L << MACHINE_BIT);
 
     /**
      * Maximum sequence number.
      */
-    private final static long MAX_SEQUENCE = ~(-1L << SEQUENCE_BIT);
+    private static final long MAX_SEQUENCE = ~(-1L << SEQUENCE_BIT);
 
     /**
      * Left shift bits for machine ID.
      */
-    private final static long MACHINE_LEFT = SEQUENCE_BIT;
+    private static final long MACHINE_LEFT = SEQUENCE_BIT;
 
     /**
      * Left shift bits for datacenter ID.
      */
-    private final static long DATACENTER_LEFT = SEQUENCE_BIT + MACHINE_BIT;
+    private static final long DATACENTER_LEFT = SEQUENCE_BIT + MACHINE_BIT;
 
     /**
      * Left shift bits for the timestamp, also the count of the low sequence / datacenter / machine bits.
      */
-    public final static long TIMESTAMP_LEFT = DATACENTER_LEFT + DATACENTER_BIT;
+    public static final long TIMESTAMP_LEFT = DATACENTER_LEFT + DATACENTER_BIT;
 
     static {
         log.info("SnowFlake config: START_STAMP={}, SEQUENCE_BIT={}, MACHINE_BIT={}, DATACENTER_BIT={}, "

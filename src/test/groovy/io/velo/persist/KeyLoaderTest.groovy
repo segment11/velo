@@ -4,7 +4,12 @@ import java.nio.ByteBuffer
 
 import spock.lang.Specification
 
-import io.velo.*
+import io.velo.CompressedValue
+import io.velo.ConfForSlot
+import io.velo.Dict
+import io.velo.KeyHash
+import io.velo.Slice
+import io.velo.SnowFlake
 
 class KeyLoaderTest extends Specification {
     static KeyLoader prepareKeyLoader(boolean deleteFiles = true) {

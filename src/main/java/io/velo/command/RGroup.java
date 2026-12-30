@@ -374,12 +374,12 @@ public class RGroup extends BaseCommand {
     /**
      * The redis error reply for the readonly and readwrite commands when the cluster support is disabled.
      */
-    private final static ErrorReply CLUSTER_SUPPORT_DISABLED = new ErrorReply("This instance has cluster support disabled");
+    private static final ErrorReply CLUSTER_SUPPORT_DISABLED = new ErrorReply("This instance has cluster support disabled");
 
-    private final static String REPLACE = "replace";
-    private final static String ABSTTL = "absttl";
-    private final static String IDLETIME = "idletime";
-    private final static String FREQ = "freq";
+    private static final String REPLACE = "replace";
+    private static final String ABSTTL = "absttl";
+    private static final String IDLETIME = "idletime";
+    private static final String FREQ = "freq";
 
     private Reply restore() {
         if (data.length < 4) {

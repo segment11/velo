@@ -14,7 +14,15 @@ import io.velo.MultiWorkerTestHarness
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.LocalPersist
 import io.velo.persist.Mock
-import io.velo.reply.*
+import io.velo.reply.AsyncReply
+import io.velo.reply.BoolReply
+import io.velo.reply.BulkReply
+import io.velo.reply.DoubleReply
+import io.velo.reply.ErrorReply
+import io.velo.reply.IntegerReply
+import io.velo.reply.NilReply
+import io.velo.reply.OKReply
+import io.velo.reply.Reply
 import io.velo.type.RedisHH
 import io.velo.type.RedisHashKeys
 import io.velo.type.RedisList

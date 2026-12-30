@@ -6,10 +6,16 @@ import io.activej.config.Config
 import redis.clients.jedis.Jedis
 import spock.lang.Specification
 
-import io.velo.*
 import io.velo.BaseCommand
+import io.velo.ConfForGlobal
+import io.velo.ConfForSlot
+import io.velo.Dict
+import io.velo.DictMap
 import io.velo.MultiWorkerTestHarness
 import io.velo.ShardOwner
+import io.velo.SlotHub
+import io.velo.SnowFlake
+import io.velo.TrainSampleJob
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
@@ -18,7 +24,13 @@ import io.velo.persist.OneSlot
 import io.velo.persist.Wal
 import io.velo.repl.cluster.MultiShard
 import io.velo.repl.cluster.Shard
-import io.velo.reply.*
+import io.velo.reply.AsyncReply
+import io.velo.reply.BulkReply
+import io.velo.reply.ErrorReply
+import io.velo.reply.IntegerReply
+import io.velo.reply.MultiBulkReply
+import io.velo.reply.NilReply
+import io.velo.reply.OKReply
 
 class ManageCommandTest extends Specification {
     def _ManageCommand = new ManageCommand()

@@ -6,7 +6,11 @@ import java.util.Arrays
 import org.apache.commons.io.FileUtils
 import spock.lang.Specification
 
-import io.velo.*
+import io.velo.CompressedValue
+import io.velo.ConfForSlot
+import io.velo.Dict
+import io.velo.KeyHash
+import io.velo.SnowFlake
 
 class WalTest extends Specification {
     final short slot = 0

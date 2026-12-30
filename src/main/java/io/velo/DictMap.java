@@ -43,7 +43,7 @@ public class DictMap implements NeedCleanUp {
      * Gauge for tracking dictionary compression metrics.
      */
     @VisibleForTesting
-    final static SimpleGauge dictCompressedGauge = new SimpleGauge("dict", "Dict compressed metrics.", "name");
+    static final SimpleGauge dictCompressedGauge = new SimpleGauge("dict", "Dict compressed metrics.", "name");
 
     static {
         dictCompressedGauge.register();

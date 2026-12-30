@@ -6,9 +6,14 @@ import io.activej.config.Config
 import org.apache.commons.codec.digest.DigestUtils
 import spock.lang.Specification
 
-import io.velo.*
 import io.velo.BaseCommand
 import io.velo.MultiWorkerTestHarness
+import io.velo.RequestHandler
+import io.velo.SlotHub
+import io.velo.SnowFlake
+import io.velo.SocketInspector
+import io.velo.SocketInspectorTest
+import io.velo.ValkeyRawConfSupport
 import io.velo.acl.AclUsers
 import io.velo.acl.RCmd
 import io.velo.acl.RKey
@@ -17,7 +22,12 @@ import io.velo.mock.InMemoryGetSet
 import io.velo.persist.Consts
 import io.velo.persist.LocalPersist
 import io.velo.persist.LocalPersistTest
-import io.velo.reply.*
+import io.velo.reply.BulkReply
+import io.velo.reply.ErrorReply
+import io.velo.reply.IntegerReply
+import io.velo.reply.MultiBulkReply
+import io.velo.reply.NilReply
+import io.velo.reply.OKReply
 
 class AGroupTest extends Specification {
     def _AGroup = new AGroup(null, null, null)

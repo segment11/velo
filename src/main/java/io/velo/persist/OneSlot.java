@@ -2895,7 +2895,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         return true;
     }
 
-    private final static OperatingSystemMXBean osBean = ManagementFactory.getOperatingSystemMXBean();
+    private static final OperatingSystemMXBean osBean = ManagementFactory.getOperatingSystemMXBean();
 
     private final DictMap dictMap = DictMap.getInstance();
 
@@ -2904,7 +2904,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * Metrics collected here are shared across all slots.
      */
     @VisibleForTesting
-    final static SimpleGauge globalGauge = new SimpleGauge("global", "Global metrics.", "slot");
+    static final SimpleGauge globalGauge = new SimpleGauge("global", "Global metrics.", "slot");
 
     static {
         globalGauge.register();

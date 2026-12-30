@@ -51,8 +51,8 @@ public class CachedGroovyClassLoader {
         return gcl;
     }
 
-    final static String GROOVY_FILE_EXT = ".groovy";
-    final static String GROOVY_FILE_ENCODING = StandardCharsets.UTF_8.name();
+    static final String GROOVY_FILE_EXT = ".groovy";
+    static final String GROOVY_FILE_ENCODING = StandardCharsets.UTF_8.name();
 
     /**
      * Initializes the GroovyClassLoader with the given class loader, classpath, and compiler configuration.

@@ -1,6 +1,7 @@
 package io.velo.persist;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 
@@ -171,7 +172,7 @@ public class ChunkWalGroupRebuilder {
         for (var one : latestByKey.values()) {
             pvmList.add(one.pvm);
         }
-        pvmList.sort(java.util.Comparator.comparingInt(pvm -> pvm.bucketIndex));
+        pvmList.sort(Comparator.comparingInt(pvm -> pvm.bucketIndex));
 
         if (mode.isApply()) {
             assert oneSlot.keyLoader != null;

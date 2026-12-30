@@ -15,6 +15,8 @@ import java.util.function.UnaryOperator;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import io.velo.persist.LocalPersist;
+
 /**
  * The single writer of the control-plane topology and the publisher of its immutable snapshot.
  * <p>
@@ -262,7 +264,7 @@ public class TopologyService implements AutoCloseable {
 
         // the slot re-initialisation fans out to each slot owner after the snapshot is published, on the
         // writer thread — it never blocks this thread and never runs on a caller's worker
-        var localPersist = io.velo.persist.LocalPersist.getInstance();
+        var localPersist = LocalPersist.getInstance();
         localPersist.initSlotsAgainAfterMultiShardLoadedOrChangedAsync();
 
         var committed = new CommittedTopology(List.copyOf(canonicalShards), canonicalMyEpoch, canonicalCurrentEpoch);

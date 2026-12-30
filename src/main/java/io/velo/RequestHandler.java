@@ -673,7 +673,7 @@ public class RequestHandler {
     }
 
     @VisibleForTesting
-    final static SimpleGauge requestHandlerGauge = new SimpleGauge("request_handler", "Net worker request handler metrics.",
+    static final SimpleGauge requestHandlerGauge = new SimpleGauge("request_handler", "Net worker request handler metrics.",
             "worker_id");
 
     static {

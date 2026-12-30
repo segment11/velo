@@ -14,7 +14,10 @@ import io.velo.dyn.CachedGroovyClassLoader
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.LocalPersist
 import io.velo.persist.Mock
-import io.velo.reply.*
+import io.velo.reply.AsyncReply
+import io.velo.reply.BulkReply
+import io.velo.reply.ErrorReply
+import io.velo.reply.IntegerReply
 
 class EGroupTest extends Specification {
     final short slot = 0

@@ -11,16 +11,30 @@ import io.activej.net.socket.tcp.ITcpSocket
 import io.activej.net.socket.tcp.TcpSocket
 import spock.lang.Specification
 
-import io.velo.*
 import io.velo.BaseCommand
+import io.velo.CompressedValue
+import io.velo.ConfForGlobal
 import io.velo.MultiWorkerTestHarness
 import io.velo.ShardOwner
+import io.velo.ShardStorage
+import io.velo.SlotHub
+import io.velo.SocketInspector
+import io.velo.SocketInspectorTest
+import io.velo.Utils
+import io.velo.VeloUserDataInSocket
 import io.velo.dyn.CachedGroovyClassLoader
 import io.velo.mock.InMemoryGetSet
 import io.velo.persist.CannotReadException
 import io.velo.persist.LocalPersist
 import io.velo.persist.Mock
-import io.velo.reply.*
+import io.velo.reply.AsyncReply
+import io.velo.reply.BulkReply
+import io.velo.reply.EmptyReply
+import io.velo.reply.ErrorReply
+import io.velo.reply.IntegerReply
+import io.velo.reply.MultiBulkReply
+import io.velo.reply.NilReply
+import io.velo.reply.OKReply
 
 class CGroupTest extends Specification {
     def _CGroup = new CGroup(null, null, null)
