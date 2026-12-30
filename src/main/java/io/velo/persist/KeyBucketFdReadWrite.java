@@ -13,9 +13,7 @@ import com.github.luben.zstd.ZstdCompressCtx;
 import com.github.luben.zstd.ZstdDecompressCtx;
 import com.kenai.jffi.MemoryIO;
 import com.kenai.jffi.PageManager;
-import org.apache.commons.collections4.map.LRUMap;
 import org.apache.commons.io.FileUtils;
-import org.apache.lucene.util.RamUsageEstimator;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -96,7 +94,7 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
      * LRUMap for caching Zstd-compressed key bucket bytes by bucket index.
      */
     @VisibleForTesting
-    LRUMap<Integer, byte[]> oneBucketBytesByIndexLRU;
+    IntByteArrayLRUMap oneBucketBytesByIndexLRU;
 
     /**
      * Creates a key-bucket file descriptor reader/writer for the given file.
@@ -159,7 +157,7 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
         LRUPrepareBytesStats.add(LRUPrepareBytesStats.Type.fd_key_bucket, name, (int) lruMemoryRequireMB, false);
 
         if (maxSize > 0) {
-            this.oneBucketBytesByIndexLRU = new LRUMap<>(maxSize);
+            this.oneBucketBytesByIndexLRU = new IntByteArrayLRUMap(maxSize);
             this.isLRUOn = true;
         }
     }
@@ -219,7 +217,7 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
         sb.append("Key bucket fd read write buffer, name: ").append(name).append(", size: ").append(size).append("\n");
 
         if (isLRUOn) {
-            var size2 = RamUsageEstimator.sizeOfMap(oneBucketBytesByIndexLRU);
+            var size2 = oneBucketBytesByIndexLRU.estimateBytes();
             sb.append("LRU cache: ").append(size2).append("\n");
             size += size2;
         }
@@ -326,7 +324,7 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
      */
     public int warmUp() {
         if (oneBucketBytesByIndexLRU == null) {
-            oneBucketBytesByIndexLRU = new LRUMap<>(ConfForSlot.global.confBucket.bucketsPerSlot);
+            oneBucketBytesByIndexLRU = new IntByteArrayLRUMap(ConfForSlot.global.confBucket.bucketsPerSlot);
         }
 
         var oneChargeBucketNumber = ConfForSlot.global.confWal.oneChargeBucketNumber;

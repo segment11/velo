@@ -9,9 +9,7 @@ import java.util.Map;
 
 import com.kenai.jffi.MemoryIO;
 import com.kenai.jffi.PageManager;
-import org.apache.commons.collections4.map.LRUMap;
 import org.apache.commons.io.FileUtils;
-import org.apache.lucene.util.RamUsageEstimator;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -97,7 +95,7 @@ public class ChunkFdReadWrite implements InMemoryEstimate, InSlotMetricCollector
      * LRUMap for caching segment bytes by relative segment index.
      */
     @VisibleForTesting
-    LRUMap<Integer, byte[]> oneSegmentBytesByIndexLRU;
+    IntByteArrayLRUMap oneSegmentBytesByIndexLRU;
 
     /**
      * Creates a chunk file descriptor reader/writer for the given file.
@@ -171,7 +169,7 @@ public class ChunkFdReadWrite implements InMemoryEstimate, InSlotMetricCollector
         LRUPrepareBytesStats.add(LRUPrepareBytesStats.Type.fd_chunk_data, name, (int) lruMemoryRequireMB, true);
 
         if (maxSize > 0) {
-            this.oneSegmentBytesByIndexLRU = new LRUMap<>(maxSize);
+            this.oneSegmentBytesByIndexLRU = new IntByteArrayLRUMap(maxSize);
             this.isLRUOn = true;
         }
     }
@@ -220,7 +218,7 @@ public class ChunkFdReadWrite implements InMemoryEstimate, InSlotMetricCollector
         sb.append("Chunk fd read write buffer, name: ").append(name).append(", size: ").append(size).append("\n");
 
         if (isLRUOn) {
-            var size2 = RamUsageEstimator.sizeOfMap(oneSegmentBytesByIndexLRU);
+            var size2 = oneSegmentBytesByIndexLRU.estimateBytes();
             sb.append("LRU cache: ").append(size2).append("\n");
             size += size2;
         }
