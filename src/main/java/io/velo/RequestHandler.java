@@ -346,10 +346,6 @@ public class RequestHandler {
             .name("request_time")
             .help("Request time in seconds.")
             .labelNames("command")
-            .maxAgeSeconds(60)
-            .ageBuckets(5)
-            .quantile(0.99, 0.001)
-            .quantile(0.999, 0.001)
             .register();
 
     private final AclUsers aclUsers = AclUsers.getInstance();
