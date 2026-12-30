@@ -734,7 +734,7 @@ public class TestFieldAccessCheck {
 
         for (List<Finding> group : grouped.values()) {
             group.sort(Comparator.comparing(Finding::testFile).thenComparingInt(Finding::line));
-            Finding sample = group.get(0);
+            Finding sample = group.getFirst();
             int maxLocLen = group.stream()
                     .mapToInt(f -> (f.testFile() + ":" + f.line()).length())
                     .max()
@@ -1143,7 +1143,7 @@ public class TestFieldAccessCheck {
         }
         List<String> args = parseTopLevelTypeArgs(sig);
         if (args.size() == 1) {
-            String elem = args.get(0);
+            String elem = args.getFirst();
             return "java/lang/Object".equals(elem) ? null : elem;
         }
         return null;
@@ -2015,7 +2015,7 @@ public class TestFieldAccessCheck {
                 return;
             }
         }
-        MethodInfo first = toCheck.get(0);
+        MethodInfo first = toCheck.getFirst();
         if (classes.containsKey(first.owner) && classes.get(first.owner).isTestClass) {
             return;
         }

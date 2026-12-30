@@ -854,7 +854,6 @@ httl
         reply = hGroup.execute('hincrby wrongTypeKey field 1')
         then:
         reply == ErrorReply.WRONG_TYPE
-    
 
         // bug 78.10: the float increment must keep the full precision, the global
         // double scale is a display setting and must not be used for the arithmetic

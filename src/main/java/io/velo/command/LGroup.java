@@ -642,7 +642,7 @@ public class LGroup extends BaseCommand {
         }
 
         // First key belongs to the current slot worker; check it synchronously before remote hops.
-        var firstReply = lmpopOneKey(slotWithKeyHashListParsed.get(0), data[2], isLeft, count);
+        var firstReply = lmpopOneKey(slotWithKeyHashListParsed.getFirst(), data[2], isLeft, count);
         if (firstReply != null) {
             return firstReply;
         }

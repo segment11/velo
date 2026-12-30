@@ -1588,14 +1588,14 @@ public class SlotHubCaptureCheck {
                         if (te.getExpressions().size() != 1) {
                             return null;
                         }
-                        cur = te.getExpressions().get(0);
+                        cur = te.getExpressions().getFirst();
                         continue;
                     }
                     if (cur instanceof ClosureListExpression cle) {
                         if (cle.getExpressions().size() != 1) {
                             return null;
                         }
-                        cur = cle.getExpressions().get(0);
+                        cur = cle.getExpressions().getFirst();
                         continue;
                     }
                     if (cur instanceof MethodCallExpression mce) {
@@ -1608,11 +1608,11 @@ public class SlotHubCaptureCheck {
                         }
                         var inner = mce.getArguments();
                         if (inner instanceof ArgumentListExpression ale && ale.getExpressions().size() == 1) {
-                            cur = ale.getExpressions().get(0);
+                            cur = ale.getExpressions().getFirst();
                             continue;
                         }
                         if (inner instanceof TupleExpression te2 && te2.getExpressions().size() == 1) {
-                            cur = te2.getExpressions().get(0);
+                            cur = te2.getExpressions().getFirst();
                             continue;
                         }
                         return null;
