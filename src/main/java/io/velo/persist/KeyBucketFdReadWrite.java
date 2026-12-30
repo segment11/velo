@@ -427,8 +427,7 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
         var beginT = System.nanoTime();
         int n;
         try {
-            raf.seek(offset);
-            n = raf.getChannel().read(buffer);
+            n = raf.getChannel().read(buffer, offset);
         } catch (IOException e) {
             throw new RuntimeException("Read error, name=" + name, e);
         }
@@ -483,8 +482,7 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
         var beginT = System.nanoTime();
         int n;
         try {
-            raf.seek(offset);
-            n = raf.getChannel().write(buffer);
+            n = raf.getChannel().write(buffer, offset);
         } catch (IOException e) {
             throw new RuntimeException("Write error, name=" + name, e);
         }
