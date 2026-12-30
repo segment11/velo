@@ -40,6 +40,8 @@ import io.activej.net.socket.tcp.ITcpSocket;
 import io.activej.net.socket.tcp.TcpSocket;
 import io.activej.promise.Promise;
 import io.activej.promise.Promises;
+import io.activej.promise.SettablePromise;
+import io.activej.reactor.Reactor;
 import io.activej.reactor.nio.NioReactor;
 import io.activej.service.ServiceGraphModule;
 import io.activej.service.adapter.ServiceAdapters;
@@ -705,17 +707,21 @@ public class MultiWorkerServer extends Launcher {
             return Promise.of(ByteBuf.empty());
         }
 
-        var p = Promise.ofFuture(targetEventloop.<Reply>submit(cb -> {
+        var callerReactor = Reactor.getCurrentReactorOrNull();
+        var p = new SettablePromise<Reply>();
+        targetEventloop.execute(() -> {
             try {
                 switch (targetHandler.handle(request, socket)) {
-                    case null -> cb.accept(null, null);
-                    case Reply reply -> cb.accept(reply, null);
-                    case AsyncReply asyncReply -> asyncReply.pipeTo(cb);
+                    case null -> completeOnReactor(callerReactor, p, null, null);
+                    case Reply reply -> completeOnReactor(callerReactor, p, reply, null);
+                    case AsyncReply asyncReply -> asyncReply.pipeTo((reply, ex) ->
+                            completeOnReactor(callerReactor, p, reply, ex));
                 }
             } catch (Throwable t) {
-                cb.accept(null, t instanceof Exception ex ? ex : new RuntimeException(t));
+                completeOnReactor(callerReactor, p, null,
+                        t instanceof Exception ex ? ex : new RuntimeException(t));
             }
-        }));
+        });
 
         return p.map((reply, e) -> {
             var veloUserData = SocketInspector.createUserDataIfNotSet(socket);
@@ -740,6 +746,14 @@ public class MultiWorkerServer extends Launcher {
 
             return serializeReply(request, reply, veloUserData.isResp3);
         });
+    }
+
+    private static void completeOnReactor(Reactor reactor, SettablePromise<Reply> promise, Reply reply, Exception ex) {
+        if (reactor == null || reactor.inReactorThread()) {
+            promise.trySet(reply, ex);
+        } else {
+            reactor.execute(() -> promise.trySet(reply, ex));
+        }
     }
 
     private Promise<ByteBuf> transferAsyncReply(Request request, AsyncReply reply, ITcpSocket socket) {
