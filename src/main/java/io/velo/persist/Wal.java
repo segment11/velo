@@ -796,8 +796,8 @@ public class Wal implements InMemoryEstimate {
      * @return the value, or null if not found
      */
     V getV(@NotNull String key) {
-        var vShort = delayToKeyBucketShortValues.get(key);
-        var v = delayToKeyBucketValues.get(key);
+        var vShort = delayToKeyBucketShortValues.isEmpty() ? null : delayToKeyBucketShortValues.get(key);
+        var v = delayToKeyBucketValues.isEmpty() ? null : delayToKeyBucketValues.get(key);
         if (vShort == null && v == null) {
             return null;
         }

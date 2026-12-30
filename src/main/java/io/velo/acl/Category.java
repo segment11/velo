@@ -73,6 +73,10 @@ public enum Category {
      * @return {@code true} if the command is read-write
      */
     public static boolean isReadWriteCmd(String cmd) {
+        if ("get".equals(cmd) || "set".equals(cmd) || "del".equals(cmd)
+                || "mget".equals(cmd) || "hget".equals(cmd) || "hset".equals(cmd) || "ping".equals(cmd)) {
+            return false;
+        }
         return readWriteCmdSet.contains(cmd);
     }
 
@@ -116,6 +120,12 @@ public enum Category {
      * @return {@code true} if the command is a write command
      */
     public static boolean isWriteCmd(String cmd) {
+        if ("get".equals(cmd) || "mget".equals(cmd) || "hget".equals(cmd) || "ping".equals(cmd)) {
+            return false;
+        }
+        if ("set".equals(cmd) || "del".equals(cmd) || "hset".equals(cmd)) {
+            return true;
+        }
         return writeCmdSet.contains(cmd);
     }
 
