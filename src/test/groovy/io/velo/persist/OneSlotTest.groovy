@@ -2657,4 +2657,40 @@ class OneSlotTest extends Specification {
         localPersist.cleanUp()
         Consts.persistDir.deleteDir()
     }
+
+    def 'test persistAndClearWal persists entries and clears wal'() {
+        given:
+        LocalPersistTest.prepareLocalPersist()
+        def localPersist = LocalPersist.instance
+        localPersist.fixSlotThreadId(slot, Thread.currentThread().threadId())
+        def oneSlot = localPersist.oneSlot(slot)
+        def shortKey = 'wal-clear-short'
+        def longKey = 'wal-clear-long'
+        def shortSKey = BaseCommand.slot(shortKey, slotNumber)
+        def longSKey = BaseCommand.slot(longKey, slotNumber)
+        def shortCv = new CompressedValue()
+        shortCv.seq = oneSlot.snowFlake.nextId()
+        shortCv.keyHash = shortSKey.keyHash()
+        shortCv.compressedData = 'short'.bytes
+        def longCv = new CompressedValue()
+        longCv.seq = oneSlot.snowFlake.nextId()
+        longCv.keyHash = longSKey.keyHash()
+        longCv.compressedData = ('v' * 200).bytes
+        oneSlot.put(shortKey, shortSKey.bucketIndex(), shortCv)
+        oneSlot.put(longKey, longSKey.bucketIndex(), longCv)
+        assert oneSlot.getWalKeyCount() == 2
+
+        when:
+        def persistedCount = oneSlot.persistAndClearWal()
+
+        then:
+        persistedCount == 2
+        oneSlot.getWalKeyCount() == 0
+        oneSlot.get(shortKey, shortSKey.bucketIndex(), shortSKey.keyHash()) != null
+        oneSlot.get(longKey, longSKey.bucketIndex(), longSKey.keyHash()) != null
+
+        cleanup:
+        localPersist.cleanUp()
+        Consts.persistDir.deleteDir()
+    }
 }

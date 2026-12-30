@@ -2259,6 +2259,40 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     /**
+     * Persists all buffered WAL entries (short and regular values) to key buckets and chunks,
+     * then clears each affected WAL group.
+     *
+     * @return the total number of WAL entries persisted
+     */
+    public int persistAndClearWal() {
+        checkOwner();
+
+        int persistedCount = 0;
+        for (var wal : walArray) {
+            int shortCount = wal.delayToKeyBucketShortValues.size();
+            int valueCount = wal.delayToKeyBucketValues.size();
+            if (shortCount == 0 && valueCount == 0) {
+                continue;
+            }
+
+            if (shortCount > 0) {
+                putValueToWal(true, wal);
+                persistedCount += shortCount;
+            }
+            if (valueCount > 0) {
+                putValueToWal(false, wal);
+                persistedCount += valueCount;
+            }
+            wal.clear(true);
+        }
+
+        if (persistedCount > 0) {
+            lastPersistTimeMs = System.currentTimeMillis();
+        }
+        return persistedCount;
+    }
+
+    /**
      * Toggles bulk-load mode across all WALs, deferring persistence for higher ingest throughput.
      *
      * @param bulkLoad whether bulk-load mode is on

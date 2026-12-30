@@ -783,6 +783,12 @@ class ManageCommandTest extends Specification {
         reply == ErrorReply.FORMAT
 
         when:
+        data4[3] = 'persist-and-clear-wal'.bytes
+        reply = manage.manageInOneSlot()
+        then:
+        reply instanceof IntegerReply
+
+        when:
         data4[3] = 'view-in-memory-size-estimate'.bytes
         reply = manage.manageInOneSlot()
         then:

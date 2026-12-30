@@ -293,6 +293,10 @@ class ManageCommand extends BaseCommand {
             oneSlot.initLRU(true)
 
             return OKReply.INSTANCE
+        } else if (subSubCmd == 'persist-and-clear-wal') {
+            // manage slot 0 persist-and-clear-wal
+            def persistedCount = oneSlot.persistAndClearWal()
+            return new IntegerReply(persistedCount)
         } else if (subSubCmd == 'view-in-memory-size-estimate') {
             def sb = new StringBuilder()
             def all = oneSlot.estimate(sb)
