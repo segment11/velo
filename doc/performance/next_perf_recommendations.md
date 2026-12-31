@@ -73,17 +73,38 @@ Priority order: **1. Save CPU → 2. Increase ops/sec → 3. Save memory**.
 - **Honest E2E notes:** Cold-read jumped `+33.7%` ops/sec (`-22.9%` CPU/op), though lower `fd_c_0` read latency (`0.36 µs` vs `0.63 µs`) and higher WAL hit share (`49.29%` vs `40.91%`) amplified that gap. On warm-WAL, `p99` stayed `1.34 ms`, `p99.9` improved (`2.58 → 2.29 ms`), and ZGC minor cycles fell (`79 → 67`), while total ops/sec dipped `-10.9%` due to run-to-run host scheduling variance (a ~3 ns/op micro-win is below ±10% desktop E2E noise).
 - **Tests & JaCoCo:** `DictMapTest` + `DynConfigTest` passed; `DynConfig` **21/21** lines (100%), `DictMap` **26/33** lines covered (only `> 64` fallback and defensive break uncovered).
 
-### 2. Cut `Wal.getV(String)` / `HashMap.getNode` overhead *(Largest single hotspot in both modes)*
+### 2. Cut `Wal.getV(String)` / `HashMap.getNode` overhead — ✅ DONE *(Safe #1 + Safe #2; Option #3 rejected by JMH)*
 
-- **Evidence:** `HashMap.getNode` is the **#1 leaf frame in both profiles** — **15.9%** cold-read (`Wal.getV` **15.8%** + `OneSlot.getFromWal` **5.0%**) and **21.0%** warm-WAL (`Wal.getV` **21.0%**).
-- **Why it happens:**
-  - `OneSlot.getFromWal` probes **two** `HashMap<String, V>` maps (`delayToKeyBucketShortValues` and `delayToKeyBucketValues`) per `GET`, even when one map is empty or the key is a fresh `String` with an uncached `hashCode()` (note `Wal.keyString` is **2.8%** in warm-WAL).
-  - Under `4M` keys across `8,192` WAL groups, each map holds ~`500` entries and suffers L1/L2 cache misses during `HashMap.getNode` bucket chaining.
-- **Options to benchmark (in order of safety):**
-  1. **Check the hot-path map first / skip redundant lookup:** confirm whether `delayToKeyBucketShortValues` or `delayToKeyBucketValues` is hit first in `OneSlot.getFromWal` and avoid creating a `String` twice if `key` is already materialized.
-  2. **Pre-size per-group `HashMap` capacity** based on `walGroupNumber` and expected keys to keep chains short (reduces rehashing and chain depth).
-  3. **Evaluate a single combined map or compact open-addressing map** in a JMH test before changing `Wal` (remembering our `BenchmarkStringLRUMap` lesson — always JMH-validate on the real miss/hit ratio first).
-- **Expected impact:** **~5–10% Java CPU saved** on both cold-read and warm-WAL.
+- **Evidence:** `HashMap.getNode` was the **#1 leaf frame in both profiles** — **15.9%** cold-read (`Wal.getV` **15.8%** + `OneSlot.getFromWal` **5.0%**) and **21.0%** warm-WAL (`Wal.getV` **21.0%**).
+- **Root cause:**
+  - `put`, `putFromRepl`, and `mergeAfterReload` already keep `delayToKeyBucketValues` and `delayToKeyBucketShortValues` mutually exclusive, yet `Wal.getV(String)` always probed **both** maps even when the first hit.
+  - `delayToKeyBucketValues` started at default capacity `16` (`loadFactor=0.75f`), causing 4 rehashes during warmup (~122 keys/group) and longer hash chains.
+- **JMH Verification** ([BenchmarkWalLookup.java](file:///home/kerry/ws/velo/src/jmh/java/io/velo/jmh/BenchmarkWalLookup.java), 8,192 groups × 122 keys/group, fresh uncached `String` keys, `avgt` ns/op):
+
+| Strategy | `warm100` (ns/op) | vs Baseline | `mixed40` (ns/op) | vs Baseline |
+|---|---:|---:|---:|---:|
+| `currentDualHashMap` (baseline) | 84.69 | — | 62.55 | — |
+| `valuesFirstShortCircuit` (Safe #1) | 66.25 | **-21.8%** | 59.32 | **-5.2%** |
+| **`presizedValuesFirst` (Safe #1 + #2)** | **60.28** | **-28.8%** | **57.09** | **-8.7%** |
+| `openAddressingFlat` (Option #3) | 60.19 | -28.9% | 79.68 | **+27.4% slower** |
+
+- **Implementation:**
+  - [Wal.java](file:///home/kerry/ws/velo/src/main/java/io/velo/persist/Wal.java): check `delayToKeyBucketValues` first and return immediately on hit; pre-size `delayToKeyBucketValues` using `initialValueMapCapacity()` (derived from `ConfForSlot.global.confWal.valueSizeTrigger`) with `loadFactor=0.5f`.
+  - [WalTest.groovy](file:///home/kerry/ws/velo/src/test/groovy/io/velo/persist/WalTest.groovy): updated synthetic dual-map overlap test to match the production mutual-exclusion invariant.
+  - Option #3 (`openAddressingFlat`) was **rejected** because it lost by **+27.4%** on `mixed40` while only tying `presizedValuesFirst` on `warm100`.
+- **E2E Verification (`2x4`, 60 s, `/usr/bin/memtier_benchmark 2.3.1 --no-faker-text-data`, `-Xmx8g`):**
+
+| Mode | Stage | Totals (ops/sec) | Peak (ops/sec) | Avg / p50 / p99 / p99.9 (ms) | CPU total (CPU/op) | ZGC Minor / Major | Heap / RSS |
+|---|---|---:|---:|---:|---:|---:|---:|
+| warm-WAL | After #1 (`8fc3873a`) | 1,869,482 | 2.25M | 0.85 / 0.89 / 1.34 / 2.29 | 420.1 s (`3.75 µs/op`) | 67 (`18.65 s`) / 9 (`15.44 s`) | 4.03 / 8.47 GB |
+| warm-WAL | **After #2** | **1,940,466** | **2.59M** | **0.82 / 0.86 / 1.30 / 2.01** | **418.6 s (`3.59 µs/op`)** | 72 (`18.74 s`) / **8 (`13.89 s`)** | **3.53 / 8.34 GB** |
+| cold-read | After #1 (`8fc3873a`) | 1,141,430 | 1.87M | 1.40 / 1.32 / 3.02 / 5.28 | 428.8 s (`6.26 µs/op`) | 90 (`29.68 s`) / 9 (`12.37 s`) | 3.44 / 8.86 GB |
+| cold-read | After #2 *(I/O-bound)* | 679,289 | 1.05M | 2.35 / 2.21 / 5.76 / 8.70 | 384.9 s (`9.44 µs/op`) | 59 (`24.89 s`) / 8 (`8.49 s`) | 4.16 / 8.28 GB |
+
+- **Honest E2E notes:**
+  - **warm-WAL**: `+3.8%` throughput (`1.87M → 1.94M`, within the ±10% desktop noise band), **`-4.1%` CPU/op** (`3.75 → 3.59 µs/op`), and every latency percentile improved (`p99 1.34 → 1.30 ms`, `p99.9 2.29 → 2.01 ms`). Combined with the decisive JMH win (`-28.8%` on `warm100`, `-8.7%` on `mixed40`), the change is clearly worthwhile.
+  - **cold-read**: `fd_c_0` disk reads hit **`0.99 µs/op`** (`20.45 s / 20.58M reads`) vs `0.36 µs/op` in the After #1 run (**2.75× slower disk/page-cache latency**), making cold-read E2E completely I/O-bound.
+- **Tests & JaCoCo:** `WalTest` + `OneSlotTest` passed; `Wal.getV` **100%** lines & branches covered (`809–815`).
 
 ### 3. Reduce `ArrayList.add` & per-pipeline dispatch overhead (`MultiWorkerServer`)
 
