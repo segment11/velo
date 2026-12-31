@@ -106,9 +106,9 @@ Priority order: **1. Save CPU → 2. Increase ops/sec → 3. Save memory**.
   - **cold-read**: `fd_c_0` disk reads hit **`0.99 µs/op`** (`20.45 s / 20.58M reads`) vs `0.36 µs/op` in the After #1 run (**2.75× slower disk/page-cache latency**), making cold-read E2E completely I/O-bound.
 - **Tests & JaCoCo:** `WalTest` + `OneSlotTest` passed; `Wal.getV` **100%** lines & branches covered (`809–815`).
 
-### 3. Reduce `ArrayList.add` & per-pipeline dispatch overhead (`MultiWorkerServer`)
+### 3. Reduce `ArrayList.add` & per-pipeline dispatch overhead (`MultiWorkerServer`) — ✅ DONE
 
-- **Evidence:** Warm-WAL shows heavy batch-dispatch overhead:
+- **Evidence:** Warm-WAL JFR showed heavy batch-dispatch overhead:
   - `AbstractPromise.complete` — **8.7%**
   - `ArrayList.add` — **7.8%**
   - `ConcurrentLinkedQueue.offer` — **5.0%**
@@ -116,10 +116,35 @@ Priority order: **1. Save CPU → 2. Increase ops/sec → 3. Save memory**.
   - `dispatchSlotBatch` — **6.2%** (first Velo)
   - `handlePipeline` — **3.0%**
   - `mergePipelineByteBufs` — **2.5%**
-- **Fix:**
-  - Pre-size per-slot batch `ArrayList`s in `handlePipeline` / `dispatchSlotBatch` (or reuse thread-local/connection-local arrays/lists instead of allocating and growing `ArrayList` per pipeline).
-  - Check whether `completeBatchOnReactor` can reuse the response buffer/array or skip allocating intermediate lambda captures on single-slot pipelines.
-- **Expected impact:** **~5–8% CPU saved** on warm-WAL (and lower GC allocation rate in both modes).
+- **Invariants preserved:**
+  - `indices[]`/`requests[]` are populated solely on the caller net-worker thread before dispatch.
+  - `targetHandler.handle(...)` runs strictly on `targetEventloop`; `results[]`/`errors[]` are published before `callerReactor` runs `completeBatchOnReactor` (happens-before via `execute` / `AtomicInteger`).
+  - `ThreadLocal<SlotBatch[]>` outer array never escapes `handlePipeline` and is cleared in `try / finally`.
+  - `errors[]` is allocated lazily on the first error (synchronized `setError` for concurrent async failures); happy-path batches allocate no `Exception[]`.
+- **JMH Verification** ([BenchmarkPipelineBatch.java](file:///home/kerry/ws/velo/src/jmh/java/io/velo/jmh/BenchmarkPipelineBatch.java), 16-cmd pipeline, `avgt` ns/pipeline):
+
+| Strategy | `activeWorkers = 1` (ns/pipeline) | vs Baseline | `activeWorkers = 4` (ns/pipeline) | vs Baseline |
+|---|---:|---:|---:|---:|
+| `currentArrayListAndRecords` | 141.68 | — | 241.64 | — |
+| **`slotBatchParallelArrays`** | **128.12** | **-9.6%** | **142.21** | **-41.2% (-99.4 ns)** |
+
+- **Implementation** ([MultiWorkerServer.java](file:///home/kerry/ws/velo/src/main/java/io/velo/MultiWorkerServer.java)):
+  - Replaced `ArrayList<PendingSlotTask>` + `record PendingSlotTask` + eager `Exception[]` with flat parallel-array `SlotBatch`.
+  - Reused the outer `SlotBatch[]` per net-worker thread via `ThreadLocal<SlotBatch[]>` (cleared in `try / finally`).
+  - Added single-non-empty-buffer no-copy fast path in `mergePipelineByteBufs(ByteBuf[])`.
+- **E2E Verification (`2x4`, 60 s, `/usr/bin/memtier_benchmark 2.3.1 --no-faker-text-data`, `-Xmx8g`, port `7379` verified free):**
+
+| Mode | Stage | Totals (ops/sec) | Peak (ops/sec) | Avg / p50 / p99 / p99.9 (ms) | CPU total (CPU/op) | ZGC Minor / Major | Heap / RSS |
+|---|---|---:|---:|---:|---:|---:|---:|
+| warm-WAL | After #2 (`c00ac754`) | 1,940,466 | 2.59M | 0.82 / 0.86 / 1.30 / 2.01 | 418.6 s (`3.59 µs/op`) | 72 (`18.74 s`) / 8 (`13.89 s`) | 3.53 / 8.34 GB |
+| warm-WAL | After #3 *(run 1, host spike)* | 1,552,429 | 2.41M | 1.03 / 0.93 / 2.91 / 4.42 | 396.1 s (`4.25 µs/op`) | 68 (`22.04 s`) / 8 (`19.40 s`) | 3.71 / 8.55 GB |
+| warm-WAL | **After #3 *(run 2, clean)*** | **2,065,803** | **2.55M** | **0.77 / 0.81 / 1.21 / 1.96** | 423.1 s (**`3.41 µs/op`**) | 80 (`20.89 s`) / 8 (`14.31 s`) | 4.84 / 8.62 GB |
+| cold-read | **After #3 *(reference)*** | **1,007,530** | **1.47M** | 1.58 / 1.54 / 3.66 / 5.54 | 425.4 s (`7.04 µs/op`) | 85 (`27.98 s`) / 9 (`12.49 s`) | 5.17 / 8.65 GB |
+
+- **Honest E2E notes:**
+  - **warm-WAL (primary):** clean run hit **2,065,803 ops/sec** (**+6.5%** vs After #2, within the ±10% desktop noise band), **`-5.0%` CPU/op** (`3.59 → 3.41 µs/op` — session best), and best tail latencies of the session (**`p99 1.21 ms`**, **`p99.9 1.96 ms`**). Run 1 suffered a mid-run host contention drop (sec 15–60 fell from `2.0M` to `1.3M` with `load avg 8.61`).
+  - **cold-read (reference):** **1,007,530 ops/sec** (`fd_c_0` `0.47 µs/op`, `7.04 µs/op` CPU).
+- **Tests:** `MultiWorkerServerTest` passed (uses `isMockHandle=true`; real cross-eventloop `SlotBatch` path exercised by both 60 s E2E runs).
 
 ### 4. Cold-read `OneSlot.kvByWalGroupIndexLRU` miss/eviction policy *(Cold-read only)*
 
