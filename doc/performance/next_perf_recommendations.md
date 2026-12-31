@@ -146,11 +146,43 @@ Priority order: **1. Save CPU → 2. Increase ops/sec → 3. Save memory**.
   - **cold-read (reference):** **1,007,530 ops/sec** (`fd_c_0` `0.47 µs/op`, `7.04 µs/op` CPU).
 - **Tests:** `MultiWorkerServerTest` passed (uses `isMockHandle=true`; real cross-eventloop `SlotBatch` path exercised by both 60 s E2E runs).
 
-### 4. Cold-read `OneSlot.kvByWalGroupIndexLRU` miss/eviction policy *(Cold-read only)*
+### 4. Cold-read `OneSlot.kvByWalGroupIndexLRU` miss/eviction policy — ✅ DONE *(Implemented as opt-in knob; default kept at `1`)*
 
 - **Evidence:** In cold-read, `LRUMap` (`reuseMapping` **6.3%** + `getEntry` **3.8%** + `moveToMRU` **3.5%** + `isEqualKey` **3.2%**) totals **16.8%**, while `slot_kv_lru_hit_ratio` is only **16.36%**.
-- **Important caveat:** We already JMH-tested replacing `commons-collections4`'s `LRUMap` with a custom flat-array `StringByteArrayLRUMap` and found it **slower on `cold10` evictions** (`+5.8%` to `+33.0%`). **Do not rewrite `LRUMap`.**
-- **Better lever:** Add an optional admission/sampling policy (e.g., skip inserting into `kvByWalGroupIndexLRU` on miss when hit ratio is low, or insert every Nth miss) and benchmark CPU vs hit-rate trade-off on both cold-read and Zipfian/skewed workloads.
+- **Important caveat:** We already JMH-tested replacing `commons-collections4`'s `LRUMap` with a custom flat-array `StringByteArrayLRUMap` and found it **slower on `cold10` evictions** (`+5.8%` to `+33.0%`). **`LRUMap` was not rewritten.**
+- **Implementation:**
+  - [DynConfig.java](file:///home/kerry/ws/velo/src/main/java/io/velo/persist/DynConfig.java): added `KV_LRU_ADMIT_EVERY_N_KEY = "kv_lru_admit_every_n"` (validated positive int via `parsePositiveInt`, converted `SUPPORTED_ITEMS` to `Map.ofEntries(...)` for the 11th entry), cached in `volatile int kvLruAdmitEveryN = 1` with `getKvLruAdmitEveryN()`.
+  - [OneSlot.java](file:///home/kerry/ws/velo/src/main/java/io/velo/persist/OneSlot.java): added `kvLruMissAdmitCounter` and `shouldAdmitKvLruOnMiss()`; guarded both `lru.put(key, valueBytes)` and `lru.put(key, cv.encode())` on `GET` misses. When `admitEveryN <= 1` (default), behavior is unchanged.
+  - [DynConfigTest.groovy](file:///home/kerry/ws/velo/src/test/groovy/io/velo/persist/DynConfigTest.groovy): added `test kv_lru_admit_every_n defaults to 1 and validates positive int`.
+  - [bench_e2e.sh](file:///home/kerry/ws/velo/scripts/perf/bench_e2e.sh): added `--kv-lru-admit-every-n N` flag.
+- **JMH Verification** ([BenchmarkKvLruAdmission.java](file:///home/kerry/ws/velo/src/jmh/java/io/velo/jmh/BenchmarkKvLruAdmission.java), `avgt`, ns/op):
+
+| `admitEveryN` | `cold10_uniform` (ns/op) | vs `1` | `skewed_hot80` (ns/op) | vs `1` |
+|---:|---:|---:|---:|---:|
+| `1` (baseline) | 92.768 | — | 67.844 | — |
+| `2` | 104.244 | +12.4% | 71.948 | +6.1% |
+| `4` | **78.084** | **-15.8%** | **61.019** | **-10.1%** |
+| `8` | **73.861** | **-20.4%** | **54.139** | **-20.2%** |
+
+  *(Caveat: JMH `OPS_MASK = 131072` was smaller than `8192 × 120 = 983,040` keys, so JMH's printed hit rates of `25%–75%` were inflated; actual hit rates are measured in the 60 s E2E runs below.)*
+
+- **E2E Verification (`2x4`, 60 s, `/usr/bin/memtier_benchmark 2.3.1 --no-faker-text-data`, `-Xmx8g`, port `7379` verified free):**
+
+| Mode | Config / Run | Totals (ops/sec) | Peak (ops/sec) | Avg / p50 / p99 / p99.9 (ms) | CPU total (CPU/op) | KV LRU hit / WAL hit | `fd_c_0` read (µs/op) | ZGC Minor / Major | Heap / RSS |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| cold-read | After #3 (`admitEveryN=1`, baseline) | 1,007,530 | 1.47M | 1.58 / 1.54 / 3.66 / 5.54 | 425.4 s (`7.04 µs/op`) | 17.75% / 45.63% | 0.47 | 85 (`27.98 s`) / 9 (`12.49 s`) | 5.17 / 8.65 GB |
+| cold-read | `admitEveryN=8` *(run 1, slower disk)* | 955,050 | 1.78M | 1.67 / 1.68 / **3.34** / 5.70 | 404.6 s (`7.06 µs/op`) | 16.90% / 44.09% | 0.62 | **73 (`25.17 s`)** / **8 (`9.45 s`)** | **2.86 / 7.99 GB** |
+| cold-read | `admitEveryN=8` *(run 2, faster disk)* | **1,348,935** | **2.08M** | **1.18 / 1.11 / 2.59 / 4.10** | 442.6 s (**`5.47 µs/op`**) | **20.46%** / 54.27% | 0.26 | 100 (`28.71 s`) / 9 (`11.78 s`) | 5.03 / 8.73 GB |
+| warm-WAL | After #3 (`admitEveryN=1`, baseline) | 2,065,803 | 2.55M | 0.77 / 0.81 / 1.21 / 1.96 | 423.1 s (`3.41 µs/op`) | — / — | — | 80 (`20.89 s`) / 8 (`14.31 s`) | 4.84 / 8.62 GB |
+| warm-WAL | After #4 (`admitEveryN=1`, regression) | 1,993,752 | **2.63M** | 0.80 / 0.85 / 1.22 / 1.99 | 426.2 s (`3.56 µs/op`) | 19.86% / 99.96% | — | 75 (`19.88 s`) / 8 (`15.78 s`) | 3.81 / 8.41 GB |
+
+- **Verdict — keep default `kv_lru_admit_every_n=1` (opt-in `8` for cold/random workloads):**
+  - Across the two cold-read runs, `fd_c_0` disk/page-cache latency ranged from `0.26` to `0.62 µs/op` (baseline `0.47 µs/op`), so desktop cold-read E2E cannot cleanly isolate a default-on throughput win.
+  - Even with **32% slower disk** in run 1 (`0.62` vs `0.47 µs/op`), `admitEveryN=8` held CPU/op flat (`7.06` vs `7.04 µs/op`), lowered `p99` (`3.34` vs `3.66 ms`), cut ZGC Minor cycles (`73` vs `85`, `-14.1%`) and Major GC time (`9.45 s` vs `12.49 s`, `-24.3%`), and reduced heap/RSS (`2.86 / 7.99` vs `5.17 / 8.65 GB`), while KV LRU hit rate dipped only **`-0.85 pp`** (`17.75% → 16.90%`).
+  - Run 2 with faster disk hit `1,348,935 ops/sec` (`5.47 µs/op`, `p99 2.59 ms`).
+  - Warm-WAL regression check (default `1`) stayed within the ±10% desktop noise band (`1.99M` vs `2.07M`, `-3.5%`; `p99 1.22` vs `1.21 ms`, `p99.9 1.99` vs `1.96 ms`).
+  - Default remains **`1`** (unchanged behavior for all workloads); operators running known cold/random workloads can opt in via `dynConfig.kv_lru_admit_every_n=8`.
+- **Tests:** `DynConfigTest` + `OneSlotTest` passed.
 
 ### 5. Keep as-is (not worth changing)
 
