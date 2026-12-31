@@ -13,7 +13,7 @@ import spock.lang.IgnoreIf
  */
 @IgnoreIf({ System.getenv('VELO_CLUSTER_MANUAL') != 'true' && System.getProperty('velo.cluster.manual') != 'true' })
 class ClusterMigrationFailoverManualTest extends ClusterxBase {
-    def 'manual repro: slot migration should preserve data on the new owner and target shard replica'() {
+    def 'manual repro slot migration should preserve data on the new owner and target shard replica'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -55,7 +55,7 @@ class ClusterMigrationFailoverManualTest extends ClusterxBase {
         waitForValue(nodes[3], key, 'before-migrate')
     }
 
-    def 'manual repro: forced failover should preserve replicated data on promoted replica'() {
+    def 'manual repro forced failover should preserve replicated data on promoted replica'() {
         given:
         startCluster()
         bootstrapInitialTopology()

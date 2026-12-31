@@ -274,7 +274,7 @@ class RoleControllerTest extends Specification {
         return new FakeSlotRoleOperations(dir, slotCount)
     }
 
-    def 'test promote to master across four slots with deferred execution and canRead false invariant'() {
+    def 'test promote to master across four slots with deferred execution and can read false invariant'() {
         given:
         def ops = newOps('promote-4')
         // Slots 0..2 are active slaves, slot 3 already lost upstream but still has canRead=false (bug 95.12)
@@ -462,7 +462,7 @@ class RoleControllerTest extends Specification {
         persisted.phase() == RoleTransitionState.Phase.ABORTED
     }
 
-    def 'test begin records the prior role and a prepare abort hands it to every rollbackSlotOnAbort'() {
+    def 'test begin records the prior role and a prepare abort hands it to every rollback slot on abort'() {
         given: 'a node that converged to STABLE as a slave of 10.0.0.10:7379'
         def ops = newOps('abort-prior-role')
         def controller = new RoleController(ops)
@@ -814,7 +814,7 @@ class RoleControllerTest extends Specification {
         cCorrupt.isWriteFenced()
     }
 
-    def 'test concurrent role transition is rejected with IllegalStateException'() {
+    def 'test concurrent role transition is rejected with illegal state exception'() {
         given:
         def ops = newOps('concurrent')
         ops.markAllAsSlave('10.0.0.10', 7379)
@@ -854,7 +854,7 @@ class RoleControllerTest extends Specification {
         controller.isMaster()
     }
 
-    def 'test dual role migration attachUpstream and detachUpstream affect single slot only'() {
+    def 'test dual role migration attach upstream and detach upstream affect single slot only'() {
         given:
         def ops = newOps('dual-role')
         (0..3).each { ops.slotState(it).hasDownstream = true }
@@ -937,7 +937,7 @@ class RoleControllerTest extends Specification {
         detachErr.get() != null && detachErr.get().message.contains('detach upstream failed')
     }
 
-    def 'test singleton lifecycle configure cleanUp and empty slots'() {
+    def 'test singleton lifecycle configure clean up and empty slots'() {
         given:
         RoleController.resetForTest()
         def ops = newOps('singleton', 0)
@@ -1074,7 +1074,7 @@ class RoleControllerTest extends Specification {
         cResRb.currentTransitionState().phase() == RoleTransitionState.Phase.FAILED_FENCED
     }
 
-    def 'test dispatch failure and zero replId guard'() {
+    def 'test dispatch failure and zero repl id guard'() {
         given:
         def ops = newOps('dispatch-fail')
         ops.markAllAsSlave('10.0.0.10', 7379)
@@ -1135,7 +1135,7 @@ class RoleControllerTest extends Specification {
         new RoleTransitionState.Store(ops.persistDir()).load().phase() == RoleTransitionState.Phase.FAILED_FENCED
     }
 
-    def 'test rollback failure after all slots prepared clears preparedSlots so retry re-runs prepare'() {
+    def 'test rollback failure after all slots prepared clears prepared slots so retry re runs prepare'() {
         given:
         def ops = newOps('rollback-clears-prepared')
         ops.markAllAsSlave('10.0.0.10', 7379)
@@ -1168,7 +1168,7 @@ class RoleControllerTest extends Specification {
         (0..3).every { ops.slotState(it).prepareMasterCount == 2 && ops.slotState(it).commitMasterCount == 1 }
     }
 
-    def 'test save COMMITTING failure after PREPARED keeps FAILED_FENCED with preparedSlots intact'() {
+    def 'test save COMMITTING failure after PREPARED keeps FAILED_FENCED with prepared slots intact'() {
         given:
         def ops = newOps('save-committing-fail')
         ops.markAllAsSlave('10.0.0.10', 7379)
@@ -1197,7 +1197,7 @@ class RoleControllerTest extends Specification {
         (0..3).every { ops.slotState(it).prepareMasterCount == 1 && ops.slotState(it).commitMasterCount == 1 }
     }
 
-    def 'test save withPreparedSlot IO failure still rolls back in-memory prepared slot'() {
+    def 'test save with prepared slot IO failure still rolls back in memory prepared slot'() {
         given:
         def ops = newOps('save-prepared-slot-fail')
         ops.markAllAsSlave('10.0.0.10', 7379)
@@ -1221,7 +1221,7 @@ class RoleControllerTest extends Specification {
         (0..3).every { ops.slotState(it).commitMasterCount == 0 }
     }
 
-    def 'test direct promoteToMaster on persisted PREPARED or COMMITTING preserves binlogTargets'() {
+    def 'test direct promote to master on persisted PREPARED or COMMITTING preserves binlog targets'() {
         given:
         def ops = newOps('direct-resume-committing')
         def store = new RoleTransitionState.Store(ops.persistDir())
@@ -1274,7 +1274,7 @@ class RoleControllerTest extends Specification {
         ops2.slotState(3).replId == 7704L
     }
 
-    def 'test FAILED_FENCED same direction retry with incomplete preparedSlots reruns full two phase'() {
+    def 'test FAILED_FENCED same direction retry with incomplete prepared slots reruns full two phase'() {
         given:
         def ops = newOps('incomplete-prepared-retry')
         ops.markAllAsSlave('10.0.0.10', 7379)
@@ -1297,7 +1297,7 @@ class RoleControllerTest extends Specification {
         (0..3).every { ops.slotState(it).prepareMasterCount == 1 && ops.slotState(it).commitMasterCount == 1 }
     }
 
-    def 'test attachUpstream and detachUpstream recheck write fence inside slot worker task'() {
+    def 'test attach upstream and detach upstream recheck write fence inside slot worker task'() {
         given:
         def ops = newOps('dual-role-toctou')
         ops.deferRunOnSlot = true
@@ -1381,7 +1381,7 @@ class RoleControllerTest extends Specification {
         executors.each { it.shutdownNow() }
     }
 
-    def 'test dispatchOnSlots does not wedge inProgress when Error is thrown on non-last slot'() {
+    def 'test dispatch on slots does not wedge in progress when error is thrown on non last slot'() {
         given: 'an Error thrown inside action on slot 0 of 4'
         def opsAction = newOps('error-action-slot0')
         opsAction.markAllAsSlave('10.0.0.10', 7379)
@@ -1415,7 +1415,7 @@ class RoleControllerTest extends Specification {
         controllerDispatch.currentTransitionState().phase() == RoleTransitionState.Phase.ABORTED
     }
 
-    def 'test executeCommitPhase rejects zero fallback replId when binlogTargets entry is missing'() {
+    def 'test execute commit phase rejects zero fallback repl id when binlog targets entry is missing'() {
         given:
         def ops = newOps('commit-zero-fallback-replid')
         def store = new RoleTransitionState.Store(ops.persistDir())
@@ -1465,7 +1465,7 @@ class RoleControllerTest extends Specification {
         (0..3).every { ops.slotState(it).fenced }
     }
 
-    def 'test dispatchOnSlots records error when runOnSlot throws after synchronous task with skipped slots'() {
+    def 'test dispatch on slots records error when run on slot throws after synchronous task with skipped slots'() {
         given:
         def ops = newOps('post-task-dispatch-throw')
         ops.markAllAsSlave('10.0.0.10', 7379)
@@ -1489,7 +1489,7 @@ class RoleControllerTest extends Specification {
         (1..3).every { ops.slotState(it).prepareMasterCount == 0 }
     }
 
-    def 'test dispatchSingleSlot invokes throwing callback exactly once'() {
+    def 'test dispatch single slot invokes throwing callback exactly once'() {
         given:
         def ops = newOps('single-slot-cb-throws')
         def controller = new RoleController(ops)
@@ -1508,7 +1508,7 @@ class RoleControllerTest extends Specification {
         ops.slotState(1).attachUpstreamCount == 1
     }
 
-    def 'test RoleController has zero ZooKeeper Curator or Jedis imports'() {
+    def 'test role controller has zero zoo keeper curator or jedis imports'() {
         given:
         def source = Files.readString(Path.of('src/main/java/io/velo/repl/v2/RoleController.java'))
 
@@ -1522,7 +1522,7 @@ class RoleControllerTest extends Specification {
         !source.contains('import io.velo.repl.Binlog')
     }
 
-    def 'test resumePendingRoleTransition reattaches STABLE SLAVE slots on restart and skips already attached slots'() {
+    def 'test resume pending role transition reattaches STABLE SLAVE slots on restart and skips already attached slots'() {
         given:
         def ops = newOps('resume-stable-slave-reattach')
         new RoleTransitionState.Store(ops.persistDir()).save(

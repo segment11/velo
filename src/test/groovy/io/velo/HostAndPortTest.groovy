@@ -3,7 +3,7 @@ package io.velo
 import spock.lang.Specification
 
 class HostAndPortTest extends Specification {
-    def 'test equals and hashCode and HashMap behavior'() {
+    def 'test equals and hash code and hash map behavior'() {
         given:
         def h0 = new HostAndPort('localhost', 7379)
         def h00 = new HostAndPort('localhost', 7379)

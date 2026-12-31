@@ -53,7 +53,7 @@ class BGroupTest extends Specification {
         return reply.future.get(timeoutMs, TimeUnit.MILLISECONDS)
     }
 
-    def 'test parse slot - single key'() {
+    def 'test parse slot single key'() {
         given:
         int slotNumber = 128
         def data2 = new byte[2][]
@@ -79,7 +79,7 @@ class BGroupTest extends Specification {
         'brpop'       | 0
     }
 
-    def 'test parse slot - multi key'() {
+    def 'test parse slot multi key'() {
         given:
         int slotNumber = 128
         def data1 = new byte[1][]
@@ -108,7 +108,7 @@ class BGroupTest extends Specification {
         _BGroup.parseSlots('blmove', data6, slotNumber).size() == 2
     }
 
-    def 'test parse slot - blocking sorted set pops'() {
+    def 'test parse slot blocking sorted set pops'() {
         given:
         int slotNumber = 128
         def data1 = new byte[1][]
@@ -156,7 +156,7 @@ class BGroupTest extends Specification {
         _BGroup.parseSlots('bzmpop', dataBzMpop, slotNumber).size() == 0
     }
 
-    def 'test handle - format errors'() {
+    def 'test handle format errors'() {
         given:
         def bGroup = new BGroup(null, null, null)
         bGroup.from(BaseCommand.mockAGroup())
@@ -173,7 +173,7 @@ class BGroupTest extends Specification {
         ]
     }
 
-    def 'test handle - special cases'() {
+    def 'test handle special cases'() {
         given:
         def bGroup = new BGroup(null, null, null)
         bGroup.from(BaseCommand.mockAGroup())
@@ -187,7 +187,7 @@ class BGroupTest extends Specification {
         'bgsave'    | OKReply.INSTANCE
     }
 
-    def 'test handle - unknown command'() {
+    def 'test handle unknown command'() {
         given:
         def bGroup = new BGroup(null, null, null)
         bGroup.from(BaseCommand.mockAGroup())
@@ -220,7 +220,7 @@ class BGroupTest extends Specification {
         bGroup.parseSlots('bitfield_ro', bitfieldData, 1).isEmpty()
     }
 
-    def 'test handle - brpoplpush timeout'() {
+    def 'test handle brpoplpush timeout'() {
         given:
         def data4 = new byte[4][]
         data4[1] = 'a'.bytes
@@ -1261,7 +1261,7 @@ class BGroupTest extends Specification {
         reply == ErrorReply.CAPACITY_NOT_POSITIVE
     }
 
-    def 'test bf reserve rejects non-positive expansion'() {
+    def 'test bf reserve rejects non positive expansion'() {
         given:
         def inMemoryGetSet = new InMemoryGetSet()
         def bGroup = new BGroup(null, null, null)
@@ -1280,7 +1280,7 @@ class BGroupTest extends Specification {
         reply instanceof ErrorReply
     }
 
-    def 'test bf insert rejects non-positive expansion'() {
+    def 'test bf insert rejects non positive expansion'() {
         given:
         def inMemoryGetSet = new InMemoryGetSet()
         def bGroup = new BGroup(null, null, null)

@@ -331,7 +331,7 @@ zzz localhost 17381 slave aaa
         fm.clearOneEndpointStatusMapByClusterName()
     }
 
-    def 'do failover retries setnodes and registers un-acked nodes for rejoin re-push (phase 2)'() {
+    def 'do failover retries setnodes and registers un acked nodes for rejoin re push phase 2'() {
         given:
         def fm = FailoverManager.instance
         fm.mockSetNodes = true
@@ -487,7 +487,7 @@ yyy localhost 17380 slave bbb
         fm.nodeClusterEpochProviderForTest = null
     }
 
-    def 'concurrent endpoint status updates and slave-posted status freshness checks are thread-safe'() {
+    def 'concurrent endpoint status updates and slave posted status freshness checks are thread safe'() {
         given:
         def fm = FailoverManager.instance
         fm.clearOneEndpointStatusMapByClusterName()

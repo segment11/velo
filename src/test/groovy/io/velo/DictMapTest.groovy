@@ -101,7 +101,7 @@ class DictMapTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test putDict binlogs to every initialized slot, not just the first (bug 68)'() {
+    def 'test put dict binlogs to every initialized slot not just the first bug 68'() {
         given:
         FileUtils.forceMkdir(Consts.testDir)
         def dictFile = new File(Consts.testDir, 'dict-map.dat')
@@ -161,7 +161,7 @@ class DictMapTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test putDictIfNotExist preserves the master seq and is idempotent'() {
+    def 'test put dict if not exist preserves the master seq and is idempotent'() {
         given:
         FileUtils.forceMkdir(Consts.testDir)
         def dictFile = new File(Consts.testDir, 'dict-map.dat')
@@ -223,7 +223,7 @@ class DictMapTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test putDict asserts when seq equals SELF_ZSTD_DICT_SEQ'() {
+    def 'test put dict asserts when seq equals SELF_ZSTD_DICT_SEQ'() {
         given:
         FileUtils.forceMkdir(Consts.testDir)
 
@@ -268,7 +268,7 @@ class DictMapTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test cleanUp nulls fos even when close throws'() {
+    def 'test clean up nulls fos even when close throws'() {
         given:
         FileUtils.forceMkdir(Consts.testDir)
 

@@ -55,7 +55,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * real nodes by migrating to node-1 WITHOUT pre-cutover resync of its replica node-3 and
      * attempting the cutover.
      */
-    def 'T6: F3 setslot defers until downstream replica is caught up, then completes after resync'() {
+    def 'T6 F3 setslot defers until downstream replica is caught up then completes after resync'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -106,7 +106,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * respectively, then assert both complete and the data is correct with no cross-talk in
      * logs (no migrating state for one slot misattributed to the other).
      */
-    def 'T8: concurrent migrations of two different slots from different sources both complete'() {
+    def 'T8 concurrent migrations of two different slots from different sources both complete'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -150,7 +150,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * cutover, then assert the live target does not silently claim ownership AND that the imported
      * data is preserved on the target (because the import already fetched it before the source died).
      */
-    def 'T9: killing the source before cutover preserves imported data on the target and does not falsely commit ownership'() {
+    def 'T9 killing the source before cutover preserves imported data on the target and does not falsely commit ownership'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -208,7 +208,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * cycle; no NPE on stale repl-pair teardown; logs do not show accumulating "delayNeedClose"
      * repl pairs or repeated "Repl pair as master already exists" warnings.
      */
-    def 'T11-churn: repeated migrate-back-and-forth leaves no leaked repl pairs and preserves data'() {
+    def 'T11 churn repeated migrate back and forth leaves no leaked repl pairs and preserves data'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -253,7 +253,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * T10 — stale / reordered setslot. Replay an old setslot broadcast with a strictly lower
      * cluster version; assert the receiver ignores it (epoch unchanged, ownership unchanged).
      */
-    def 'T10: stale setslot broadcast is ignored and ownership is unchanged'() {
+    def 'T10 stale setslot broadcast is ignored and ownership is unchanged'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -285,7 +285,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * AND its flaky hello-handler race. Asserts TTL is present and within tolerance on the new
      * owner, and that an already-expired key does not resurrect.
      */
-    def 'T7-TTL: pexpire survives slot migration; an already-expired key stays expired'() {
+    def 'T7 TTL pexpire survives slot migration an already expired key stays expired'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -320,7 +320,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * T11-MOVED — after a live migration, clients hitting the old owner must get the
      * updated MOVED pointing at the new owner (not a stale pre-migration target).
      */
-    def 'T11-MOVED: after migration, old owner returns MOVED pointing at the new owner'() {
+    def 'T11 MOVED after migration old owner returns MOVED pointing at the new owner'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -353,7 +353,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * would be returned by `cluster check_shard_node` / `check_all_shard_node`. This is the same
      * check the operator runs after every controller action.
      */
-    def 'T-consistency: after migration every live node agrees on cluster_state / epoch / slot ownership'() {
+    def 'T consistency after migration every live node agrees on cluster_state epoch slot ownership'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -442,7 +442,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * Inner slots 0..3 cover all 16384 client slots; this migrates one inner slot from node-0 to node-2
      * and asserts every key under that range ends up on the new owner.
      */
-    def 'T-multi-slot: migrating a full inner slot moves every key in the range'() {
+    def 'T multi slot migrating a full inner slot moves every key in the range'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -473,7 +473,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * then assert the data acked by the master before the failover is present on the promoted replica.
      * Combines the controller's `failover` runner path with a durability check.
      */
-    def 'T-failover-no-data-loss: forced failover of an idle replica preserves acked writes'() {
+    def 'T failover no data loss forced failover of an idle replica preserves acked writes'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -517,7 +517,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * helpers, so the receiver-side guard at MultiWorkerServer.refreshAllShards /
      * updateClusterVersion is on the hot path.
      */
-    def 'T-epoch-monotonic: cluster_current_epoch strictly increases across setnodes / setslot / failover'() {
+    def 'T epoch monotonic cluster_current_epoch strictly increases across setnodes setslot failover'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -559,7 +559,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * the new id in {@code clusterx nodes} and {@code myid} must return it. A regression
      * of the nodes-config parser or the id-cookie wiring would surface here.
      */
-    def 'T-myid-setnodeid-setnodes: renaming the local node id propagates through setnodes and myid'() {
+    def 'T myid setnodeid setnodes renaming the local node id propagates through setnodes and myid'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -596,7 +596,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * serializer (e.g. wrong delimiter, truncated slot range, missing port) would surface
      * as a nodes-parser failure on a peer.
      */
-    def 'T-clusterx-nodes-parses: every node reports the same 4-node topology with parseable slot ranges'() {
+    def 'T clusterx nodes parses every node reports the same 4 node topology with parseable slot ranges'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -649,7 +649,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * slave of the node-1 shard. Validates the shard-grouping logic in MultiShard and the
      * shards() reply builder.
      */
-    def 'T-clusterx-shards: every node reports 3 shards with consistent slot ranges and the slave membership'() {
+    def 'T clusterx shards every node reports 3 shards with consistent slot ranges and the slave membership'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -703,7 +703,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * it. This mirrors the operator path in the controller\'s {@code check_shard_node} /
      * refresh flow when a node is found in a bad state.
      */
-    def 'T-clusterx-reset: a hard reset wipes the local cluster metadata; setnodes recovers the cluster'() {
+    def 'T clusterx reset a hard reset wipes the local cluster metadata setnodes recovers the cluster'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -744,7 +744,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * exercises the path where the controller publishes a failover topology and the cluster
      * converges to a single owner for each slot.
      */
-    def 'T-rebalance-after-failover: surviving shard serves reads and a fresh setnodes is accepted'() {
+    def 'T rebalance after failover surviving shard serves reads and a fresh setnodes is accepted'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -786,7 +786,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * the per-slot metadata path; a regression in the slot routing or the key index would
      * surface here.
      */
-    def 'T-clusterx-keyslot-countkeys-getkeys: slot-introspection commands work across the cluster'() {
+    def 'T clusterx keyslot countkeys getkeys slot introspection commands work across the cluster'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -813,7 +813,7 @@ class ClusterOperationProcessManualTest extends ClusterxBase {
      * initialized for it). This exercises the lazy-init path: the first SET should trigger
      * ensureOneSlotInitialized and the value should round-trip correctly. (Plan doc T8.)
      */
-    def 'T-write-fresh-owned-slot: a SET to an uninitialized-but-owned slot inits the slot and serves the value'() {
+    def 'T write fresh owned slot a SET to an uninitialized but owned slot inits the slot and serves the value'() {
         given:
         startCluster()
         bootstrapInitialTopology()

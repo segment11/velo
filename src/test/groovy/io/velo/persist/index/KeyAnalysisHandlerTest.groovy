@@ -14,7 +14,7 @@ import io.velo.ConfForGlobal
 import io.velo.persist.Consts
 
 class KeyAnalysisHandlerTest extends Specification {
-    def 'test cleanUp unregisters metrics collector'() {
+    def 'test clean up unregisters metrics collector'() {
         given:
         KeyAnalysisHandler.keyAnalysisGauge.clearRawGetterList()
         def keyDir = new File(Consts.persistDir, 'keys-for-analysis')
@@ -51,7 +51,7 @@ class KeyAnalysisHandlerTest extends Specification {
         eventloop.breakEventloop()
     }
 
-    def 'test addCount increments for sampled add events'() {
+    def 'test add count increments for sampled add events'() {
         given:
         def keyDir = new File(Consts.persistDir, 'keys-for-analysis')
         if (!keyDir.exists()) {
@@ -100,7 +100,7 @@ class KeyAnalysisHandlerTest extends Specification {
         eventloop.breakEventloop()
     }
 
-    def 'test addKey sampling counter loses no increment across slot workers'() {
+    def 'test add key sampling counter loses no increment across slot workers'() {
         given: '1% sampling with a budget far above the expected sample count'
         def keyDir = new File(Consts.persistDir, 'keys-for-analysis')
         if (!keyDir.exists()) {
@@ -298,7 +298,7 @@ class KeyAnalysisHandlerTest extends Specification {
         eventloop.breakEventloop()
     }
 
-    def 'test constructor arms scheduler via eventloop execute instead of mutating scheduled queue cross-thread'() {
+    def 'test constructor arms scheduler via eventloop execute instead of mutating scheduled queue cross thread'() {
         given:
         KeyAnalysisHandler.keyAnalysisGauge.clearRawGetterList()
         def keyDir = new File(Consts.persistDir, 'keys-for-analysis-arm')
@@ -331,7 +331,7 @@ class KeyAnalysisHandlerTest extends Specification {
         return ((ScheduledPriorityQueue) field.get(eventloop)).size()
     }
 
-    def 'test null pattern prefixMatch, idempotent cleanUp, and post-cleanUp safety'() {
+    def 'test null pattern prefix match idempotent clean up and post clean up safety'() {
         given:
         KeyAnalysisHandler.keyAnalysisGauge.clearRawGetterList()
         def keyDir = new File(Consts.persistDir, 'keys-for-analysis-p1')

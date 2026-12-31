@@ -84,7 +84,7 @@ class RedisBFTest extends Specification {
         redisBF2.listSize() == 2
     }
 
-    def 'test isFull handles zero capacity'() {
+    def 'test is full handles zero capacity'() {
         given:
         def redisBF = new RedisBF(true)
         redisBF.put('item1')
@@ -136,7 +136,7 @@ class RedisBFTest extends Specification {
         e.message.contains('overflow')
     }
 
-    def 'test constructor rejects non-positive expansion'() {
+    def 'test constructor rejects non positive expansion'() {
         when:
         new RedisBF(1000, 0.01, (byte) 0, false)
 
@@ -152,7 +152,7 @@ class RedisBFTest extends Specification {
         e2.message.contains('expansion must be positive')
     }
 
-    def 'test decode rejects non-positive expansion'() {
+    def 'test decode rejects non positive expansion'() {
         given:
         def bf = new RedisBF(1000, 0.01, (byte) 2, false)
         bf.put('a')
@@ -168,7 +168,7 @@ class RedisBFTest extends Specification {
         e.message.contains('expansion must be positive')
     }
 
-    def 'test decode rejects empty sub-filter list'() {
+    def 'test decode rejects empty sub filter list'() {
         given:
         def buf = ByteBuffer.allocate(1 + 1 + 8 + 4)
         buf.put((byte) 2)
@@ -184,7 +184,7 @@ class RedisBFTest extends Specification {
         e.message.contains('list size')
     }
 
-    def 'test decode rejects negative sub-filter list size'() {
+    def 'test decode rejects negative sub filter list size'() {
         given:
         def buf = ByteBuffer.allocate(1 + 1 + 8 + 4)
         buf.put((byte) 2)
@@ -200,7 +200,7 @@ class RedisBFTest extends Specification {
         e.message.contains('list size')
     }
 
-    def 'test decode rejects sub-filter list exceeding max size'() {
+    def 'test decode rejects sub filter list exceeding max size'() {
         given:
         def buf = ByteBuffer.allocate(1 + 1 + 8 + 4)
         buf.put((byte) 2)

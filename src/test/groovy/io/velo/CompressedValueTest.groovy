@@ -515,7 +515,7 @@ class CompressedValueTest extends Specification {
         ex2.message != null && ex2.message.contains('frame content size')
     }
 
-    def 'test short-form decode preserves caller-provided keyHash'() {
+    def 'test short form decode preserves caller provided key hash'() {
         given:
         def keyBytes = 'my-key'.bytes
         def keyHash = KeyHash.hash(keyBytes)

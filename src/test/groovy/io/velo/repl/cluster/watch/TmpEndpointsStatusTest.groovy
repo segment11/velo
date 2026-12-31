@@ -17,7 +17,7 @@ class TmpEndpointsStatusTest extends Specification {
         tmp.oneEndpointStatusMapByClusterName.size() == 0
     }
 
-    def 'test jackson round-trip preserves HostAndPort keys and failed endpoint status'() {
+    def 'test jackson round trip preserves host and port keys and failed endpoint status'() {
         given:
         def okStatus = new OneEndpointStatus()
         def failStatus = new OneEndpointStatus()

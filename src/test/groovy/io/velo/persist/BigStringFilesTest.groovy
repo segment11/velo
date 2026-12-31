@@ -152,7 +152,7 @@ class BigStringFilesTest extends Specification {
         tmpSlotDir.deleteDir()
     }
 
-    def 'test 3-arg getBigStringBytes seeds LRU after disk read'() {
+    def 'test 3 arg get big string bytes seeds LRU after disk read'() {
         given:
         def tmpSlotDir = new File('/tmp/tmp-slot-dir-3arg-lru')
         if (tmpSlotDir.exists()) {
@@ -191,7 +191,7 @@ class BigStringFilesTest extends Specification {
         tmpSlotDir.deleteDir()
     }
 
-    def 'test 4-arg getBigStringBytes with doLRUCache=false bypasses LRU'() {
+    def 'test 4 arg get big string bytes with do lrucache false bypasses LRU'() {
         given:
         def tmpSlotDir = new File('/tmp/tmp-slot-dir-nocache')
         if (tmpSlotDir.exists()) {
@@ -311,7 +311,7 @@ class BigStringFilesTest extends Specification {
         tmpSlotDir.deleteDir()
     }
 
-    def 'test handleWhenCvExpiredOrDeleted only removes matching uuid'() {
+    def 'test handle when cv expired or deleted only removes matching uuid'() {
         given:
         def tmpSlotDir = new File('/tmp/tmp-slot-dir-uuid-expire')
         tmpSlotDir.mkdirs()
@@ -350,7 +350,7 @@ class BigStringFilesTest extends Specification {
         tmpSlotDir.deleteDir()
     }
 
-    def 'test populateFromKeyBuckets fills uuid map from persisted entries'() {
+    def 'test populate from key buckets fills uuid map from persisted entries'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -391,7 +391,7 @@ class BigStringFilesTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test getBigStringFileIdList skips unparseable stray files without throwing'() {
+    def 'test get big string file id list skips unparseable stray files without throwing'() {
         given:
         def tmpSlotDir = new File('/tmp/tmp-slot-dir-stray-files')
         if (tmpSlotDir.exists()) {
@@ -438,7 +438,7 @@ class BigStringFilesTest extends Specification {
         tmpSlotDir.deleteDir()
     }
 
-    def 'test getBigStringFileIdList resolves keys by uuid and falls back to empty when unknown'() {
+    def 'test get big string file id list resolves keys by uuid and falls back to empty when unknown'() {
         given:
         def tmpSlotDir = new File('/tmp/tmp-slot-dir-key-by-uuid')
         if (tmpSlotDir.exists()) {
@@ -482,7 +482,7 @@ class BigStringFilesTest extends Specification {
         tmpSlotDir.deleteDir()
     }
 
-    def 'test getBigStringFileIdList warns when cluster key is not recoverable'() {
+    def 'test get big string file id list warns when cluster key is not recoverable'() {
         given:
         def savedClusterEnabled = ConfForGlobal.clusterEnabled
         ConfForGlobal.clusterEnabled = true
@@ -508,7 +508,7 @@ class BigStringFilesTest extends Specification {
         tmpSlotDir.deleteDir()
     }
 
-    def 'test reconcileCountersFromDisk matches actual files after partial cleanup failure'() {
+    def 'test reconcile counters from disk matches actual files after partial cleanup failure'() {
         given:
         def tmpSlotDir = new File('/tmp/tmp-slot-dir-reconcile')
         if (tmpSlotDir.exists()) {

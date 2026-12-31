@@ -139,7 +139,7 @@ class RGroupTest extends Specification {
         return new SlotWorker(loop, loop.getEventloopThread().threadId(), thread)
     }
 
-    def 'test parse slot - single key'() {
+    def 'test parse slot single key'() {
         given:
         def data3 = new byte[3][]
         data3[1] = 'a'.bytes
@@ -161,7 +161,7 @@ class RGroupTest extends Specification {
         'rxxx'       | 0
     }
 
-    def 'test parse slot - edge cases'() {
+    def 'test parse slot edge cases'() {
         given:
         def data3 = new byte[3][]
         data3[1] = 'a'.bytes
@@ -183,7 +183,7 @@ class RGroupTest extends Specification {
         _RGroup.parseSlots('rpop', data2, slotNumber).size() == 1
     }
 
-    def 'test handle - format errors'() {
+    def 'test handle format errors'() {
         given:
         def rGroup = new RGroup(null, null, null)
         rGroup.from(BaseCommand.mockAGroup())
@@ -210,7 +210,7 @@ class RGroupTest extends Specification {
         'rpushx'    | ErrorReply.FORMAT
     }
 
-    def 'test handle - readonly readwrite role'() {
+    def 'test handle readonly readwrite role'() {
         given:
         def socket = SocketInspectorTest.mockTcpSocket()
         def rGroup = new RGroup('readonly', new byte[1][], socket)

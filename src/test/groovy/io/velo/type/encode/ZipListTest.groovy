@@ -7,7 +7,7 @@ import spock.lang.Specification
 
 class ZipListTest extends Specification {
 
-    def 'test ZIP_STR_32B decode reads big-endian length'() {
+    def 'test ZIP_STR_32 B decode reads big endian length'() {
         given:
         def payloadBytes = ('Y' * 65536).getBytes()
 
@@ -44,7 +44,7 @@ class ZipListTest extends Specification {
         indices[0] == 0
     }
 
-    def 'test ZIP_STR_06B decode still works'() {
+    def 'test ZIP_STR_06 B decode still works'() {
         given:
         def payload = 'hello'
         def payloadBytes = payload.getBytes()
@@ -75,7 +75,7 @@ class ZipListTest extends Specification {
         new String(results[0]) == 'hello'
     }
 
-    def 'test ZIP_STR_14B decode still works'() {
+    def 'test ZIP_STR_14 B decode still works'() {
         given:
         def payloadBytes = ('X' * 300).getBytes()
 
@@ -106,7 +106,7 @@ class ZipListTest extends Specification {
         results[0] == payloadBytes
     }
 
-    def 'test ZIP_STR_32B with smaller length above 14-bit range'() {
+    def 'test ZIP_STR_32 B with smaller length above 14 bit range'() {
         given:
         def payloadBytes = ('Z' * 70000).getBytes()
 
@@ -163,7 +163,7 @@ class ZipListTest extends Specification {
         return buf.array()
     }
 
-    def 'test 0xFFFF entry count scans to the end marker'() {
+    def 'test 0x FFFF entry count scans to the end marker'() {
         given:
         // 0xFFFF means "count unknown, scan to the 0xFF end marker" (UINT16_MAX sentinel)
         def zipListBytes = buildZipListWithCount(0xFFFF, 65536)
@@ -177,7 +177,7 @@ class ZipListTest extends Specification {
         decoded == 65536
     }
 
-    def 'test 32-bit string negative length throws controlled error'() {
+    def 'test 32 bit string negative length throws controlled error'() {
         given:
         def ziplistSize = 10 + 1 + 1 + 4 + 1
         def buf = ByteBuffer.allocate(ziplistSize).order(ByteOrder.LITTLE_ENDIAN)
@@ -202,7 +202,7 @@ class ZipListTest extends Specification {
         e.message.contains('Invalid ziplist entry length')
     }
 
-    def 'test 6-bit string length beyond buffer throws controlled error'() {
+    def 'test 6 bit string length beyond buffer throws controlled error'() {
         given:
         // claims a 63-byte payload but nothing follows
         def ziplistSize = 10 + 1 + 1

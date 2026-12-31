@@ -2045,7 +2045,7 @@ class ZGroupPart2Test extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test getRedisZSetOrSet'() {
+    def 'test get redis zset or set'() {
         given:
         def inMemoryGetSet = new InMemoryGetSet()
         def zGroup = new ZGroup(null, null, null)

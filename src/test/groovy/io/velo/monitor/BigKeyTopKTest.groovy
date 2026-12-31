@@ -41,7 +41,7 @@ class BigKeyTopKTest extends Specification {
         topK.sizeIfBiggerThan(8) == 2
     }
 
-    def 'BigKey equals and hashCode contract - equal objects must have same hash code'() {
+    def 'big key equals and hash code contract equal objects must have same hash code'() {
         given:
         def a = new BigKeyTopK.BigKey('foo', 10)
         def b = new BigKeyTopK.BigKey('foo', 20)
@@ -51,7 +51,7 @@ class BigKeyTopKTest extends Specification {
         a.hashCode() == b.hashCode()
     }
 
-    def 'BigKey works correctly in HashSet'() {
+    def 'big key works correctly in hash set'() {
         given:
         def set = new HashSet<BigKeyTopK.BigKey>()
         def a = new BigKeyTopK.BigKey('foo', 10)
@@ -90,7 +90,7 @@ class BigKeyTopKTest extends Specification {
         topK.size() == 2
     }
 
-    def 'snapshotDescending returns keys sorted largest first'() {
+    def 'snapshot descending returns keys sorted largest first'() {
         given:
         def topK = new BigKeyTopK(5)
         topK.add('a', 3000)

@@ -8,7 +8,7 @@ import spock.lang.Specification
 import io.velo.Dict
 
 class TypeValueCodecTest extends Specification {
-    def 'runtime-mutable static type limits are volatile'() {
+    def 'runtime mutable static type limits are volatile'() {
         expect:
         Modifier.isVolatile(RedisHashKeys.getDeclaredField('HASH_MAX_SIZE').modifiers)
         Modifier.isVolatile(RedisHashKeys.getDeclaredField('SET_MEMBER_MAX_LENGTH').modifiers)
@@ -18,7 +18,7 @@ class TypeValueCodecTest extends Specification {
         Modifier.isVolatile(RedisHH.getDeclaredField('PREFER_COMPRESS_RATIO').modifiers)
     }
 
-    def 'decode rejects truncated header, negative size, negative body length, and corrupt zstd body'() {
+    def 'decode rejects truncated header negative size negative body length and corrupt zstd body'() {
         given: 'truncated header (< 14 bytes)'
         def truncated = new byte[6]
 
@@ -56,7 +56,7 @@ class TypeValueCodecTest extends Specification {
         thrown(IllegalStateException)
     }
 
-    def 'utf8 multibyte and compressed round-trips work across all four types'() {
+    def 'utf8 multibyte and compressed round trips work across all four types'() {
         given:
         def hh = new RedisHH()
         def hk = new RedisHashKeys()

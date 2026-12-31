@@ -880,7 +880,7 @@ class WalTest extends Specification {
         wal.clear(false)
     }
 
-    def 'test per-wal bulkLoad flag controls WAL skip and is reset by resetWritePositionAfterBulkLoad'() {
+    def 'test per wal bulk load flag controls WAL skip and is reset by reset write position after bulk load'() {
         given:
         ConfForSlot.global = ConfForSlot.debugMode
 
@@ -936,7 +936,7 @@ class WalTest extends Specification {
         fileShortValue.delete()
     }
 
-    def 'put after rewriteOneGroup uses correct offset - stale offset causes data loss on reload'() {
+    def 'put after rewrite one group uses correct offset stale offset causes data loss on reload'() {
         given:
         def originalGroupBufferSize = Wal.ONE_GROUP_BUFFER_SIZE
         ConfForSlot.global = ConfForSlot.debugMode
@@ -1015,7 +1015,7 @@ class WalTest extends Specification {
         fileShortValue.delete()
     }
 
-    def 'test high groupIndex uses 64-bit file offset without 32-bit overflow'() {
+    def 'test high group index uses 64 bit file offset without 32 bit overflow'() {
         given:
         def file = new File(Consts.slotDir, 'test-raf-overflow.wal')
         def fileShortValue = new File(Consts.slotDir, 'test-raf-overflow-short.wal')
@@ -1064,7 +1064,7 @@ class WalTest extends Specification {
         fileShortValue.delete()
     }
 
-    def 'write paths keep delayToKeyBucketValues / delayToKeyBucketShortValues mutually exclusive (getV short-circuit invariant)'() {
+    def 'write paths keep delay to key bucket values delay to key bucket short values mutually exclusive get V short circuit invariant'() {
         given:
         def file = new File(Consts.slotDir, 'testWalOverlap-' + System.currentTimeMillis() + '.wal')
         def fileShortValue = new File(Consts.slotDir, 'testWalOverlap-' + System.currentTimeMillis() + '-short.wal')

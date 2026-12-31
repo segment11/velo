@@ -768,7 +768,7 @@ class WGroupTest extends Specification {
         rig?.stop()
     }
 
-    def 'test a per-slot listener is cancelled on its own worker'() {
+    def 'test a per slot listener is cancelled on its own worker'() {
         given:
         def rig = new TwoSlotWaitRig()
 
@@ -827,7 +827,7 @@ class WGroupTest extends Specification {
         rig?.stop()
     }
 
-    def 'test a second close after the wait settled is a no-op'() {
+    def 'test a second close after the wait settled is a no op'() {
         given:
         def rig = new TwoSlotWaitRig()
 

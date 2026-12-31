@@ -195,7 +195,7 @@ class ChunkTest extends Specification {
         oneSlot.metaChunkSegmentFlagSeq.cleanUp()
     }
 
-    def 'test truncateAll'() {
+    def 'test truncate all'() {
         given:
         def chunk = prepareOne(slot)
         def oneSlot = chunk.oneSlot

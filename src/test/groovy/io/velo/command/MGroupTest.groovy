@@ -42,7 +42,7 @@ class MGroupTest extends Specification {
     def _MGroup = new MGroup(null, null, null)
     final short slot = 0
 
-    def 'test parse slot - mget mset'() {
+    def 'test parse slot mget mset'() {
         given:
         def data5 = new byte[5][]
         data5[1] = 'a'.bytes
@@ -61,7 +61,7 @@ class MGroupTest extends Specification {
         'mxxx' | 0
     }
 
-    def 'test parse slot - edge cases'() {
+    def 'test parse slot edge cases'() {
         given:
         def data5 = new byte[5][]
         data5[1] = 'a'.bytes
@@ -94,7 +94,7 @@ class MGroupTest extends Specification {
         _MGroup.parseSlots('zzz', data5, slotNumber).size() == 0
     }
 
-    def 'test handle - format errors'() {
+    def 'test handle format errors'() {
         given:
         def mGroup = new MGroup(null, null, null)
         mGroup.from(BaseCommand.mockAGroup())
@@ -111,7 +111,7 @@ class MGroupTest extends Specification {
         'zzz'    | ErrorReply.UNKNOWN_COMMAND('zzz')
     }
 
-    def 'test handle - manage'() {
+    def 'test handle manage'() {
         given:
         def mGroup = new MGroup(null, null, null)
         mGroup.from(BaseCommand.mockAGroup())

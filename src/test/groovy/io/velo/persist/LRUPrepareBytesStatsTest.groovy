@@ -24,7 +24,7 @@ class LRUPrepareBytesStatsTest extends Specification {
         LRUPrepareBytesStats.list.size() == 1
     }
 
-    def 'test list is thread-safe CopyOnWriteArrayList and removeBySlot purges slot entries'() {
+    def 'test list is thread safe copy on write array list and remove by slot purges slot entries'() {
         given:
         LRUPrepareBytesStats.list.clear()
         LRUPrepareBytesStats.add(LRUPrepareBytesStats.Type.big_string, '2', 3, false)

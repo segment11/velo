@@ -238,7 +238,7 @@ class SliceTest extends Specification {
         emptySlice.readableBytes() == 100
     }
 
-    def 'test bounds overflow and read past writeIndex checks'() {
+    def 'test bounds overflow and read past write index checks'() {
         given:
         def data = [1, 2, 3, 4] as byte[]
 

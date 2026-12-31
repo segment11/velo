@@ -53,7 +53,7 @@ class IGroupTest extends Specification {
         'ixxx'         | 0
     }
 
-    def 'test parse slot - insufficient data'() {
+    def 'test parse slot insufficient data'() {
         given:
         def data1 = new byte[1][]
         int slotNumber = 128
@@ -62,7 +62,7 @@ class IGroupTest extends Specification {
         _IGroup.parseSlots('incrby', data1, slotNumber).size() == 0
     }
 
-    def 'test handle - format errors'() {
+    def 'test handle format errors'() {
         given:
         def iGroup = new IGroup(null, null, null)
         iGroup.from(BaseCommand.mockAGroup())
@@ -80,7 +80,7 @@ class IGroupTest extends Specification {
         'zzz'         | ErrorReply.UNKNOWN_COMMAND('zzz')
     }
 
-    def 'test handle - incrby incrbyfloat info'() {
+    def 'test handle incrby incrbyfloat info'() {
         given:
         def inMemoryGetSet = new InMemoryGetSet()
         def iGroup = new IGroup(null, null, null)

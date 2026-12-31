@@ -87,7 +87,7 @@ class PrimaryTaskRunnableTest extends Specification {
         callCount.get() > 1
     }
 
-    def 'test scheduler keeps running after the task callback throws an Error'() {
+    def 'test scheduler keeps running after the task callback throws an error'() {
         given:
         def callCount = new AtomicInteger()
         def primaryTaskRunnable = new PrimaryTaskRunnable((i) -> {

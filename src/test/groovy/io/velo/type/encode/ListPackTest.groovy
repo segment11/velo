@@ -38,7 +38,7 @@ class ListPackTest extends Specification {
         return buf.array()
     }
 
-    def 'test 12-bit string decode with length 300'() {
+    def 'test 12 bit string decode with length 300'() {
         given:
         def payload = 'A' * 300
         def listPackBytes = buildListPackWith12BitString(payload.getBytes())
@@ -58,7 +58,7 @@ class ListPackTest extends Specification {
         indices[0] == 0
     }
 
-    def 'test 12-bit string decode with length 64 (minimum for 12-bit)'() {
+    def 'test 12 bit string decode with length 64 minimum for 12 bit'() {
         given:
         def payloadBytes = new byte[64]
         Arrays.fill(payloadBytes, (byte) 'X')
@@ -77,7 +77,7 @@ class ListPackTest extends Specification {
         results[0] == payloadBytes
     }
 
-    def 'test 12-bit string decode with length 4095 (maximum)'() {
+    def 'test 12 bit string decode with length 4095 maximum'() {
         given:
         def payloadBytes = new byte[4095]
         Arrays.fill(payloadBytes, (byte) 'Z')
@@ -96,7 +96,7 @@ class ListPackTest extends Specification {
         results[0] == payloadBytes
     }
 
-    def 'test 6-bit string decode still works'() {
+    def 'test 6 bit string decode still works'() {
         given:
         def payload = 'hello'
         def payloadBytes = payload.getBytes()
@@ -127,7 +127,7 @@ class ListPackTest extends Specification {
         new String(results[0]) == 'hello'
     }
 
-    def 'test 12-bit string with multiple entries'() {
+    def 'test 12 bit string with multiple entries'() {
         given:
         def payload1 = 'B' * 100
         def payload2 = 'C' * 200
@@ -201,7 +201,7 @@ class ListPackTest extends Specification {
         results.size() == 100
     }
 
-    def 'test 0xFFFF count scans to the end marker'() {
+    def 'test 0x FFFF count scans to the end marker'() {
         given:
         // 0xFFFF means "count unknown, scan to the 0xFF end marker" (LP_HDR_NUMELE_UNKNOWN)
         def listPackBytes = buildListPackWithCount(0xFFFF, 65536)
@@ -215,7 +215,7 @@ class ListPackTest extends Specification {
         decoded == 65536
     }
 
-    def 'test 32-bit string negative length throws controlled error'() {
+    def 'test 32 bit string negative length throws controlled error'() {
         given:
         def totalBytes = 4 + 2 + 1 + 4 + 1
         def buf = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -234,7 +234,7 @@ class ListPackTest extends Specification {
         e.message.contains('Invalid listpack entry length')
     }
 
-    def 'test 32-bit string length beyond buffer throws before allocating'() {
+    def 'test 32 bit string length beyond buffer throws before allocating'() {
         given:
         def totalBytes = 4 + 2 + 1 + 4 + 1
         def buf = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -253,7 +253,7 @@ class ListPackTest extends Specification {
         e.message.contains('Invalid listpack entry length')
     }
 
-    def 'test 12-bit string length beyond buffer throws controlled error'() {
+    def 'test 12 bit string length beyond buffer throws controlled error'() {
         given:
         // claims a 4095-byte payload but only the end marker follows
         def totalBytes = 4 + 2 + 2 + 1
@@ -273,7 +273,7 @@ class ListPackTest extends Specification {
         e.message.contains('Invalid listpack entry length')
     }
 
-    def 'test 6-bit string length beyond buffer throws controlled error'() {
+    def 'test 6 bit string length beyond buffer throws controlled error'() {
         given:
         // claims a 63-byte payload but only the end marker follows
         def totalBytes = 4 + 2 + 1 + 1
@@ -292,7 +292,7 @@ class ListPackTest extends Specification {
         e.message.contains('Invalid listpack entry length')
     }
 
-    def 'test 32-bit string valid decode'() {
+    def 'test 32 bit string valid decode'() {
         given:
         def payload = 'D' * 100
         def payloadBytes = payload.getBytes()

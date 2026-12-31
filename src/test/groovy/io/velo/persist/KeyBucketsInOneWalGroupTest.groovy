@@ -198,7 +198,7 @@ class KeyBucketsInOneWalGroupTest extends Specification {
         Consts.slotDir.deleteDir()
     }
 
-    def 'test incoming expired short WalV is not persisted to key buckets'() {
+    def 'test incoming expired short wal V is not persisted to key buckets'() {
         given:
         ConfForSlot.global.confBucket.initialSplitNumber = 1
         final short slot = 0
@@ -275,7 +275,7 @@ class KeyBucketsInOneWalGroupTest extends Specification {
         Consts.slotDir.deleteDir()
     }
 
-    def 'test incoming expired PVM removes existing key-bucket entry and calls cleanup'() {
+    def 'test incoming expired PVM removes existing key bucket entry and calls cleanup'() {
         given:
         ConfForSlot.global.confBucket.initialSplitNumber = 1
         final short slot = 0

@@ -122,7 +122,7 @@ class BaseCommandTest extends Specification {
         ConfForGlobal.slotNumber = 1
     }
 
-    def 'test getAuthU returns registry default user not static singleton'() {
+    def 'test get auth U returns registry default user not static singleton'() {
         given:
         def aclUsers = AclUsers.instance
         aclUsers.initForTest()
@@ -140,7 +140,7 @@ class BaseCommandTest extends Specification {
         u.checkPassword('configured-password')
     }
 
-    def 'test getAuthU returns null when the default user is missing instead of a fully privileged fallback'() {
+    def 'test get auth U returns null when the default user is missing instead of a fully privileged fallback'() {
         given:
         def aclUsers = AclUsers.instance
         aclUsers.initForTest()
@@ -884,7 +884,7 @@ class BaseCommandTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test compressStats totalInputLength and rawCount tracked for big-string non-compression'() {
+    def 'test compress stats total input length and raw count tracked for big string non compression'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -927,7 +927,7 @@ class BaseCommandTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test compressStats totalInputLength not double counted for numeric set'() {
+    def 'test compress stats total input length not double counted for numeric set'() {
         given:
         def snowFlake = new SnowFlake(1, 1)
 
@@ -957,7 +957,7 @@ class BaseCommandTest extends Specification {
         afterTotalInputLength - beforeTotalInputLength == 2
     }
 
-    def 'test compressStats totalInputLength not double counted for non-numeric set'() {
+    def 'test compress stats total input length not double counted for non numeric set'() {
         given:
         def snowFlake = new SnowFlake(1, 1)
 
@@ -985,7 +985,7 @@ class BaseCommandTest extends Specification {
         afterTotalInputLength - beforeTotalInputLength == 5
     }
 
-    def 'test compressStats rawCount incremented when training is disabled'() {
+    def 'test compress stats raw count incremented when training is disabled'() {
         given:
         // Bug 3: stats should not be gated behind training flag
         ConfForGlobal.isOnDynTrainDictForCompression = false
@@ -1016,7 +1016,7 @@ class BaseCommandTest extends Specification {
         ConfForGlobal.isOnDynTrainDictForCompression = true
     }
 
-    def 'test compressStats compressedTotalLength not polluted by uncompressed values'() {
+    def 'test compress stats compressed total length not polluted by uncompressed values'() {
         given:
         def snowFlake = new SnowFlake(1, 1)
         def data3 = new byte[3][0]
@@ -1044,7 +1044,7 @@ class BaseCommandTest extends Specification {
         after == before
     }
 
-    def 'test compressStats rawCount not incremented for compressed values'() {
+    def 'test compress stats raw count not incremented for compressed values'() {
         given:
         def snowFlake = new SnowFlake(1, 1)
         // Must be >= TO_COMPRESS_USE_SELF_DICT_MIN_DATA_LENGTH (256) to use SELF_ZSTD_DICT
@@ -1073,7 +1073,7 @@ class BaseCommandTest extends Specification {
         c.compressStats.compressedCount() == 1
     }
 
-    def 'test regular Dict without initCtx fails with NPE'() {
+    def 'test regular dict without init ctx fails with NPE'() {
         given:
         // A regular Dict that never had initCtx() called — should fail loudly.
         // The owner is bound first so the failure is the missing ctx arrays, not the ownership check.
@@ -1093,7 +1093,7 @@ class BaseCommandTest extends Specification {
         ShardOwner.unbindForTest()
     }
 
-    def 'test SELF_ZSTD_DICT compressByteArray safe to call directly'() {
+    def 'test SELF_ZSTD_DICT compress byte array safe to call directly'() {
         given:
         // Bug 4: SELF_ZSTD_DICT has a 1-byte dummy dict; direct compress calls could fail.
         // After fix, direct calls should use plain Zstd (no dict).
@@ -1228,7 +1228,7 @@ class BaseCommandTest extends Specification {
         localPersist.cleanUp()
     }
 
-    def 'test dataToLine quotes spaces and special chars'() {
+    def 'test data to line quotes spaces and special chars'() {
         given:
         def data = new byte[4][0]
         data[0] = 'acl'.bytes
@@ -1266,7 +1266,7 @@ class BaseCommandTest extends Specification {
         line == 'acl setuser test ">my\\\\pass"'
     }
 
-    def 'test execute handles quoted strings via parseLine'() {
+    def 'test execute handles quoted strings via parse line'() {
         given:
         def data = new byte[2][0]
         data[0] = 'get'.bytes
@@ -1335,7 +1335,7 @@ class BaseCommandTest extends Specification {
         localPersist.cleanUp()
     }
 
-    def 'test runOnSocketReactor inline same-reactor and cross-reactor'() {
+    def 'test run on socket reactor inline same reactor and cross reactor'() {
         given:
         def inlineCmd = new SubCommand('ping', null, null)
         def callerThreadId = Thread.currentThread().threadId()

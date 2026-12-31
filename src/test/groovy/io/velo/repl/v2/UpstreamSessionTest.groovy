@@ -471,7 +471,7 @@ class UpstreamSessionTest extends Specification {
         }
     }
 
-    def 'test full snapshot to streaming lifecycle with dicts buckets WAL and 600KB big string'() {
+    def 'test full snapshot to streaming lifecycle with dicts buckets WAL and 600 KB big string'() {
         given:
         def dictMap = DictMap.getInstance()
         resetDictMapToDir(dictMap, tempDir.resolve('master-dict-full').toFile())
@@ -815,7 +815,7 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
-    def 'test fatal ERROR INCOMPATIBLE NOT_SERVING and serveSlot false close immediately without reconnect'() {
+    def 'test fatal ERROR INCOMPATIBLE NOT_SERVING and serve slot false close immediately without reconnect'() {
         given:
         def slaveSlot = createIsolatedSlot('fatal_slave')
         def checkpoint = new InMemoryCheckpointStore()
@@ -904,7 +904,7 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
-    def 'test ERROR RETRYABLE re-handshakes instead of closing the session'() {
+    def 'test ERROR RETRYABLE re handshakes instead of closing the session'() {
         given:
         def slaveSlot = createIsolatedSlot('retryable_slave')
         def checkpoint = new InMemoryCheckpointStore()
@@ -978,7 +978,7 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
-    def 'test a cancelled parked FETCH is RETRYABLE: idle eviction, an aborted failover and a slot release re-handshake, a completed demotion ends in NOT_SERVING'() {
+    def 'test a cancelled parked FETCH is RETRYABLE idle eviction an aborted failover and a slot release re handshake a completed demotion ends in NOT_SERVING'() {
         given: 'a real master slot (the production registry wiring) and one caught-up replica long-polling on it'
         LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
         def localPersist = LocalPersist.instance
@@ -1156,7 +1156,7 @@ class UpstreamSessionTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test prepareForSlaveRole closes the upstream so late frames from the old master can neither reopen reads nor re-enter a snapshot'() {
+    def 'test prepare for slave role closes the upstream so late frames from the old master can neither reopen reads nor re enter a snapshot'() {
         given: 'a slot that is a caught-up, readable slave of A through a fixture-driven upstream session installed like attachUpstream installs one'
         def slaveSlot = createIsolatedSlot('prepare_closes_upstream')
         def transport = new InMemoryTransport()
@@ -1230,7 +1230,7 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
-    def 'test big string IOException and incomplete chunk during FETCH_BATCH abort cleanly without advancing LSN'() {
+    def 'test big string ioexception and incomplete chunk during FETCH_BATCH abort cleanly without advancing LSN'() {
         given:
         def slaveSlot = createIsolatedSlot('big_err_slave')
         def failingStaging = new FailingBigStringStaging(slaveSlot.getBigStringFiles())
@@ -1340,7 +1340,7 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
-    def 'test dual-role migration relay Source to Target to Downstream 3-slot chain'() {
+    def 'test dual role migration relay source to target to downstream 3 slot chain'() {
         given:
         def sourceSlot = createIsolatedSlot('relay_source')
         def targetSlot = createIsolatedSlot('relay_target')
@@ -1610,7 +1610,7 @@ class UpstreamSessionTest extends Specification {
         }
     }
 
-    def 'test BYE_ACK closes session and default constructor generates non-zero sessionId'() {
+    def 'test BYE_ACK closes session and default constructor generates non zero session id'() {
         given:
         def slaveSlot = createIsolatedSlot('bye_ack_slave')
         def checkpoint = new InMemoryCheckpointStore()
@@ -1802,7 +1802,7 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
-    def 'test dual-role snapshot completion rebases relayBinlog and forces connected downstream to resync'() {
+    def 'test dual role snapshot completion rebases relay binlog and forces connected downstream to resync'() {
         given:
         def sourceSlot = createIsolatedSlot('rebase_source')
         def targetSlot = createIsolatedSlot('rebase_target')
@@ -1925,7 +1925,7 @@ class UpstreamSessionTest extends Specification {
         sourceSlot.cleanUp()
     }
 
-    def 'test an un-parked downstream session from before a rebase is not counted as caught up and its stale FETCH answers REPLID_MISMATCH'() {
+    def 'test an un parked downstream session from before a rebase is not counted as caught up and its stale FETCH answers REPLID_MISMATCH'() {
         given: 'Source <- Target (dual role, relayBinlog = its own slot binlog) <- Downstream; Target uses its REAL slot-owned registry'
         def sourceSlot = createIsolatedSlot('stale_session_source')
         def targetSlot = createIsolatedSlot('stale_session_target')
@@ -2046,7 +2046,7 @@ class UpstreamSessionTest extends Specification {
         [sourceSlot, targetSlot, downstreamSlot]*.cleanUp()
     }
 
-    def 'test mid-batch incomplete big-string chunk before BIG_STRING_REF aborts without writing slot or relayBinlog'() {
+    def 'test mid batch incomplete big string chunk before BIG_STRING_REF aborts without writing slot or relay binlog'() {
         given:
         def slaveSlot = createIsolatedSlot('mid_batch_big_slave')
         def relayBinlog = createBinlog('mid_batch_relay_binlog', 1024 * 1024L, 4, 3500L)
@@ -2111,7 +2111,7 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
-    def 'test multi-record partial apply failure mid-batch and clean idempotent replay'() {
+    def 'test multi record partial apply failure mid batch and clean idempotent replay'() {
         given:
         def slaveSlot = createIsolatedSlot('partial_replay_slave')
         def checkpoint = new InMemoryCheckpointStore()
@@ -2196,7 +2196,7 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
-    def 'test late frames ignored in INIT during backoff and without in-flight request plus stale reconnect timer and checkpoint save failure'() {
+    def 'test late frames ignored in INIT during backoff and without in flight request plus stale reconnect timer and checkpoint save failure'() {
         given:
         def slaveSlot = createIsolatedSlot('resilience_slave')
         def checkpoint = new InMemoryCheckpointStore()
@@ -2363,7 +2363,7 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
-    def 'test normal slave mirrors incoming stream to SeqBinlog backlog for PSYNC2 promotion and failover'() {
+    def 'test normal slave mirrors incoming stream to seq binlog backlog for PSYNC2 promotion and failover'() {
         given:
         def slaveSlot = createIsolatedSlot('psync2_backlog_slave')
         assert !slaveSlot.getDynConfig().isBinlogOn()
@@ -2437,7 +2437,7 @@ class UpstreamSessionTest extends Specification {
         slaveSlot.cleanUp()
     }
 
-    def 'test 3-node in-process PSYNC2 failover avoids full snapshot for both caught-up old master and lagging sibling replica'() {
+    def 'test 3 node in process PSYNC2 failover avoids full snapshot for both caught up old master and lagging sibling replica'() {
         given: 'Master A, Replica B (caught up to L2), and Lagging Replica C (caught up only to L1)'
         def slotA = createIsolatedSlot('psync2_3node_A')
         def slotB = createIsolatedSlot('psync2_3node_B')
@@ -2501,7 +2501,7 @@ class UpstreamSessionTest extends Specification {
         slotC.cleanUp()
     }
 
-    def 'test REPLID_MISMATCH preserves checkpoint on re-handshake so PSYNC2 shiftReplId resumes incrementally'() {
+    def 'test REPLID_MISMATCH preserves checkpoint on re handshake so PSYNC2 shift repl id resumes incrementally'() {
         given: 'a master and slave synced at (oldReplId, syncedLsn) with a parked FETCH'
         def masterSlot = createIsolatedSlot('bug102_3_master')
         def slaveSlot = createIsolatedSlot('bug102_3_slave')

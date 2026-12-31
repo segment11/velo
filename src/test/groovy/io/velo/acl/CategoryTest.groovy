@@ -39,7 +39,7 @@ class CategoryTest extends Specification {
         Category.isWriteCmd('set')
     }
 
-    def 'test every command registered as @write is classified as a write command'() {
+    def 'test every command registered as write is classified as a write command'() {
         when:
         // reference every group class to trigger static initialization
         new AGroup(null, null, null)
@@ -78,7 +78,7 @@ class CategoryTest extends Specification {
         missing.isEmpty()
     }
 
-    def 'test command categories match redis 7.2'() {
+    def 'test command categories match redis 7 2'() {
         when:
         def actual = (Category.getCategoryListByCmd(cmd) ?: []).collect { it.name() } as Set
 

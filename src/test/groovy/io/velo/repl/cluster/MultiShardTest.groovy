@@ -196,7 +196,7 @@ class MultiShardTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test reset persists zero epochs, saveMeta failure does not bump epoch, and concurrent reads are safe'() {
+    def 'test reset persists zero epochs save meta failure does not bump epoch and concurrent reads are safe'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance

@@ -48,7 +48,7 @@ class AGroupTest extends Specification {
         'axxx'   | 0
     }
 
-    def 'test parse slot - more cases'() {
+    def 'test parse slot more cases'() {
         given:
         int slotNumber = 128
         def data1 = new byte[1][]
@@ -654,7 +654,7 @@ class AGroupTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test dataToLine and execute roundtrip with space-containing password'() {
+    def 'test data to line and execute roundtrip with space containing password'() {
         given:
         def inMemoryGetSet = new InMemoryGetSet()
         def aGroup1 = new AGroup(null, null, null)
@@ -696,7 +696,7 @@ class AGroupTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test dataToLine and execute roundtrip with quote-containing password'() {
+    def 'test data to line and execute roundtrip with quote containing password'() {
         given:
         def inMemoryGetSet = new InMemoryGetSet()
         def aGroup1 = new AGroup(null, null, null)

@@ -363,7 +363,7 @@ class RDBParserTest extends Specification {
         (callback.result as RedisZSet).set.size() == 2
     }
 
-    def 'test readEntry rejects truncated or negative RDB lengths and parses zipmap with free byte'() {
+    def 'test read entry rejects truncated or negative RDB lengths and parses zipmap with free byte'() {
         given:
         def parser = new RDBParser()
         def callback = new RDBCallbackImpl()

@@ -44,7 +44,7 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test an aborted slave retarget rolls the prepared slot back to a slave of the old master, not to a writable master'() {
+    def 'test an aborted slave retarget rolls the prepared slot back to a slave of the old master not to a writable master'() {
         given: 'a real 2-slot node and the production slot role operations with a prepare failure armed on slot 1 for the retarget only'
         def localPersist = prepareTwoSlotNode()
         def failPrepareOnSlot1 = new AtomicBoolean(false)
@@ -370,7 +370,7 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
         cleanUpNode(localPersist)
     }
 
-    def 'test a real IOException in prepareSlotForSlave rolls back the failed slot and fences if rollback also fails'() {
+    def 'test a real ioexception in prepare slot for slave rolls back the failed slot and fences if rollback also fails'() {
         given: 'a real 2-slot node that is a slave of master A with slot 1 in dual-role migration state'
         def localPersist = prepareTwoSlotNode()
         def ops = new LocalPersistSlotRoleOperations(localPersist)
@@ -463,7 +463,7 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
         cleanUpNode(localPersist)
     }
 
-    def 'test a real first-write failure during MASTER to SLAVE demotion leaves clean master state'() {
+    def 'test a real first write failure during MASTER to SLAVE demotion leaves clean master state'() {
         given: 'a real 2-slot master node (binlog on) whose slot 1 dyn-config cannot be persisted'
         def localPersist = prepareTwoSlotNode()
         for (short s : [slot0, slot1] as short[]) {
@@ -550,7 +550,7 @@ class LocalPersistSlotRoleOperationsTest extends Specification {
         cleanUpNode(localPersist)
     }
 
-    def 'test commitSlotAsMaster preserves replica SeqBinlog files and records PSYNC2 replId2 and secondReplOffset'() {
+    def 'test commit slot as master preserves replica seq binlog files and records PSYNC2 repl id2 and second repl offset'() {
         given: 'a 2-slot node whose slot 0 has mirrored records under old master replId=5555'
         def localPersist = prepareTwoSlotNode()
         def ops = new LocalPersistSlotRoleOperations(localPersist)

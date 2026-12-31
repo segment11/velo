@@ -29,7 +29,7 @@ class BigStringStagingTest extends Specification {
         return bytes
     }
 
-    def 'test reassemble 600KB payload across 3 chunks atomically commits on final chunk'() {
+    def 'test reassemble 600 KB payload across 3 chunks atomically commits on final chunk'() {
         given:
         def bigStringFiles = newBigStringFiles()
         def staging = new BigStringStaging(bigStringFiles)
@@ -171,7 +171,7 @@ class BigStringStagingTest extends Specification {
         bigStringFiles.getWriteByteLengthTotal() == (long) (oldBytes.length + newBytes.length)
     }
 
-    def 'test invalid offsets mismatches and oversized chunks throw IOException and clean up tmp'() {
+    def 'test invalid offsets mismatches and oversized chunks throw ioexception and clean up tmp'() {
         given:
         def bigStringFiles = newBigStringFiles()
         def staging = new BigStringStaging(bigStringFiles)
@@ -278,7 +278,7 @@ class BigStringStagingTest extends Specification {
         !tmpFile.exists()
     }
 
-    def 'test abandoned in-flight tmp is cleaned up when new offset zero starts'() {
+    def 'test abandoned in flight tmp is cleaned up when new offset zero starts'() {
         given:
         def bigStringFiles = newBigStringFiles()
         def staging = new BigStringStaging(bigStringFiles)
@@ -308,7 +308,7 @@ class BigStringStagingTest extends Specification {
         bigStringFiles.getBigStringBytes(2L, 4, 20L) == payload2
     }
 
-    def 'test commit and open failures throw IOException loudly and delete tmp'() {
+    def 'test commit and open failures throw ioexception loudly and delete tmp'() {
         given:
         def bigStringFiles = newBigStringFiles('slot-fail')
         def staging = new BigStringStaging(bigStringFiles)
@@ -383,7 +383,7 @@ class BigStringStagingTest extends Specification {
         }
     }
 
-    def 'test purgeAll and cleanUp delete active and leftover tmp files while keeping committed files'() {
+    def 'test purge all and clean up delete active and leftover tmp files while keeping committed files'() {
         given:
         def bigStringFiles = newBigStringFiles()
         def staging = new BigStringStaging(bigStringFiles)
@@ -484,7 +484,7 @@ class BigStringStagingTest extends Specification {
         }
     }
 
-    def 'test BigStringFiles reopen ignores leftover tmp files'() {
+    def 'test big string files reopen ignores leftover tmp files'() {
         given:
         def slotDir = tempDir.resolve('slot-reopen').toFile()
         slotDir.mkdirs()

@@ -372,7 +372,7 @@ class ConfForSlotTest extends Specification {
         ConfForGlobal.estimateKeyNumber = oldEstimateKeyNumber
     }
 
-    def 'test conf repl checkIfValid rejects invalid values'() {
+    def 'test conf repl check if valid rejects invalid values'() {
         given:
         def repl = ConfForSlot.c1m.confRepl
         def savedFileMaxLength = repl.binlogOneFileMaxLength

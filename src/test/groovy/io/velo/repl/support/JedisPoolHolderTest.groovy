@@ -37,7 +37,7 @@ class JedisPoolHolderTest extends Specification {
         JedisPoolHolder.instance.cleanUp()
     }
 
-    def 'test cleanUp is synchronized, isolates close exceptions, and handles concurrent access safely'() {
+    def 'test clean up is synchronized isolates close exceptions and handles concurrent access safely'() {
         expect:
         Modifier.isSynchronized(JedisPoolHolder.getDeclaredMethod('cleanUp').modifiers)
 

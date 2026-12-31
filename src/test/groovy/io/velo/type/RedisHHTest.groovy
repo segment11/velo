@@ -318,7 +318,7 @@ class RedisHHTest extends Specification {
         rh2.get(new String(keyBytes)) == bytes
     }
 
-    def 'test encode throws when size exceeds Short.MAX_VALUE'() {
+    def 'test encode throws when size exceeds short MAX_VALUE'() {
         given:
         def rh = new RedisHH()
         rh.put('a', 'b'.bytes)
@@ -335,7 +335,7 @@ class RedisHHTest extends Specification {
         e.message.contains('exceeds Short.MAX_VALUE')
     }
 
-    def 'isEmpty'() {
+    def 'is empty'() {
         given:
         def rh = new RedisHH()
 
@@ -358,7 +358,7 @@ class RedisHHTest extends Specification {
         rh.size() == 0
     }
 
-    def 'decode an empty field name, an empty value and a corrupt length'() {
+    def 'decode an empty field name an empty value and a corrupt length'() {
         given:
         def rh = new RedisHH()
         rh.put('', 'value'.bytes)

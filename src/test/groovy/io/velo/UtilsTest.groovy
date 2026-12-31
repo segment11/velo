@@ -35,7 +35,7 @@ class UtilsTest extends Specification {
         n == 16
     }
 
-    def 'test writeAtomically creates parents, replaces target, and leaves no tmp file'() {
+    def 'test write atomically creates parents replaces target and leaves no tmp file'() {
         given:
         def baseDir = Files.createTempDirectory('velo-utils-atomic').toFile()
         def targetFile = new File(new File(baseDir, 'nested/sub'), 'meta.json')

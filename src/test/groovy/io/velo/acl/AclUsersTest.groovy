@@ -131,7 +131,7 @@ class AclUsersTest extends Specification {
         eventloop.breakEventloop()
     }
 
-    def 'test upInsert does not double-apply callback on current thread inner'() {
+    def 'test up insert does not double apply callback on current thread inner'() {
         given:
         def aclUsers = AclUsers.instance
         aclUsers.initForTest()
@@ -156,7 +156,7 @@ class AclUsersTest extends Specification {
         aclUsers.initForTest()
     }
 
-    def 'test replaceUsers does not double-apply on current thread inner'() {
+    def 'test replace users does not double apply on current thread inner'() {
         given:
         def aclUsers = AclUsers.instance
         aclUsers.initForTest()
@@ -181,7 +181,7 @@ class AclUsersTest extends Specification {
         aclUsers.initForTest()
     }
 
-    def 'test write methods route through eventloop for non-owner thread'() {
+    def 'test write methods route through eventloop for non owner thread'() {
         given:
         def aclUsers = AclUsers.instance
 
@@ -247,7 +247,7 @@ class AclUsersTest extends Specification {
         eventloop2.breakEventloop()
     }
 
-    def 'test non-owner replaceUsers routes through eventloop'() {
+    def 'test non owner replace users routes through eventloop'() {
         given:
         def aclUsers = AclUsers.instance
 
@@ -303,7 +303,7 @@ class AclUsersTest extends Specification {
         eventloop2.breakEventloop()
     }
 
-    def 'test upInsert before init does not NPE and state preserved after init'() {
+    def 'test up insert before init does not NPE and state preserved after init'() {
         given:
         def aclUsers = AclUsers.instance
         aclUsers.resetForTest()
@@ -323,7 +323,7 @@ class AclUsersTest extends Specification {
         defaultUser.checkPassword('pre-init-password')
     }
 
-    def 'test upInsert before initBySlotWorkerEventloopArray preserves state'() {
+    def 'test up insert before init by slot worker eventloop array preserves state'() {
         given:
         def aclUsers = AclUsers.instance
         aclUsers.resetForTest()
@@ -496,7 +496,7 @@ class AclUsersTest extends Specification {
         AclUsers.resetAclLogs()
     }
 
-    def 'test acl log getAclLogs returns empty when no logs'() {
+    def 'test acl log get acl logs returns empty when no logs'() {
         given:
         def aclUsers = AclUsers.instance
         aclUsers.initForTest()
@@ -507,7 +507,7 @@ class AclUsersTest extends Specification {
         AclUsers.getAclLogs(0).length == 0
     }
 
-    def 'test snapshot published after mutation and readable from non-owner thread'() {
+    def 'test snapshot published after mutation and readable from non owner thread'() {
         given:
         def aclUsers = AclUsers.instance
         aclUsers.initForTest()
@@ -584,7 +584,7 @@ class AclUsersTest extends Specification {
         aclUsers.initForTest()
     }
 
-    def 'test getUList returns independent copies'() {
+    def 'test get ulist returns independent copies'() {
         given:
         def aclUsers = AclUsers.instance
         aclUsers.initForTest()
@@ -604,7 +604,7 @@ class AclUsersTest extends Specification {
         aclUsers.initForTest()
     }
 
-    def 'test getAclLogs handles non-positive count and ring buffer wrap cleanly'() {
+    def 'test get acl logs handles non positive count and ring buffer wrap cleanly'() {
         given:
         AclUsers.resetAclLogs()
 

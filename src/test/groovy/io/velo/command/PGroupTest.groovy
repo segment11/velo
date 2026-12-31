@@ -86,7 +86,7 @@ class PGroupTest extends Specification {
 
     final short slot = 0
 
-    def 'test parse slot - single key'() {
+    def 'test parse slot single key'() {
         given:
         def data2 = new byte[2][]
         data2[1] = 'a'.bytes
@@ -107,7 +107,7 @@ class PGroupTest extends Specification {
         _PGroup.parseSlots('pxxx', data2, slotNumber).size() == 0
     }
 
-    def 'test parse slot - edge cases'() {
+    def 'test parse slot edge cases'() {
         given:
         def data2 = new byte[2][]
         data2[1] = 'a'.bytes
@@ -134,7 +134,7 @@ class PGroupTest extends Specification {
         _PGroup.parseSlots('psetex', data2, slotNumber).size() == 0
     }
 
-    def 'test handle - format errors'() {
+    def 'test handle format errors'() {
         given:
         def pGroup = new PGroup(null, null, null)
         pGroup.from(BaseCommand.mockAGroup())
@@ -154,7 +154,7 @@ class PGroupTest extends Specification {
         'pxxx'   | ErrorReply.UNKNOWN_COMMAND('pxxx')
     }
 
-    def 'test handle - functional'() {
+    def 'test handle functional'() {
         given:
         final short slot = 0
 
@@ -674,7 +674,7 @@ class PGroupTest extends Specification {
         eventloopSrc?.breakEventloop()
     }
 
-    def 'test pfmerge destkey-only'() {
+    def 'test pfmerge destkey only'() {
         given:
         def inMemoryGetSet = new InMemoryGetSet()
 

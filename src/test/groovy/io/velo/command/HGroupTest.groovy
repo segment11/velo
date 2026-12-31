@@ -97,7 +97,7 @@ httl
         }
     }
 
-    def 'test handle - format errors'() {
+    def 'test handle format errors'() {
         given:
         def hGroup = new HGroup(null, null, null)
         hGroup.from(BaseCommand.mockAGroup())
@@ -109,7 +109,7 @@ httl
         cmd << cmdLines
     }
 
-    def 'test handle - hello and zzz'() {
+    def 'test handle hello and zzz'() {
         given:
         def hGroup = new HGroup(null, null, null)
         hGroup.from(BaseCommand.mockAGroup())
@@ -3625,7 +3625,7 @@ httl
         (hGroup.execute('hget hashExpired field') as BulkReply).asString() == '3'
     }
 
-    def 'test hincrby on non-numeric value does not clear cached ttl'() {
+    def 'test hincrby on non numeric value does not clear cached ttl'() {
         given:
         def inMemoryGetSet = new InMemoryGetSet()
         def hGroup = new HGroup(null, null, null)

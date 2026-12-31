@@ -243,7 +243,7 @@ class ChunkWalGroupRebuildTest extends Specification {
         Consts.slotDir.deleteDir()
     }
 
-    def 'chunk persist rolls back batch-path segment flags when key bucket update fails'() {
+    def 'chunk persist rolls back batch path segment flags when key bucket update fails'() {
         given:
         ConfForSlot.global.confBucket.initialSplitNumber = 1
         def keyLoader = new FailingKeyLoader(slot)

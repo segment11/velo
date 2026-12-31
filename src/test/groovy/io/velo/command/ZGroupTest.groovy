@@ -243,7 +243,7 @@ zunionstore
         sZintercardList.size() == 0
     }
 
-    def 'test handle - format errors'() {
+    def 'test handle format errors'() {
         given:
         def zGroup = new ZGroup(null, null, null)
         zGroup.from(BaseCommand.mockAGroup())
@@ -2133,7 +2133,7 @@ zunionstore
         return future.get(5, TimeUnit.SECONDS)
     }
 
-    def 'test lex bounds preserve case and reject empty args, weights rejects unknown options, and zmpop awaits save'() {
+    def 'test lex bounds preserve case and reject empty args weights rejects unknown options and zmpop awaits save'() {
         given:
         def inMemoryGetSet = new InMemoryGetSet()
         def zGroup = new ZGroup(null, null, null)

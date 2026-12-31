@@ -11,7 +11,7 @@ import spock.lang.Specification
 import io.velo.Utils
 
 class RefreshLoaderTest extends Specification {
-    def 'concurrent getScriptText does not throw ConcurrentModificationException'() {
+    def 'concurrent get script text does not throw concurrent modification exception'() {
         when:
         def errors = Collections.synchronizedList(new ArrayList<Throwable>())
         def done = new CountDownLatch(4)
@@ -60,7 +60,7 @@ class RefreshLoaderTest extends Specification {
         1 == 1
     }
 
-    def 'concurrent first-load and reload of getScriptText never returns null or mismatched content'() {
+    def 'concurrent first load and reload of get script text never returns null or mismatched content'() {
         given:
         def relDir = '/build/tmp/refresh-loader-race-' + System.nanoTime()
         def dir = new File(Utils.projectPath(relDir))

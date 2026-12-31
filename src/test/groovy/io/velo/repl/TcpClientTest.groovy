@@ -166,7 +166,7 @@ class TcpClientTest extends Specification {
         tempDir?.deleteDir()
     }
 
-    def 'test connect failure invokes onDisconnected callback'() {
+    def 'test connect failure invokes on disconnected callback'() {
         given:
         short slot = 0
         def eventloop = Eventloop.builder()
@@ -204,7 +204,7 @@ class TcpClientTest extends Specification {
         eventloop.breakEventloop()
     }
 
-    def 'test caller initiated close and reconnect do not invoke onDisconnected'() {
+    def 'test caller initiated close and reconnect do not invoke on disconnected'() {
         given:
         short slot = 0
         long sessionId = 202L

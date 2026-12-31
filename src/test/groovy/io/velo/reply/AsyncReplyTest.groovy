@@ -19,7 +19,7 @@ import io.velo.MultiWorkerServer
 import io.velo.decode.Request
 
 class AsyncReplyTest extends Specification {
-    def 'test cross-reactor completion settles on consumer reactor thread'() {
+    def 'test cross reactor completion settles on consumer reactor thread'() {
         given:
         def netLoop = Eventloop.builder().withThreadName('test-net-worker').build()
         def slotLoop = Eventloop.builder().withThreadName('test-slot-worker').build()
@@ -79,7 +79,7 @@ class AsyncReplyTest extends Specification {
         slotThread.join(5_000)
     }
 
-    def 'test cross-reactor exception settles on consumer reactor thread via transferAsyncReply'() {
+    def 'test cross reactor exception settles on consumer reactor thread via transfer async reply'() {
         given:
         def netLoop = Eventloop.builder().withThreadName('test-net-worker-ex').build()
         def slotLoop = Eventloop.builder().withThreadName('test-slot-worker-ex').build()
@@ -144,7 +144,7 @@ class AsyncReplyTest extends Specification {
         slotThread.join(5_000)
     }
 
-    def 'test already completed result exception same-reactor and non-reactor paths'() {
+    def 'test already completed result exception same reactor and non reactor paths'() {
         given:
         def doneReply = new AsyncReply()
         doneReply.complete(OKReply.INSTANCE)
@@ -175,7 +175,7 @@ class AsyncReplyTest extends Specification {
         pendingReply.getFuture().isDone()
     }
 
-    def 'test same-reactor completion runs inline on reactor thread'() {
+    def 'test same reactor completion runs inline on reactor thread'() {
         given:
         def loop = Eventloop.builder().withThreadName('test-same-reactor').build()
         loop.keepAlive(true)
@@ -302,7 +302,7 @@ class AsyncReplyTest extends Specification {
         thrown(NullPointerException)
     }
 
-    def 'test completeExceptionally unwraps Exception and non-Exception Throwable'() {
+    def 'test complete exceptionally unwraps exception and non exception throwable'() {
         given:
         def exReply = new AsyncReply()
         def ex = new IllegalStateException('checked or runtime ex')
@@ -355,7 +355,7 @@ class AsyncReplyTest extends Specification {
         pendingCallbackErr.cause === pendingErr
     }
 
-    def 'test pipeTo for completed failed pending result and pending exception'() {
+    def 'test pipe to for completed failed pending result and pending exception'() {
         given:
         def completedReply = new AsyncReply(CompletableFuture.<Reply> completedFuture(OKReply.INSTANCE))
         def failedEx = new IllegalArgumentException('already failed')
@@ -406,7 +406,7 @@ class AsyncReplyTest extends Specification {
         thrown(NullPointerException)
     }
 
-    def 'test completeExceptionally null check'() {
+    def 'test complete exceptionally null check'() {
         given:
         def asyncReply = new AsyncReply()
 
@@ -418,7 +418,7 @@ class AsyncReplyTest extends Specification {
         npe.message == 'ex'
     }
 
-    def 'test pipeTo does not swallow or double-invoke when callback throws CompletionException'() {
+    def 'test pipe to does not swallow or double invoke when callback throws completion exception'() {
         given:
         def completedReply = new AsyncReply(CompletableFuture.<Reply> completedFuture(OKReply.INSTANCE))
         def invocations = new AtomicInteger(0)
@@ -436,7 +436,7 @@ class AsyncReplyTest extends Specification {
         invocations.get() == 1
     }
 
-    def 'test cancelled future handled consistently by pipeTo and toPromiseOnCurrentReactor'() {
+    def 'test cancelled future handled consistently by pipe to and to promise on current reactor'() {
         given:
         def alreadyCancelledCf = new CompletableFuture<Reply>()
         alreadyCancelledCf.cancel(false)
@@ -516,7 +516,7 @@ class AsyncReplyTest extends Specification {
         }
     }
 
-    def 'test CommandResult supertype hierarchy'() {
+    def 'test command result supertype hierarchy'() {
         given:
         def asyncReply = new AsyncReply()
         asyncReply.complete(OKReply.INSTANCE)

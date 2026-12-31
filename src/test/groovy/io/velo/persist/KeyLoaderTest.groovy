@@ -569,7 +569,7 @@ class KeyLoaderTest extends Specification {
         keyLoader.cleanUp()
     }
 
-    def 'test scan cursor counts post-scan-start entries'() {
+    def 'test scan cursor counts post scan start entries'() {
         given:
         ConfForSlot.global.confBucket.initialSplitNumber = (byte) 1
 
@@ -760,7 +760,7 @@ class KeyLoaderTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test decodeShortStringListFromBuf throws on oversized key length'() {
+    def 'test decode short string list from buf throws on oversized key length'() {
         given:
         def slice = new Slice(256)
         // write a record with valid outer length but oversized keyLength
@@ -790,7 +790,7 @@ class KeyLoaderTest extends Specification {
         e.message.contains('key length')
     }
 
-    def 'test decodeShortStringListFromBuf throws on oversized value length'() {
+    def 'test decode short string list from buf throws on oversized value length'() {
         given:
         def slice = new Slice(256)
         def keyLength = 5
@@ -901,7 +901,7 @@ class KeyLoaderTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test key bucket read recovers from crash window data-new metadata-old'() {
+    def 'test key bucket read recovers from crash window data new metadata old'() {
         given:
         // Crash window #1: key bucket bytes were written with the new split number
         // (encodeAfterPutBatch encodes the bucket with splitNumberTmp[i] which is the new
@@ -972,7 +972,7 @@ class KeyLoaderTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test key bucket read handles crash window data-old metadata-new and downgrades to match data'() {
+    def 'test key bucket read handles crash window data old metadata new and downgrades to match data'() {
         given:
         // Crash window #2: metadata file was updated to a higher split number, but the
         // corresponding data files were never written (or were written with the old split

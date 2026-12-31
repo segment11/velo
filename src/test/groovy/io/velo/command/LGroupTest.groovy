@@ -55,7 +55,7 @@ class LGroupTest extends Specification {
     final short slot = 0
     def _LGroup = new LGroup(null, null, null)
 
-    def 'test parse slot - single key'() {
+    def 'test parse slot single key'() {
         given:
         def data2 = new byte[2][]
         data2[1] = 'a'.bytes
@@ -80,7 +80,7 @@ class LGroupTest extends Specification {
         'lxxx'    | 0
     }
 
-    def 'test parse slot - multi key and edge cases'() {
+    def 'test parse slot multi key and edge cases'() {
         given:
         int slotNumber = 128
         def data1 = new byte[1][]
@@ -101,7 +101,7 @@ class LGroupTest extends Specification {
         _LGroup.parseSlots('lmove', data7, slotNumber).size() == 0
     }
 
-    def 'test handle - format errors'() {
+    def 'test handle format errors'() {
         given:
         def lGroup = new LGroup(null, null, null)
         lGroup.from(BaseCommand.mockAGroup())
@@ -127,7 +127,7 @@ class LGroupTest extends Specification {
         'zzz'      | ErrorReply.UNKNOWN_COMMAND('zzz')
     }
 
-    def 'test handle - lastsave'() {
+    def 'test handle lastsave'() {
         given:
         def lGroup = new LGroup(null, null, null)
         lGroup.from(BaseCommand.mockAGroup())

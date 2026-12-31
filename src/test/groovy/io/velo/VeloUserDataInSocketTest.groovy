@@ -94,7 +94,7 @@ class VeloUserDataInSocketTest extends Specification {
         tempDir.deleteDir()
     }
 
-    def 'test cross-thread mutable fields are volatile and connectedTimeMillis is final'() {
+    def 'test cross thread mutable fields are volatile and connected time millis is final'() {
         expect:
         Modifier.isFinal(VeloUserDataInSocket.getDeclaredField('connectedTimeMillis').modifiers)
         [
@@ -127,7 +127,7 @@ class VeloUserDataInSocketTest extends Specification {
         VeloUserDataInSocket.getDeclaredField('lastLsnBySlot').getType() == java.util.concurrent.ConcurrentHashMap
     }
 
-    def 'test recordLastLsn binds replId and replaces on rebase'() {
+    def 'test record last lsn binds repl id and replaces on rebase'() {
         given:
         def ud = new VeloUserDataInSocket()
         short slot0 = 0
@@ -149,7 +149,7 @@ class VeloUserDataInSocketTest extends Specification {
         ud.getLastSlotLsnBySlot() == [(slot0): new VeloUserDataInSocket.SlotLsn(202L, 40L)]
     }
 
-    def 'test dropLastLsnBySlot drops only the given slots'() {
+    def 'test drop last lsn by slot drops only the given slots'() {
         given: 'writes on three slots'
         def ud = new VeloUserDataInSocket()
         short slot0 = 0

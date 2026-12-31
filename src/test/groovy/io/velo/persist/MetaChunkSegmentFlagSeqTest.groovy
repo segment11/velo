@@ -385,7 +385,7 @@ class MetaChunkSegmentFlagSeqTest extends Specification {
         ConfForSlot.global = ConfForSlot.c1m
     }
 
-    def 'test truncate check uses per-FD bitset index for fd index > 0'() {
+    def 'test truncate check uses per FD bitset index for fd index 0'() {
         given:
         final File slotDirTmp = new File(Consts.persistDir, 'test-slot-tmp')
         slotDirTmp.mkdirs()
@@ -450,7 +450,7 @@ class MetaChunkSegmentFlagSeqTest extends Specification {
         ConfForSlot.global = ConfForSlot.c1m
     }
 
-    def 'test commitMergedRange handles split case'() {
+    def 'test commit merged range handles split case'() {
         given:
         final File slotDirTmp = new File(Consts.persistDir, 'test-slot-tmp')
         slotDirTmp.mkdirs()
@@ -502,7 +502,7 @@ class MetaChunkSegmentFlagSeqTest extends Specification {
         ConfForSlot.global = ConfForSlot.c1m
     }
 
-    def 'test findThoseNeedToMerge returns marker array index for O(1) commitMergedRange'() {
+    def 'test find those need to merge returns marker array index for O 1 commit merged range'() {
         given:
         final File slotDirTmp = new File(Consts.persistDir, 'test-slot-tmp')
         slotDirTmp.mkdirs()
@@ -627,7 +627,7 @@ class MetaChunkSegmentFlagSeqTest extends Specification {
         ConfForSlot.global = ConfForSlot.c1m
     }
 
-    def 'test setSegmentMergeFlagBatch sets isOverHalfSegmentNumberForFirstReuseLoop when batch crosses boundary'() {
+    def 'test set segment merge flag batch sets is over half segment number for first reuse loop when batch crosses boundary'() {
         given:
         final File slotDirTmp = new File(Consts.persistDir, 'test-slot-tmp')
         slotDirTmp.mkdirs()
@@ -674,7 +674,7 @@ class MetaChunkSegmentFlagSeqTest extends Specification {
         ConfForSlot.global = originalGlobal
     }
 
-    def 'test reloadMarkPersistedSegmentIndex preserves adjacent WAL groups without dropping boundary segment'() {
+    def 'test reload mark persisted segment index preserves adjacent WAL groups without dropping boundary segment'() {
         given:
         final File slotDirTmp = new File(Consts.persistDir, 'test-slot-reload-adjacent')
         slotDirTmp.deleteDir()

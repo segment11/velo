@@ -90,7 +90,7 @@ class ConfForGlobalTest extends Specification {
         ConfForGlobal.sentinelReplicaPriority == 100
     }
 
-    def 'test checkIfValid for sentinel config'() {
+    def 'test check if valid for sentinel config'() {
         given:
         // 'test all' may have left keyAnalysisNumberPercent = 101 dirty; reset for valid baseline.
         def savedPercent = ConfForGlobal.keyAnalysisNumberPercent
@@ -130,7 +130,7 @@ class ConfForGlobalTest extends Specification {
         ConfForGlobal.sentinelReplicaPriority = savedPriority
     }
 
-    def 'test announcedHostPort'() {
+    def 'test announced host port'() {
         given:
         def savedListen = ConfForGlobal.netListenAddress
         def savedIp = ConfForGlobal.replicaAnnounceIp
@@ -232,7 +232,7 @@ class ConfForGlobalTest extends Specification {
         ConfForGlobal.replicaAnnouncePort = savedPort
     }
 
-    def 'test announcedHostPortString'() {
+    def 'test announced host port string'() {
         given:
         def savedListen = ConfForGlobal.netListenAddress
         def savedIp = ConfForGlobal.replicaAnnounceIp

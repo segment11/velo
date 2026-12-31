@@ -10,7 +10,7 @@ import spock.lang.Unroll
 class ReplPayloadsTest extends Specification {
 
     @Unroll
-    def 'test ReplMessageType code and lookup for #type'() {
+    def 'test repl message type code and lookup for type'() {
         expect:
         type.code == expectedCode
         ReplMessageType.fromCode(expectedCode) == type
@@ -28,7 +28,7 @@ class ReplPayloadsTest extends Specification {
         ReplMessageType.ERROR         | (byte) 9
     }
 
-    def 'test ReplMessageType rejects unknown codes'() {
+    def 'test repl message type rejects unknown codes'() {
         when:
         ReplMessageType.fromCode(badCode)
 
@@ -40,7 +40,7 @@ class ReplPayloadsTest extends Specification {
     }
 
     @Unroll
-    def 'test ReplErrorCode code and lookup for #errorCode'() {
+    def 'test repl error code code and lookup for error code'() {
         expect:
         errorCode.code == expectedCode
         ReplErrorCode.fromCode(expectedCode) == errorCode
@@ -55,7 +55,7 @@ class ReplPayloadsTest extends Specification {
         ReplErrorCode.RETRYABLE       | (byte) 6
     }
 
-    def 'test ReplErrorCode rejects unknown codes'() {
+    def 'test repl error code rejects unknown codes'() {
         when:
         ReplErrorCode.fromCode(badCode)
 
@@ -66,7 +66,7 @@ class ReplPayloadsTest extends Specification {
         badCode << [(byte) 0, (byte) -1, (byte) 7, (byte) 99]
     }
 
-    def 'test HiMode lookup and unknown code rejection'() {
+    def 'test hi mode lookup and unknown code rejection'() {
         expect:
         ReplPayloads.HiMode.INCREMENTAL.code == (byte) 1
         ReplPayloads.HiMode.FULL_SNAPSHOT.code == (byte) 2
@@ -80,7 +80,7 @@ class ReplPayloadsTest extends Specification {
         thrown(IllegalArgumentException)
     }
 
-    def 'test HelloPayload round-trip including utf8 and ReplContent encoding'() {
+    def 'test hello payload round trip including utf8 and repl content encoding'() {
         given:
         // Covers ASCII, 2-byte UTF-8, 3-byte UTF-8, 4-byte surrogate pair, unpaired high surrogate mid-string, and trailing lone surrogate
         def addr = '10.0.0.1:7379-\u00e9-\u4e2d-\uD83D\uDE80-\uD800x-\uD800'
@@ -110,7 +110,7 @@ class ReplPayloadsTest extends Specification {
         decodedEmpty == emptyHello
     }
 
-    def 'test HelloPayload validation and corrupt decode rejection'() {
+    def 'test hello payload validation and corrupt decode rejection'() {
         when:
         new ReplPayloads.HelloPayload((short) 0, 16, '127.0.0.1:7379', 1L, 0L)
         then:
@@ -168,7 +168,7 @@ class ReplPayloadsTest extends Specification {
     }
 
     @Unroll
-    def 'test HiPayload round-trip for mode=#mode readonly=#readonly serve=#serve'() {
+    def 'test hi payload round trip for mode mode readonly readonly serve serve'() {
         given:
         def payload = new ReplPayloads.HiPayload(mode, -42L, 100L, 500L, readonly, serve)
 
@@ -186,7 +186,7 @@ class ReplPayloadsTest extends Specification {
         ReplPayloads.HiMode.FULL_SNAPSHOT | true     | false
     }
 
-    def 'test HiPayload validation and corrupt decode rejection'() {
+    def 'test hi payload validation and corrupt decode rejection'() {
         when:
         new ReplPayloads.HiPayload(null, 1L, 0L, 0L, false, true)
         then:
@@ -240,7 +240,7 @@ class ReplPayloadsTest extends Specification {
         thrown(IllegalArgumentException)
     }
 
-    def 'test SnapshotNextPayload round-trip and validation'() {
+    def 'test snapshot next payload round trip and validation'() {
         given:
         def payload = new ReplPayloads.SnapshotNextPayload(4 * 1024 * 1024)
 
@@ -279,7 +279,7 @@ class ReplPayloadsTest extends Specification {
         thrown(IllegalArgumentException)
     }
 
-    def 'test SnapshotDataPayload round-trip with SnapshotBatch bytes and validation'() {
+    def 'test snapshot data payload round trip with snapshot batch bytes and validation'() {
         given:
         def batch = new SnapshotItem.SnapshotBatch(true, [
                 new SnapshotItem.DictItem('user:', 7, [1, 2, 3] as byte[]),
@@ -334,7 +334,7 @@ class ReplPayloadsTest extends Specification {
         thrown(IllegalArgumentException)
     }
 
-    def 'test FetchPayload round-trip and validation'() {
+    def 'test fetch payload round trip and validation'() {
         given:
         def payload = new ReplPayloads.FetchPayload(4096L, 2 * 1024 * 1024, 5000)
 
@@ -383,7 +383,7 @@ class ReplPayloadsTest extends Specification {
         thrown(IllegalArgumentException)
     }
 
-    def 'test FetchBatchPayload round-trip and validation'() {
+    def 'test fetch batch payload round trip and validation'() {
         given:
         def recordBytes = [10, 20, 30, 40] as byte[]
         def payload = new ReplPayloads.FetchBatchPayload(777L, 1000L, 800L, true, false, recordBytes)
@@ -448,7 +448,7 @@ class ReplPayloadsTest extends Specification {
         thrown(IllegalArgumentException)
     }
 
-    def 'test ByePayload and ByeAckPayload round-trip and validation'() {
+    def 'test bye payload and bye ack payload round trip and validation'() {
         given:
         def bye = ReplPayloads.ByePayload.INSTANCE
         def byeAck = ReplPayloads.ByeAckPayload.INSTANCE
@@ -489,7 +489,7 @@ class ReplPayloadsTest extends Specification {
     }
 
     @Unroll
-    def 'test ErrorPayload round-trip for code=#code'() {
+    def 'test error payload round trip for code code'() {
         given:
         def payload = new ReplPayloads.ErrorPayload(code, message)
 
@@ -510,7 +510,7 @@ class ReplPayloadsTest extends Specification {
         ReplErrorCode.INTERNAL        | 'io failure'
     }
 
-    def 'test ErrorPayload validation and corrupt decode rejection'() {
+    def 'test error payload validation and corrupt decode rejection'() {
         when:
         new ReplPayloads.ErrorPayload(null, 'err')
         then:
@@ -550,7 +550,7 @@ class ReplPayloadsTest extends Specification {
         thrown(IllegalArgumentException)
     }
 
-    def 'test BinlogPayloadCodec on-disk payloads round-trip and toRecord framing'() {
+    def 'test binlog payload codec on disk payloads round trip and to record framing'() {
         given:
         def walPut = new BinlogPayloadCodec.WalPutPayload(101L, 3, -555L, 1700000000000L, 42, 'key:\u4e2d', [1, 2, 3] as byte[], false)
         def walDel = new BinlogPayloadCodec.WalPutPayload(102L, 3, -555L, -1L, 0, 'key:\u4e2d', new byte[0], true)
@@ -634,7 +634,7 @@ class ReplPayloadsTest extends Specification {
         seqDec == updateSeq
     }
 
-    def 'test BinlogPayloadCodec on-disk constructor validation and corrupt decode rejection'() {
+    def 'test binlog payload codec on disk constructor validation and corrupt decode rejection'() {
         when: 'WalPutPayload invalid args'
         new BinlogPayloadCodec.WalPutPayload(1L, -1, 0L, 0L, 0, 'k', new byte[0], false)
         then:

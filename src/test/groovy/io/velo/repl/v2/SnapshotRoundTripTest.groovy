@@ -96,7 +96,7 @@ class SnapshotRoundTripTest extends Specification {
         dictMap.initDictMap(dir)
     }
 
-    def 'test SnapshotItem and SnapshotBatch codec round-trip and validation'() {
+    def 'test snapshot item and snapshot batch codec round trip and validation'() {
         given:
         def dictItem = new SnapshotItem.DictItem('用户:café:😀:', 12345, 'dict-bytes-payload'.getBytes(StandardCharsets.UTF_8))
         def bigChunkItem = new SnapshotItem.BigChunkItem(9001L, 7, 123456789L, 600 * 1024, 256 * 1024, patternBytes(1024))
@@ -247,7 +247,7 @@ class SnapshotRoundTripTest extends Specification {
         thrown(IllegalArgumentException)
     }
 
-    def 'test full snapshot round-trip across dicts buckets wal big strings tombstones and idempotency'() {
+    def 'test full snapshot round trip across dicts buckets wal big strings tombstones and idempotency'() {
         given:
         def dictMap = DictMap.getInstance()
         resetDictMapToDir(dictMap, tempDir.resolve('source-dict').toFile())
@@ -630,7 +630,7 @@ class SnapshotRoundTripTest extends Specification {
         }
     }
 
-    def 'test empty slot and invalid maxBytes and IOException propagation'() {
+    def 'test empty slot and invalid max bytes and ioexception propagation'() {
         given:
         def dictMap = DictMap.getInstance()
         resetDictMapToDir(dictMap, tempDir.resolve('empty-dict').toFile())
@@ -715,7 +715,7 @@ class SnapshotRoundTripTest extends Specification {
         }
     }
 
-    def 'test removeIfSeqBigger readonly check persisted seq guard and big string cleanup'() {
+    def 'test remove if seq bigger readonly check persisted seq guard and big string cleanup'() {
         given:
         def slot = createIsolatedSlot('remove-seq-slot')
         def key = 'persisted:guard'
@@ -781,7 +781,7 @@ class SnapshotRoundTripTest extends Specification {
         return cv == null ? null : new String(cv.getCompressedData(), StandardCharsets.UTF_8)
     }
 
-    def 'test snapshot stays consistent when a real write triggers doPersist mid-snapshot across bucket-heavy and wal-heavy regimes'() {
+    def 'test snapshot stays consistent when a real write triggers do persist mid snapshot across bucket heavy and wal heavy regimes'() {
         given: 'default 1M-key slot layout (65536 buckets, 2048 WAL groups, shortValueSizeTrigger=200)'
         def savedGlobal = ConfForSlot.global
         ConfForSlot.global = ConfForSlot.from(1_000_000L)

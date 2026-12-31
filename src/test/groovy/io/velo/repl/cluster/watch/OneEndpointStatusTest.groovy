@@ -32,7 +32,7 @@ class OneEndpointStatusTest extends Specification {
         !status.isPingOk()
     }
 
-    def 'concurrent addStatus and isPingOk/toString are synchronized and thread-safe'() {
+    def 'concurrent add status and is ping ok to string are synchronized and thread safe'() {
         expect:
         Modifier.isSynchronized(OneEndpointStatus.getDeclaredMethod('addStatus', OneEndpointStatus.Status).modifiers)
         Modifier.isSynchronized(OneEndpointStatus.getDeclaredMethod('isPingOk').modifiers)

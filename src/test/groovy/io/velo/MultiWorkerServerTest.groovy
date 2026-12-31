@@ -2132,7 +2132,7 @@ class MultiWorkerServerTest extends Specification {
         ConfForGlobal.clusterEnabled = false
     }
 
-    def 'test bucket LRU percent computes correct maxSize for non-100 percent'() {
+    def 'test bucket LRU percent computes correct max size for non 100 percent'() {
         given:
         var m1 = new MultiWorkerServer.InnerModule()
         var cc = ConfForSlot.global
@@ -2160,7 +2160,7 @@ class MultiWorkerServerTest extends Specification {
         ConfForSlot.global.confBucket.lruPerFd.maxSize == buckets / 2
     }
 
-    def 'test startup dyn config items clear when config omits dynConfig'() {
+    def 'test startup dyn config items clear when config omits dyn config'() {
         given:
         var m1 = new MultiWorkerServer.InnerModule()
         var cc = ConfForSlot.global
@@ -2198,7 +2198,7 @@ class MultiWorkerServerTest extends Specification {
         ConfForGlobal.initDynConfigItems.clear()
     }
 
-    def 'test onceScanMaxLoopCount accepts values above 127 via config'() {
+    def 'test once scan max loop count accepts values above 127 via config'() {
         given:
         var m1 = new MultiWorkerServer.InnerModule()
         var cc = ConfForSlot.global
@@ -2281,7 +2281,7 @@ class MultiWorkerServerTest extends Specification {
         ConfForSlot.global.confRepl.binlogFileKeepMaxCount == (short) 30
     }
 
-    def 'test bucket initialSplitNumber rejects overflow and accepts only 1, 3, or 9'() {
+    def 'test bucket initial split number rejects overflow and accepts only 1 3 or 9'() {
         given:
         var m1 = new MultiWorkerServer.InnerModule()
         var cc = ConfForSlot.global
@@ -2335,7 +2335,7 @@ class MultiWorkerServerTest extends Specification {
         ConfForSlot.global.confBucket.initialSplitNumber == (byte) 9
     }
 
-    def 'test prepareConfig respects MAIN_ARGS for socket settings'() {
+    def 'test prepare config respects MAIN_ARGS for socket settings'() {
         given:
         def tempFile = File.createTempFile('velo-test-socket-', '.properties')
         tempFile.deleteOnExit()
@@ -2395,7 +2395,7 @@ class MultiWorkerServerTest extends Specification {
         tempFile.delete()
     }
 
-    def 'test beforeCreateHandler rejects non-positive worker counts'() {
+    def 'test before create handler rejects non positive worker counts'() {
         given:
         def m1 = new MultiWorkerServer.InnerModule()
         def c = ConfForSlot.global
@@ -2499,7 +2499,7 @@ class MultiWorkerServerTest extends Specification {
         tempDir.deleteDir()
     }
 
-    def 'test concurrent dirFile attempt does not truncate locked pid file'() {
+    def 'test concurrent dir file attempt does not truncate locked pid file'() {
         given:
         def tempDir = new File(System.getProperty('java.io.tmpdir'), "velo-test-pid2-${System.nanoTime()}")
         tempDir.mkdirs()
@@ -2552,7 +2552,7 @@ class MultiWorkerServerTest extends Specification {
         }
     }
 
-    def 'test CommandResult return types on BaseCommand and RequestHandler'() {
+    def 'test command result return types on base command and request handler'() {
         expect:
         BaseCommand.getDeclaredMethod('handle').returnType == CommandResult
         BaseCommand.getDeclaredMethod('execute', String).returnType == CommandResult
@@ -2560,7 +2560,7 @@ class MultiWorkerServerTest extends Specification {
         RequestHandler.getDeclaredMethod('handle', Request, ITcpSocket).returnType == CommandResult
     }
 
-    def 'test single-hop multi-worker dispatch with pending AsyncReply for RESP2 RESP3 HTTP and FORMAT'() {
+    def 'test single hop multi worker dispatch with pending async reply for RESP2 RESP3 HTTP and FORMAT'() {
         given:
         def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
         def netLoop = Eventloop.builder().withThreadName('test-singlehop-net').build()
@@ -2683,7 +2683,7 @@ class MultiWorkerServerTest extends Specification {
         slotThread.join(5_000)
     }
 
-    def 'test single-hop multi-worker dispatch handles async and sync exceptions on net worker'() {
+    def 'test single hop multi worker dispatch handles async and sync exceptions on net worker'() {
         given:
         def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
         def netLoop = Eventloop.builder().withThreadName('test-singlehop-ex-net').build()
@@ -2814,7 +2814,7 @@ class MultiWorkerServerTest extends Specification {
         slotThread.join(5_000)
     }
 
-    def 'test single-hop multi-worker dispatch with sync Reply null reply and suppressed reply mode'() {
+    def 'test single hop multi worker dispatch with sync reply null reply and suppressed reply mode'() {
         given:
         def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
         def netLoop = Eventloop.builder().withThreadName('test-singlehop-sync-net').build()
@@ -2952,7 +2952,7 @@ class MultiWorkerServerTest extends Specification {
         slotThread.join(5_000)
     }
 
-    def 'test reuse net worker eventloop handles CommandResult for sync and async replies'() {
+    def 'test reuse net worker eventloop handles command result for sync and async replies'() {
         given:
         def oldPassword = ConfForGlobal.PASSWORD
         def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector
@@ -3095,7 +3095,7 @@ class MultiWorkerServerTest extends Specification {
         netThread.join(5_000)
     }
 
-    def 'test single-worker CLIENT REPLY OFF still executes commands and recovers on CLIENT REPLY ON'() {
+    def 'test single worker CLIENT REPLY OFF still executes commands and recovers on CLIENT REPLY ON'() {
         given:
         def oldPassword = ConfForGlobal.PASSWORD
         def oldSocketInspector = MultiWorkerServer.STATIC_GLOBAL_V.socketInspector

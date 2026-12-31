@@ -181,7 +181,7 @@ sunionstore
         sScanCursorNegativeList.size() == 0
     }
 
-    def 'test handle - format errors'() {
+    def 'test handle format errors'() {
         given:
         def sGroup = new SGroup(null, null, null)
         sGroup.from(BaseCommand.mockAGroup())
@@ -193,7 +193,7 @@ sunionstore
         replyList.every { it == ErrorReply.FORMAT }
     }
 
-    def 'test handle - special cases'() {
+    def 'test handle special cases'() {
         given:
         def sGroup = new SGroup(null, null, null)
         sGroup.from(BaseCommand.mockAGroup())

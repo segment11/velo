@@ -203,7 +203,7 @@ class UTest extends Specification {
         1 == 1
     }
 
-    def 'test literal round-trip preserves multiple passwords'() {
+    def 'test literal round trip preserves multiple passwords'() {
         given:
         def u = new U('multi')
         u.on = true
@@ -232,7 +232,7 @@ class UTest extends Specification {
         !restored.checkPassword('wrong')
     }
 
-    def 'test literal round-trip preserves password removal with plain password'() {
+    def 'test literal round trip preserves password removal with plain password'() {
         given:
         def u = new U('testuser')
         u.on = true
@@ -255,7 +255,7 @@ class UTest extends Specification {
         !restored.checkPassword('mypassword')
     }
 
-    def 'test semanticallyEquals handles sha256Hex to plain direction'() {
+    def 'test semantically equals handles sha256 hex to plain direction'() {
         given:
         def u = new U('testuser')
         u.on = true
@@ -484,7 +484,7 @@ class UTest extends Specification {
         !u.checkChannels('your_channel1')
     }
 
-    def 'test checkChannels uses OR across rules'() {
+    def 'test check channels uses OR across rules'() {
 
         when:
         def u = new U('rwtest')
@@ -507,7 +507,7 @@ class UTest extends Specification {
         u.checkCmdAndKey('set', dataSet, slotsSet)
     }
 
-    def 'test %R~ key selector only allows read commands'() {
+    def 'test R key selector only allows read commands'() {
         given:
         def u = new U('readonly')
         u.addRCmd(true, RCmd.fromLiteral('+@all'))
@@ -529,7 +529,7 @@ class UTest extends Specification {
         !u.checkCmdAndKey('set', dataSet, slotsSet)
     }
 
-    def 'test %W~ key selector only allows write commands'() {
+    def 'test W key selector only allows write commands'() {
         given:
         def u = new U('writeonly')
         u.addRCmd(true, RCmd.fromLiteral('+@all'))
@@ -551,7 +551,7 @@ class UTest extends Specification {
         u.checkCmdAndKey('set', dataSet, slotsSet)
     }
 
-    def 'test %W~ denies read-write commands like GETDEL and GETSET'() {
+    def 'test W denies read write commands like GETDEL and GETSET'() {
         given:
         def u = new U('writeonly2')
         u.addRCmd(true, RCmd.fromLiteral('+@all'))
@@ -566,7 +566,7 @@ class UTest extends Specification {
         !u.checkCmdAndKey('getdel', dataGetdel, slotsGetdel)
     }
 
-    def 'test %R~ denies read-write commands like GETDEL and GETSET'() {
+    def 'test R denies read write commands like GETDEL and GETSET'() {
         given:
         def u = new U('readonly2')
         u.addRCmd(true, RCmd.fromLiteral('+@all'))
@@ -581,7 +581,7 @@ class UTest extends Specification {
         !u.checkCmdAndKey('getdel', dataGetdel, slotsGetdel)
     }
 
-    def 'test %W~ denies RPOPLPUSH, BLMOVE, COPY'() {
+    def 'test W denies RPOPLPUSH BLMOVE COPY'() {
         given:
         def u = new U('writeonly3')
         u.addRCmd(true, RCmd.fromLiteral('+@all'))
@@ -615,7 +615,7 @@ class UTest extends Specification {
         !u.checkCmdAndKey('blmove', dataBlmove, slotsBlmove)
     }
 
-    def 'test %W~ denies destructive pop commands that return values'() {
+    def 'test W denies destructive pop commands that return values'() {
         given:
         def u = new U('writeonly4')
         u.addRCmd(true, RCmd.fromLiteral('+@all'))
@@ -666,7 +666,7 @@ class UTest extends Specification {
         !u.checkCmdAndKey('brpop', dataBrpop, slotsBrpop)
     }
 
-    def 'test %W~ denies write commands that return previous string values'() {
+    def 'test W denies write commands that return previous string values'() {
         given:
         def u = new U('writeonly5')
         u.addRCmd(true, RCmd.fromLiteral('+@all'))
@@ -698,7 +698,7 @@ class UTest extends Specification {
         !u.checkCmdAndKey('setbit', dataSetbit, slotsSetbit)
     }
 
-    def 'test checkChannels uses OR across rules - original'() {
+    def 'test check channels uses OR across rules original'() {
         given:
         def u = new U('kerry')
         def rPubSub1 = new RPubSub()
@@ -716,7 +716,7 @@ class UTest extends Specification {
         !u.checkChannels('foo123', 'baz789')
     }
 
-    def 'test checkCmdAndKey uses OR across key patterns'() {
+    def 'test check cmd and key uses OR across key patterns'() {
         given:
         def u = new U('kerry')
         def rCmd = new RCmd()
@@ -796,7 +796,7 @@ class UTest extends Specification {
         u.checkPassword('anything')
     }
 
-    def 'test fromLiteral recognizes resetkeys resetchannels resetpass reset'() {
+    def 'test from literal recognizes resetkeys resetchannels resetpass reset'() {
         when:
         def u1 = U.fromLiteral('user test on resetkeys ~* +@all')
         then:
@@ -821,7 +821,7 @@ class UTest extends Specification {
         u4.passwords.size() == 1
     }
 
-    def 'test literal round-trip works for users with no rules'() {
+    def 'test literal round trip works for users with no rules'() {
         given:
         def u = new U('empty')
 
@@ -854,7 +854,7 @@ class UTest extends Specification {
         restored2.user == 'resetme'
     }
 
-    def 'test fromLiteral accepts a user line with only on or off'() {
+    def 'test from literal accepts a user line with only on or off'() {
         expect:
         U.fromLiteral(literal) != null
 
@@ -862,7 +862,7 @@ class UTest extends Specification {
         literal << ['user a on', 'user a off', 'user a off ']
     }
 
-    def 'test fromLiteral still rejects lines with too few tokens'() {
+    def 'test from literal still rejects lines with too few tokens'() {
         expect:
         U.fromLiteral(literal) == null
 
@@ -909,7 +909,7 @@ class UTest extends Specification {
         !U.INIT_DEFAULT_U.rPubSubList.isEmpty()
     }
 
-    def 'test checkCmdAndKey with allow first-arg rule and missing arg'() {
+    def 'test check cmd and key with allow first arg rule and missing arg'() {
         given:
         def u = U.fromLiteral('user subcmd on nopass +config|get -config|set ~*')
         byte[][] getData = ['config'.bytes, 'GET'.bytes] as byte[][]

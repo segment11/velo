@@ -248,7 +248,7 @@ class RedisZSetTest extends Specification {
         encoded4.length == RedisZSet.HEADER_LENGTH + 5 * (2 + 8 + 36)
     }
 
-    def 'test encode throws when size exceeds Short.MAX_VALUE'() {
+    def 'test encode throws when size exceeds short MAX_VALUE'() {
         given:
         def rz = new RedisZSet()
         int sizeToTest = ((int) Short.MAX_VALUE) + 1

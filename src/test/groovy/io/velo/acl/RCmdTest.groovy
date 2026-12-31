@@ -190,7 +190,7 @@ class RCmdTest extends Specification {
         allCategory.category == Category.all
     }
 
-    def 'test from literal - malformed subcommand rule must throw IllegalArgumentException'() {
+    def 'test from literal malformed subcommand rule must throw illegal argument exception'() {
         when:
         RCmd.fromLiteral(literal)
 
@@ -201,7 +201,7 @@ class RCmdTest extends Specification {
         literal << ['+config|', '-config|', '+|', '+|get', '+config|get|extra']
     }
 
-    def 'test from literal - command name is case insensitive like redis'() {
+    def 'test from literal command name is case insensitive like redis'() {
         expect:
         RCmd.fromLiteral(literal).match(cmd, null)
 
@@ -214,7 +214,7 @@ class RCmdTest extends Specification {
         '-SeT'     | 'set'
     }
 
-    def 'test from literal - uppercase command name is normalized in literal output'() {
+    def 'test from literal uppercase command name is normalized in literal output'() {
         expect:
         RCmd.fromLiteral(literal).literal() == normalized
 
@@ -225,7 +225,7 @@ class RCmdTest extends Specification {
         '+SeT'     | '+set'
     }
 
-    def 'test from literal - subcommand is case insensitive and normalized'() {
+    def 'test from literal subcommand is case insensitive and normalized'() {
         expect:
         RCmd.fromLiteral(literal).match(cmd, firstArg)
         RCmd.fromLiteral(literal).literal() == normalized

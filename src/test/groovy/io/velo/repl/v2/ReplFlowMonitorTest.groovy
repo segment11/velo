@@ -36,7 +36,7 @@ class ReplFlowMonitorTest extends Specification {
         monitor.transferredBytesPerSecond() == 0L
     }
 
-    def 'test limited mode enforces per-second cap, refunds unused bytes, and rolls windows'() {
+    def 'test limited mode enforces per second cap refunds unused bytes and rolls windows'() {
         given:
         def clock = new AtomicLong(50_000L)
         def limit = new AtomicLong(1024 * 1024L) // 1 MiB/s
@@ -86,7 +86,7 @@ class ReplFlowMonitorTest extends Specification {
         thrown(IllegalArgumentException)
     }
 
-    def 'test concurrent acquireBudget calls across threads never exceed per-second cap'() {
+    def 'test concurrent acquire budget calls across threads never exceed per second cap'() {
         given:
         def clock = new AtomicLong(100_000L)
         long cap = 512 * 1024L

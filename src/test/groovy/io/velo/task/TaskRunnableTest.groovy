@@ -85,7 +85,7 @@ class TaskRunnableTest extends Specification {
         1 == 1
     }
 
-    def 'test removeOneSlot'() {
+    def 'test remove one slot'() {
         given:
         def oneSlot = new OneSlot((short) 0, Consts.slotDir, null, null)
         OneSlot[] oneSlots = [oneSlot] as OneSlot[]
@@ -108,7 +108,7 @@ class TaskRunnableTest extends Specification {
         taskRunnable.oneSlots.isEmpty()
     }
 
-    def 'test scheduler keeps running after a slot doTask throws'() {
+    def 'test scheduler keeps running after a slot do task throws'() {
         given:
         // a slot whose doTask throws on the first tick, then just counts subsequent ticks
         def callCount = new AtomicInteger()
@@ -151,7 +151,7 @@ class TaskRunnableTest extends Specification {
         callCount.get() > 1
     }
 
-    def 'test scheduler keeps running after a slot doTask throws an Error'() {
+    def 'test scheduler keeps running after a slot do task throws an error'() {
         given:
         // a slot whose doTask throws an Error (not an Exception) on the first tick
         def callCount = new AtomicInteger()
@@ -321,7 +321,7 @@ class TaskRunnableTest extends Specification {
         return ((ScheduledPriorityQueue) field.get(eventloop)).size()
     }
 
-    def 'test chargeOneSlots skips null entries'() {
+    def 'test charge one slots skips null entries'() {
         given:
         // a sparse OneSlot[] where slot 1 is null (uninitialized, as in cluster lazy init)
         def oneSlot = new OneSlot((short) 0, Consts.slotDir, null, null)
@@ -338,7 +338,7 @@ class TaskRunnableTest extends Specification {
         taskRunnable.oneSlots.contains(oneSlot)
     }
 
-    def 'test addOneSlotIfCharged routes to owning worker and is idempotent'() {        given:
+    def 'test add one slot if charged routes to owning worker and is idempotent'() {        given:
         // slotWorkers=2: slot 0 -> worker 0, slot 1 -> worker 1, slot 3 -> worker 1
         def worker0 = new TaskRunnable((byte) 0, (byte) 2)
         def worker1 = new TaskRunnable((byte) 1, (byte) 2)
@@ -375,7 +375,7 @@ class TaskRunnableTest extends Specification {
         worker1.oneSlots.size() == 2
     }
 
-    def 'test chargeOneSlots and addOneSlotIfCharged bind slot before publishing to oneSlots'() {
+    def 'test charge one slots and add one slot if charged bind slot before publishing to one slots'() {
         given:
         def eventloop = Eventloop.builder()
                 .withThreadName('test-task-bind-before-publish')
@@ -429,7 +429,7 @@ class TaskRunnableTest extends Specification {
         taskRunnable.oneSlots.contains(slot1)
     }
 
-    def 'test addOneSlotIfCharged prevents duplicate registration under concurrency'() {
+    def 'test add one slot if charged prevents duplicate registration under concurrency'() {
         given:
         def taskRunnable = new TaskRunnable((byte) 0, (byte) 1)
         def barrier = new CyclicBarrier(2)

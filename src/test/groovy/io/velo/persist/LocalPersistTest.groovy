@@ -89,7 +89,7 @@ class LocalPersistTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test pending role transition fences writes during persistence initialization (bug 68)'() {
+    def 'test pending role transition fences writes during persistence initialization bug 68'() {
         given:
         Consts.persistDir.mkdirs()
         def state = RoleTransitionState.begin(41L, RoleTransitionState.TargetRole.SLAVE,
@@ -338,7 +338,7 @@ class LocalPersistTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test isInnerSlotOwnedByMySelfShard'() {
+    def 'test is inner slot owned by my self shard'() {
         given:
         def savedSlotNumber = ConfForGlobal.slotNumber
         ConfForGlobal.slotNumber = (short) 4
@@ -458,7 +458,7 @@ class LocalPersistTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test cleanUp runs on slot worker thread not caller thread'() {
+    def 'test clean up runs on slot worker thread not caller thread'() {
         given:
         def eventloop = Eventloop.builder()
                 .withIdleInterval(Duration.ofMillis(100))
@@ -539,7 +539,7 @@ class LocalPersistTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test firstOneSlot is null when peer owns lower client slot range'() {
+    def 'test first one slot is null when peer owns lower client slot range'() {
         given:
         def savedSlotNumber = ConfForGlobal.slotNumber
         ConfForGlobal.clusterEnabled = true
@@ -656,7 +656,7 @@ class LocalPersistTest extends Specification {
         eventloop.breakEventloop()
     }
 
-    def 'test resetForTest clears lazy init cached state'() {
+    def 'test reset for test clears lazy init cached state'() {
         given: 'a first session that binds runtime state on the singleton'
         ConfForGlobal.netListenAddress = 'localhost:7379'
         def snowFlakes = [new SnowFlake(1, 1)] as SnowFlake[]
@@ -704,7 +704,7 @@ class LocalPersistTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test awaitAllFutures returns false on failed future and ScanCursor.END is final'() {
+    def 'test await all futures returns false on failed future and scan cursor END is final'() {
         given:
         def ok = java.util.concurrent.CompletableFuture.completedFuture(1)
         def failed = new java.util.concurrent.CompletableFuture<Integer>()

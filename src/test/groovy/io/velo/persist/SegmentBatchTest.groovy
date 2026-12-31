@@ -76,7 +76,7 @@ class SegmentBatchTest extends Specification {
         }
     }
 
-    def 'tight segments do not overflow chunkSegmentLength on incompressible data'() {
+    def 'tight segments do not overflow chunk segment length on incompressible data'() {
         given:
         def snowFlake = new SnowFlake(1, 1)
         def segmentBatch = new SegmentBatch(snowFlake)

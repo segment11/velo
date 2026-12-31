@@ -66,7 +66,7 @@ class RoleTransitionStateTest extends Specification {
         dir.deleteDir()
     }
 
-    def 'test the prior role is persisted with the transition, survives every update, and an older state file without it still loads'() {
+    def 'test the prior role is persisted with the transition survives every update and an older state file without it still loads'() {
         given:
         def dir = File.createTempDir('velo-role-transition-', '')
         def store = new RoleTransitionState.Store(dir)

@@ -25,7 +25,7 @@ import io.velo.reply.NilReply
 import io.velo.reply.Reply
 
 class BlockingListTest extends Specification {
-    def 'test blocking client count and key count safe from non-slot-worker thread'() {
+    def 'test blocking client count and key count safe from non slot worker thread'() {
         given:
         def slotWorker1 = Eventloop.builder()
                 .withIdleInterval(Duration.ofMillis(100))
@@ -452,7 +452,7 @@ class BlockingListTest extends Specification {
         BlockingList.clearBlockingListPromisesForAllKeys()
     }
 
-    def 'test blmpop wake-up returns nested array'() {
+    def 'test blmpop wake up returns nested array'() {
         given:
         def eventloopCurrent = Eventloop.builder()
                 .withCurrentThread()
@@ -768,7 +768,7 @@ class BlockingListTest extends Specification {
         BlockingList.clearBlockingListPromisesForAllKeys()
     }
 
-    def 'test removeBySocket marks waiter delivered so racing push cannot pop for disconnected client'() {
+    def 'test remove by socket marks waiter delivered so racing push cannot pop for disconnected client'() {
         given:
         def eventloopCurrent = Eventloop.builder()
                 .withCurrentThread()

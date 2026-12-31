@@ -23,7 +23,7 @@ class EGroupTest extends Specification {
     final short slot = 0
     def _EGroup = new EGroup(null, null, null)
 
-    def 'test parse slot - single key'() {
+    def 'test parse slot single key'() {
         given:
         int slotNumber = 128
         def data2 = new byte[2][]
@@ -41,7 +41,7 @@ class EGroupTest extends Specification {
         'exxx'       | 0
     }
 
-    def 'test parse slot - multi key and edge cases'() {
+    def 'test parse slot multi key and edge cases'() {
         given:
         int slotNumber = 128
         def data1 = new byte[1][]
@@ -58,7 +58,7 @@ class EGroupTest extends Specification {
         _EGroup.parseSlots('expire', data1, slotNumber).size() == 0
     }
 
-    def 'test handle - format errors'() {
+    def 'test handle format errors'() {
         given:
         def eGroup = new EGroup(null, null, null)
         eGroup.from(BaseCommand.mockAGroup())
@@ -76,7 +76,7 @@ class EGroupTest extends Specification {
         'zzz'         | ErrorReply.UNKNOWN_COMMAND('zzz')
     }
 
-    def 'test handle - echo and extend'() {
+    def 'test handle echo and extend'() {
         given:
         def eGroup = new EGroup(null, null, null)
         eGroup.from(BaseCommand.mockAGroup())

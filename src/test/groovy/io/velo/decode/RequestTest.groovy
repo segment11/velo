@@ -121,7 +121,7 @@ class RequestTest extends Specification {
         Locale.setDefault(previous)
     }
 
-    def 'test recordWaitUnsatisfiableSlot collects the slots a wait found unsatisfiable'() {
+    def 'test record wait unsatisfiable slot collects the slots a wait found unsatisfiable'() {
         given: 'the request of a WAIT'
         def request = new Request(['wait'.bytes, '1'.bytes, '0'.bytes] as byte[][], false, false)
 

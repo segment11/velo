@@ -88,7 +88,7 @@ class RequestDecoderTest extends Specification {
         requestList3 == null
     }
 
-    def 'test decode returns null when a bulk value is split across reads (need more data)'() {
+    def 'test decode returns null when a bulk value is split across reads need more data'() {
         given:
         def decoder = new RequestDecoder()
         // SET mykey <declared 10 bytes> but only 3 value bytes present -> incomplete request.
@@ -273,7 +273,7 @@ class RequestDecoderTest extends Specification {
         new String(requestList[0].data[1], StandardCharsets.UTF_8) == 'my&key'
     }
 
-    def 'test decode http query keeps only value part of key=value tokens'() {
+    def 'test decode http query keeps only value part of key value tokens'() {
         given:
         def decoder = new RequestDecoder()
 
@@ -561,7 +561,7 @@ class RequestDecoderTest extends Specification {
         thrown(MalformedDataException)
     }
 
-    def 'test decode big string isolates recycled ByteBuf and preserves non-zero head offset'() {
+    def 'test decode big string isolates recycled byte buf and preserves non zero head offset'() {
         given:
         def oldThreshold = ConfForGlobal.bigStringNoMemoryCopySize
         ConfForGlobal.bigStringNoMemoryCopySize = 10

@@ -11,7 +11,7 @@ import spock.lang.Unroll
 class SeqBinlogRecordTest extends Specification {
 
     @Unroll
-    def 'test round-trip encode and decode for type #type'() {
+    def 'test round trip encode and decode for type type'() {
         given:
         def record = new SeqBinlogRecord(type, payload)
 
@@ -55,7 +55,7 @@ class SeqBinlogRecordTest extends Specification {
         SeqBinlogRecord.Type.UPDATE_SEQ  | [0, 0, 0, 0, 0, 0, 0, 42] as byte[]
     }
 
-    def 'test type codes match specification and fromCode rejects unknown codes'() {
+    def 'test type codes match specification and from code rejects unknown codes'() {
         expect:
         SeqBinlogRecord.Type.WAL_PUT.code == (byte) 1
         SeqBinlogRecord.Type.BIG_STRING_REF.code == (byte) 2
@@ -125,7 +125,7 @@ class SeqBinlogRecordTest extends Specification {
         truncatedBuf.position() == 0
     }
 
-    def 'test flipped payload byte or crc byte or type byte throws CorruptRecordException'() {
+    def 'test flipped payload byte or crc byte or type byte throws corrupt record exception'() {
         given:
         def encoded = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'integrity-check'.getBytes(StandardCharsets.UTF_8)).encode()
 
@@ -154,7 +154,7 @@ class SeqBinlogRecordTest extends Specification {
         thrown(SeqBinlogRecord.CorruptRecordException)
     }
 
-    def 'test corrupt header fields throw CorruptRecordException from tryDecode'() {
+    def 'test corrupt header fields throw corrupt record exception from try decode'() {
         when: 'negative payload length'
         def negBuf = ByteBuffer.allocate(SeqBinlogRecord.HEADER_LENGTH)
         negBuf.putInt(-1)
@@ -242,7 +242,7 @@ class SeqBinlogRecordTest extends Specification {
         !direct.hasRemaining()
     }
 
-    def 'test invalid constructor arguments throw IllegalArgumentException'() {
+    def 'test invalid constructor arguments throw illegal argument exception'() {
         when:
         new SeqBinlogRecord(null, new byte[0])
 

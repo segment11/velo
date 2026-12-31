@@ -234,7 +234,7 @@ class CleanTest {
         ]
     }
 
-    def 'test detects cross-package, private, direct field, and method violations'() {
+    def 'test detects cross package private direct field and method violations'() {
         given:
         def root = createFixtureProject()
 
@@ -354,7 +354,7 @@ class UntypedClosureParamTest {
         }
     }
 
-    def 'test map iteration binding, explicit JDK param types, and closure parameter scoping'() {
+    def 'test map iteration binding explicit JDK param types and closure parameter scoping'() {
         given: 'Map<String, SampleHolder>, raw Map, explicit String param, shadowed outer local, sibling closures, and 2-param sort'
         def root = createFixtureProject()
         writeText(root.resolve('src/test/groovy/io/velo/eps/MapAndScopeTest.groovy'), '''
@@ -393,7 +393,7 @@ class MapAndScopeTest {
         res != null
     }
 
-    def 'test map each explicit String k'() {
+    def 'test map each explicit string k'() {
         given:
         def h = new SampleHolder()
 
@@ -467,7 +467,7 @@ class MapAndScopeTest {
         h != null
     }
 
-    def 'test map implicit it, eachWithIndex, and comparator closures'() {
+    def 'test map implicit it each with index and comparator closures'() {
         given:
         def h = new SampleHolder()
         def m = h.childMap()
@@ -496,7 +496,7 @@ class MapAndScopeTest {
         m != null
     }
 
-    def 'test two-param comparator binds both parameters'() {
+    def 'test two param comparator binds both parameters'() {
         given:
         def h = new SampleHolder()
 
@@ -540,7 +540,7 @@ class MapAndScopeTest {
         res.unresolvedFindings().any { it.expressionText().contains('rv.blank') }
     }
 
-    def 'test known oneSlot.walArray violation through untyped closure param is still reported CROSS-PKG'() {
+    def 'test known one slot wal array violation through untyped closure param is still reported CROSS PKG'() {
         given: 'a temp project with compiled LocalPersist and OneSlot classes and an untyped closure reading oneSlot.walArray'
         def realPersistClasses = Path.of('build/classes/java/main/io/velo/persist').toAbsolutePath().normalize()
         assert Files.isDirectory(realPersistClasses)
@@ -555,7 +555,7 @@ package io.velo.command
 import io.velo.persist.LocalPersist
 
 class UntypedWalArrayTest {
-    def 'test untyped oneSlot closure'() {
+    def 'test untyped one slot closure'() {
         given:
         def lp = LocalPersist.instance
 
@@ -693,7 +693,7 @@ class UnresolvedMethodReceiverTest {
         (cli.out as String).contains('opaque.getHiddenIndex')
     }
 
-    def 'test explicitly typed JDK receivers are excluded from unresolved findings and iteration methods match Groovy'() {
+    def 'test explicitly typed JDK receivers are excluded from unresolved findings and iteration methods match groovy'() {
         given: 'a test mixing explicitly typed JDK receivers, genuinely opaque receivers, compound assigns, and findIndexOf'
         def root = createFixtureProject()
         writeText(root.resolve('src/test/groovy/io/velo/zeta/JdkVsUnresolvedTest.groovy'), '''
@@ -770,7 +770,7 @@ class JdkVsUnresolvedTest {
         (cli.out as String).contains('JDK/third-party')
     }
 
-    def 'test CLI modes, filters, pretty formatting, and exit codes'() {
+    def 'test CLI modes filters pretty formatting and exit codes'() {
         given:
         def root = createFixtureProject()
 
@@ -846,7 +846,7 @@ class JdkVsUnresolvedTest {
         (unmatched.err as String).contains('No Groovy test files matched target')
     }
 
-    def 'test star imports, helpers, loops, closures, casts, arrays, and virtual accessors'() {
+    def 'test star imports helpers loops closures casts arrays and virtual accessors'() {
         given:
         def root = createFixtureProject()
         writeText(root.resolve('src/test/groovy/io/velo/delta/DeltaFlowTest.groovy'), '''

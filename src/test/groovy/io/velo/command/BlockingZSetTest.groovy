@@ -25,7 +25,7 @@ import io.velo.reply.NilReply
 import io.velo.type.RedisZSet
 
 class BlockingZSetTest extends Specification {
-    def 'test blocking client count and key count safe from non-slot-worker thread'() {
+    def 'test blocking client count and key count safe from non slot worker thread'() {
         given:
         def slotWorker1 = Eventloop.builder()
                 .withIdleInterval(Duration.ofMillis(100))
@@ -523,7 +523,7 @@ class BlockingZSetTest extends Specification {
         localPersist.cleanUp()
     }
 
-    def 'test removeBySocket marks waiter delivered so queued wake-up does not pop zset members'() {
+    def 'test remove by socket marks waiter delivered so queued wake up does not pop zset members'() {
         given:
         def eventloopCurrent = Eventloop.builder()
                 .withCurrentThread()

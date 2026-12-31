@@ -18,7 +18,7 @@ import spock.lang.IgnoreIf
 @IgnoreIf({ System.getenv('VELO_CLUSTER_MANUAL') != 'true' && System.getProperty('velo.cluster.manual') != 'true' })
 class ClusterMigrationStressManualTest extends ClusterxBase {
 
-    def 'T1: big string values survive slot migration to the new owner and replica'() {
+    def 'T1 big string values survive slot migration to the new owner and replica'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -45,7 +45,7 @@ class ClusterMigrationStressManualTest extends ClusterxBase {
         entries.each { kv -> waitForValue(nodes[3], kv[0], kv[1]) }
     }
 
-    def 'T3: big string values survive new-owner crash right after cutover (durability window closed)'() {
+    def 'T3 big string values survive new owner crash right after cutover durability window closed'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -77,7 +77,7 @@ class ClusterMigrationStressManualTest extends ClusterxBase {
         entries.each { kv -> waitForValue(nodes[3], kv[0], kv[1]) }
     }
 
-    def 'T4: migrating a non-zero inner slot releases it on the source, keeps its other slots, and can migrate back'() {
+    def 'T4 migrating a non zero inner slot releases it on the source keeps its other slots and can migrate back'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -114,7 +114,7 @@ class ClusterMigrationStressManualTest extends ClusterxBase {
         movedFrom(nodes[0], k2)
     }
 
-    def 'T2: concurrent writes during slot migration are not lost'() {
+    def 'T2 concurrent writes during slot migration are not lost'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -155,7 +155,7 @@ class ClusterMigrationStressManualTest extends ClusterxBase {
         stop?.set(true)
     }
 
-    def 'T5: aborting an in-flight import before cutover leaves the source owning the slot and a later migrate still works'() {
+    def 'T5 aborting an in flight import before cutover leaves the source owning the slot and a later migrate still works'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -184,7 +184,7 @@ class ClusterMigrationStressManualTest extends ClusterxBase {
         nodes[2].jedis.get(k) == 'val-after-abort'
     }
 
-    def 'T7: migrating a slot from a node that does not own it is rejected and info stays healthy'() {
+    def 'T7 migrating a slot from a node that does not own it is rejected and info stays healthy'() {
         given:
         startCluster()
         bootstrapInitialTopology()
@@ -209,7 +209,7 @@ class ClusterMigrationStressManualTest extends ClusterxBase {
         !info.contains('migrating_slot:8192')
     }
 
-    def 'T8: repeated slot init/release/re-init churn keeps data consistent and reclaims fds each cycle'() {
+    def 'T8 repeated slot init release re init churn keeps data consistent and reclaims fds each cycle'() {
         given:
         startCluster()
         bootstrapInitialTopology()

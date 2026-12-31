@@ -9,14 +9,14 @@ import spock.lang.Timeout
 import io.velo.HostAndPort
 
 class ClusterWatchZkClientTest extends Specification {
-    def 'test client and leaderLatch are volatile and hasLeadership does not block on synchronized monitor'() {
+    def 'test client and leader latch are volatile and has leadership does not block on synchronized monitor'() {
         expect:
         Modifier.isVolatile(ClusterWatchZkClient.getDeclaredField('client').modifiers)
         Modifier.isVolatile(ClusterWatchZkClient.getDeclaredField('leaderLatch').modifiers)
         !Modifier.isSynchronized(ClusterWatchZkClient.getDeclaredMethod('hasLeadership').modifiers)
     }
 
-    def 'test parseConnectEndpoints handles single, multi-node, and chroot zk strings'() {
+    def 'test parse connect endpoints handles single multi node and chroot zk strings'() {
         expect:
         ClusterWatchZkClient.parseConnectEndpoints('127.0.0.1:2181') == [new HostAndPort('127.0.0.1', 2181)]
         ClusterWatchZkClient.parseConnectEndpoints('h1:2181,h2:2182,h3:2183') == [
@@ -31,7 +31,7 @@ class ClusterWatchZkClientTest extends Specification {
     }
 
     @Timeout(value = 5, unit = TimeUnit.SECONDS)
-    def 'test tryConnectAndGetMasterListenAddress bounds blockUntilConnected when zk is unreachable'() {
+    def 'test try connect and get master listen address bounds block until connected when zk is unreachable'() {
         given:
         def zk = new ClusterWatchZkClient()
         zk.zookeeperConnectString = '127.0.0.1:1'

@@ -25,7 +25,7 @@ class GGroupTest extends Specification {
     def _GGroup = new GGroup(null, null, null)
     final short slot = 0
 
-    def 'test parse slot - single key'() {
+    def 'test parse slot single key'() {
         given:
         int slotNumber = 128
         def data2 = new byte[2][]
@@ -47,7 +47,7 @@ class GGroupTest extends Specification {
         'gxxx'           | 0
     }
 
-    def 'test parse slot - multi key and edge cases'() {
+    def 'test parse slot multi key and edge cases'() {
         given:
         int slotNumber = 128
         def data1 = new byte[1][]
@@ -61,7 +61,7 @@ class GGroupTest extends Specification {
         _GGroup.parseSlots('geoadd', data1, slotNumber).size() == 0
     }
 
-    def 'test handle - format errors'() {
+    def 'test handle format errors'() {
         given:
         def gGroup = new GGroup(null, null, null)
         gGroup.from(BaseCommand.mockAGroup())
@@ -80,7 +80,7 @@ class GGroupTest extends Specification {
         'zzz'      | ErrorReply.UNKNOWN_COMMAND('zzz')
     }
 
-    def 'test handle - georadius not support'() {
+    def 'test handle georadius not support'() {
         given:
         def gGroup = new GGroup(null, null, null)
         gGroup.from(BaseCommand.mockAGroup())

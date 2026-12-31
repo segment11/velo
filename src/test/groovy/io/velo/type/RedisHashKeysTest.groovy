@@ -183,7 +183,7 @@ class RedisHashKeysTest extends Specification {
         encoded4.length == RedisHashKeys.HEADER_LENGTH + 5 * (8 + 2 + 36)
     }
 
-    def 'test encode throws when size exceeds Short.MAX_VALUE'() {
+    def 'test encode throws when size exceeds short MAX_VALUE'() {
         given:
         def rhk = new RedisHashKeys()
         int sizeToTest = ((int) Short.MAX_VALUE) + 1
@@ -287,7 +287,7 @@ class RedisHashKeysTest extends Specification {
         rhk.getCachedExpireAt('field2') == 2000L
     }
 
-    def 'test liveFieldsByCache no-arg returns no-expire fields'() {
+    def 'test live fields by cache no arg returns no expire fields'() {
         given:
         def rhk = new RedisHashKeys()
         rhk.add('field1')
@@ -297,7 +297,7 @@ class RedisHashKeysTest extends Specification {
         rhk.liveFieldsByCache() == ['field1', 'field2']
     }
 
-    def 'test decode with ttl round-trip'() {
+    def 'test decode with ttl round trip'() {
         given:
         def rhk = new RedisHashKeys()
         rhk.add('field1')
@@ -314,7 +314,7 @@ class RedisHashKeysTest extends Specification {
         decoded.getCachedExpireAt('field2') == CompressedValue.NO_EXPIRE
     }
 
-    def 'test new format with empty ttl section round-trip'() {
+    def 'test new format with empty ttl section round trip'() {
         given:
         def rhk = new RedisHashKeys()
         rhk.add('field1')
@@ -330,7 +330,7 @@ class RedisHashKeysTest extends Specification {
         decoded.getCachedExpireAt('field2') == CompressedValue.NO_EXPIRE
     }
 
-    def 'test new format with ttl entries round-trip'() {
+    def 'test new format with ttl entries round trip'() {
         given:
         def rhk = new RedisHashKeys()
         rhk.add('field1')
@@ -421,7 +421,7 @@ class RedisHashKeysTest extends Specification {
         thrown(IllegalStateException)
     }
 
-    def 'isEmpty'() {
+    def 'is empty'() {
         given:
         def rhk = new RedisHashKeys()
 

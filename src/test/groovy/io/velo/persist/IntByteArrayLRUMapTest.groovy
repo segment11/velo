@@ -3,7 +3,7 @@ package io.velo.persist
 import spock.lang.Specification
 
 class IntByteArrayLRUMapTest extends Specification {
-    def 'test invalid maxSize throws'() {
+    def 'test invalid max size throws'() {
         when:
         new IntByteArrayLRUMap(0)
 

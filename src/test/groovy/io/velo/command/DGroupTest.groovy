@@ -32,7 +32,7 @@ class DGroupTest extends Specification {
     final short slot = 0
     def _DGroup = new DGroup(null, null, null)
 
-    def 'test parse slot - single key'() {
+    def 'test parse slot single key'() {
         given:
         int slotNumber = 128
         def data2 = new byte[2][]
@@ -50,7 +50,7 @@ class DGroupTest extends Specification {
         'decrbyfloat'  | 0
     }
 
-    def 'test parse slot - multi key and edge cases'() {
+    def 'test parse slot multi key and edge cases'() {
         given:
         int slotNumber = 128
         def data1 = new byte[1][]
@@ -71,7 +71,7 @@ class DGroupTest extends Specification {
         _DGroup.parseSlots('dump', data1, slotNumber).size() == 0
     }
 
-    def 'test handle - format errors'() {
+    def 'test handle format errors'() {
         given:
         def dGroup = new DGroup(null, null, null)
         dGroup.from(BaseCommand.mockAGroup())
@@ -93,7 +93,7 @@ class DGroupTest extends Specification {
         'zzz'          | ErrorReply.UNKNOWN_COMMAND('zzz')
     }
 
-    def 'test handle - decr decrby decrbyfloat'() {
+    def 'test handle decr decrby decrbyfloat'() {
         given:
         def inMemoryGetSet = new InMemoryGetSet()
         def dGroup = new DGroup(null, null, null)

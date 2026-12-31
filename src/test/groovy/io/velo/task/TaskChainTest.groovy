@@ -76,7 +76,7 @@ class TaskChainTest extends Specification {
         }
     }
 
-    def 'test do task tolerates executeOnceAfterLoopCount returning zero'() {
+    def 'test do task tolerates execute once after loop count returning zero'() {
         given:
         def taskChain = new TaskChain()
         def task = new TaskZeroCadence()

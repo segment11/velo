@@ -31,7 +31,7 @@ class TGroupTest extends Specification {
         'txxx'  | 0
     }
 
-    def 'test parse slot - insufficient data'() {
+    def 'test parse slot insufficient data'() {
         given:
         def data1 = new byte[1][]
         int slotNumber = 128
@@ -41,7 +41,7 @@ class TGroupTest extends Specification {
         _TGroup.parseSlots('ttl', data1, slotNumber).size() == 0
     }
 
-    def 'test handle - format errors'() {
+    def 'test handle format errors'() {
         given:
         def tGroup = new TGroup(null, null, null)
         tGroup.from(BaseCommand.mockAGroup())
@@ -56,7 +56,7 @@ class TGroupTest extends Specification {
         'zzz'  | ErrorReply.UNKNOWN_COMMAND('zzz')
     }
 
-    def 'test handle - time'() {
+    def 'test handle time'() {
         given:
         def tGroup = new TGroup(null, null, null)
         tGroup.from(BaseCommand.mockAGroup())

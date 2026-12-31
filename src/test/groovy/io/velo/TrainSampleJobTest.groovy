@@ -128,7 +128,7 @@ class TrainSampleJobTest extends Specification {
         result.cacheDict().size() == 1
     }
 
-    def 'test concurrent add and iterate keyPrefixOrSuffixGroupList does not throw ConcurrentModificationException'() {
+    def 'test concurrent add and iterate key prefix or suffix group list does not throw concurrent modification exception'() {
         given:
         TrainSampleJob.keyPrefixOrSuffixGroupList = []
         def errors = new CopyOnWriteArrayList<Throwable>()

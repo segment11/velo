@@ -61,7 +61,7 @@ class SeqBinlogTest extends Specification {
         return new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, text.getBytes(StandardCharsets.UTF_8))
     }
 
-    def 'test fresh directory init creates meta and initial log file and persists replId across reopen'() {
+    def 'test fresh directory init creates meta and initial log file and persists repl id across reopen'() {
         given:
         def slotDir = new File(tempDir, 'slot-0')
         long explicitReplId = 0x1122334455667788L
@@ -105,7 +105,7 @@ class SeqBinlogTest extends Specification {
         reopened?.cleanUp()
     }
 
-    def 'test fresh init with zero initialReplId generates non-zero replId and convenience constructor works'() {
+    def 'test fresh init with zero initial repl id generates non zero repl id and convenience constructor works'() {
         given:
         def slotDir = new File(tempDir, 'slot-auto')
 
@@ -132,7 +132,7 @@ class SeqBinlogTest extends Specification {
         reopened?.cleanUp()
     }
 
-    def 'test append advances headLsn by exact encodedLength and survives reopen'() {
+    def 'test append advances head lsn by exact encoded length and survives reopen'() {
         given:
         def slotDir = new File(tempDir, 'slot-append')
         def binlog = new SeqBinlog((short) 1, slotDir, 4096L, 10, 42L)
@@ -178,7 +178,7 @@ class SeqBinlogTest extends Specification {
         reopened?.cleanUp()
     }
 
-    def 'test rotation creates zero-padded files and handles oversized single record without infinite rotation'() {
+    def 'test rotation creates zero padded files and handles oversized single record without infinite rotation'() {
         given:
         def slotDir = new File(tempDir, 'slot-rotate')
         def smallPayload = new byte[11] // encodedLength = 5 + 11 + 4 = 20 bytes
@@ -229,7 +229,7 @@ class SeqBinlogTest extends Specification {
         freshBinlog?.cleanUp()
     }
 
-    def 'test retention deletes oldest sealed files, advances earliestLsn, and marks expired reads'() {
+    def 'test retention deletes oldest sealed files advances earliest lsn and marks expired reads'() {
         given:
         def slotDir = new File(tempDir, 'slot-retain')
         // Each record is 20 bytes (11-byte payload); maxFileLength = 25 -> 1 record per file
@@ -324,7 +324,7 @@ class SeqBinlogTest extends Specification {
         keepOne?.cleanUp()
     }
 
-    def 'test readBatch spans rotated files, respects maxBytes without splitting, handles oversized first record, and validates args'() {
+    def 'test read batch spans rotated files respects max bytes without splitting handles oversized first record and validates args'() {
         given:
         def slotDir = new File(tempDir, 'slot-readbatch')
         // Records of varying sizes across multiple files
@@ -421,7 +421,7 @@ class SeqBinlogTest extends Specification {
         binlog?.cleanUp()
     }
 
-    def 'test reading across more than READ_CHANNEL_CACHE_MAX sealed files evicts old channels without affecting activeChannel'() {
+    def 'test reading across more than READ_CHANNEL_CACHE_MAX sealed files evicts old channels without affecting active channel'() {
         given:
         def slotDir = new File(tempDir, 'slot-lru')
         int totalFiles = SeqBinlog.READ_CHANNEL_CACHE_MAX + 6 // 22 files: 21 sealed + 1 active
@@ -464,7 +464,7 @@ class SeqBinlogTest extends Specification {
         binlog?.cleanUp()
     }
 
-    def 'test invalid binlog meta magic or length throws IOException on open'() {
+    def 'test invalid binlog meta magic or length throws ioexception on open'() {
         given:
         def badMagicSlot = new File(tempDir, 'slot-bad-magic')
         def badMagicDir = new File(badMagicSlot, SeqBinlog.DIR_NAME)
@@ -490,7 +490,7 @@ class SeqBinlogTest extends Specification {
         thrown(IOException)
     }
 
-    def 'test invalid constructor arguments, null record, unrelated files ignored, and idempotent cleanUp'() {
+    def 'test invalid constructor arguments null record unrelated files ignored and idempotent clean up'() {
         when:
         new SeqBinlog((short) 0, null, 1024L, 2, 1L)
         then:
@@ -549,7 +549,7 @@ class SeqBinlogTest extends Specification {
         reopened?.cleanUp()
     }
 
-    def 'test readBatch throws CorruptRecordException on truncated or malformed record on disk'() {
+    def 'test read batch throws corrupt record exception on truncated or malformed record on disk'() {
         given: 'a rotated binlog whose sealed file is replaced with only 3 bytes (truncated header)'
         def r1 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000001'.getBytes(StandardCharsets.UTF_8)) // 20 bytes
         def r2 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000002'.getBytes(StandardCharsets.UTF_8)) // 20 bytes
@@ -605,7 +605,7 @@ class SeqBinlogTest extends Specification {
         reopened3?.cleanUp()
     }
 
-    def 'test failed rotation preserves activeChannel and rotation truncates pre-existing target file'() {
+    def 'test failed rotation preserves active channel and rotation truncates pre existing target file'() {
         given:
         def slotDir = new File(tempDir, 'slot-rotate-safe')
         def r1 = new SeqBinlogRecord(SeqBinlogRecord.Type.WAL_PUT, 'rec-0000001'.getBytes(StandardCharsets.UTF_8)) // 20 bytes
@@ -652,7 +652,7 @@ class SeqBinlogTest extends Specification {
         binlog?.cleanUp()
     }
 
-    def 'test startup CRC32 torn-tail crash recovery truncates partial and corrupt tails and preserves large records'() {
+    def 'test startup CRC32 torn tail crash recovery truncates partial and corrupt tails and preserves large records'() {
         given: '3 valid records written to active file, followed by 7 trailing garbage bytes'
         def slotDir = new File(tempDir, 'slot-recover-garbage')
         def binlog = new SeqBinlog((short) 0, slotDir, 4096L, 10, 505L)
@@ -808,7 +808,7 @@ class SeqBinlogTest extends Specification {
         reopenedBig?.cleanUp()
     }
 
-    def 'test onFlushDb deletes older sealed files, keeps headLsn monotonic, appends FLUSH, and wakes waiters'() {
+    def 'test on flush db deletes older sealed files keeps head lsn monotonic appends FLUSH and wakes waiters'() {
         given: 'binlog rotated across 3 files with room in active file for FLUSH record'
         def slotDir = new File(tempDir, 'slot-flushdb')
         // 20-byte records; maxFileLength = 35 -> 1 record per file (20 + 20 > 35), but 20 + 9 (FLUSH) <= 35
@@ -888,7 +888,7 @@ class SeqBinlogTest extends Specification {
         rotBinlog?.cleanUp()
     }
 
-    def 'test rebase cancels waiters, resets LSN and files, updates replId on disk, and supports auto-generated replId'() {
+    def 'test rebase cancels waiters resets LSN and files updates repl id on disk and supports auto generated repl id'() {
         given:
         def slotDir = new File(tempDir, 'slot-rebase')
         def binlog = new SeqBinlog((short) 0, slotDir, 25L, 10, 11111L)
@@ -956,7 +956,7 @@ class SeqBinlogTest extends Specification {
         reopened?.cleanUp()
     }
 
-    def 'test FetchWaiter park, cancel, replace, re-park during wakeup, exception isolation, and cleanUp cancellation'() {
+    def 'test fetch waiter park cancel replace re park during wakeup exception isolation and clean up cancellation'() {
         given:
         def slotDir = new File(tempDir, 'slot-waiters')
         def binlog = new SeqBinlog((short) 0, slotDir, 4096L, 5, 222L)
@@ -1052,7 +1052,7 @@ class SeqBinlogTest extends Specification {
         binlog?.cleanUp()
     }
 
-    def 'test re-entrant callbacks in onFlushDb, rebase, parkWaiter, and cleanUp'() {
+    def 'test re entrant callbacks in on flush db rebase park waiter and clean up'() {
         given: 'onFlushDb with a woken waiter that synchronously appends records triggering rotation'
         def flushDir = new File(tempDir, 'slot-flush-reentrant')
         // 20-byte WAL records, 9-byte FLUSH, maxFileLength = 35 -> r0(20) in file 0, r1(20) in file 20, FLUSH(9) fits in file 20 (total 29),
@@ -1235,7 +1235,7 @@ class SeqBinlogTest extends Specification {
         rebaseDuringWakeBinlog?.cleanUp()
     }
 
-    def 'test cross-thread visibility fields are volatile and concurrent readers never throw'() {
+    def 'test cross thread visibility fields are volatile and concurrent readers never throw'() {
         expect: 'fields read by INFO/ROLE/metrics from foreign threads must be volatile'
         Modifier.isVolatile(SeqBinlog.getDeclaredField('replId').modifiers)
         Modifier.isVolatile(SeqBinlog.getDeclaredField('headLsn').modifiers)
@@ -1294,7 +1294,7 @@ class SeqBinlogTest extends Specification {
         binlog?.cleanUp()
     }
 
-    def 'test PSYNC2 replId2 metadata, resetTo, and shiftReplId'() {
+    def 'test PSYNC2 repl id2 metadata reset to and shift repl id'() {
         expect: 'PSYNC2 fields read by INFO/ROLE are volatile'
         Modifier.isVolatile(SeqBinlog.getDeclaredField('replId2').modifiers)
         Modifier.isVolatile(SeqBinlog.getDeclaredField('secondReplOffset').modifiers)

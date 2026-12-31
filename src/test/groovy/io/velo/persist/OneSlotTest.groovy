@@ -95,7 +95,7 @@ class OneSlotTest extends Specification {
         ownedOnOwnerThread.get()
     }
 
-    def 'test getRequestHandler'() {
+    def 'test get request handler'() {
         given:
         def oneSlot = new OneSlot(slot)
         def handler = new RequestHandler((byte) 0, (byte) 1, (short) 1, new SnowFlake(1, 1), Config.create())
@@ -187,7 +187,7 @@ class OneSlotTest extends Specification {
         oneSlot.metaChunkSegmentFlagSeq.cleanUp()
     }
 
-    def 'test do task wal array index stays valid for negative loopCount'() {
+    def 'test do task wal array index stays valid for negative loop count'() {
         given:
         // a real slot with multiple wal groups (default c1m -> walGroupNumber > 1)
         def persistConfig = Config.create()
@@ -1082,7 +1082,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test flush clears kv lru cache so post-flush get returns null'() {
+    def 'test flush clears kv lru cache so post flush get returns null'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -1117,7 +1117,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test flush resets WAL write positions so post-flush writes are not lost on reload'() {
+    def 'test flush resets WAL write positions so post flush writes are not lost on reload'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -1282,7 +1282,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test binlog not appended and needPutV not recovered when doPersist throws'() {
+    def 'test binlog not appended and need put V not recovered when do persist throws'() {
         given:
         def originalSegmentNumberPerFd = ConfForSlot.global.confChunk.segmentNumberPerFd
         def originalFdPerChunk = ConfForSlot.global.confChunk.fdPerChunk
@@ -1543,7 +1543,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test put big string with WAL buffer full and doPersist throw enqueues new uuid for cleanup'() {
+    def 'test put big string with WAL buffer full and do persist throw enqueues new uuid for cleanup'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -1602,7 +1602,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test interval delete re-enqueues big string id when delete returns false'() {
+    def 'test interval delete re enqueues big string id when delete returns false'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -1644,7 +1644,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test get reads TIGHT segment correctly after isSegmentUseCompression flipped to false'() {
+    def 'test get reads TIGHT segment correctly after is segment use compression flipped to false'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -1702,7 +1702,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test get throws PersistValueMetaCorruptedException when PVM bytes are corrupted in key bucket'() {
+    def 'test get throws persist value meta corrupted exception when PVM bytes are corrupted in key bucket'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -1752,7 +1752,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test get throws PersistValueMetaCorruptedException when segmentIndex exceeds max'() {
+    def 'test get throws persist value meta corrupted exception when segment index exceeds max'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -1840,7 +1840,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test doTask does not propagate exception from wal interval delete expired big string files'() {
+    def 'test do task does not propagate exception from wal interval delete expired big string files'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -1886,7 +1886,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test doTask does not propagate exception from interval delete overwrite big string files'() {
+    def 'test do task does not propagate exception from interval delete overwrite big string files'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -1908,7 +1908,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test doTask visits odd WAL groups for expired big string cleanup'() {
+    def 'test do task visits odd WAL groups for expired big string cleanup'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -2006,7 +2006,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test putIfSeqBigger appendToBinlog flag controls binlog emission (bug 95-14)'() {
+    def 'test put if seq bigger append to binlog flag controls binlog emission bug 95 14'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -2051,7 +2051,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test warmUp runs on slot worker eventloop instead of spawning a racing thread'() {
+    def 'test warm up runs on slot worker eventloop instead of spawning a racing thread'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -2289,7 +2289,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test prepareForSlaveRole closes the upstream and a same-target commit re-attaches incrementally'() {
+    def 'test prepare for slave role closes the upstream and a same target commit re attaches incrementally'() {
         given: 'a slot bound to this thread with a loop, a slave of A through the production attachUpstream, with a replication checkpoint'
         LocalPersistTest.prepareLocalPersist((byte) 1, (short) 2)
         def localPersist = LocalPersist.instance
@@ -2471,7 +2471,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test lru random key, short type and key bucket presence'() {
+    def 'test lru random key short type and key bucket presence'() {
         given: 'a slot whose key buckets hold short values, with the WAL cleared so reads come from the buckets and then the LRU'
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -2547,7 +2547,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test bulk load, lru re-init and big key monitoring'() {
+    def 'test bulk load lru re init and big key monitoring'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance
@@ -2658,7 +2658,7 @@ class OneSlotTest extends Specification {
         Consts.persistDir.deleteDir()
     }
 
-    def 'test persistAndClearWal persists entries and clears wal'() {
+    def 'test persist and clear wal persists entries and clears wal'() {
         given:
         LocalPersistTest.prepareLocalPersist()
         def localPersist = LocalPersist.instance

@@ -170,7 +170,7 @@ class RedisListTest extends Specification {
         encoded4.length == RedisList.HEADER_LENGTH + 5 * (2 + 36)
     }
 
-    def 'test encode throws when size exceeds Short.MAX_VALUE'() {
+    def 'test encode throws when size exceeds short MAX_VALUE'() {
         given:
         def rl = new RedisList()
         int sizeToTest = ((int) Short.MAX_VALUE) + 1
@@ -244,7 +244,7 @@ class RedisListTest extends Specification {
         e.message.contains('exceeds remaining buffer')
     }
 
-    def 'isEmpty'() {
+    def 'is empty'() {
         given:
         def rl = new RedisList()
 

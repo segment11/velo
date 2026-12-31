@@ -121,7 +121,7 @@ class RedisGeoTest extends Specification {
         RedisGeo.geohashEncode(0, 0, 0, 9, 0, 10, (byte) 26) == 0
     }
 
-    def 'test geohashEncode handles degenerate bounding box'() {
+    def 'test geohash encode handles degenerate bounding box'() {
         expect:
         RedisGeo.geohashEncode(0, 0, 0, 10, 0, 5, (byte) 26) == 0
         RedisGeo.geohashEncode(0, 10, 0, 0, 5, 0, (byte) 26) == 0
@@ -139,7 +139,7 @@ class RedisGeoTest extends Specification {
         hashResult == expected
     }
 
-    def 'test hashAsStore keeps internal Redis geo bounds'() {
+    def 'test hash as store keeps internal redis geo bounds'() {
         given:
         def p = new RedisGeo.P(15.087269, 37.502669)
         def storeHash = RedisGeo.hashAsStore(p)
@@ -198,7 +198,7 @@ class RedisGeoTest extends Specification {
         rg.size() == 3
     }
 
-    def 'test encode throws when entry count exceeds Short.MAX_VALUE'() {
+    def 'test encode throws when entry count exceeds short MAX_VALUE'() {
         given:
         def rg = new RedisGeo()
         def map = rg.getMap()
@@ -214,7 +214,7 @@ class RedisGeoTest extends Specification {
         e.message.contains('exceeds Short.MAX_VALUE')
     }
 
-    def 'test encode throws when member length exceeds Short.MAX_VALUE'() {
+    def 'test encode throws when member length exceeds short MAX_VALUE'() {
         given:
         def rg = new RedisGeo()
         def bigMember = new String(new char[Short.MAX_VALUE + 1])

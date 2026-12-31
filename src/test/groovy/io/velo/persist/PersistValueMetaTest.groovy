@@ -45,7 +45,7 @@ class PersistValueMetaTest extends Specification {
 
     // encode() layout: short(2) + shortType(1) + subBlockIndex(1) + segmentIndex(4) + segmentOffset(4)
 
-    def 'test decode rejects negative subBlockIndex'() {
+    def 'test decode rejects negative sub block index'() {
         given:
         def pvm = new PersistValueMeta()
         pvm.shortType = (byte) 0
@@ -64,7 +64,7 @@ class PersistValueMetaTest extends Specification {
         e.message.contains('subBlockIndex')
     }
 
-    def 'test decode rejects subBlockIndex >= MAX_BLOCK_NUMBER'() {
+    def 'test decode rejects sub block index MAX_BLOCK_NUMBER'() {
         given:
         def pvm = new PersistValueMeta()
         pvm.shortType = (byte) 0
@@ -83,7 +83,7 @@ class PersistValueMetaTest extends Specification {
         e.message.contains('subBlockIndex')
     }
 
-    def 'test decode rejects negative segmentIndex'() {
+    def 'test decode rejects negative segment index'() {
         given:
         def pvm = new PersistValueMeta()
         pvm.shortType = (byte) 0
@@ -105,7 +105,7 @@ class PersistValueMetaTest extends Specification {
         e.message.contains('segmentIndex')
     }
 
-    def 'test decode rejects negative segmentOffset'() {
+    def 'test decode rejects negative segment offset'() {
         given:
         def pvm = new PersistValueMeta()
         pvm.shortType = (byte) 0
@@ -144,7 +144,7 @@ class PersistValueMetaTest extends Specification {
         decoded.segmentOffset == 500
     }
 
-    def 'test is pvm rejects non-zero leading short'() {
+    def 'test is pvm rejects non zero leading short'() {
         given:
         def bytes = new byte[PersistValueMeta.ENCODED_LENGTH]
         // bytes[0] == 0, bytes[1] == 0 is valid (leading short zero)
@@ -164,7 +164,7 @@ class PersistValueMetaTest extends Specification {
         !PersistValueMeta.isPvm(bytes)
     }
 
-    def 'test is pvm rejects all short-form CV encodings as regression guard'() {
+    def 'test is pvm rejects all short form CV encodings as regression guard'() {
         given:
         def cv = new CompressedValue()
         cv.seq = 1L

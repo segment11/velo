@@ -375,7 +375,7 @@ class DownstreamRegistryTest extends Specification {
         oneSlot.cleanUp()
     }
 
-    def 'test HELLO incremental mode WAIT wakeup and duplicate announceAddr coexistence'() {
+    def 'test HELLO incremental mode WAIT wakeup and duplicate announce addr coexistence'() {
         given:
         def oneSlot = createIsolatedSlot('hello_inc')
         def binlog = createBinlog('hello_inc_binlog', 1024 * 1024L, 4, 8888L)
@@ -678,7 +678,7 @@ class DownstreamRegistryTest extends Specification {
         return chunks
     }
 
-    def 'test a downstream session is bound to the replId of its HELLO: after a rebase it is not a caught-up replica and its stale FETCH answers REPLID_MISMATCH'() {
+    def 'test a downstream session is bound to the repl id of its HELLO after a rebase it is not a caught up replica and its stale FETCH answers REPLID_MISMATCH'() {
         given: 'a serving slot with its own binlog and registry (the production wiring), ~120 KiB of stream history, and one replica caught up on it'
         def oneSlot = createIsolatedSlot('session_replid')
         def binlog = oneSlot.seqBinlog
@@ -750,7 +750,7 @@ class DownstreamRegistryTest extends Specification {
         oneSlot.cleanUp()
     }
 
-    def 'test FETCH bounds the expanded big string wire size to maxBytes and advances nextLsn over the included records only'() {
+    def 'test FETCH bounds the expanded big string wire size to max bytes and advances next lsn over the included records only'() {
         given: 'a serving slot with its own binlog and registry (the production wiring of OneSlot.initFds) and one incremental replica session'
         def oneSlot = createIsolatedSlot('fetch_budget_burst')
         def binlog = oneSlot.seqBinlog
@@ -819,7 +819,7 @@ class DownstreamRegistryTest extends Specification {
         oneSlot.cleanUp()
     }
 
-    def 'test FETCH budget keeps a big string unit whole, never splits its chunks, and consumes stale refs'() {
+    def 'test FETCH budget keeps a big string unit whole never splits its chunks and consumes stale refs'() {
         given: 'a serving slot with 300 KiB big strings (256K + 44K = 2 chunks each) and a 500 KiB budget'
         def oneSlot = createIsolatedSlot('fetch_budget_mixed')
         def binlog = oneSlot.seqBinlog
@@ -1057,7 +1057,7 @@ class DownstreamRegistryTest extends Specification {
         oneSlot.cleanUp()
     }
 
-    def 'test BYE onDisconnect evictStaleSessions rebase and closeAll'() {
+    def 'test BYE on disconnect evict stale sessions rebase and close all'() {
         given:
         def oneSlot = createIsolatedSlot('lifecycle')
         def binlog = createBinlog('lifecycle_binlog', 1024 * 1024L, 4, 2222L)
@@ -1317,7 +1317,7 @@ class DownstreamRegistryTest extends Specification {
         oneSlot.cleanUp()
     }
 
-    def 'test handleFetch validation preserves snapshot state and WAIT callback reentrancy'() {
+    def 'test handle fetch validation preserves snapshot state and WAIT callback reentrancy'() {
         given:
         def oneSlot = createIsolatedSlot('reentrancy')
         def binlog = createBinlog('reentrancy_binlog', 120L, 1, 7070L)
@@ -1420,7 +1420,7 @@ class DownstreamRegistryTest extends Specification {
         oneSlot.cleanUp()
     }
 
-    def 'test sessionsSnapshot is thread-safe immutable cache and VeloUserDataInSocket lastSet fields are volatile'() {
+    def 'test sessions snapshot is thread safe immutable cache and velo user data in socket last set fields are volatile'() {
         given:
         def oneSlot = createIsolatedSlot('snapshot_concurrent')
         def binlog = createBinlog('snapshot_concurrent_binlog', 1024 * 1024L, 4, 8080L)
@@ -1494,7 +1494,7 @@ class DownstreamRegistryTest extends Specification {
         oneSlot.cleanUp()
     }
 
-    def 'test PSYNC2 handleHello accepts secondary replId2 within secondReplOffset and rejects out-of-range offsets'() {
+    def 'test PSYNC2 handle hello accepts secondary repl id2 within second repl offset and rejects out of range offsets'() {
         given:
         def oneSlot = createIsolatedSlot('psync2_hello')
         def binlog = createBinlog('psync2_hello_binlog', 64L, 10, 1111L)
@@ -1558,7 +1558,7 @@ class DownstreamRegistryTest extends Specification {
         oneSlot.cleanUp()
     }
 
-    def 'test ReplFlowMonitor throttles SNAPSHOT_NEXT and catch-up FETCH with DeferredResult while keeping caught-up FETCH unthrottled'() {
+    def 'test repl flow monitor throttles SNAPSHOT_NEXT and catch up FETCH with deferred result while keeping caught up FETCH unthrottled'() {
         given: 'two slots sharing one node-wide ReplFlowMonitor capped at 128 B/s'
         def slot0 = createIsolatedSlot('flow_slot0')
         def slot1 = createIsolatedSlot('flow_slot1')
@@ -1652,7 +1652,7 @@ class DownstreamRegistryTest extends Specification {
         slot1.cleanUp()
     }
 
-    def 'test handleHello cancels active PendingThrottle so stale timer cannot steal snapshot batch or kill new session'() {
+    def 'test handle hello cancels active pending throttle so stale timer cannot steal snapshot batch or kill new session'() {
         given: 'a slot with 5 keys and a ReplFlowMonitor capped at 100 B/s'
         def oneSlot = createIsolatedSlot('bug102_1_slot')
         oneSlot.dynConfig.binlogOn = true
@@ -1742,7 +1742,7 @@ class DownstreamRegistryTest extends Specification {
         oneSlot.cleanUp()
     }
 
-    def 'test deferred throttle re-schedules on zero budget and accounts overshoot, dynamic disable, and sync fallback'() {
+    def 'test deferred throttle re schedules on zero budget and accounts overshoot dynamic disable and sync fallback'() {
         given: 'a slot with 10 keys and a ReplFlowMonitor with dynamic limit initially 200 B/s'
         def oneSlot = createIsolatedSlot('bug102_2_slot')
         oneSlot.dynConfig.binlogOn = true

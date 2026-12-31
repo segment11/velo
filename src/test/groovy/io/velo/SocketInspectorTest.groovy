@@ -219,7 +219,7 @@ class SocketInspectorTest extends Specification {
         loopThread?.join(3000)
     }
 
-    def 'test recordLastLsn keeps the highest lsn of every slot'() {
+    def 'test record last lsn keeps the highest lsn of every slot'() {
         given:
         def socket = mockTcpSocket()
 
@@ -247,7 +247,7 @@ class SocketInspectorTest extends Specification {
         noExceptionThrown()
     }
 
-    def 'test isSubscribed'() {
+    def 'test is subscribed'() {
         given:
         def inspector = new SocketInspector()
         def subscribedSocket = mockTcpSocket()
@@ -413,7 +413,7 @@ class SocketInspectorTest extends Specification {
      * usable with no init: {@code onConnect}/{@code onRead}/{@code onWrite}/{@code onDisconnect} count
      * correctly and never dereference a null array. No init call is made in this test on purpose.
      */
-    def 'test freshly constructed inspector counts without init (bug 66 regression)'() {
+    def 'test freshly constructed inspector counts without init bug 66 regression'() {
         given:
         // without init no loop array exists, so bind an owner for the slot branch
         ShardOwner.bindOnWorkerThread(new ShardOwner(0, null))
@@ -525,7 +525,7 @@ class SocketInspectorTest extends Specification {
         inspector.clearAll()
     }
 
-    def 'test concurrent subscribe and publish do not throw ConcurrentModificationException'() {
+    def 'test concurrent subscribe and publish do not throw concurrent modification exception'() {
         given:
         def inspector = new SocketInspector()
 
@@ -893,7 +893,7 @@ class SocketInspectorTest extends Specification {
         inspector.clearAll()
     }
 
-    def 'test setMaxConnections is visible across threads'() {
+    def 'test set max connections is visible across threads'() {
         given:
         def inspector = new SocketInspector()
         inspector.setMaxConnections(100)
@@ -914,7 +914,7 @@ class SocketInspectorTest extends Specification {
         inspector.clearAll()
     }
 
-    def 'test clearAll resets connectionCount'() {
+    def 'test clear all resets connection count'() {
         given:
         def inspector = new SocketInspector()
         inspector.setMaxConnections(5)
@@ -960,7 +960,7 @@ class SocketInspectorTest extends Specification {
         inspector.clearAll()
     }
 
-    def 'test unsubscribe and onDisconnect prune empty pubsub entries'() {
+    def 'test unsubscribe and on disconnect prune empty pubsub entries'() {
         given:
         def eventloopCurrent = Eventloop.builder().withCurrentThread().build()
         def inspector = new SocketInspector(1, 1)
