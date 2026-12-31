@@ -1064,4 +1064,126 @@ class WalTest extends Specification {
         fileShortValue.delete()
     }
 
+    def 'write paths keep delayToKeyBucketValues / delayToKeyBucketShortValues mutually exclusive (getV short-circuit invariant)'() {
+        given:
+        def file = new File(Consts.slotDir, 'testWalOverlap-' + System.currentTimeMillis() + '.wal')
+        def fileShortValue = new File(Consts.slotDir, 'testWalOverlap-' + System.currentTimeMillis() + '-short.wal')
+        if (file.exists()) {
+            file.delete()
+        }
+        if (fileShortValue.exists()) {
+            fileShortValue.delete()
+        }
+        FileUtils.touch(file)
+        FileUtils.touch(fileShortValue)
+
+        def raf = new RandomAccessFile(file, 'rw')
+        def rafShortValue = new RandomAccessFile(fileShortValue, 'rw')
+        def snowFlake = new SnowFlake(1, 1)
+        def oneSlot = new OneSlot(slot, Consts.slotDir, null, null)
+        def wal = new Wal(slot, oneSlot, 0, raf, rafShortValue, snowFlake)
+
+        // Test-only guard: after every production write path, the two delay maps
+        // must not share any key. getV short-circuits on delayToKeyBucketValues hit,
+        // which is only correct under this invariant (put/putFromRepl/removeDelay
+        // remove the key from the opposite map; mergeAfterReload resolves reload overlaps).
+        def assertNoOverlap = {
+            java.util.Collections.disjoint(
+                    wal.delayToKeyBucketShortValues.keySet(),
+                    wal.delayToKeyBucketValues.keySet())
+        }
+
+        def key = 'overlap-key'
+        def cv = new CompressedValue()
+        cv.seq = 1L
+        cv.keyHash = KeyHash.hash(key.bytes)
+        cv.compressedData = 'short'.bytes
+        def shortV = new Wal.V(1L, 0, cv.keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ, key, cv.encode())
+
+        def cvLong = new CompressedValue()
+        cvLong.seq = 2L
+        cvLong.keyHash = cv.keyHash
+        cvLong.compressedData = ('long-value' * 100).bytes
+        def longV = new Wal.V(2L, 0, cv.keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ, key, cvLong.encode())
+
+        when:
+        wal.put(true, key, shortV)
+        then:
+        assertNoOverlap()
+        wal.get(key) == shortV.cvEncoded
+
+        when:
+        // short -> long transition: the short entry must be evicted from the other map
+        wal.put(false, key, longV)
+        then:
+        assertNoOverlap()
+        wal.delayToKeyBucketShortValues.isEmpty()
+        wal.get(key) == longV.cvEncoded
+
+        when:
+        // long -> short transition (e.g. value replaced by a compressible short one)
+        wal.put(true, key, shortV)
+        then:
+        assertNoOverlap()
+        wal.delayToKeyBucketValues.isEmpty()
+        wal.get(key) == shortV.cvEncoded
+
+        when:
+        // delete tombstone travels through the same put(true, ...) path
+        wal.removeDelay(key, 0, cv.keyHash, 0L)
+        then:
+        assertNoOverlap()
+        wal.delayToKeyBucketValues.isEmpty()
+        def tombstone = wal.get(key)
+        tombstone != null && tombstone.length == 1 // the 1-byte SP_FLAG_DELETE_TMP tombstone
+        !wal.exists(key)
+
+        when:
+        // resurrection after delete
+        wal.put(false, key, longV)
+        then:
+        assertNoOverlap()
+        wal.get(key) == longV.cvEncoded
+
+        when:
+        // a second key must not disturb the first one's exclusivity
+        def key2 = 'overlap-key-2'
+        def cv2 = new CompressedValue()
+        cv2.seq = 3L
+        cv2.keyHash = KeyHash.hash(key2.bytes)
+        cv2.compressedData = 'short-2'.bytes
+        def shortV2 = new Wal.V(3L, 0, cv2.keyHash, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ, key2, cv2.encode())
+        wal.put(true, key2, shortV2)
+        then:
+        assertNoOverlap()
+        wal.get(key) == longV.cvEncoded
+        wal.get(key2) == shortV2.cvEncoded
+
+        when:
+        // direct synthetic overlap (crash-recovery shape): key lives in BOTH maps
+        // (shortV seq=1 in short map, longV seq=2 in values map)
+        wal.delayToKeyBucketShortValues.put(key, shortV)
+        then:
+        !java.util.Collections.disjoint(
+                wal.delayToKeyBucketShortValues.keySet(),
+                wal.delayToKeyBucketValues.keySet())
+
+        when:
+        wal.mergeAfterReload()
+        then:
+        // mergeAfterReload resolves the overlap with the seq rule (vShort.seq > v.seq
+        // keeps the short entry, otherwise the values entry wins) and restores the
+        // mutual-exclusivity invariant that getV's short-circuit relies on
+        assertNoOverlap()
+        wal.delayToKeyBucketShortValues.containsKey(key) == false
+        wal.delayToKeyBucketValues.containsKey(key)
+        wal.get(key) == longV.cvEncoded
+
+        cleanup:
+        raf.close()
+        rafShortValue.close()
+        file.delete()
+        fileShortValue.delete()
+    }
+
 }
