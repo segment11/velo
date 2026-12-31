@@ -834,12 +834,19 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
      */
     @VisibleForTesting
     KeyBucket readKeyBucketForSingleKey(int bucketIndex, byte splitIndex, byte splitNumber, boolean isRefreshLRUCache) {
+        return readKeyBucketForSingleKey(bucketIndex, splitIndex, splitNumber, isRefreshLRUCache, false);
+    }
+
+    private KeyBucket readKeyBucketForSingleKey(int bucketIndex, byte splitIndex, byte splitNumber,
+                                                boolean isRefreshLRUCache, boolean isReadOnly) {
         var fdReadWrite = fdReadWriteArray[splitIndex];
         if (fdReadWrite == null) {
             return null;
         }
 
-        var bytes = fdReadWrite.readOneBucket(bucketIndex, isRefreshLRUCache);
+        var bytes = isReadOnly
+                ? fdReadWrite.readOneBucketForReadOnly(bucketIndex, isRefreshLRUCache)
+                : fdReadWrite.readOneBucket(bucketIndex, isRefreshLRUCache);
         if (!isBytesValidAsKeyBucket(bytes, 0)) {
             return null;
         }
@@ -873,7 +880,7 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
         var splitNumber = metaKeyBucketSplitNumber.get(bucketIndex);
         var splitIndex = KeyHash.splitIndex(keyHash, splitNumber, bucketIndex);
 
-        var keyBucket = readKeyBucketForSingleKey(bucketIndex, splitIndex, splitNumber, true);
+        var keyBucket = readKeyBucketForSingleKey(bucketIndex, splitIndex, splitNumber, true, true);
         if (keyBucket == null) {
             return null;
         }
@@ -891,7 +898,7 @@ public class KeyLoader implements InMemoryEstimate, InSlotMetricCollector, NeedC
         var splitNumber = metaKeyBucketSplitNumber.get(bucketIndex);
         var splitIndex = KeyHash.splitIndex(keyHash, splitNumber, bucketIndex);
 
-        var keyBucket = readKeyBucketForSingleKey(bucketIndex, splitIndex, splitNumber, true);
+        var keyBucket = readKeyBucketForSingleKey(bucketIndex, splitIndex, splitNumber, true, true);
         if (keyBucket == null) {
             return null;
         }

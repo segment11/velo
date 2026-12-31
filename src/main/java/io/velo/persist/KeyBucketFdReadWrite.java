@@ -263,12 +263,16 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
         if (zstdDecompressCtx != null) {
             zstdDecompressCtx.close();
             zstdDecompressCtx = null;
+            decompressDstBuf = null;
         }
+        readDstBuf = null;
     }
 
     private ZstdCompressCtx zstdCompressCtx;
     private ZstdDecompressCtx zstdDecompressCtx;
     private byte[] compressDstBuf;
+    private byte[] decompressDstBuf;
+    private byte[] readDstBuf;
 
     private byte[] compressBucket(byte[] src) {
         if (zstdCompressCtx == null) {
@@ -284,11 +288,12 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
         return Arrays.copyOf(compressDstBuf, compressedSize);
     }
 
-    private byte[] decompressBucket(byte[] src) {
+    private byte[] decompressBucket(byte[] src, boolean reuseBuffer) {
         if (zstdDecompressCtx == null) {
             zstdDecompressCtx = new ZstdDecompressCtx();
+            decompressDstBuf = new byte[ONE_BUCKET_LENGTH];
         }
-        var dst = new byte[ONE_BUCKET_LENGTH];
+        var dst = reuseBuffer ? decompressDstBuf : new byte[ONE_BUCKET_LENGTH];
         int decompressedSize = zstdDecompressCtx.decompressByteArray(
                 dst, 0, dst.length, src, 0, src.length);
         if (Zstd.isError(decompressedSize)) {
@@ -372,10 +377,14 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
     }
 
     private byte[] readByBuffer(int bucketIndex, @NotNull ByteBuffer buffer, boolean isRefreshLRUCache) {
-        return readByBuffer(bucketIndex, buffer, isRefreshLRUCache, buffer.capacity());
+        return readByBuffer(bucketIndex, buffer, isRefreshLRUCache, buffer.capacity(), false);
     }
 
-    private byte[] readByBuffer(int bucketIndex, @NotNull ByteBuffer buffer, boolean isRefreshLRUCache, int length) {
+    private byte[] readByBuffer(int bucketIndex, @NotNull ByteBuffer buffer, boolean isRefreshLRUCache, boolean reuseBuffer) {
+        return readByBuffer(bucketIndex, buffer, isRefreshLRUCache, buffer.capacity(), reuseBuffer);
+    }
+
+    private byte[] readByBuffer(int bucketIndex, @NotNull ByteBuffer buffer, boolean isRefreshLRUCache, int length, boolean reuseBuffer) {
         checkBucketIndex(bucketIndex);
         if (length > buffer.capacity()) {
             throw new IllegalArgumentException("Read length must be less than buffer capacity=" + buffer.capacity() + ", read length=" + length + ", name=" + name);
@@ -392,7 +401,7 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
                     lruHitCounter++;
 
                     var beginT = System.nanoTime();
-                    var bytesDecompressedCached = decompressBucket(bytesCached);
+                    var bytesDecompressedCached = decompressBucket(bytesCached, reuseBuffer);
                     var costT = (System.nanoTime() - beginT) / 1000;
 
                     afterLRUReadDecompressTimeTotalUs += costT;
@@ -443,7 +452,15 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
         }
 
         buffer.rewind();
-        var bytesRead = new byte[readLength];
+        byte[] bytesRead;
+        if (reuseBuffer && readLength == ONE_BUCKET_LENGTH) {
+            if (readDstBuf == null) {
+                readDstBuf = new byte[ONE_BUCKET_LENGTH];
+            }
+            bytesRead = readDstBuf;
+        } else {
+            bytesRead = new byte[readLength];
+        }
         buffer.get(bytesRead);
 
         if (isOnlyOneBucket && isRefreshLRUCache && isLRUOn) {
@@ -519,6 +536,18 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
      */
     public byte[] readOneBucket(int bucketIndex, boolean isRefreshLRUCache) {
         return readByBuffer(bucketIndex, oneBucketBuffer, isRefreshLRUCache);
+    }
+
+    /**
+     * Reads a single key bucket into a reusable per-FD scratch buffer for read-only lookups.
+     * Callers must not retain or mutate the returned array across subsequent calls.
+     *
+     * @param bucketIndex       the bucket index
+     * @param isRefreshLRUCache whether the LRU cache should be refreshed on a cache miss
+     * @return the read bytes (reusable buffer when full bucket), or null if beyond writeIndex
+     */
+    byte[] readOneBucketForReadOnly(int bucketIndex, boolean isRefreshLRUCache) {
+        return readByBuffer(bucketIndex, oneBucketBuffer, isRefreshLRUCache, true);
     }
 
     /**

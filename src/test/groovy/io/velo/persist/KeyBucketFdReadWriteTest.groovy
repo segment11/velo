@@ -186,4 +186,55 @@ class KeyBucketFdReadWriteTest extends Specification {
         fdKeyBucket.cleanUp()
         oneFile2.delete()
     }
+
+    def 'test read one bucket for read only reuses buffer'() {
+        given:
+        def oneFile = new File('/tmp/test-key-bucket-fd-read-write-ro')
+        if (oneFile.exists()) {
+            oneFile.delete()
+        }
+        FileUtils.touch(oneFile)
+
+        ConfForSlot.global.confBucket.lruPerFd.maxSize = 10
+
+        def fdKeyBucket = new KeyBucketFdReadWrite('test-ro', oneFile)
+        fdKeyBucket.initByteBuffers(0)
+
+        def bucketLength = KeyLoader.KEY_BUCKET_ONE_COST_SIZE
+        byte[] payload0 = new byte[bucketLength]
+        byte[] payload1 = new byte[bucketLength]
+        Arrays.fill(payload0, (byte) 7)
+        Arrays.fill(payload1, (byte) 19)
+
+        when:
+        fdKeyBucket.writeOneBucket(0, payload0)
+        fdKeyBucket.writeOneBucket(1, payload1)
+        def missRead = fdKeyBucket.readOneBucketForReadOnly(0, true)
+        def copyMiss = Arrays.copyOf(missRead, missRead.length)
+        def hitRead0 = fdKeyBucket.readOneBucketForReadOnly(0, true)
+        def copyHit0 = Arrays.copyOf(hitRead0, hitRead0.length)
+        def missRead1 = fdKeyBucket.readOneBucketForReadOnly(1, true)
+        def hitRead1 = fdKeyBucket.readOneBucketForReadOnly(1, true)
+
+        then:
+        Arrays.equals(copyMiss, payload0)
+        Arrays.equals(copyHit0, payload0)
+        Arrays.equals(missRead1, payload1)
+        Arrays.equals(hitRead1, payload1)
+        missRead.is(missRead1)
+        hitRead0.is(hitRead1)
+        fdKeyBucket.lruMissCounter == 2
+        fdKeyBucket.lruHitCounter == 2
+
+        when:
+        def owningRead = fdKeyBucket.readOneBucket(0, true)
+        then:
+        Arrays.equals(owningRead, payload0)
+        !owningRead.is(hitRead1)
+
+        cleanup:
+        fdKeyBucket.truncate()
+        fdKeyBucket.cleanUp()
+        oneFile.delete()
+    }
 }
