@@ -769,6 +769,9 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return a random key, or null if the cache is empty
      */
     public String randomKeyInLRU(int walGroupIndex) {
+        if (walGroupIndex < 0 || walGroupIndex >= kvByWalGroupIndexLRU.length) {
+            return null;
+        }
         var lru = kvByWalGroupIndexLRU[walGroupIndex];
         if (lru == null || lru.isEmpty()) {
             return null;
@@ -787,6 +790,9 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     int clearKvInTargetWalGroupIndexLRU(int walGroupIndex) {
+        if (walGroupIndex < 0 || walGroupIndex >= kvByWalGroupIndexLRU.length) {
+            return 0;
+        }
         var lru = kvByWalGroupIndexLRU[walGroupIndex];
         if (lru == null) {
             return 0;
