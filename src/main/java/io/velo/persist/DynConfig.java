@@ -344,14 +344,29 @@ public class DynConfig {
         update("masterUuid", masterUuid);
     }
 
+    private volatile boolean readonly = false;
+    private volatile boolean canRead = true;
+    private volatile boolean canWrite = true;
+    private volatile boolean binlogOn = false;
+
+    private void refreshCachedFlag(@NotNull String key, @NotNull Object value) {
+        switch (key) {
+            case "readonly" -> readonly = (boolean) value;
+            case "canRead" -> canRead = (boolean) value;
+            case "canWrite" -> canWrite = (boolean) value;
+            case "binlogOn" -> binlogOn = (boolean) value;
+            default -> {
+            }
+        }
+    }
+
     /**
      * Returns whether the slot is configured as read-only.
      *
      * @return true if the slot is read-only, false otherwise
      */
     public boolean isReadonly() {
-        var obj = get("readonly");
-        return obj != null && (boolean) obj;
+        return readonly;
     }
 
     /**
@@ -370,8 +385,7 @@ public class DynConfig {
      * @return true if the slot is readable, false otherwise
      */
     public boolean isCanRead() {
-        var obj = get("canRead");
-        return obj == null || (boolean) obj;
+        return canRead;
     }
 
     /**
@@ -390,8 +404,7 @@ public class DynConfig {
      * @return true if the slot is writable, false otherwise
      */
     public boolean isCanWrite() {
-        var obj = get("canWrite");
-        return obj == null || (boolean) obj;
+        return canWrite;
     }
 
     /**
@@ -432,8 +445,7 @@ public class DynConfig {
      * @return true if the binlog is on, false otherwise
      */
     public boolean isBinlogOn() {
-        var obj = get("binlogOn");
-        return obj != null && (boolean) obj;
+        return binlogOn;
     }
 
     /**
@@ -493,6 +505,7 @@ public class DynConfig {
     }
 
     private void applyUpdate(@NotNull String key, @NotNull Object value) {
+        refreshCachedFlag(key, value);
         var item = SUPPORTED_ITEMS.get(key);
         if (item != null) {
             item.apply(slot, oneSlot, value);

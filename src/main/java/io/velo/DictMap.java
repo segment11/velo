@@ -75,13 +75,60 @@ public class DictMap implements NeedCleanUp {
      */
     private static final Logger log = LoggerFactory.getLogger(DictMap.class);
 
+    private record DictSnapshot(int[] seqs, Dict[] dicts) {
+    }
+
+    private static final DictSnapshot EMPTY_SNAPSHOT = new DictSnapshot(new int[0], new Dict[0]);
+    private static final int DICT_SNAPSHOT_SCAN_LIMIT = 64;
+
+    private volatile DictSnapshot dictBySeqSnapshot = EMPTY_SNAPSHOT;
+
+    private void refreshDictBySeqSnapshot() {
+        int n = cacheDictBySeq.size();
+        if (n == 0) {
+            dictBySeqSnapshot = EMPTY_SNAPSHOT;
+            return;
+        }
+        int[] seqs = new int[n];
+        Dict[] dicts = new Dict[n];
+        int i = 0;
+        for (var entry : cacheDictBySeq.entrySet()) {
+            if (i >= n) {
+                break;
+            }
+            seqs[i] = entry.getKey();
+            dicts[i] = entry.getValue();
+            i++;
+        }
+        dictBySeqSnapshot = new DictSnapshot(seqs, dicts);
+    }
+
     /**
      * Retrieves a dictionary by its sequence number.
+     * Uses a copy-on-write {@code volatile DictSnapshot(int[] seqs, Dict[] dicts)} scan for small dict counts
+     * to avoid {@link Integer} boxing and {@link ConcurrentHashMap} lookup overhead.
      *
      * @param seq the sequence number of the dictionary
      * @return the dictionary with the specified sequence number, or null if not found
      */
     public Dict getDictBySeq(int seq) {
+        var snap = dictBySeqSnapshot;
+        var seqs = snap.seqs;
+        int len = seqs.length;
+        if (len == 0) {
+            return null;
+        }
+        if (len == 1) {
+            return seqs[0] == seq ? snap.dicts[0] : null;
+        }
+        if (len <= DICT_SNAPSHOT_SCAN_LIMIT) {
+            for (int i = 0; i < len; i++) {
+                if (seqs[i] == seq) {
+                    return snap.dicts[i];
+                }
+            }
+            return null;
+        }
         return cacheDictBySeq.get(seq);
     }
 
@@ -177,6 +224,7 @@ public class DictMap implements NeedCleanUp {
         dict.initCtx();
         cacheDictBySeq.put(dict.getSeq(), dict);
         cacheDict.put(keyPrefixOrSuffix, dict);
+        refreshDictBySeqSnapshot();
 
         // 3. Append to binlog last. Dicts are node-global and referenced by ANY slot's compressed values,
         // but replication streams are per-slot: a slot-migration target replicates only the migrated slot's
@@ -311,6 +359,7 @@ public class DictMap implements NeedCleanUp {
 
         cacheDict.clear();
         cacheDictBySeq.clear();
+        dictBySeqSnapshot = EMPTY_SNAPSHOT;
 
         // truncate file
         try {
@@ -364,6 +413,7 @@ public class DictMap implements NeedCleanUp {
             }
         }
 
+        refreshDictBySeqSnapshot();
         log.info("Dict map init, map size={}, seq map size={}, n={}, loaded seq list={}",
                 cacheDict.size(), cacheDictBySeq.size(), n, loadedSeqList);
 
