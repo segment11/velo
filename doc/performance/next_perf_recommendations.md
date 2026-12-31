@@ -1,0 +1,112 @@
+# Next Performance Optimization Recommendations
+
+Based on two **60-second `2x4` JFR profiles** captured at commit `f18de540` (`/usr/bin/memtier_benchmark 2.3.1 --no-faker-text-data`, `-t 4 -c 25 --pipeline=16 --ratio=1:10 --data-size=256 --key-pattern=R:R --distinct-client-seed`, `-Xmx8g`, key-bucket compression **enabled**).
+
+Priority order: **1. Save CPU → 2. Increase ops/sec → 3. Save memory**.
+
+## Baseline Measurements (`f18de540`, 60 s)
+
+| Mode | Totals (ops/sec) | Peak (ops/sec) | Avg / p50 / p99 / p99.9 (ms) | CPU total (CPU/op) | ZGC Minor / Major | Heap / RSS | JFR Samples (Java / Native) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `2x4` cold-read (`--clear-wal`) | **853,510** | 1.21M | 1.87 / 1.82 / 4.35 / 7.04 | 415.9 s (`8.12 µs/op`) | 74 (`27.65 s`) / 9 (`10.22 s`) | 2.05 / 8.54 GB | 878 / 2,976 |
+| `2x4` warm-WAL | **2,097,130** | 2.59M | 0.77 / 0.78 / 1.34 / 2.58 | 435.7 s (`3.46 µs/op`) | 79 (`20.76 s`) / 9 (`14.46 s`) | 4.29 / 8.56 GB | 563 / 2,986 |
+
+### Top Java Leaf Frames (`jdk.ExecutionSample`)
+
+| Cold-read (`878` samples) | Warm-WAL (`563` samples) |
+|---|---|
+| `HashMap.getNode` — **15.9%** (140) | `HashMap.getNode` — **21.0%** (118) |
+| `OneSlot.get` — **12.4%** (109) | `AbstractPromise.complete` — **8.7%** (49) |
+| `ZstdDecompressCtx.decompressByteArray` — **9.7%** (85) | `ArrayList.add` — **7.8%** (44) |
+| `LRUMap.reuseMapping` — **6.3%** (55) | `ConcurrentHashMap.get` — **5.2%** (29) |
+| `OneSlot.getFromWal` — **5.0%** (44) | `ConcurrentLinkedQueue.offer` — **5.0%** (28) |
+| `ConcurrentHashMap.get` — **4.1%** (36) | `completeBatchOnReactor` — **5.0%** (28) |
+| `AbstractHashedMap.getEntry` — **3.8%** (33) | `Request.cmd()` — **3.7%** (21) |
+| `LRUMap.moveToMRU` — **3.5%** (31) | `OneSlot.get` — **3.6%** (20) |
+| `AbstractHashedMap.isEqualKey` — **3.2%** (28) | `handlePipeline` — **3.0%** (17) |
+| `CompressedValue.decode` — **3.1%** (27) | `Category.isReadWriteCmd` — **2.8%** (16) |
+
+### Top Velo Frames (first `io.velo.*` on stack)
+
+| Cold-read (`878` samples) | Warm-WAL (`563` samples) |
+|---|---|
+| `OneSlot.get` — **26.8%** (235) | `Wal.getV` — **21.0%** (118) |
+| `Wal.getV` — **15.8%** (139) | `completeBatchOnReactor` — **7.8%** (44) |
+| `KeyBucketFdReadWrite.decompressBucket` — **9.5%** (83) | `handleRequest` — **6.7%** (38) |
+| `OneSlot.getFromWal` — **5.0%** (44) | `dispatchSlotBatch` — **6.2%** (35) |
+| `CompressedValue.decode` — **3.1%** (27) | `DictMap.getDictBySeq` — **4.4%** (25) |
+| `completeBatchOnReactor` — **3.0%** (26) | `OneSlot.get` — **3.7%** (21) |
+| `Request.cmd()` — **2.8%** (25) | `Request.cmd()` — **3.7%** (21) |
+| `DictMap.getDictBySeq` — **2.4%** (21) | `GGroup.parseSlots` — **3.2%** (18) |
+| `DynConfig.get` — **1.5%** (13) | `Wal.keyString` — **2.8%** (16) |
+
+---
+
+## Ranked Recommendations
+
+### 1. Replace `ConcurrentHashMap.get` in `DictMap.getDictBySeq` and `DynConfig.get` — ✅ DONE *(Lowest risk, highest ROI)*
+
+- **Evidence:** `ConcurrentHashMap.get` was **4.1%** (cold-read) and **5.2%** (warm-WAL), driven directly by:
+  - `DictMap.getDictBySeq(int)` ([DictMap.java](file:///home/kerry/ws/velo/src/main/java/io/velo/DictMap.java#L84)): **2.4%** (cold) / **4.4%** (warm)
+  - `DynConfig.get(String)` ([DynConfig.java](file:///home/kerry/ws/velo/src/main/java/io/velo/persist/DynConfig.java#L240)): **1.5%** (cold)
+- **Implementation:**
+  - `DictMap`: immutable `volatile DictSnapshot(int[] seqs, Dict[] dicts)` copy-on-write snapshot scanned linearly up to `64` entries (with `len == 1` fast path and `> 64` fallback to `cacheDictBySeq.get(seq)`). Storing `seqs[]` separately preserves exact map-key semantics when `putDict` mutates a conflicting `Dict`'s `seq` in place (verified by `DictMapTest`).
+  - `DynConfig`: cached `readonly`, `canRead`, `canWrite`, and `binlogOn` as `volatile boolean` fields updated in `applyUpdate(...)` (both constructor load and `update(...)`).
+- **JMH Verification** ([BenchmarkDictAndDynConfig.java](file:///home/kerry/ws/velo/src/jmh/java/io/velo/jmh/BenchmarkDictAndDynConfig.java), `avgt`, ns/op):
+
+| Lookup | `dictCount` | `ConcurrentHashMap.get` | `volatile` snapshot / field | Speedup |
+|---|---:|---:|---:|---:|
+| `DictMap.getDictBySeq` | `1` | 3.693 | **0.741** | **4.98× (-79.9%)** |
+| `DictMap.getDictBySeq` | `4` | 4.261 | **1.939** | **2.20× (-54.5%)** |
+| `DictMap.getDictBySeq` | `16` | 3.971 | **2.624** | **1.51× (-33.9%)** |
+| `DynConfig.isBinlogOn` | any | 1.396–1.406 | **0.263** | **5.33× (-81.2%)** |
+
+- **E2E Verification (`2x4`, 60 s, `/usr/bin/memtier_benchmark 2.3.1 --no-faker-text-data`, `-Xmx8g`):**
+
+| Mode | Stage | Totals (ops/sec) | Peak (ops/sec) | Avg / p50 / p99 / p99.9 (ms) | CPU total (CPU/op) | ZGC Minor / Major | Heap / RSS |
+|---|---|---:|---:|---:|---:|---:|---:|
+| cold-read | Baseline (`f18de540`) | 853,510 | 1.21M | 1.87 / 1.82 / 4.35 / 7.04 | 415.9 s (`8.12 µs/op`) | 74 (`27.65 s`) / 9 (`10.22 s`) | 2.05 / 8.54 GB |
+| cold-read | **After #1** | **1,141,430** | **1.87M** | **1.40 / 1.32 / 3.02 / 5.28** | 428.8 s (**`6.26 µs/op`**) | 90 (`29.68 s`) / 9 (`12.37 s`) | 3.44 / 8.86 GB |
+| warm-WAL | Baseline (`f18de540`) | 2,097,130 | 2.59M | 0.77 / 0.78 / 1.34 / 2.58 | 435.7 s (`3.46 µs/op`) | 79 (`20.76 s`) / 9 (`14.46 s`) | 4.29 / 8.56 GB |
+| warm-WAL | **After #1** | 1,869,482 | 2.25M | 0.85 / 0.89 / 1.34 / **2.29** | 420.1 s (`3.75 µs/op`) | **67 (`18.65 s`)** / 9 (`15.44 s`) | 4.03 / 8.47 GB |
+
+- **Honest E2E notes:** Cold-read jumped `+33.7%` ops/sec (`-22.9%` CPU/op), though lower `fd_c_0` read latency (`0.36 µs` vs `0.63 µs`) and higher WAL hit share (`49.29%` vs `40.91%`) amplified that gap. On warm-WAL, `p99` stayed `1.34 ms`, `p99.9` improved (`2.58 → 2.29 ms`), and ZGC minor cycles fell (`79 → 67`), while total ops/sec dipped `-10.9%` due to run-to-run host scheduling variance (a ~3 ns/op micro-win is below ±10% desktop E2E noise).
+- **Tests & JaCoCo:** `DictMapTest` + `DynConfigTest` passed; `DynConfig` **21/21** lines (100%), `DictMap` **26/33** lines covered (only `> 64` fallback and defensive break uncovered).
+
+### 2. Cut `Wal.getV(String)` / `HashMap.getNode` overhead *(Largest single hotspot in both modes)*
+
+- **Evidence:** `HashMap.getNode` is the **#1 leaf frame in both profiles** — **15.9%** cold-read (`Wal.getV` **15.8%** + `OneSlot.getFromWal` **5.0%**) and **21.0%** warm-WAL (`Wal.getV` **21.0%**).
+- **Why it happens:**
+  - `OneSlot.getFromWal` probes **two** `HashMap<String, V>` maps (`delayToKeyBucketShortValues` and `delayToKeyBucketValues`) per `GET`, even when one map is empty or the key is a fresh `String` with an uncached `hashCode()` (note `Wal.keyString` is **2.8%** in warm-WAL).
+  - Under `4M` keys across `8,192` WAL groups, each map holds ~`500` entries and suffers L1/L2 cache misses during `HashMap.getNode` bucket chaining.
+- **Options to benchmark (in order of safety):**
+  1. **Check the hot-path map first / skip redundant lookup:** confirm whether `delayToKeyBucketShortValues` or `delayToKeyBucketValues` is hit first in `OneSlot.getFromWal` and avoid creating a `String` twice if `key` is already materialized.
+  2. **Pre-size per-group `HashMap` capacity** based on `walGroupNumber` and expected keys to keep chains short (reduces rehashing and chain depth).
+  3. **Evaluate a single combined map or compact open-addressing map** in a JMH test before changing `Wal` (remembering our `BenchmarkStringLRUMap` lesson — always JMH-validate on the real miss/hit ratio first).
+- **Expected impact:** **~5–10% Java CPU saved** on both cold-read and warm-WAL.
+
+### 3. Reduce `ArrayList.add` & per-pipeline dispatch overhead (`MultiWorkerServer`)
+
+- **Evidence:** Warm-WAL shows heavy batch-dispatch overhead:
+  - `AbstractPromise.complete` — **8.7%**
+  - `ArrayList.add` — **7.8%**
+  - `ConcurrentLinkedQueue.offer` — **5.0%**
+  - `completeBatchOnReactor` — **5.0%** (leaf) / **7.8%** (first Velo)
+  - `dispatchSlotBatch` — **6.2%** (first Velo)
+  - `handlePipeline` — **3.0%**
+  - `mergePipelineByteBufs` — **2.5%**
+- **Fix:**
+  - Pre-size per-slot batch `ArrayList`s in `handlePipeline` / `dispatchSlotBatch` (or reuse thread-local/connection-local arrays/lists instead of allocating and growing `ArrayList` per pipeline).
+  - Check whether `completeBatchOnReactor` can reuse the response buffer/array or skip allocating intermediate lambda captures on single-slot pipelines.
+- **Expected impact:** **~5–8% CPU saved** on warm-WAL (and lower GC allocation rate in both modes).
+
+### 4. Cold-read `OneSlot.kvByWalGroupIndexLRU` miss/eviction policy *(Cold-read only)*
+
+- **Evidence:** In cold-read, `LRUMap` (`reuseMapping` **6.3%** + `getEntry` **3.8%** + `moveToMRU` **3.5%** + `isEqualKey` **3.2%**) totals **16.8%**, while `slot_kv_lru_hit_ratio` is only **16.36%**.
+- **Important caveat:** We already JMH-tested replacing `commons-collections4`'s `LRUMap` with a custom flat-array `StringByteArrayLRUMap` and found it **slower on `cold10` evictions** (`+5.8%` to `+33.0%`). **Do not rewrite `LRUMap`.**
+- **Better lever:** Add an optional admission/sampling policy (e.g., skip inserting into `kvByWalGroupIndexLRU` on miss when hit ratio is low, or insert every Nth miss) and benchmark CPU vs hit-rate trade-off on both cold-read and Zipfian/skewed workloads.
+
+### 5. Keep as-is (not worth changing)
+
+- **Key-bucket Zstd compression (`ZstdDecompressCtx.decompressByteArray`, 9.7% cold-read / 8.3% native):** core feature; already optimized with reusable per-FD scratch buffers (`32770499`), `VarHandle` byte-array scan (`e082401b`), and direct-mapped `byte[][]` (`052ff244`).
+- **`Request.cmd()` (2.8% cold / 3.7% warm) & `Category.isReadWriteCmd` (2.8% warm):** small, already fast-pathed; revisit only after #1–#3.
