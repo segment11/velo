@@ -37,6 +37,11 @@ The benchmark results below reflect the recent series of performance and buffer-
   - Remove rolling CKMS quantiles from the `request_time` Prometheus summary (leaving `request_time_count` and `request_time_sum`).
 - **Netty ByteBuf removal** (`895b33bb`, `a543c41f`, `c76f6c42`)
   - Replace Netty `ByteBuf` with ActiveJ `ByteBuf` in `decode`/`persist` and `java.nio.ByteBuffer` in `rdb`, dropping the `netty-buffer` dependency.
+- **Cold-read lookup & cache follow-ups** (`47a27fae`, `991147a8`, `32770499`, `e082401b`, `052ff244`)
+  - Replace `OneSlot.kvByWalGroupIndexLRU` outer `HashMap<Integer, LRUMap>` with a plain `LRUMap[]` array (plus bounds guards for uninitialized mock instances).
+  - Reuse per-FD scratch `byte[4096]` buffers (`decompressDstBuf`, `readDstBuf`) in `KeyBucketFdReadWrite.readOneBucketForReadOnly` while keeping key-bucket compression intact.
+  - Scan raw key-bucket `byte[]` directly with `VarHandle` (`LONG_BE` / `SHORT_BE`) in `KeyBucket` on read-only lookups, avoiding `new KeyBucket(...)` and `ByteBuffer.wrap`.
+  - Use a direct-mapped `byte[bucketsPerSlot][]` cache in `KeyBucketFdReadWrite` when `maxSize >= bucketsPerSlot` (default `bucket.lruPerFd.percent=100`) and in `warmUp()`, eliminating hash probing and doubly-linked LRU updates.
 
 ## Benchmark Results
 
@@ -139,3 +144,23 @@ scripts/perf/bench_e2e.sh \
 - **Warm-WAL vs cold-read**: Scaling from `1x1` cold-read (`273.7K ops/s`) to `2x4` cold-read (`695.5K ops/s`) delivers ~**2.54×** throughput and cuts p99 latency from `14.21 ms` to `5.50 ms`. With warm WAL (`99.92%` WAL hit share), `2x4` reaches **1.94M ops/s** at `1.45 ms` p99.
 - **Cold-read bottlenecks**: On `2x4` cold-read, Zstd key-bucket decompression/compression (`~30%` of Java execution samples, `~18.7%` of native samples combined) and `pread0` chunk/bucket reads (`9.9%` of native samples) dominate CPU time, followed by LRU map lookups (`LRUMap.reuseMapping` for the KV LRU and `IntByteArrayLRUMap.findIndex` for persist FDs).
 - **Compression efficiency**: With `--faker-text-data` (256B values) and a 1 KB Zstd dictionary trained in ~10 ms during warmup, value compression achieved a `~0.779` ratio (`~1.55 us` avg compress, `~0.69 us` avg decompress), and key-bucket recompression achieved a `~0.041` ratio.
+
+## Follow-Up Cold-Read Optimization Progression (`a6eadf98` → `052ff244`)
+
+Apples-to-apples `2x4` cold-read runs (`--test-time 20`, `--clear-wal`, `-Xmx8g`, key-bucket compression **enabled**), measured with `/usr/bin/memtier_benchmark 2.3.1` (`--no-faker-text-data`):
+
+| Stage | Totals (ops/sec) | Peak (ops/sec) | Avg / p50 (ms) | CPU / op | `fd_k_0` decompress / hit | ZGC Minor / 1M ops | Eliminated JFR frames |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Baseline (`a6eadf98`) | 640,799 | ~811K | 2.49 / 2.45 | 14.10 µs | 1.023 µs | 3.59 | — |
+| + `LRUMap[]` + scratch buf + `VarHandle` (`e082401b`) | 830,190 | ~1.09M | 1.92 / 1.78 | 11.07 µs | 0.523 µs | 2.11 | `KeyBucket.<init>` + `getValueXByKey` → `0%` |
+| + Direct-mapped `byte[][]` (`052ff244`) | **870,407** | **1.13M** | **1.83 / 1.58** | **10.69 µs** | **0.444 µs** | **2.07** | `IntByteArrayLRUMap` (`12.3%` → `0%`) |
+
+### Key Deltas (`a6eadf98` → `052ff244`)
+
+- **+35.8%** total ops/sec (`640.8K → 870.4K`, peaking **1.13M ops/s** on cold-read)
+- **-24.2%** CPU per op (`14.10 µs → 10.69 µs`)
+- **-56.6%** `fd_k_0` decompress time per hit (`1.023 µs → 0.444 µs`)
+- **-42.3%** ZGC minor cycles per 1M ops (`3.59 → 2.07`)
+- Remaining top Java leaf frames on `052ff244` (`jdk.ExecutionSample`, 149 samples): `LRUMap.reuseMapping` (`8.7%`), `ArrayList.add` (`6.7%`), `ZstdDecompressCtx.decompressByteArray` (`6.7%`), `HashMap.getNode` (`5.4%`), `ByteBuf.wrap` (`4.7%`), `OneSlot.get` (`4.7%`), `Zstd.getFrameContentSize` (`4.0%`).
+
+> **Note on `OneSlot` `LRUMap` vs custom `StringByteArrayLRUMap`:** A JMH comparison across 8,192 WAL groups showed a flat-array `StringByteArrayLRUMap` is faster on hit-heavy workloads (`warm90`: `-18.9%` to `-26.0%`), but slower on cold evictions (`cold10`: `+5.8%` at size `12`, `+33.0%` at size `64`), so `commons-collections4`'s `LRUMap` was intentionally kept.
