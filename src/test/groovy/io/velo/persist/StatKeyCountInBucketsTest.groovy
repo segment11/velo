@@ -1,5 +1,7 @@
 package io.velo.persist
 
+import java.io.File
+
 import spock.lang.Specification
 
 class StatKeyCountInBucketsTest extends Specification {
@@ -7,6 +9,8 @@ class StatKeyCountInBucketsTest extends Specification {
 
     def 'test set and get'() {
         given:
+        def slotDir = new File(Consts.persistDir, 'test-stat-key-count-in-buckets-' + System.nanoTime())
+        slotDir.mkdirs()
         def one = new StatKeyCountInBuckets(slot, slotDir)
 
         expect:
@@ -44,6 +48,8 @@ class StatKeyCountInBucketsTest extends Specification {
 
     def 'test describe key count skew'() {
         given:
+        def slotDir = new File(Consts.persistDir, 'test-stat-key-count-in-buckets-' + System.nanoTime())
+        slotDir.mkdirs()
         def one = new StatKeyCountInBuckets(slot, slotDir)
 
         when:

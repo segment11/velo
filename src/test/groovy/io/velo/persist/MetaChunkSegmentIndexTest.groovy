@@ -1,5 +1,7 @@
 package io.velo.persist
 
+import java.io.File
+
 import spock.lang.Specification
 
 class MetaChunkSegmentIndexTest extends Specification {
@@ -7,6 +9,8 @@ class MetaChunkSegmentIndexTest extends Specification {
 
     def 'test set and get'() {
         given:
+        def slotDir = new File(Consts.persistDir, 'test-meta-chunk-segment-index-' + System.nanoTime())
+        slotDir.mkdirs()
         def one = new MetaChunkSegmentIndex(slot, slotDir)
 
         when:

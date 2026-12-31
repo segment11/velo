@@ -1,5 +1,7 @@
 package io.velo.persist
 
+import java.io.File
+
 import spock.lang.Specification
 
 import io.velo.ConfForSlot
@@ -9,6 +11,8 @@ class MetaChunkSegmentFlagSeqTest extends Specification {
 
     def 'test read write seq'() {
         given:
+        def slotDir = new File(Consts.persistDir, 'test-meta-flag-seq-' + System.nanoTime())
+        slotDir.mkdirs()
         def one = new MetaChunkSegmentFlagSeq(slot, slotDir)
 
         when:
@@ -29,10 +33,13 @@ class MetaChunkSegmentFlagSeqTest extends Specification {
         cleanup:
         one.clear()
         one.cleanUp()
+        slotDir.deleteDir()
     }
 
     def 'test count reusable segments reflects fill'() {
         given:
+        def slotDir = new File(Consts.persistDir, 'test-meta-flag-seq-' + System.nanoTime())
+        slotDir.mkdirs()
         def one = new MetaChunkSegmentFlagSeq(slot, slotDir)
         def max = ConfForSlot.global.confChunk.maxSegmentNumber()
 
@@ -60,10 +67,13 @@ class MetaChunkSegmentFlagSeqTest extends Specification {
 
         cleanup:
         one.cleanUp()
+        slotDir.deleteDir()
     }
 
     def 'test read batch for repl'() {
         given:
+        def slotDir = new File(Consts.persistDir, 'test-meta-flag-seq-' + System.nanoTime())
+        slotDir.mkdirs()
         def one = new MetaChunkSegmentFlagSeq(slot, slotDir)
 
         when:
@@ -78,6 +88,7 @@ class MetaChunkSegmentFlagSeqTest extends Specification {
         cleanup:
         one.clear()
         one.cleanUp()
+        slotDir.deleteDir()
     }
 
     // need shell:
@@ -90,6 +101,8 @@ class MetaChunkSegmentFlagSeqTest extends Specification {
         confChunk.segmentNumberPerFd = c10m.segmentNumberPerFd
         confChunk.fdPerChunk = c10m.fdPerChunk
 
+        def slotDir = new File(Consts.persistDir, 'test-meta-flag-seq-' + System.nanoTime())
+        slotDir.mkdirs()
         def one = new MetaChunkSegmentFlagSeq(slot, slotDir)
 
         when:
@@ -113,6 +126,7 @@ class MetaChunkSegmentFlagSeqTest extends Specification {
         confChunk.fdPerChunk = ConfForSlot.c1m.confChunk.fdPerChunk
         one.clear()
         one.cleanUp()
+        slotDir.deleteDir()
     }
 
     def 'test find those need to merge'() {

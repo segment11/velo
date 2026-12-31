@@ -1,5 +1,7 @@
 package io.velo.persist
 
+import java.io.File
+
 import spock.lang.Specification
 
 class MetaKeyBucketSplitNumberTest extends Specification {
@@ -7,6 +9,8 @@ class MetaKeyBucketSplitNumberTest extends Specification {
 
     def 'test set and get'() {
         given:
+        def slotDir = new File(Consts.persistDir, 'test-meta-key-bucket-split-number-' + System.nanoTime())
+        slotDir.mkdirs()
         def one = new MetaKeyBucketSplitNumber(slot, slotDir)
 //        println one.inMemoryCachedBytes
 
