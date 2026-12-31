@@ -440,14 +440,21 @@ class WalTest extends Specification {
         wal.get(key) == 'value'.bytes
 
         when:
+        // In production, put/putFromRepl/mergeAfterReload keep the two maps mutually exclusive;
+        // getV checks delayToKeyBucketValues first and short-circuits on hit.
         wal.delayToKeyBucketShortValues.put(key, shortV2)
+        then:
+        wal.get(key) == 'value'.bytes
+
+        when:
+        wal.delayToKeyBucketValues.remove(key)
         then:
         wal.get(key) == 'short-value-x'.bytes
 
         when:
         wal.delayToKeyBucketShortValues.remove(key)
         then:
-        wal.get(key) == 'value'.bytes
+        wal.get(key) == null
 
         when:
         wal.delayToKeyBucketValues.remove(key)

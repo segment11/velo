@@ -299,7 +299,7 @@ public class Wal implements InMemoryEstimate {
         this.walSharedFileShortValue = walSharedFileShortValue;
         this.snowFlake = snowFlake;
 
-        this.delayToKeyBucketValues = new HashMap<>();
+        this.delayToKeyBucketValues = new HashMap<>(initialValueMapCapacity(), 0.5f);
         this.delayToKeyBucketShortValues = new HashMap<>();
 
         this.fileToWriteIndex = (long) ONE_GROUP_BUFFER_SIZE * (groupIndex + 1);
@@ -789,30 +789,30 @@ public class Wal implements InMemoryEstimate {
         return v.cvEncoded;
     }
 
+    private static int initialValueMapCapacity() {
+        int trigger = ConfForSlot.global != null && ConfForSlot.global.confWal != null
+                ? ConfForSlot.global.confWal.valueSizeTrigger
+                : 16;
+        if (trigger <= 8) {
+            return 16;
+        }
+        int target = Math.min(trigger * 2, 1 << 16);
+        int highest = Integer.highestOneBit(target - 1);
+        return highest << 1;
+    }
+
     /**
      * @param key the key to retrieve
      * @return the value, or null if not found
      */
     V getV(@NotNull String key) {
-        var vShort = delayToKeyBucketShortValues.isEmpty() ? null : delayToKeyBucketShortValues.get(key);
-        var v = delayToKeyBucketValues.isEmpty() ? null : delayToKeyBucketValues.get(key);
-        if (vShort == null && v == null) {
-            return null;
-        }
-
-        if (vShort != null) {
-            if (v == null) {
-                return vShort;
-            } else {
-                if (vShort.seq > v.seq) {
-                    return vShort;
-                } else {
-                    return v;
-                }
+        if (!delayToKeyBucketValues.isEmpty()) {
+            var v = delayToKeyBucketValues.get(key);
+            if (v != null) {
+                return v;
             }
         }
-
-        return v;
+        return delayToKeyBucketShortValues.isEmpty() ? null : delayToKeyBucketShortValues.get(key);
     }
 
     /**
