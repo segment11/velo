@@ -171,7 +171,7 @@ class KeyBucketFdReadWriteTest extends Specification {
         fdKeyBucket.warmUp()
         fdKeyBucket.warmUp()
         then:
-        fdKeyBucket.oneBucketBytesByIndexLRU.isEmpty()
+        fdKeyBucket.lruSize() == 0
 
         when:
         fdKeyBucket.writeOneBucket(0, new byte[KeyLoader.KEY_BUCKET_ONE_COST_SIZE])
@@ -179,7 +179,7 @@ class KeyBucketFdReadWriteTest extends Specification {
         def n0 = fdKeyBucket.warmUp()
         then:
         n0 != 0
-        fdKeyBucket.oneBucketBytesByIndexLRU.size() == 2
+        fdKeyBucket.lruSize() == 2
 
         cleanup:
         fdKeyBucket.truncate()
@@ -234,6 +234,58 @@ class KeyBucketFdReadWriteTest extends Specification {
 
         cleanup:
         fdKeyBucket.truncate()
+        fdKeyBucket.cleanUp()
+        oneFile.delete()
+    }
+
+    def 'test full capacity direct mapped cache'() {
+        given:
+        def oneFile = new File('/tmp/test-key-bucket-fd-read-write-full')
+        if (oneFile.exists()) {
+            oneFile.delete()
+        }
+        FileUtils.touch(oneFile)
+
+        def oldMaxSize = ConfForSlot.global.confBucket.lruPerFd.maxSize
+        ConfForSlot.global.confBucket.lruPerFd.maxSize = ConfForSlot.global.confBucket.bucketsPerSlot
+
+        def fdKeyBucket = new KeyBucketFdReadWrite('test-full', oneFile)
+        fdKeyBucket.initByteBuffers(0)
+
+        def bucketLength = KeyLoader.KEY_BUCKET_ONE_COST_SIZE
+        byte[] payload = new byte[bucketLength]
+        Arrays.fill(payload, (byte) 9)
+
+        when:
+        fdKeyBucket.writeOneBucket(0, payload)
+        def r1 = fdKeyBucket.readOneBucket(0, true)
+        def r2 = fdKeyBucket.readOneBucket(0, true)
+
+        then:
+        fdKeyBucket.isFullBucketCache
+        fdKeyBucket.lruContainsKey(0)
+        fdKeyBucket.lruSize() == 1
+        Arrays.equals(r1, payload)
+        Arrays.equals(r2, payload)
+        fdKeyBucket.lruMissCounter == 1
+        fdKeyBucket.lruHitCounter == 1
+        fdKeyBucket.estimate(new StringBuilder()) > 0
+
+        when:
+        fdKeyBucket.writeOneBucket(0, payload)
+        then:
+        !fdKeyBucket.lruContainsKey(0)
+        fdKeyBucket.lruSize() == 0
+
+        when:
+        fdKeyBucket.readOneBucket(0, true)
+        fdKeyBucket.truncate()
+        then:
+        !fdKeyBucket.lruContainsKey(0)
+        fdKeyBucket.lruSize() == 0
+
+        cleanup:
+        ConfForSlot.global.confBucket.lruPerFd.maxSize = oldMaxSize
         fdKeyBucket.cleanUp()
         oneFile.delete()
     }

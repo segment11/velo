@@ -91,10 +91,42 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
     private int fdIndex;
 
     /**
-     * LRUMap for caching Zstd-compressed key bucket bytes by bucket index.
+     * LRUMap for caching Zstd-compressed key bucket bytes by bucket index when maxSize &lt; bucketsPerSlot.
      */
     @VisibleForTesting
     IntByteArrayLRUMap oneBucketBytesByIndexLRU;
+
+    /**
+     * Direct-mapped cache used when maxSize &gt;= bucketsPerSlot, eliminating hashing and LRU list maintenance.
+     */
+    private byte[][] fullBucketCache;
+    private int fullBucketCacheSize;
+    @VisibleForTesting
+    boolean isFullBucketCache;
+
+    @VisibleForTesting
+    int lruSize() {
+        return isFullBucketCache ? fullBucketCacheSize : (oneBucketBytesByIndexLRU == null ? 0 : oneBucketBytesByIndexLRU.size());
+    }
+
+    @VisibleForTesting
+    boolean lruContainsKey(int bucketIndex) {
+        if (isFullBucketCache) {
+            return fullBucketCache[bucketIndex] != null;
+        }
+        return oneBucketBytesByIndexLRU != null && oneBucketBytesByIndexLRU.containsKey(bucketIndex);
+    }
+
+    private void putCachedBucket(int bucketIndex, byte[] compressedBytes) {
+        if (isFullBucketCache) {
+            if (fullBucketCache[bucketIndex] == null) {
+                fullBucketCacheSize++;
+            }
+            fullBucketCache[bucketIndex] = compressedBytes;
+        } else {
+            oneBucketBytesByIndexLRU.put(bucketIndex, compressedBytes);
+        }
+    }
 
     /**
      * Creates a key-bucket file descriptor reader/writer for the given file.
@@ -157,7 +189,15 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
         LRUPrepareBytesStats.add(LRUPrepareBytesStats.Type.fd_key_bucket, name, (int) lruMemoryRequireMB, false);
 
         if (maxSize > 0) {
-            this.oneBucketBytesByIndexLRU = new IntByteArrayLRUMap(maxSize);
+            int bucketsPerSlot = ConfForSlot.global.confBucket.bucketsPerSlot;
+            if (maxSize >= bucketsPerSlot) {
+                this.fullBucketCache = new byte[bucketsPerSlot][];
+                this.fullBucketCacheSize = 0;
+                this.isFullBucketCache = true;
+            } else {
+                this.oneBucketBytesByIndexLRU = new IntByteArrayLRUMap(maxSize);
+                this.isFullBucketCache = false;
+            }
             this.isLRUOn = true;
         }
     }
@@ -217,7 +257,17 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
         sb.append("Key bucket fd read write buffer, name: ").append(name).append(", size: ").append(size).append("\n");
 
         if (isLRUOn) {
-            var size2 = oneBucketBytesByIndexLRU.estimateBytes();
+            long size2;
+            if (isFullBucketCache) {
+                size2 = 64L + (long) fullBucketCache.length * 8L;
+                for (byte[] v : fullBucketCache) {
+                    if (v != null) {
+                        size2 += 16L + v.length;
+                    }
+                }
+            } else {
+                size2 = oneBucketBytesByIndexLRU.estimateBytes();
+            }
             sb.append("LRU cache: ").append(size2).append("\n");
             size += size2;
         }
@@ -328,8 +378,10 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
      * @return the number of buckets processed
      */
     public int warmUp() {
-        if (oneBucketBytesByIndexLRU == null) {
-            oneBucketBytesByIndexLRU = new IntByteArrayLRUMap(ConfForSlot.global.confBucket.bucketsPerSlot);
+        if (oneBucketBytesByIndexLRU == null && fullBucketCache == null) {
+            this.fullBucketCache = new byte[ConfForSlot.global.confBucket.bucketsPerSlot][];
+            this.fullBucketCacheSize = 0;
+            this.isFullBucketCache = true;
         }
 
         var oneChargeBucketNumber = ConfForSlot.global.confWal.oneChargeBucketNumber;
@@ -362,7 +414,7 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
                 readN += ONE_BUCKET_LENGTH;
                 compressedN += compressedBytes.length;
 
-                oneBucketBytesByIndexLRU.put(bucketIndex, compressedBytes);
+                putCachedBucket(bucketIndex, compressedBytes);
                 n++;
 
                 if (n % (1024 * 10 * 4) == 0) {
@@ -396,7 +448,9 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
             bucketCount = 1;
 
             if (isLRUOn) {
-                var bytesCached = oneBucketBytesByIndexLRU.get(bucketIndex);
+                var bytesCached = isFullBucketCache
+                        ? fullBucketCache[bucketIndex]
+                        : oneBucketBytesByIndexLRU.get(bucketIndex);
                 if (bytesCached != null) {
                     lruHitCounter++;
 
@@ -474,7 +528,7 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
             afterReadCompressBytesTotalLength += bytesRead.length;
             afterReadCompressedBytesTotalLength += bytesCompressed.length;
 
-            oneBucketBytesByIndexLRU.put(bucketIndex, bytesCompressed);
+            putCachedBucket(bucketIndex, bytesCompressed);
         }
         return bytesRead;
     }
@@ -519,8 +573,18 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
         }
 
         if (isLRUOn) {
-            for (int i = 0; i < bucketCount; i++) {
-                oneBucketBytesByIndexLRU.remove(bucketIndex + i);
+            if (isFullBucketCache) {
+                for (int i = 0; i < bucketCount; i++) {
+                    int idx = bucketIndex + i;
+                    if (fullBucketCache[idx] != null) {
+                        fullBucketCache[idx] = null;
+                        fullBucketCacheSize--;
+                    }
+                }
+            } else {
+                for (int i = 0; i < bucketCount; i++) {
+                    oneBucketBytesByIndexLRU.remove(bucketIndex + i);
+                }
             }
         }
 
@@ -606,7 +670,12 @@ public class KeyBucketFdReadWrite implements InMemoryEstimate, InSlotMetricColle
         writeIndex = 0;
 
         if (isLRUOn) {
-            oneBucketBytesByIndexLRU.clear();
+            if (isFullBucketCache) {
+                Arrays.fill(fullBucketCache, null);
+                fullBucketCacheSize = 0;
+            } else {
+                oneBucketBytesByIndexLRU.clear();
+            }
             log.info("LRU cache clear, name={}", name);
         }
     }
