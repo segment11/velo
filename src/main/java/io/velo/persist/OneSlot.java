@@ -325,10 +325,12 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         }
         LRUPrepareBytesStats.add(LRUPrepareBytesStats.Type.kv_read_group_by_wal_group, slotStr, lruMemoryRequireMBReadGroupByWalGroup, false);
 
+        @SuppressWarnings("unchecked")
+        LRUMap<String, byte[]>[] lrus = new LRUMap[walGroupNumber];
         for (int walGroupIndex = 0; walGroupIndex < walGroupNumber; walGroupIndex++) {
-            LRUMap<String, byte[]> lru = new LRUMap<>(maxSizeForEachWalGroup);
-            kvByWalGroupIndexLRU.put(walGroupIndex, lru);
+            lrus[walGroupIndex] = new LRUMap<>(maxSizeForEachWalGroup);
         }
+        kvByWalGroupIndexLRU = lrus;
     }
 
 
@@ -718,13 +720,16 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         return bigStringFiles.bigStringDir;
     }
 
-    private final Map<Integer, LRUMap<String, byte[]>> kvByWalGroupIndexLRU = new HashMap<>();
+    @SuppressWarnings("unchecked")
+    private LRUMap<String, byte[]>[] kvByWalGroupIndexLRU = new LRUMap[0];
 
     @TestOnly
     void clearKvInLRU(int walGroupIndex) {
-        var map = kvByWalGroupIndexLRU.get(walGroupIndex);
-        if (map != null) {
-            map.clear();
+        if (walGroupIndex < kvByWalGroupIndexLRU.length) {
+            var map = kvByWalGroupIndexLRU[walGroupIndex];
+            if (map != null) {
+                map.clear();
+            }
         }
     }
 
@@ -735,7 +740,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      */
     public int kvByWalGroupIndexLRUCountTotal() {
         int n = 0;
-        for (var lru : kvByWalGroupIndexLRU.values()) {
+        for (var lru : kvByWalGroupIndexLRU) {
             n += lru.size();
         }
         return n;
@@ -748,7 +753,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      */
     public long inMemorySizeOfLRU() {
         long size = 0;
-        for (var lru : kvByWalGroupIndexLRU.values()) {
+        for (var lru : kvByWalGroupIndexLRU) {
             size += RamUsageEstimator.sizeOfMap(lru);
         }
         return size;
@@ -764,7 +769,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @return a random key, or null if the cache is empty
      */
     public String randomKeyInLRU(int walGroupIndex) {
-        var lru = kvByWalGroupIndexLRU.get(walGroupIndex);
+        var lru = kvByWalGroupIndexLRU[walGroupIndex];
         if (lru == null || lru.isEmpty()) {
             return null;
         }
@@ -782,7 +787,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     }
 
     int clearKvInTargetWalGroupIndexLRU(int walGroupIndex) {
-        var lru = kvByWalGroupIndexLRU.get(walGroupIndex);
+        var lru = kvByWalGroupIndexLRU[walGroupIndex];
         if (lru == null) {
             return 0;
         }
@@ -1438,7 +1443,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         }
 
         // from lru cache
-        var lru = kvByWalGroupIndexLRU.get(walGroupIndex);
+        var lru = kvByWalGroupIndexLRU[walGroupIndex];
         var cvEncodedBytesFromLRU = lru.get(key);
         if (cvEncodedBytesFromLRU != null) {
             kvLRUHitTotal++;
@@ -1514,7 +1519,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
         // from lru cache
         var walGroupIndex = Wal.calcWalGroupIndex(bucketIndex);
-        var lru = kvByWalGroupIndexLRU.get(walGroupIndex);
+        var lru = kvByWalGroupIndexLRU[walGroupIndex];
         var cvEncodedBytesFromLRU = lru.get(key);
         if (cvEncodedBytesFromLRU != null) {
             kvLRUHitTotal++;
@@ -1585,7 +1590,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
         // from lru cache
         var walGroupIndex = Wal.calcWalGroupIndex(bucketIndex);
-        var lru = kvByWalGroupIndexLRU.get(walGroupIndex);
+        var lru = kvByWalGroupIndexLRU[walGroupIndex];
         var cvEncodedBytesFromLRU = lru.get(key);
         if (cvEncodedBytesFromLRU != null) {
             kvLRUHitTotal++;
@@ -2335,7 +2340,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             wal.clear(false);
         }
 
-        for (var lru : kvByWalGroupIndexLRU.values()) {
+        for (var lru : kvByWalGroupIndexLRU) {
             lru.clear();
         }
 
