@@ -49,8 +49,24 @@ public class DynConfig {
         log.warn("Dyn config set {}={}, slot={}", key, value, currentSlot);
     }
 
-    private static final Map<String, DynConfigItem> SUPPORTED_ITEMS = Map.of(
-            SocketInspector.MAX_CONNECTIONS_KEY_IN_DYN_CONFIG, new DynConfigItem() {
+    /**
+     * Dynamic config key controlling KV LRU miss admission sampling (1 = admit every miss, N &gt; 1 = admit 1 in N misses).
+     */
+    public static final String KV_LRU_ADMIT_EVERY_N_KEY = "kv_lru_admit_every_n";
+
+    private static final Map<String, DynConfigItem> SUPPORTED_ITEMS = Map.ofEntries(
+            Map.entry(KV_LRU_ADMIT_EVERY_N_KEY, new DynConfigItem() {
+                @Override
+                public Object parseAndValidate(@NotNull Object value) {
+                    return parsePositiveInt(KV_LRU_ADMIT_EVERY_N_KEY, value);
+                }
+
+                @Override
+                public void apply(short currentSlot, OneSlot oneSlot, @NotNull Object value) {
+                    logSet(KV_LRU_ADMIT_EVERY_N_KEY, value, currentSlot);
+                }
+            }),
+            Map.entry(SocketInspector.MAX_CONNECTIONS_KEY_IN_DYN_CONFIG, new DynConfigItem() {
                 @Override
                 public Object parseAndValidate(@NotNull Object value) {
                     return parsePositiveInt(SocketInspector.MAX_CONNECTIONS_KEY_IN_DYN_CONFIG, value);
@@ -62,8 +78,8 @@ public class DynConfig {
                     MultiWorkerServer.STATIC_GLOBAL_V.socketInspector.setMaxConnections(maxConnections);
                     logSet(SocketInspector.MAX_CONNECTIONS_KEY_IN_DYN_CONFIG, value, currentSlot);
                 }
-            },
-            TrainSampleJob.KEY_IN_DYN_CONFIG, new DynConfigItem() {
+            }),
+            Map.entry(TrainSampleJob.KEY_IN_DYN_CONFIG, new DynConfigItem() {
                 @Override
                 public Object parseAndValidate(@NotNull Object value) {
                     var valueString = value.toString();
@@ -79,8 +95,8 @@ public class DynConfig {
                     TrainSampleJob.setKeyPrefixOrSuffixGroupList(keyPrefixOrSuffixGroupList);
                     logSet(TrainSampleJob.KEY_IN_DYN_CONFIG, value, currentSlot);
                 }
-            },
-            BigKeyTopK.KEY_IN_DYN_CONFIG, new DynConfigItem() {
+            }),
+            Map.entry(BigKeyTopK.KEY_IN_DYN_CONFIG, new DynConfigItem() {
                 @Override
                 public Object parseAndValidate(@NotNull Object value) {
                     return parsePositiveInt(BigKeyTopK.KEY_IN_DYN_CONFIG, value);
@@ -91,8 +107,8 @@ public class DynConfig {
                     oneSlot.initBigKeyTopK((int) value);
                     logSet(BigKeyTopK.KEY_IN_DYN_CONFIG, value, currentSlot);
                 }
-            },
-            "type_zset_member_max_length", new DynConfigItem() {
+            }),
+            Map.entry("type_zset_member_max_length", new DynConfigItem() {
                 @Override
                 public Object parseAndValidate(@NotNull Object value) {
                     return parsePositiveShort("type_zset_member_max_length", value);
@@ -103,8 +119,8 @@ public class DynConfig {
                     RedisZSet.ZSET_MEMBER_MAX_LENGTH = (Short) value;
                     logSet("type_zset_member_max_length", value, currentSlot);
                 }
-            },
-            "type_set_member_max_length", new DynConfigItem() {
+            }),
+            Map.entry("type_set_member_max_length", new DynConfigItem() {
                 @Override
                 public Object parseAndValidate(@NotNull Object value) {
                     return parsePositiveShort("type_set_member_max_length", value);
@@ -115,8 +131,8 @@ public class DynConfig {
                     RedisHashKeys.SET_MEMBER_MAX_LENGTH = (Short) value;
                     logSet("type_set_member_max_length", value, currentSlot);
                 }
-            },
-            "type_zset_max_size", new DynConfigItem() {
+            }),
+            Map.entry("type_zset_max_size", new DynConfigItem() {
                 @Override
                 public Object parseAndValidate(@NotNull Object value) {
                     return parsePositiveShort("type_zset_max_size", value);
@@ -127,8 +143,8 @@ public class DynConfig {
                     RedisZSet.ZSET_MAX_SIZE = (Short) value;
                     logSet("type_zset_max_size", value, currentSlot);
                 }
-            },
-            "type_hash_max_size", new DynConfigItem() {
+            }),
+            Map.entry("type_hash_max_size", new DynConfigItem() {
                 @Override
                 public Object parseAndValidate(@NotNull Object value) {
                     return parsePositiveShort("type_hash_max_size", value);
@@ -139,8 +155,8 @@ public class DynConfig {
                     RedisHashKeys.HASH_MAX_SIZE = (Short) value;
                     logSet("type_hash_max_size", value, currentSlot);
                 }
-            },
-            "type_list_max_size", new DynConfigItem() {
+            }),
+            Map.entry("type_list_max_size", new DynConfigItem() {
                 @Override
                 public Object parseAndValidate(@NotNull Object value) {
                     return parsePositiveShort("type_list_max_size", value);
@@ -151,8 +167,8 @@ public class DynConfig {
                     RedisList.LIST_MAX_SIZE = (Short) value;
                     logSet("type_list_max_size", value, currentSlot);
                 }
-            },
-            "repl_connect_timeout_millis", new DynConfigItem() {
+            }),
+            Map.entry("repl_connect_timeout_millis", new DynConfigItem() {
                 @Override
                 public Object parseAndValidate(@NotNull Object value) {
                     return parsePositiveLong("repl_connect_timeout_millis", value);
@@ -162,8 +178,8 @@ public class DynConfig {
                 public void apply(short currentSlot, OneSlot oneSlot, @NotNull Object value) {
                     // read lazily by the replication connect path, nothing to apply eagerly
                 }
-            },
-            "keys.matchMaxCount", new DynConfigItem() {
+            }),
+            Map.entry("keys.matchMaxCount", new DynConfigItem() {
                 @Override
                 public Object parseAndValidate(@NotNull Object value) {
                     return parsePositiveInt("keys.matchMaxCount", value);
@@ -175,7 +191,7 @@ public class DynConfig {
                     ConfForGlobal.keysMatchMaxCount = (int) value;
                     logSet("keys.matchMaxCount", value, currentSlot);
                 }
-            }
+            })
     );
 
     private static final Set<String> INTERNAL_KEYS = Set.of(
@@ -348,6 +364,7 @@ public class DynConfig {
     private volatile boolean canRead = true;
     private volatile boolean canWrite = true;
     private volatile boolean binlogOn = false;
+    private volatile int kvLruAdmitEveryN = 1;
 
     private void refreshCachedFlag(@NotNull String key, @NotNull Object value) {
         switch (key) {
@@ -355,9 +372,19 @@ public class DynConfig {
             case "canRead" -> canRead = (boolean) value;
             case "canWrite" -> canWrite = (boolean) value;
             case "binlogOn" -> binlogOn = (boolean) value;
+            case KV_LRU_ADMIT_EVERY_N_KEY -> kvLruAdmitEveryN = (int) value;
             default -> {
             }
         }
+    }
+
+    /**
+     * Returns the KV LRU miss admission sampling rate (1 = admit every miss, N &gt; 1 = admit 1 in N misses).
+     *
+     * @return the admission sampling interval (&gt;= 1)
+     */
+    public int getKvLruAdmitEveryN() {
+        return kvLruAdmitEveryN;
     }
 
     /**

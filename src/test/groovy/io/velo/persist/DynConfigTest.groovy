@@ -284,4 +284,28 @@ class DynConfigTest extends Specification {
         cleanup:
         tmpDir?.deleteDir()
     }
+
+    def 'test kv_lru_admit_every_n defaults to 1 and validates positive int'() {
+        given:
+        def tmpDir = File.createTempDir('velo-dyn-config-admit-', '')
+        def cfgFile = new File(tmpDir, 'dyn_config.json')
+        def config = new DynConfig((short) 0, cfgFile, new OneSlot((short) 0))
+
+        expect:
+        config.kvLruAdmitEveryN == 1
+
+        when:
+        config.update(DynConfig.KV_LRU_ADMIT_EVERY_N_KEY, '8')
+        then:
+        config.kvLruAdmitEveryN == 8
+
+        when:
+        config.update(DynConfig.KV_LRU_ADMIT_EVERY_N_KEY, 0)
+        then:
+        thrown(IllegalArgumentException)
+        config.kvLruAdmitEveryN == 8
+
+        cleanup:
+        tmpDir?.deleteDir()
+    }
 }

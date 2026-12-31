@@ -1623,7 +1623,9 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         var valueBytes = valueBytesWithExpireAtAndSeq.valueBytes();
         if (!PersistValueMeta.isPvm(valueBytes)) {
             // short value, just return, CompressedValue can decode
-            lru.put(key, valueBytes);
+            if (shouldAdmitKvLruOnMiss()) {
+                lru.put(key, valueBytes);
+            }
             return new BufOrCompressedValue(ByteBuf.wrapForReading(valueBytes), null);
         }
 
@@ -1658,7 +1660,9 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
 
         // set to lru cache, just target bytes
         var cv = CompressedValue.decode(buf, keyBytes, keyHash);
-        lru.put(key, cv.encode());
+        if (shouldAdmitKvLruOnMiss()) {
+            lru.put(key, cv.encode());
+        }
 
         return new BufOrCompressedValue(null, cv);
     }
@@ -1758,6 +1762,13 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         var keyBytes = new byte[keyLength];
         buf.read(keyBytes);
         return keyBytes;
+    }
+
+    private long kvLruMissAdmitCounter = 0;
+
+    private boolean shouldAdmitKvLruOnMiss() {
+        int admitEveryN = dynConfig != null ? dynConfig.getKvLruAdmitEveryN() : 1;
+        return admitEveryN <= 1 || (++kvLruMissAdmitCounter % admitEveryN) == 0;
     }
 
     byte[] getFromWal(@NotNull String key, int bucketIndex, boolean[] isExpiredFlagArray) {

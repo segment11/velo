@@ -10,6 +10,7 @@ SLOT_NUMBER=4
 KEYS_PER_SLOT=1000000
 KV_LRU_RATIO=10
 KV_LRU_MAX_SIZE=""
+KV_LRU_ADMIT_EVERY_N=1
 ESTIMATE_KEY_NUMBER=10000000
 DATA_SIZE=256
 PIPELINE=16
@@ -77,6 +78,7 @@ while [[ $# -gt 0 ]]; do
     --keys-per-slot) KEYS_PER_SLOT="$2"; shift 2 ;;
     --kv-lru-ratio) KV_LRU_RATIO="$2"; shift 2 ;;
     --kv-lru-max-size) KV_LRU_MAX_SIZE="$2"; shift 2 ;;
+    --kv-lru-admit-every-n) KV_LRU_ADMIT_EVERY_N="$2"; shift 2 ;;
     --estimate-key-number) ESTIMATE_KEY_NUMBER="$2"; shift 2 ;;
     --clear-wal) CLEAR_WAL=1; shift ;;
     --memtier) MEMTIER="$2"; shift 2 ;;
@@ -163,6 +165,9 @@ ApplicationSettings.SocketSettings.receiveBufferSize=131072
 estimateKeyNumber=$ESTIMATE_KEY_NUMBER
 kv.lru.maxSize=$KV_LRU_MAX_SIZE
 PROPS
+if [[ "$KV_LRU_ADMIT_EVERY_N" -gt 1 ]]; then
+  echo "dynConfig.kv_lru_admit_every_n=$KV_LRU_ADMIT_EVERY_N" >> "$RUN_DIR/velo.properties"
+fi
 
 JAVA_OPTS=(-Xmx8g -Xms8g -XX:+UseZGC -XX:+ZGenerational -XX:MaxDirectMemorySize=64m)
 if [[ "$ENABLE_GC_LOG" -eq 1 ]]; then
