@@ -471,4 +471,44 @@ class KeyBucketTest extends Specification {
         then:
         keyBucket.size == KeyBucket.INIT_CAPACITY - 2
     }
+
+    def 'test static byte array lookup'() {
+        given:
+        def snowFlake = new SnowFlake(0, 0)
+        def kb = new KeyBucket((short) 0, 0, (byte) 0, (byte) 1, null, snowFlake)
+        def emptyBytes = kb.encode(false)
+
+        expect:
+        KeyBucket.getExpireAtAndSeqByKey(emptyBytes, (short) 0, 0, (byte) 0, (byte) 1, 'k1', 101L) == null
+        KeyBucket.getValueXByKey(emptyBytes, (short) 0, 0, (byte) 0, (byte) 1, 'k1', 101L) == null
+
+        when:
+        def futureExpireAt = System.currentTimeMillis() + 60_000L
+        kb.put('k1', 101L, futureExpireAt, 77L, 'val1'.bytes)
+        kb.put('k2', 202L, 0L, 88L, 'val2'.bytes)
+        def bytes = kb.encode(true)
+
+        def exp1 = KeyBucket.getExpireAtAndSeqByKey(bytes, (short) 0, 0, (byte) 0, (byte) 1, 'k1', 101L)
+        def vx1 = KeyBucket.getValueXByKey(bytes, (short) 0, 0, (byte) 0, (byte) 1, 'k1', 101L)
+        def vxConflict = KeyBucket.getValueXByKey(bytes, (short) 0, 0, (byte) 0, (byte) 1, 'k1-other', 101L)
+        def expConflict = KeyBucket.getExpireAtAndSeqByKey(bytes, (short) 0, 0, (byte) 0, (byte) 1, 'k1-other', 101L)
+        def vxMiss = KeyBucket.getValueXByKey(bytes, (short) 0, 0, (byte) 0, (byte) 1, 'k3', 303L)
+
+        then:
+        exp1 != null
+        exp1.expireAt() == futureExpireAt
+        exp1.seq() == 77L
+        vx1 != null
+        new String(vx1.valueBytes()) == 'val1'
+        vx1.expireAt() == futureExpireAt
+        vx1.seq() == 77L
+        vxConflict == null
+        expConflict == null
+        vxMiss == null
+
+        when:
+        KeyBucket.getValueXByKey(bytes, (short) 0, 0, (byte) 0, (byte) 3, 'k1', 101L)
+        then:
+        thrown(IllegalStateException)
+    }
 }

@@ -1,7 +1,11 @@
 package io.velo.persist;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -45,6 +49,10 @@ public class KeyBucket {
     private static final int SEQ_VALUE_LENGTH = 8;
     private static final int ONE_CELL_META_LENGTH = HASH_VALUE_LENGTH + EXPIRE_AT_VALUE_LENGTH + SEQ_VALUE_LENGTH;
     private static final int HEADER_LENGTH = 8 + 2 + 2;
+    private static final int CELLS_BASE_OFFSET = HEADER_LENGTH + INIT_CAPACITY * ONE_CELL_META_LENGTH;
+
+    private static final VarHandle LONG_BE = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN);
+    private static final VarHandle SHORT_BE = MethodHandles.byteArrayViewVarHandle(short[].class, ByteOrder.BIG_ENDIAN);
 
     private final int capacity;
     short size;
@@ -808,6 +816,109 @@ public class KeyBucket {
 
         var valueBytes = new byte[matchMeta.valueLength];
         buffer.position(matchMeta.valueOffset()).get(valueBytes);
+        return new ValueBytesWithExpireAtAndSeq(valueBytes, expireAt, seq);
+    }
+
+    private static int findMatchingCell(byte[] bytes, short slot, int bucketIndex, byte splitIndex, byte splitNumber,
+                                        String key, long keyHash) {
+        if (bytes.length % KEY_BUCKET_ONE_COST_SIZE != 0) {
+            throw new IllegalStateException("Key bucket shared bytes length must be multiple of " + KEY_BUCKET_ONE_COST_SIZE);
+        }
+
+        long lastUpdateSeq = (long) LONG_BE.get(bytes, 0);
+        byte lastUpdateSplitNumber = (byte) (lastUpdateSeq & 0b1111);
+        if (lastUpdateSeq != 0 && lastUpdateSplitNumber != splitNumber) {
+            throw new IllegalStateException("Key bucket last update split number not match, last=" + lastUpdateSplitNumber
+                    + ", current=" + splitNumber
+                    + ", slot=" + slot + ", bucket index=" + bucketIndex + ", split index=" + splitIndex);
+        }
+
+        short size = (short) SHORT_BE.get(bytes, 8);
+        if (size == 0) {
+            return -1;
+        }
+
+        byte[] keyBytes = null;
+        int metaIndex = HEADER_LENGTH;
+        for (int i = 0; i < INIT_CAPACITY; i++, metaIndex += ONE_CELL_META_LENGTH) {
+            long cellHashValue = (long) LONG_BE.get(bytes, metaIndex);
+            if (cellHashValue != keyHash || cellHashValue == NO_KEY || cellHashValue == PRE_KEY) {
+                continue;
+            }
+
+            if (keyBytes == null) {
+                keyBytes = Wal.keyBytes(key);
+            }
+            int cellOffset = CELLS_BASE_OFFSET + i * ONE_CELL_LENGTH;
+            short keyLen = (short) SHORT_BE.get(bytes, cellOffset);
+            if (keyLen == keyBytes.length && Arrays.equals(bytes, cellOffset + Short.BYTES,
+                    cellOffset + Short.BYTES + keyLen, keyBytes, 0, keyLen)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Looks up a key's expiry timestamp and sequence number directly from a raw key-bucket byte array
+     * without allocating a {@link KeyBucket} or {@link ByteBuffer} wrapper.
+     *
+     * @param bytes       raw key-bucket bytes
+     * @param slot        slot index
+     * @param bucketIndex bucket index
+     * @param splitIndex  split index
+     * @param splitNumber expected split number
+     * @param key         key to look up
+     * @param keyHash     hash of the key
+     * @return expiry and sequence, or null if not found
+     */
+    static ExpireAtAndSeq getExpireAtAndSeqByKey(byte[] bytes, short slot, int bucketIndex,
+                                                 byte splitIndex, byte splitNumber, String key, long keyHash) {
+        int cellIndex = findMatchingCell(bytes, slot, bucketIndex, splitIndex, splitNumber, key, keyHash);
+        if (cellIndex < 0) {
+            return null;
+        }
+        int metaIndex = HEADER_LENGTH + cellIndex * ONE_CELL_META_LENGTH;
+        long expireAt = (long) LONG_BE.get(bytes, metaIndex + HASH_VALUE_LENGTH);
+        if (expireAt != NO_EXPIRE && expireAt < System.currentTimeMillis()) {
+            return null;
+        }
+        long seq = (long) LONG_BE.get(bytes, metaIndex + HASH_VALUE_LENGTH + EXPIRE_AT_VALUE_LENGTH);
+        return new ExpireAtAndSeq(expireAt, seq);
+    }
+
+    /**
+     * Looks up a key's value bytes, expiry timestamp, and sequence number directly from a raw key-bucket byte array
+     * without allocating a {@link KeyBucket} or {@link ByteBuffer} wrapper.
+     *
+     * @param bytes       raw key-bucket bytes
+     * @param slot        slot index
+     * @param bucketIndex bucket index
+     * @param splitIndex  split index
+     * @param splitNumber expected split number
+     * @param key         key to look up
+     * @param keyHash     hash of the key
+     * @return value bytes, expiry, and sequence, or null if not found
+     */
+    static ValueBytesWithExpireAtAndSeq getValueXByKey(byte[] bytes, short slot, int bucketIndex,
+                                                       byte splitIndex, byte splitNumber, String key, long keyHash) {
+        int cellIndex = findMatchingCell(bytes, slot, bucketIndex, splitIndex, splitNumber, key, keyHash);
+        if (cellIndex < 0) {
+            return null;
+        }
+        int metaIndex = HEADER_LENGTH + cellIndex * ONE_CELL_META_LENGTH;
+        long expireAt = (long) LONG_BE.get(bytes, metaIndex + HASH_VALUE_LENGTH);
+        long seq = (long) LONG_BE.get(bytes, metaIndex + HASH_VALUE_LENGTH + EXPIRE_AT_VALUE_LENGTH);
+
+        int cellOffset = CELLS_BASE_OFFSET + cellIndex * ONE_CELL_LENGTH;
+        short keyLen = (short) SHORT_BE.get(bytes, cellOffset);
+        int valueLenOffset = cellOffset + Short.BYTES + keyLen;
+        byte valueLen = bytes[valueLenOffset];
+        if (valueLen < 0) {
+            throw new IllegalStateException("Value length error, value length=" + valueLen);
+        }
+        int valueOffset = valueLenOffset + Byte.BYTES;
+        byte[] valueBytes = Arrays.copyOfRange(bytes, valueOffset, valueOffset + valueLen);
         return new ValueBytesWithExpireAtAndSeq(valueBytes, expireAt, seq);
     }
 
