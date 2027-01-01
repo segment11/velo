@@ -200,7 +200,6 @@ public abstract class BaseCommand {
         this.data = data;
         this.socket = socket;
         this.request = request;
-        this.servicesSnapshotCache = null;
         this.slotWithKeyHashListParsed = request.getSlotWithKeyHashList();
         this.isCrossRequestWorker = request.isCrossRequestWorker();
         this.bigStringNoMemoryCopy = request.getBigStringNoMemoryCopy();

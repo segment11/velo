@@ -17,6 +17,7 @@ import io.prometheus.client.CollectorRegistry;
 import io.prometheus.client.Summary;
 import io.prometheus.client.exporter.common.TextFormat;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -165,9 +166,16 @@ public class RequestHandler {
         this.trainSampleJob.setDictSize(requestConfig.get(ofInteger(), "dictSize", 1024));
         this.trainSampleJob.setTrainSampleMinBodyLength(requestConfig.get(ofInteger(), "trainSampleMinBodyLength", 4096));
 
+        this.cachedServices = (snowFlake != null && compressStats != null && trainSampleJob != null)
+                ? new ShardServices(snowFlake, compressStats, trainSampleJob, sampleToTrainList, trainSampleListMaxSize)
+                : null;
+
         this.initCommandGroups();
         this.initMetricsCollect();
     }
+
+    /** Cached immutable snapshot when all three nullable worker services are non-null. */
+    final @Nullable ShardServices cachedServices;
 
     private final BaseCommand[] commandGroups = new BaseCommand[26];
 

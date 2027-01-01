@@ -36,6 +36,12 @@ public record ShardContext(@Nullable OneSlot slot, @Nullable ShardOwner owner, S
         if (handler == null) {
             return new ShardContext(slot, slot != null ? slot.owner() : null, fallback);
         }
+        if (handler.cachedServices != null
+                && handler.cachedServices.snowFlake() == handler.snowFlake
+                && handler.cachedServices.compressStats() == handler.compressStats
+                && handler.cachedServices.trainSampleJob() == handler.trainSampleJob) {
+            return new ShardContext(slot, slot.owner(), handler.cachedServices);
+        }
         // Exactly BaseCommand.set's per-service resolution (BaseCommand.java:1191-1195): the three
         // nullable references fall back when the handler's own value is null, while the final
         // sampleToTrainList and the int trainSampleListMaxSize are taken from the handler as-is.
