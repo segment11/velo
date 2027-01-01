@@ -206,6 +206,25 @@ public abstract class BaseCommand {
     }
 
     /**
+     * Resets command context for single-slot GET/SET shortcuts without materializing a 1-element
+     * {@code ArrayList} on the request.
+     *
+     * @param cmd     the command string received from the client
+     * @param data    the data array received from the client including command
+     * @param socket  the TCP socket connection to the client
+     * @param request the request object
+     */
+    public void resetContextForSingleSlotShortcut(String cmd, byte[][] data, ITcpSocket socket, Request request) {
+        this.cmd = cmd;
+        this.data = data;
+        this.socket = socket;
+        this.request = request;
+        this.slotWithKeyHashListParsed = null;
+        this.isCrossRequestWorker = request.isCrossRequestWorker();
+        this.bigStringNoMemoryCopy = request.getBigStringNoMemoryCopy();
+    }
+
+    /**
      * Records one write attribution on the attached request, so the net worker can attribute the write to
      * the client's {@code WAIT} table. A no-op when no request is attached (a spec, or a 1-arg
      * {@code init}). Must be called <b>before</b> the reply it belongs to completes: the completion is the

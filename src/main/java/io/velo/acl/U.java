@@ -684,7 +684,32 @@ public class U {
      * @param slotWithKeyHashList the keys
      * @return the access check result
      */
-    public CheckCmdAndKeyResult checkCmdAndKey(String cmd, byte[][] data, ArrayList<BaseCommand.SlotWithKeyHash> slotWithKeyHashList) {
+    public CheckCmdAndKeyResult checkCmdAndKey(String cmd, byte[][] data, BaseCommand.SlotWithKeyHash singleSlotWithKeyHash) {
+        var cmdResult = checkCmdOnly(cmd, data);
+        if (cmdResult != null) {
+            return cmdResult;
+        }
+        if (singleSlotWithKeyHash == null
+                || singleSlotWithKeyHash == BaseCommand.SlotWithKeyHash.TO_FIX_FIRST_SLOT
+                || singleSlotWithKeyHash.rawKey() == null) {
+            return CheckCmdAndKeyResult.TRUE;
+        }
+        if (rKeyList.isEmpty()) {
+            return FALSE_WHEN_CHECK_KEY;
+        }
+        boolean isWrite = Category.isWriteCmd(cmd);
+        boolean isReadWrite = Category.isReadWriteCmd(cmd, data);
+        boolean cmdRead = !isWrite;
+        boolean cmdWrite = isWrite;
+        for (int j = 0, m = rKeyList.size(); j < m; j++) {
+            if (rKeyList.get(j).match(singleSlotWithKeyHash.rawKey(), cmdRead, cmdWrite, isReadWrite)) {
+                return CheckCmdAndKeyResult.TRUE;
+            }
+        }
+        return FALSE_WHEN_CHECK_KEY;
+    }
+
+    private CheckCmdAndKeyResult checkCmdOnly(String cmd, byte[][] data) {
         if (rCmdList.isEmpty()) {
             return FALSE_WHEN_CHECK_CMD;
         }
@@ -717,6 +742,14 @@ public class U {
             if (rCmd.match(cmd, firstArg)) {
                 return FALSE_WHEN_CHECK_CMD;
             }
+        }
+        return null;
+    }
+
+    public CheckCmdAndKeyResult checkCmdAndKey(String cmd, byte[][] data, ArrayList<BaseCommand.SlotWithKeyHash> slotWithKeyHashList) {
+        var cmdResult = checkCmdOnly(cmd, data);
+        if (cmdResult != null) {
+            return cmdResult;
         }
 
         if (slotWithKeyHashList != null && !slotWithKeyHashList.isEmpty()) {

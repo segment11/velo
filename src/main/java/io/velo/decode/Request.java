@@ -148,6 +148,9 @@ public class Request {
         if (!u.isOn()) {
             return U.CheckCmdAndKeyResult.FALSE_WHEN_CHECK_CMD;
         }
+        if (singleSlotWithKeyHash != null) {
+            return u.checkCmdAndKey(cmd, data, singleSlotWithKeyHash);
+        }
         return u.checkCmdAndKey(cmd, data, slotWithKeyHashList);
     }
 
@@ -244,8 +247,37 @@ public class Request {
         }
     }
 
+    /** Single-key fast-path slot metadata; avoids allocating a 1-element ArrayList on GET/SET. */
+    private @Nullable BaseCommand.SlotWithKeyHash singleSlotWithKeyHash;
+
     /** The list of slots with key hashes associated with the request. */
     private ArrayList<BaseCommand.SlotWithKeyHash> slotWithKeyHashList;
+
+    /**
+     * Sets a single slot-with-key-hash without allocating an {@link ArrayList}.
+     *
+     * @param singleSlotWithKeyHash the single slot with key hash
+     */
+    public void setSingleSlotWithKeyHash(@Nullable BaseCommand.SlotWithKeyHash singleSlotWithKeyHash) {
+        this.singleSlotWithKeyHash = singleSlotWithKeyHash;
+        this.slotWithKeyHashList = null;
+    }
+
+    public boolean hasSingleSlotWithKeyHash() {
+        return singleSlotWithKeyHash != null;
+    }
+
+    /**
+     * Returns the first slot-with-key-hash without allocating when the single-slot fast path is populated.
+     *
+     * @return the first slot with key hash, or {@code null} if none
+     */
+    public @Nullable BaseCommand.SlotWithKeyHash getFirstSlotWithKeyHash() {
+        if (singleSlotWithKeyHash != null) {
+            return singleSlotWithKeyHash;
+        }
+        return (slotWithKeyHashList == null || slotWithKeyHashList.isEmpty()) ? null : slotWithKeyHashList.getFirst();
+    }
 
     /**
      * Returns the list of slots with key hashes associated with this request.
@@ -253,6 +285,11 @@ public class Request {
      * @return the list of slots with key hashes
      */
     public ArrayList<BaseCommand.SlotWithKeyHash> getSlotWithKeyHashList() {
+        if (slotWithKeyHashList == null && singleSlotWithKeyHash != null) {
+            var list = new ArrayList<BaseCommand.SlotWithKeyHash>(1);
+            list.add(singleSlotWithKeyHash);
+            slotWithKeyHashList = list;
+        }
         return slotWithKeyHashList;
     }
 
@@ -262,6 +299,7 @@ public class Request {
      * @param slotWithKeyHashList the list of slots with key hashes
      */
     public void setSlotWithKeyHashList(ArrayList<BaseCommand.SlotWithKeyHash> slotWithKeyHashList) {
+        this.singleSlotWithKeyHash = null;
         this.slotWithKeyHashList = slotWithKeyHashList;
     }
 
@@ -276,6 +314,10 @@ public class Request {
     public short getSingleSlot() {
         if (isRepl) {
             return replRequest.getSlot();
+        }
+
+        if (singleSlotWithKeyHash != null) {
+            return singleSlotWithKeyHash.slot();
         }
 
         if (slotWithKeyHashList == null || slotWithKeyHashList.isEmpty()) {

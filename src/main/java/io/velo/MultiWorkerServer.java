@@ -600,28 +600,30 @@ public class MultiWorkerServer extends Launcher {
             return Promise.of(ErrorReply.READONLY.buffer());
         }
 
-        var slotWithKeyHashList = request.getSlotWithKeyHashList();
-        if (ConfForGlobal.clusterEnabled && slotWithKeyHashList != null) {
-            var checkResult = checkClusterSlot(slotWithKeyHashList);
-            if (checkResult != null) {
-                return Promise.of(checkResult.buffer());
+        if (ConfForGlobal.clusterEnabled || !request.hasSingleSlotWithKeyHash()) {
+            var slotWithKeyHashList = request.getSlotWithKeyHashList();
+            if (ConfForGlobal.clusterEnabled && slotWithKeyHashList != null) {
+                var checkResult = checkClusterSlot(slotWithKeyHashList);
+                if (checkResult != null) {
+                    return Promise.of(checkResult.buffer());
+                }
             }
-        }
 
-        // some cmd already set a cross-slot flag
-        if (!request.isCrossRequestWorker()) {
-            if (slotWithKeyHashList != null && slotWithKeyHashList.size() > 1 && !request.isRepl()) {
-                // check if cross-threads
-                int expectRequestWorkerId = -1;
-                for (var slotWithKeyHash : slotWithKeyHashList) {
-                    int slot = slotWithKeyHash.slot();
-                    var expectRequestWorkerIdInner = slot % requestHandlerArray.length;
-                    if (expectRequestWorkerId == -1) {
-                        expectRequestWorkerId = expectRequestWorkerIdInner;
-                    }
-                    if (expectRequestWorkerId != expectRequestWorkerIdInner) {
-                        request.setCrossRequestWorker(true);
-                        break;
+            // some cmd already set a cross-slot flag
+            if (!request.isCrossRequestWorker()) {
+                if (slotWithKeyHashList != null && slotWithKeyHashList.size() > 1 && !request.isRepl()) {
+                    // check if cross-threads
+                    int expectRequestWorkerId = -1;
+                    for (var slotWithKeyHash : slotWithKeyHashList) {
+                        int slot = slotWithKeyHash.slot();
+                        var expectRequestWorkerIdInner = slot % requestHandlerArray.length;
+                        if (expectRequestWorkerId == -1) {
+                            expectRequestWorkerId = expectRequestWorkerIdInner;
+                        }
+                        if (expectRequestWorkerId != expectRequestWorkerIdInner) {
+                            request.setCrossRequestWorker(true);
+                            break;
+                        }
                     }
                 }
             }

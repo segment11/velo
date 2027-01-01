@@ -333,6 +333,11 @@ public class RequestHandler {
             }
         }
 
+        if ((cmd.equals(GET_COMMAND) || cmd.equals(SET_COMMAND)) && data.length >= 2 && data[1] != null) {
+            request.setSingleSlotWithKeyHash(BaseCommand.slot(data[1], request.getSlotNumber()));
+            return;
+        }
+
         var slotWithKeyHashList = commandGroup.parseSlots(cmd, data, request.getSlotNumber());
         request.setSlotWithKeyHashList(slotWithKeyHashList);
     }
@@ -636,10 +641,9 @@ public class RequestHandler {
                     }
                 }
 
-                reuseGGroup.resetContext(cmd, data, socket, request);
-                var slotWithKeyHashList = request.getSlotWithKeyHashList();
+                reuseGGroup.resetContextForSingleSlotShortcut(cmd, data, socket, request);
                 try {
-                    var bytes = reuseGGroup.get(slotWithKeyHashList.getFirst(), true);
+                    var bytes = reuseGGroup.get(request.getFirstSlotWithKeyHash(), true);
                     return bytes != null ? new BulkReply(bytes) : NilReply.INSTANCE;
                 } catch (CannotReadException e) {
                     log.debug("Get but server can not read, key={}", Wal.keyString(keyBytes));
@@ -668,10 +672,9 @@ public class RequestHandler {
                     return ErrorReply.VALUE_TOO_LONG;
                 }
 
-                reuseSGroup.resetContext(cmd, data, socket, request);
-                var slotWithKeyHashList = request.getSlotWithKeyHashList();
+                reuseSGroup.resetContextForSingleSlotShortcut(cmd, data, socket, request);
                 try {
-                    reuseSGroup.set(valueBytes, slotWithKeyHashList.getFirst());
+                    reuseSGroup.set(valueBytes, request.getFirstSlotWithKeyHash());
                 } catch (ReadonlyException e) {
                     log.warn("Set but server is readonly, key={}", Wal.keyString(keyBytes));
                     return ErrorReply.READONLY;
