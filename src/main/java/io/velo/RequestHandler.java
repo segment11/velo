@@ -374,6 +374,31 @@ public class RequestHandler {
             .labelNames("command")
             .register();
 
+    private static final int REQUEST_TIME_CHILD_CACHE_LIMIT = 256;
+    private static final double SECONDS_PER_NANO = 1e-9;
+
+    // Per-worker cache (RequestHandler is single-threaded per slot worker). Avoids varargs
+    // String[], Arrays.asList, and Summary.Timer allocations on every request.
+    private final HashMap<String, Summary.Child> requestTimeChildCache = new HashMap<>(64);
+    private String lastRequestTimeCmd;
+    private Summary.Child lastRequestTimeChild;
+
+    private Summary.Child requestTimeChildFor(String cmd) {
+        if (cmd.equals(lastRequestTimeCmd)) {
+            return lastRequestTimeChild;
+        }
+        var child = requestTimeChildCache.get(cmd);
+        if (child == null) {
+            child = requestTimeSummary.labels(cmd);
+            if (requestTimeChildCache.size() < REQUEST_TIME_CHILD_CACHE_LIMIT) {
+                requestTimeChildCache.put(cmd, child);
+            }
+        }
+        lastRequestTimeCmd = cmd;
+        lastRequestTimeChild = child;
+        return child;
+    }
+
     private final AclUsers aclUsers = AclUsers.getInstance();
 
     /**
@@ -514,7 +539,9 @@ public class RequestHandler {
         }
 
         var cmd = request.cmd();
-        try (var requestTimer = requestTimeSummary.labels(cmd).startTimer()) {
+        var requestTimerChild = requestTimeChildFor(cmd);
+        long requestStartNanos = System.nanoTime();
+        try {
             // http basic auth
             if (request.isHttp()) {
                 if (SocketInspector.getAuthUser(socket) == null && ConfForGlobal.PASSWORD != null) {
@@ -686,6 +713,8 @@ public class RequestHandler {
                 errorReplyCountTotal++;
                 return errorReplyFrom(e);
             }
+        } finally {
+            requestTimerChild.observe((System.nanoTime() - requestStartNanos) * SECONDS_PER_NANO);
         }
     }
 
