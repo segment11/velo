@@ -1658,10 +1658,14 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             throw new IllegalStateException("Key not match, key=" + key + ", key persisted=" + Wal.keyString(keyBytesRead));
         }
 
-        // set to lru cache, just target bytes
+        // set to lru cache, slice the exact encoded bytes already in segmentBytes instead of re-encoding cv
+        int encodedStart = buf.head();
         var cv = CompressedValue.decode(buf, keyBytes, keyHash);
         if (shouldAdmitKvLruOnMiss()) {
-            lru.put(key, cv.encode());
+            int encodedLen = buf.head() - encodedStart;
+            var encodedCopy = new byte[encodedLen];
+            System.arraycopy(segmentBytes, encodedStart, encodedCopy, 0, encodedLen);
+            lru.put(key, encodedCopy);
         }
 
         return new BufOrCompressedValue(null, cv);
