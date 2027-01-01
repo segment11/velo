@@ -214,17 +214,79 @@ public class CompressedValue {
      * @throws IllegalStateException if the compressed frame is corrupted or its
      *         content size cannot be determined
      */
+    /**
+     * Reads Zstd {@code Frame_Content_Size} directly from the RFC 8878 frame header
+     * in pure Java to avoid the JNI crossing of {@link Zstd#getFrameContentSize(byte[])}
+     * on the hot GET path. Falls back to JNI for non-standard, truncated, or corrupt frames.
+     */
+    static long zstdFrameContentSize(byte[] src) {
+        if (src.length < 6
+                || src[0] != 0x28
+                || src[1] != (byte) 0xB5
+                || src[2] != 0x2F
+                || src[3] != (byte) 0xFD) {
+            return Zstd.getFrameContentSize(src);
+        }
+        int fhd = src[4] & 0xFF;
+        // Reserved bit (bit 3) must be 0 per RFC 8878
+        if ((fhd & 0x08) != 0) {
+            return Zstd.getFrameContentSize(src);
+        }
+        int fcsFlag = (fhd >>> 6) & 0x03;
+        boolean singleSegment = (fhd & 0x20) != 0;
+        int dictIdFlag = fhd & 0x03;
+        int dictIdSize = dictIdFlag == 3 ? 4 : dictIdFlag;
+        int pos = 5 + (singleSegment ? 0 : 1) + dictIdSize;
+        return switch (fcsFlag) {
+            case 0 -> {
+                if (!singleSegment || src.length < pos + 1) {
+                    yield Zstd.getFrameContentSize(src);
+                }
+                yield src[pos] & 0xFF;
+            }
+            case 1 -> {
+                if (src.length < pos + 2) {
+                    yield Zstd.getFrameContentSize(src);
+                }
+                yield ((src[pos] & 0xFF) | ((src[pos + 1] & 0xFF) << 8)) + 256L;
+            }
+            case 2 -> {
+                if (src.length < pos + 4) {
+                    yield Zstd.getFrameContentSize(src);
+                }
+                yield (src[pos] & 0xFFL)
+                        | ((src[pos + 1] & 0xFFL) << 8)
+                        | ((src[pos + 2] & 0xFFL) << 16)
+                        | ((src[pos + 3] & 0xFFL) << 24);
+            }
+            default -> {
+                if (src.length < pos + 8) {
+                    yield Zstd.getFrameContentSize(src);
+                }
+                long v = (src[pos] & 0xFFL)
+                        | ((src[pos + 1] & 0xFFL) << 8)
+                        | ((src[pos + 2] & 0xFFL) << 16)
+                        | ((src[pos + 3] & 0xFFL) << 24)
+                        | ((src[pos + 4] & 0xFFL) << 32)
+                        | ((src[pos + 5] & 0xFFL) << 40)
+                        | ((src[pos + 6] & 0xFFL) << 48)
+                        | ((src[pos + 7] & 0xFFL) << 56);
+                yield v < 0 ? Zstd.getFrameContentSize(src) : v;
+            }
+        };
+    }
+
     public int getUncompressedLength() {
         if (!isCompressed()) {
             return getCompressedLength();
         }
 
-        // Zstd.getFrameContentSize returns -1 (ZSTD_CONTENTSIZE_UNKNOWN) when
+        // zstdFrameContentSize returns -1 (ZSTD_CONTENTSIZE_UNKNOWN) when
         // the frame header omits the size, and -2 (ZSTD_CONTENTSIZE_ERROR)
         // when the frame is corrupted. Both would silently corrupt the
         // caller (negative shifts in key-analysis metadata, negative STRLEN
         // replies to clients), so fail fast with a descriptive message.
-        long rawSize = Zstd.getFrameContentSize(compressedData);
+        long rawSize = zstdFrameContentSize(compressedData);
         if (rawSize < 0) {
             throw new IllegalStateException(
                     "Invalid frame content size=" + rawSize);
@@ -648,7 +710,7 @@ public class CompressedValue {
         // when the frame is corrupted. Casting -1/-2 to int and passing
         // to new byte[...] would otherwise throw NegativeArraySizeException
         // with no descriptive message, on every GET of a corrupted value.
-        long rawSize = Zstd.getFrameContentSize(compressedData);
+        long rawSize = zstdFrameContentSize(compressedData);
         if (rawSize < 0) {
             throw new IllegalStateException(
                     "Decompress error, invalid frame content size=" + rawSize);

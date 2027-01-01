@@ -515,6 +515,21 @@ class CompressedValueTest extends Specification {
         ex2.message != null && ex2.message.contains('frame content size')
     }
 
+    def 'test zstd frame content size pure java parser matches jni'() {
+        given:
+        def sizes = [64, 255, 256, 300, 1024, 70_000]
+
+        expect:
+        sizes.each { int n ->
+            def raw = ('a' * n).bytes
+            def compressed = com.github.luben.zstd.Zstd.compress(raw)
+            assert CompressedValue.zstdFrameContentSize(compressed) == n
+            assert CompressedValue.zstdFrameContentSize(compressed) == com.github.luben.zstd.Zstd.getFrameContentSize(compressed)
+        }
+        CompressedValue.zstdFrameContentSize(new byte[3]) == com.github.luben.zstd.Zstd.getFrameContentSize(new byte[3])
+        CompressedValue.zstdFrameContentSize(new byte[]{0x28, (byte) 0xB5, 0x2F, (byte) 0xFD, 0x08, 0x00}) < 0
+    }
+
     def 'test short form decode preserves caller provided key hash'() {
         given:
         def keyBytes = 'my-key'.bytes
