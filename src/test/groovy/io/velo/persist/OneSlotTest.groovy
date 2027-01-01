@@ -373,7 +373,8 @@ class OneSlotTest extends Specification {
             cv.compressedData = new byte[length]
             cv.seq = oneSlot.snowFlake.nextId()
 
-            if (random.nextInt(10) == 1) {
+            // 10% short int except the first one so keyList[0] stays a persisted non-short value
+            if (i > 0 && random.nextInt(10) == 1) {
                 cv.dictSeqOrSpType = CompressedValue.SP_TYPE_NUM_INT
                 def bytes = new byte[4]
                 ByteBuffer.wrap(bytes).putInt(random.nextInt(10000))
@@ -1125,6 +1126,8 @@ class OneSlotTest extends Specification {
         def oneSlot = localPersist.oneSlot(slot)
 
         and: 'set high triggers to avoid auto-persist during test'
+        def originalShortValueSizeTrigger = ConfForSlot.global.confWal.shortValueSizeTrigger
+        def originalValueSizeTrigger = ConfForSlot.global.confWal.valueSizeTrigger
         ConfForSlot.global.confWal.shortValueSizeTrigger = 100000
         ConfForSlot.global.confWal.valueSizeTrigger = 100000
 
@@ -1144,6 +1147,8 @@ class OneSlotTest extends Specification {
         posAfterFlush == 0
 
         cleanup:
+        ConfForSlot.global.confWal.shortValueSizeTrigger = originalShortValueSizeTrigger
+        ConfForSlot.global.confWal.valueSizeTrigger = originalValueSizeTrigger
         oneSlot.cleanUp()
         Consts.persistDir.deleteDir()
     }
