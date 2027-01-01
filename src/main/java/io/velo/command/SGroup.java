@@ -80,14 +80,12 @@ public class SGroup extends BaseCommand {
      */
     @Override
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
-        ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
-
         switch (cmd) {
             case "scan" -> {
                 // dispatch to the cursor slot's owning worker, the cursor long contains the slot index,
                 // so the scan reads wal / key buckets of that slot on the slot worker thread only
                 if (data.length < 2) {
-                    return slotWithKeyHashList;
+                    return new ArrayList<>(0);
                 }
 
                 try {
@@ -95,7 +93,9 @@ public class SGroup extends BaseCommand {
                     short slot = ScanCursor.fromLong(cursorLong).slot();
                     if (slot >= 0 && slot < slotNumber) {
                         // slot only, no raw key, only used to pin the event loop
-                        slotWithKeyHashList.add(new SlotWithKeyHash(slot, 0, 0L));
+                        var list = new ArrayList<SlotWithKeyHash>(1);
+                        list.add(new SlotWithKeyHash(slot, 0, 0L));
+                        return list;
                     }
                 } catch (NumberFormatException e) {
                     // invalid cursor, keep the empty list, scan() will reply not integer
@@ -109,47 +109,56 @@ public class SGroup extends BaseCommand {
                  "sscan",
                  "strlen", "substr" -> {
                 if (data.length < 2) {
-                    return slotWithKeyHashList;
+                    return new ArrayList<>(0);
                 }
-                slotWithKeyHashList.add(slot(data[1], slotNumber));
+                var list = new ArrayList<SlotWithKeyHash>(1);
+                list.add(slot(data[1], slotNumber));
+                return list;
             }
             case "sdiff", "sdiffstore",
                  "sinter", "sinterstore",
                  "sunion", "sunionstore" -> {
                 if (data.length < 2) {
-                    return slotWithKeyHashList;
+                    return new ArrayList<>(0);
                 }
-                addToSlotWithKeyHashList(slotWithKeyHashList, data, slotNumber, BaseCommand.KeyIndexBegin1);
+                var list = new ArrayList<SlotWithKeyHash>(data.length - 1);
+                addToSlotWithKeyHashList(list, data, slotNumber, BaseCommand.KeyIndexBegin1);
+                return list;
             }
             case "sintercard" -> {
                 if (data.length < 3) {
-                    return slotWithKeyHashList;
+                    return new ArrayList<>(0);
                 }
                 int numkeys;
                 try {
                     numkeys = Integer.parseInt(new String(data[1]));
                 } catch (NumberFormatException e) {
-                    return slotWithKeyHashList;
+                    return new ArrayList<>(0);
                 }
                 if (numkeys < 1) {
-                    return slotWithKeyHashList;
+                    return new ArrayList<>(0);
                 }
-                for (int i = 2; i < Math.min(numkeys + 2, data.length); i++) {
-                    slotWithKeyHashList.add(slot(data[i], slotNumber));
+                int end = Math.min(numkeys + 2, data.length);
+                var list = new ArrayList<SlotWithKeyHash>(end - 2);
+                for (int i = 2; i < end; i++) {
+                    list.add(slot(data[i], slotNumber));
                 }
+                return list;
             }
             case "smove" -> {
                 if (data.length != 4) {
-                    return slotWithKeyHashList;
+                    return new ArrayList<>(0);
                 }
-                slotWithKeyHashList.add(slot(data[1], slotNumber));
-                slotWithKeyHashList.add(slot(data[2], slotNumber));
+                var list = new ArrayList<SlotWithKeyHash>(2);
+                list.add(slot(data[1], slotNumber));
+                list.add(slot(data[2], slotNumber));
+                return list;
             }
             case null, default -> {
             }
         }
 
-        return slotWithKeyHashList;
+        return new ArrayList<>(0);
     }
 
     /**

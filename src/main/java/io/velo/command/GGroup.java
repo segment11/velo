@@ -59,21 +59,23 @@ public class GGroup extends BaseCommand {
      */
     @Override
     public ArrayList<SlotWithKeyHash> parseSlots(String cmd, byte[][] data, int slotNumber) {
-        ArrayList<SlotWithKeyHash> slotWithKeyHashList = new ArrayList<>();
-
         switch (cmd) {
             case "geosearchstore" -> {
                 if (data.length >= 3) {
+                    var list = new ArrayList<SlotWithKeyHash>(2);
                     var dstS = BaseCommand.slot(data[1], slotNumber);
                     var srcS = BaseCommand.slot(data[2], slotNumber);
                     // source key first
-                    slotWithKeyHashList.add(srcS);
-                    slotWithKeyHashList.add(dstS);
+                    list.add(srcS);
+                    list.add(dstS);
+                    return list;
                 }
             }
             case "get", "getbit", "getdel", "getex", "getrange", "getset" -> {
                 if (data.length >= 2) {
-                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                    var list = new ArrayList<SlotWithKeyHash>(1);
+                    list.add(slot(data[1], slotNumber));
+                    return list;
                 }
             }
             case null -> {
@@ -81,12 +83,14 @@ public class GGroup extends BaseCommand {
             default -> {
                 // geo category
                 if (cmd.startsWith("geo") && data.length >= 2) {
-                    slotWithKeyHashList.add(slot(data[1], slotNumber));
+                    var list = new ArrayList<SlotWithKeyHash>(1);
+                    list.add(slot(data[1], slotNumber));
+                    return list;
                 }
             }
         }
 
-        return slotWithKeyHashList;
+        return new ArrayList<>(0);
     }
 
     /**
