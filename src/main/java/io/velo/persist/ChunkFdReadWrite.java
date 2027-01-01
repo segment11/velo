@@ -296,10 +296,18 @@ public class ChunkFdReadWrite implements InMemoryEstimate, InSlotMetricCollector
     }
 
     private byte[] readByBuffer(int segmentIndex, @NotNull ByteBuffer buffer, boolean isRefreshLRUCache) {
-        return readByBuffer(segmentIndex, buffer, isRefreshLRUCache, buffer.capacity());
+        return readByBuffer(segmentIndex, buffer, isRefreshLRUCache, buffer.capacity(), false);
     }
 
     private byte[] readByBuffer(int segmentIndex, @NotNull ByteBuffer buffer, boolean isRefreshLRUCache, int length) {
+        return readByBuffer(segmentIndex, buffer, isRefreshLRUCache, length, false);
+    }
+
+    // Reused only by readOneSegmentForRead when !isLRUOn and readLength == segmentLength.
+    private byte[] oneSegmentReadScratch;
+
+    private byte[] readByBuffer(int segmentIndex, @NotNull ByteBuffer buffer, boolean isRefreshLRUCache, int length,
+                                boolean reuseScratch) {
         checkSegmentIndex(segmentIndex);
         if (length > buffer.capacity()) {
             throw new IllegalArgumentException("Read length must be less than buffer capacity=" + buffer.capacity() + ", read length=" + length + ", name=" + name);
@@ -361,7 +369,15 @@ public class ChunkFdReadWrite implements InMemoryEstimate, InSlotMetricCollector
         }
 
         buffer.rewind();
-        var bytesRead = new byte[readLength];
+        byte[] bytesRead;
+        if (reuseScratch && isOnlyOneSegment && !isLRUOn && readLength == segmentLength) {
+            if (oneSegmentReadScratch == null) {
+                oneSegmentReadScratch = new byte[segmentLength];
+            }
+            bytesRead = oneSegmentReadScratch;
+        } else {
+            bytesRead = new byte[readLength];
+        }
         buffer.get(bytesRead);
 
         if (isOnlyOneSegment && isRefreshLRUCache && isLRUOn) {
@@ -440,6 +456,17 @@ public class ChunkFdReadWrite implements InMemoryEstimate, InSlotMetricCollector
      */
     public byte[] readOneSegment(int segmentIndex, boolean isRefreshLRUCache) {
         return readByBuffer(segmentIndex, oneSegmentBuffer, isRefreshLRUCache);
+    }
+
+    /**
+     * Reads one segment, reusing a per-fd scratch array when chunk LRU is disabled and the caller
+     * consumes/copies the bytes synchronously before the next read on this fd.
+     *
+     * @param segmentIndex the segment index within this fd
+     * @return the segment bytes (may be a reused scratch buffer when LRU is off), or null past EOF
+     */
+    public byte[] readOneSegmentForRead(int segmentIndex) {
+        return readByBuffer(segmentIndex, oneSegmentBuffer, true, oneSegmentBuffer.capacity(), true);
     }
 
     /**

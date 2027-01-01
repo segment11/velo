@@ -1637,7 +1637,7 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         if (pvm.segmentIndex > chunk.getMaxSegmentIndex()) {
             throw new PersistValueMetaCorruptedException("segmentIndex exceeds max segment index: " + pvm.segmentIndex + ", max=" + chunk.getMaxSegmentIndex());
         }
-        var segmentBytes = getSegmentBytesBySegmentIndex(pvm.segmentIndex);
+        var segmentBytes = chunk.readOneSegmentForRead(pvm.segmentIndex);
         if (segmentBytes == null) {
             throw new IllegalStateException("Load persisted segment bytes error, pvm=" + pvm);
         }

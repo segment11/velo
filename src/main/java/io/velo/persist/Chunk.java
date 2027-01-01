@@ -216,6 +216,14 @@ public class Chunk implements InMemoryEstimate, InSlotMetricCollector, NeedClean
         return fdReadWrite.readOneSegment(segmentIndexTargetFd, isRefreshLRUCache);
     }
 
+    byte[] readOneSegmentForRead(int targetSegmentIndex) {
+        var fdIndex = targetFdIndex(targetSegmentIndex);
+        var segmentIndexTargetFd = targetSegmentIndexTargetFd(targetSegmentIndex);
+
+        var fdReadWrite = fdReadWriteArray[fdIndex];
+        return fdReadWrite.readOneSegmentForRead(segmentIndexTargetFd);
+    }
+
     private int segmentIndex = 0;
 
     /**
