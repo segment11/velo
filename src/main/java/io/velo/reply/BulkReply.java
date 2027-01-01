@@ -148,17 +148,39 @@ public class BulkReply implements Reply {
         return convert(value, withCRLF);
     }
 
+    /**
+     * Returns the exact RESP2 encoded length of this bulk reply in bytes.
+     *
+     * @return the encoded byte length
+     */
+    public int encodedLength() {
+        return 1 + numToBytes(raw.length, true).length + raw.length + 2;
+    }
+
+    /**
+     * Writes the RESP2 encoded form of this bulk reply directly into {@code dst} starting at {@code pos}.
+     *
+     * @param dst the destination byte array
+     * @param pos the starting offset in {@code dst}
+     * @return the updated offset immediately after the written bytes
+     */
+    public int writeTo(byte[] dst, int pos) {
+        var sizeBytes = numToBytes(raw.length, true);
+        dst[pos++] = MARKER;
+        System.arraycopy(sizeBytes, 0, dst, pos, sizeBytes.length);
+        pos += sizeBytes.length;
+        System.arraycopy(raw, 0, dst, pos, raw.length);
+        pos += raw.length;
+        dst[pos++] = CR;
+        dst[pos++] = LF;
+        return pos;
+    }
+
     @Override
     public ByteBuf buffer() {
-        var sizeBytes = numToBytes(raw.length, true);
-        int len = 1 + sizeBytes.length + raw.length + 2;
-        var bytes = new byte[len];
-        var buf = ByteBuf.wrapForWriting(bytes);
-        buf.writeByte(MARKER);
-        buf.write(sizeBytes);
-        buf.write(raw);
-        buf.write(CRLF);
-        return buf;
+        var bytes = new byte[encodedLength()];
+        writeTo(bytes, 0);
+        return ByteBuf.wrapForReading(bytes);
     }
 
     @Override
