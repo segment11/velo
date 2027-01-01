@@ -148,13 +148,46 @@ public class BulkReply implements Reply {
         return convert(value, withCRLF);
     }
 
+    private static int decimalDigits(int value) {
+        if (value < 10) {
+            return 1;
+        }
+        if (value < 100) {
+            return 2;
+        }
+        if (value < 1_000) {
+            return 3;
+        }
+        if (value < 10_000) {
+            return 4;
+        }
+        if (value < 100_000) {
+            return 5;
+        }
+        if (value < 1_000_000) {
+            return 6;
+        }
+        if (value < 10_000_000) {
+            return 7;
+        }
+        if (value < 100_000_000) {
+            return 8;
+        }
+        if (value < 1_000_000_000) {
+            return 9;
+        }
+        return 10;
+    }
+
     /**
      * Returns the exact RESP2 encoded length of this bulk reply in bytes.
      *
      * @return the encoded byte length
      */
     public int encodedLength() {
-        return 1 + numToBytes(raw.length, true).length + raw.length + 2;
+        int rawLen = raw.length;
+        // '$' + decimal digits + "\r\n" + raw + "\r\n"
+        return 5 + decimalDigits(rawLen) + rawLen;
     }
 
     /**
