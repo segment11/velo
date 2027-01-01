@@ -675,7 +675,7 @@ public class MultiWorkerServer extends Launcher {
         if (pendingByWorker != null && !isMockHandle) {
             var batch = pendingByWorker[i];
             if (batch == null) {
-                batch = new SlotBatch(8);
+                batch = acquireNetWorkerScratch().borrowBatch();
                 pendingByWorker[i] = batch;
             }
             batch.add(pipelineIndex, request);
@@ -773,7 +773,38 @@ public class MultiWorkerServer extends Launcher {
      *   before callerReactor runs completeBatchOnReactor (happens-before via execute / AtomicInteger).
      * - errors is allocated lazily on the first error so happy-path batches avoid Exception[] allocation.
      */
+    private static final int SLOT_BATCH_POOL_SIZE = 64;
+
+    private static final class NetWorkerScratch {
+        final SlotBatch[] pendingByWorker;
+        final SlotBatch[] pool = new SlotBatch[SLOT_BATCH_POOL_SIZE];
+        int poolTop;
+
+        NetWorkerScratch(int workerCount) {
+            this.pendingByWorker = new SlotBatch[workerCount];
+        }
+
+        SlotBatch borrowBatch() {
+            if (poolTop > 0) {
+                var b = pool[--poolTop];
+                pool[poolTop] = null;
+                return b;
+            }
+            var b = new SlotBatch(8);
+            b.owner = this;
+            return b;
+        }
+
+        void releaseBatch(SlotBatch batch) {
+            if (poolTop < pool.length) {
+                batch.reset();
+                pool[poolTop++] = batch;
+            }
+        }
+    }
+
     private static final class SlotBatch {
+        NetWorkerScratch owner;
         int[] indices;
         Request[] requests;
         Object[] results;
@@ -798,7 +829,21 @@ public class MultiWorkerServer extends Launcher {
         }
 
         void initResults() {
-            this.results = new Object[size];
+            if (results == null || results.length < size) {
+                this.results = new Object[Math.max(size, indices.length)];
+            }
+        }
+
+        void reset() {
+            int s = size;
+            if (s > 0) {
+                Arrays.fill(requests, 0, s, null);
+                if (results != null) {
+                    Arrays.fill(results, 0, s, null);
+                }
+            }
+            errors = null;
+            size = 0;
         }
 
         synchronized void setError(int idx, Exception ex) {
@@ -816,41 +861,41 @@ public class MultiWorkerServer extends Launcher {
 
     private static final int MAX_PENDING_WORKER_SPAN = 256;
 
-    private record PendingByWorkerIndex(long minId, SlotBatch[][] byOffset, boolean complete) {
-        static final PendingByWorkerIndex EMPTY = new PendingByWorkerIndex(0L, new SlotBatch[0][], true);
+    private record PendingByWorkerIndex(long minId, NetWorkerScratch[] byOffset, boolean complete) {
+        static final PendingByWorkerIndex EMPTY = new PendingByWorkerIndex(0L, new NetWorkerScratch[0], true);
     }
 
-    private final ThreadLocal<SlotBatch[]> pendingByWorkerFallback = new ThreadLocal<>();
-    private final HashMap<Long, SlotBatch[]> pendingByWorkerMap = new HashMap<>();
+    private final ThreadLocal<NetWorkerScratch> pendingByWorkerFallback = new ThreadLocal<>();
+    private final HashMap<Long, NetWorkerScratch> pendingByWorkerMap = new HashMap<>();
     private volatile PendingByWorkerIndex pendingByWorkerIndex = PendingByWorkerIndex.EMPTY;
 
-    private SlotBatch[] acquirePendingByWorkerArray() {
+    private NetWorkerScratch acquireNetWorkerScratch() {
         int len = requestHandlerArray.length;
         long tid = Thread.currentThread().threadId();
         var idx = pendingByWorkerIndex;
         long off = tid - idx.minId;
         if (off >= 0 && off < idx.byOffset.length) {
-            var arr = idx.byOffset[(int) off];
-            if (arr != null && arr.length == len) {
-                return arr;
+            var s = idx.byOffset[(int) off];
+            if (s != null && s.pendingByWorker.length == len) {
+                return s;
             }
         }
         if (!idx.complete) {
-            var arr = pendingByWorkerFallback.get();
-            if (arr != null && arr.length == len) {
-                return arr;
+            var s = pendingByWorkerFallback.get();
+            if (s != null && s.pendingByWorker.length == len) {
+                return s;
             }
         }
-        return registerPendingByWorkerArray(tid, len);
+        return registerNetWorkerScratch(tid, len);
     }
 
-    private synchronized SlotBatch[] registerPendingByWorkerArray(long tid, int len) {
+    private synchronized NetWorkerScratch registerNetWorkerScratch(long tid, int len) {
         var existing = pendingByWorkerMap.get(tid);
-        if (existing != null && existing.length == len) {
+        if (existing != null && existing.pendingByWorker.length == len) {
             return existing;
         }
-        var arr = new SlotBatch[len];
-        pendingByWorkerMap.put(tid, arr);
+        var scratch = new NetWorkerScratch(len);
+        pendingByWorkerMap.put(tid, scratch);
         long minId = Long.MAX_VALUE;
         long maxId = Long.MIN_VALUE;
         for (long key : pendingByWorkerMap.keySet()) {
@@ -863,16 +908,16 @@ public class MultiWorkerServer extends Launcher {
         }
         long span = maxId - minId + 1;
         if (span > 0 && span <= MAX_PENDING_WORKER_SPAN) {
-            var table = new SlotBatch[(int) span][];
+            var table = new NetWorkerScratch[(int) span];
             for (var entry : pendingByWorkerMap.entrySet()) {
                 table[(int) (entry.getKey() - minId)] = entry.getValue();
             }
             pendingByWorkerIndex = new PendingByWorkerIndex(minId, table, true);
         } else {
-            pendingByWorkerIndex = new PendingByWorkerIndex(0L, new SlotBatch[0][], false);
-            pendingByWorkerFallback.set(arr);
+            pendingByWorkerIndex = new PendingByWorkerIndex(0L, new NetWorkerScratch[0], false);
+            pendingByWorkerFallback.set(scratch);
         }
-        return arr;
+        return scratch;
     }
 
     private void completeBatchOnReactor(Reactor reactor, SlotBatch batch, ITcpSocket socket,
@@ -917,6 +962,10 @@ public class MultiWorkerServer extends Launcher {
                 outItems[batch.indices[k]] = buf;
             }
             pipelineRemaining[0] -= n;
+            var owner = batch.owner;
+            if (owner != null && reactor != null) {
+                owner.releaseBatch(batch);
+            }
             if (pipelineRemaining[0] == 0) {
                 outPromise.trySet(mergePipelineItems(outItems));
             }
@@ -1121,7 +1170,7 @@ public class MultiWorkerServer extends Launcher {
                 var outItems = new Object[size];
                 var remaining = new int[]{size};
                 var outPromise = new SettablePromise<ByteBuf>();
-                SlotBatch[] pendingByWorker = acquirePendingByWorkerArray();
+                SlotBatch[] pendingByWorker = acquireNetWorkerScratch().pendingByWorker;
                 try {
                     for (int i = 0; i < size; i++) {
                         var p = handleRequest(pipeline.get(i), socket, pendingByWorker, i);
