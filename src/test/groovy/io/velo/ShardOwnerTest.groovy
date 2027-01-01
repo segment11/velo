@@ -1,5 +1,6 @@
 package io.velo
 
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicReference
 
 import spock.lang.Specification
@@ -164,5 +165,42 @@ class ShardOwnerTest extends Specification {
         then:
         unbound.isBound()
         unbound.ownerThreadId() == 42L
+    }
+
+    def 'test current across concurrent multi shard workers and unbound thread'() {
+        given:
+        int workerCount = 8
+        def startLatch = new CountDownLatch(1)
+        def boundLatch = new CountDownLatch(workerCount)
+        def errors = new AtomicReference<Throwable>()
+        def owners = (0..<workerCount).collect { new ShardOwner(it, null) }
+        def threads = (0..<workerCount).collect { int idx ->
+            Thread.start {
+                try {
+                    ShardOwner.bindOnWorkerThread(owners[idx])
+                    boundLatch.countDown()
+                    startLatch.await()
+                    for (int i = 0; i < 1000; i++) {
+                        def cur = ShardOwner.current()
+                        if (cur == null || !cur.is(owners[idx]) || cur.workerId() != idx) {
+                            throw new AssertionError("expected worker ${idx}, got ${cur?.workerId()}")
+                        }
+                    }
+                } catch (Throwable t) {
+                    errors.compareAndSet(null, t)
+                } finally {
+                    ShardOwner.unbindForTest()
+                }
+            }
+        }
+        boundLatch.await()
+        def unboundSeen = ShardOwner.current()
+        startLatch.countDown()
+        threads.each { it.join() }
+
+        expect:
+        unboundSeen == null
+        errors.get() == null
+        ShardOwner.current() == null
     }
 }

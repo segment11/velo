@@ -1,5 +1,7 @@
 package io.velo;
 
+import java.util.HashMap;
+
 import io.activej.eventloop.Eventloop;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.TestOnly;
@@ -13,7 +15,14 @@ import org.jetbrains.annotations.TestOnly;
  * corrupting unsynchronized state. The check is one {@code long} compare: no lock, no allocation on the happy path.
  */
 public final class ShardOwner {
+    private static final int MAX_DENSE_SPAN = 256;
     private static final ThreadLocal<ShardOwner> CURRENT = new ThreadLocal<>();
+    private static final HashMap<Long, ShardOwner> BOUND_BY_TID = new HashMap<>();
+    private static volatile OwnerIndex OWNER_INDEX = OwnerIndex.EMPTY;
+
+    private record OwnerIndex(long minId, ShardOwner[] byOffset, boolean complete) {
+        static final OwnerIndex EMPTY = new OwnerIndex(0L, new ShardOwner[0], true);
+    }
 
     private final int workerId;
     private final @Nullable Eventloop eventloop;
@@ -96,17 +105,57 @@ public final class ShardOwner {
      * @param owner the owner to bind
      */
     public static void bindOnWorkerThread(ShardOwner owner) {
-        owner.ownerThreadId = Thread.currentThread().threadId();
+        long tid = Thread.currentThread().threadId();
+        owner.ownerThreadId = tid;
         CURRENT.set(owner);
+        synchronized (ShardOwner.class) {
+            BOUND_BY_TID.put(tid, owner);
+            rebuildOwnerIndexLocked();
+        }
     }
 
     /**
      * Returns the owner bound to the calling thread.
+     * Uses a dense copy-on-write array indexed by {@code threadId - minId} to avoid
+     * {@link ThreadLocal.ThreadLocalMap} bucket collisions on hot slot-worker paths,
+     * falling back to {@link ThreadLocal} only when thread IDs span more than {@value #MAX_DENSE_SPAN}.
      *
      * @return the {@code ShardOwner} bound to the calling thread, or null when the thread is not a bound slot worker
      */
     public static @Nullable ShardOwner current() {
-        return CURRENT.get();
+        var idx = OWNER_INDEX;
+        long off = Thread.currentThread().threadId() - idx.minId;
+        if (off >= 0 && off < idx.byOffset.length) {
+            return idx.byOffset[(int) off];
+        }
+        return idx.complete ? null : CURRENT.get();
+    }
+
+    private static void rebuildOwnerIndexLocked() {
+        if (BOUND_BY_TID.isEmpty()) {
+            OWNER_INDEX = OwnerIndex.EMPTY;
+            return;
+        }
+        long minId = Long.MAX_VALUE;
+        long maxId = Long.MIN_VALUE;
+        for (long tid : BOUND_BY_TID.keySet()) {
+            if (tid < minId) {
+                minId = tid;
+            }
+            if (tid > maxId) {
+                maxId = tid;
+            }
+        }
+        long span = maxId - minId + 1;
+        if (span > 0 && span <= MAX_DENSE_SPAN) {
+            var arr = new ShardOwner[(int) span];
+            for (var entry : BOUND_BY_TID.entrySet()) {
+                arr[(int) (entry.getKey() - minId)] = entry.getValue();
+            }
+            OWNER_INDEX = new OwnerIndex(minId, arr, true);
+        } else {
+            OWNER_INDEX = new OwnerIndex(0L, new ShardOwner[0], false);
+        }
     }
 
     /**
@@ -147,7 +196,13 @@ public final class ShardOwner {
      */
     @TestOnly
     public static void unbindForTest() {
+        long tid = Thread.currentThread().threadId();
         CURRENT.remove();
+        synchronized (ShardOwner.class) {
+            if (BOUND_BY_TID.remove(tid) != null) {
+                rebuildOwnerIndexLocked();
+            }
+        }
     }
 
     /**
