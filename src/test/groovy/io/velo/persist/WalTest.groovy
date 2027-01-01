@@ -1186,4 +1186,33 @@ class WalTest extends Specification {
         fileShortValue.delete()
     }
 
+    def 'test initial value map capacity for both maps'() {
+        given:
+        def oldConfWal = ConfForSlot.global.confWal
+        def oldValueTrigger = oldConfWal.valueSizeTrigger
+        def oldShortValueTrigger = oldConfWal.shortValueSizeTrigger
+        oldConfWal.valueSizeTrigger = 100
+        oldConfWal.shortValueSizeTrigger = 200
+        def sf = new SnowFlake(1, 1)
+        def wal = new Wal((short) 0, new OneSlot((short) 0), 0, null, null, sf)
+        def v = new Wal.V(1L, 0, 1L, CompressedValue.NO_EXPIRE, CompressedValue.NULL_DICT_SEQ, 'k1', 'v1'.bytes)
+
+        when:
+        wal.delayToKeyBucketValues.put('k1', v)
+        wal.delayToKeyBucketShortValues.put('k1', v)
+
+        then:
+        Wal.initialValueMapCapacity(0) == 16
+        Wal.initialValueMapCapacity(8) == 16
+        Wal.initialValueMapCapacity(100) == 256
+        Wal.initialValueMapCapacity(200) == 512
+        Wal.initialValueMapCapacity(1 << 20) == (1 << 16)
+        wal.delayToKeyBucketValues.size() == 1
+        wal.delayToKeyBucketShortValues.size() == 1
+
+        cleanup:
+        oldConfWal.valueSizeTrigger = oldValueTrigger
+        oldConfWal.shortValueSizeTrigger = oldShortValueTrigger
+    }
+
 }

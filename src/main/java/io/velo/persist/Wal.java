@@ -299,8 +299,11 @@ public class Wal implements InMemoryEstimate {
         this.walSharedFileShortValue = walSharedFileShortValue;
         this.snowFlake = snowFlake;
 
-        this.delayToKeyBucketValues = new HashMap<>(initialValueMapCapacity(), 0.5f);
-        this.delayToKeyBucketShortValues = new HashMap<>();
+        var confWal = ConfForSlot.global != null ? ConfForSlot.global.confWal : null;
+        this.delayToKeyBucketValues = new HashMap<>(
+                initialValueMapCapacity(confWal != null ? confWal.valueSizeTrigger : 16), 0.5f);
+        this.delayToKeyBucketShortValues = new HashMap<>(
+                initialValueMapCapacity(confWal != null ? confWal.shortValueSizeTrigger : 16), 0.5f);
 
         this.fileToWriteIndex = (long) ONE_GROUP_BUFFER_SIZE * (groupIndex + 1);
     }
@@ -789,10 +792,8 @@ public class Wal implements InMemoryEstimate {
         return v.cvEncoded;
     }
 
-    private static int initialValueMapCapacity() {
-        int trigger = ConfForSlot.global != null && ConfForSlot.global.confWal != null
-                ? ConfForSlot.global.confWal.valueSizeTrigger
-                : 16;
+    @VisibleForTesting
+    static int initialValueMapCapacity(int trigger) {
         if (trigger <= 8) {
             return 16;
         }
