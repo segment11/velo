@@ -7,6 +7,12 @@ import net.jpountz.xxhash.XXHashFactory;
 /**
  * Provides utility methods for hashing keys using XXHash algorithms.
  * This class includes methods for generating 64-bit and 32-bit hashes, as well as methods for calculating split indices and bucket indices.
+ * <p>
+ * The hash seed is a fixed configuration parameter ({@code keyHashSeed}, unsigned hex string,
+ * see {@link #initSeed(String)}): it must stay identical across restarts because bucketIndex
+ * derives from the hash, and identical across all nodes of a replication group because
+ * replication payloads carry the master's keyHash while slaves recompute hashes locally for
+ * client lookups. When not configured the legacy default seed is used.
  */
 public class KeyHash {
     /**
@@ -27,13 +33,50 @@ public class KeyHash {
 
     /**
      * Seed value for 64-bit hashing.
+     * Defaults to the legacy constant; override with the {@code keyHashSeed} config item.
      */
-    private static final long seed = 0x9747b28cL;
+    private static volatile long seed = 0x9747b28cL;
 
     /**
-     * Seed value for 32-bit hashing.
+     * Seed value for 32-bit hashing (the low 32 bits of the 64-bit seed).
      */
-    private static final int seed32 = 0x9747b28c;
+    private static volatile int seed32 = 0x9747b28c;
+
+    /**
+     * Installs the hash seed from an unsigned hex string (with or without a {@code 0x} prefix).
+     * Call once at startup before any key hash is computed. The seed must be fixed for the
+     * lifetime of the data directory and shared by all nodes of a replication group.
+     *
+     * @param seedHex unsigned hex seed, up to 16 hex digits
+     */
+    public static void initSeed(String seedHex) {
+        initSeed(parseSeed(seedHex));
+    }
+
+    /**
+     * Installs the hash seed pair; the 32-bit seed is the low 32 bits of the 64-bit seed.
+     *
+     * @param seed the 64-bit seed
+     */
+    public static void initSeed(long seed) {
+        KeyHash.seed = seed;
+        KeyHash.seed32 = (int) seed;
+    }
+
+    /**
+     * Parses an unsigned hex seed string (with or without a {@code 0x} prefix).
+     *
+     * @param seedHex the hex seed string
+     * @return the 64-bit seed
+     * @throws NumberFormatException if the string is not a valid unsigned hex long
+     */
+    public static long parseSeed(String seedHex) {
+        var s = seedHex.trim();
+        if (s.startsWith("0x") || s.startsWith("0X")) {
+            s = s.substring(2);
+        }
+        return Long.parseUnsignedLong(s, 16);
+    }
 
     /**
      * Computes the 64-bit hash of a given key byte array.

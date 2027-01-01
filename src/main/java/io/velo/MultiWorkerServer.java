@@ -1925,6 +1925,14 @@ public class MultiWorkerServer extends Launcher {
             var doFileLock = config.get(ofBoolean(), "doFileLock", true);
             var dirFile = dirFile(config, doFileLock);
 
+            // Fixed hash seed as an environment/config parameter; must be identical across
+            // restarts and across the nodes of a replication group. Unset -> legacy default.
+            var keyHashSeed = config.get(ofString(), "keyHashSeed", null);
+            if (keyHashSeed != null && !keyHashSeed.isBlank()) {
+                KeyHash.initSeed(keyHashSeed);
+                log.warn("Global config, keyHashSeed={}", keyHashSeed);
+            }
+
             var dictMap = DictMap.getInstance();
             dictMap.initDictMap(dirFile);
 

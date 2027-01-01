@@ -88,4 +88,42 @@ class KeyHashTest extends Specification {
             KeyHash.bucketIndex(KeyHash.hash(it.bytes))
         }.unique().size() > 1
     }
+
+    def 'test seed is a config parameter with legacy default and hex parsing'() {
+        given:
+        def key = 'seed-param-key'.bytes
+        def defaultHash = KeyHash.hash(key)
+
+        expect:
+        KeyHash.parseSeed('9747b28c') == 0x9747b28cL
+        KeyHash.parseSeed('0x9747b28c') == 0x9747b28cL
+        KeyHash.parseSeed('0X9747B28C') == 0x9747b28cL
+        // unsigned 64-bit max parses as -1 in two's complement
+        KeyHash.parseSeed('ffffffffffffffff') == -1L
+        KeyHash.parseSeed('  abc  ') == 0xabcL
+
+        when:
+        KeyHash.initSeed('0x11111111')
+        def customHash = KeyHash.hash(key)
+        then:
+        customHash != defaultHash
+        KeyHash.hash(key) == customHash
+
+        when:
+        // restore the default seed for the rest of the JVM
+        KeyHash.initSeed('9747b28c')
+        then:
+        KeyHash.hash(key) == defaultHash
+
+        when:
+        KeyHash.initSeed(0x22222222L)
+        def longSeedHash = KeyHash.hash(key)
+        KeyHash.initSeed(0x22222222L)
+        then:
+        KeyHash.hash(key) == longSeedHash
+        longSeedHash != defaultHash
+
+        cleanup:
+        KeyHash.initSeed('9747b28c')
+    }
 }
