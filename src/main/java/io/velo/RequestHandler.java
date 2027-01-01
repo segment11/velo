@@ -268,15 +268,26 @@ public class RequestHandler {
      * @param request the request
      */
     public void parseSlots(@NotNull Request request) {
+        parseSlots(request, request.cmd());
+    }
+
+    /**
+     * Parses the slots for the given request using a pre-resolved lowercase command name.
+     * Safe for concurrent net-worker calls because {@code commandGroups} is a read-only parser table
+     * and {@code parseSlots} implementations are pure functions of their arguments.
+     *
+     * @param request the request
+     * @param cmd     the pre-resolved lowercase command name from {@link Request#cmd()}
+     */
+    public void parseSlots(@NotNull Request request, @NotNull String cmd) {
         if (request.isRepl()) {
             var slot = request.getSingleSlot();
-            var slotWithKeyHashList = new ArrayList<BaseCommand.SlotWithKeyHash>();
+            var slotWithKeyHashList = new ArrayList<BaseCommand.SlotWithKeyHash>(1);
             slotWithKeyHashList.add(new BaseCommand.SlotWithKeyHash(slot, 0, 0L));
             request.setSlotWithKeyHashList(slotWithKeyHashList);
             return;
         }
 
-        var cmd = request.cmd();
         if (cmd.equals(ECHO_COMMAND)
                 || cmd.equals(PING_COMMAND)
                 || cmd.equals(QUIT_COMMAND)

@@ -436,8 +436,7 @@ public class MultiWorkerServer extends Launcher {
 
     private final Debug debug = Debug.getInstance();
 
-    private Promise<ByteBuf> handleFast(Request request, ITcpSocket socket) {
-        var cmd = request.cmd();
+    private Promise<ByteBuf> handleFast(Request request, String cmd, ITcpSocket socket) {
         var data = request.getData();
         switch (cmd) {
             case ECHO_COMMAND -> {
@@ -591,7 +590,7 @@ public class MultiWorkerServer extends Launcher {
             return handleShutdown(request);
         }
 
-        var r = handleFast(request, socket);
+        var r = handleFast(request, cmd, socket);
         if (r != null) {
             return r;
         }
@@ -1039,27 +1038,26 @@ public class MultiWorkerServer extends Launcher {
     Promise<ByteBuf> handlePipeline(@NotNull ArrayList<Request> pipeline, ITcpSocket socket, short slotNumber) {
         // pipeline is never empty: RequestDecoder.tryDecode returns null (not an empty list)
         // when no complete request is available, so mapAsync only ever receives a non-empty list.
-        SocketInspector.updateLastSendCommand(socket, pipeline.getLast().cmd(), pipeline.size());
-
-        for (var request : pipeline) {
+        int size = pipeline.size();
+        boolean hasConnectionStateCommand = false;
+        String lastCmd = "";
+        for (int i = 0; i < size; i++) {
+            var request = pipeline.get(i);
+            var cmd = request.cmd();
+            lastCmd = cmd;
             request.setSlotNumber(slotNumber);
-            requestHandlerArray[0].parseSlots(request);
+            requestHandlerArray[0].parseSlots(request, cmd);
+            if (!hasConnectionStateCommand && isConnectionStateCommand(cmd)) {
+                hasConnectionStateCommand = true;
+            }
         }
+        SocketInspector.updateLastSendCommand(socket, lastCmd, size);
 
-        if (pipeline.size() == 1) {
+        if (size == 1) {
             return handleRequest(pipeline.getFirst(), socket);
         }
 
-        boolean hasConnectionStateCommand = false;
-        for (var request : pipeline) {
-            if (isConnectionStateCommand(request.cmd())) {
-                hasConnectionStateCommand = true;
-                break;
-            }
-        }
-
         if (!hasConnectionStateCommand) {
-            int size = pipeline.size();
             if (!isReuseNetWorkerEventloop && !isMockHandle) {
                 var outBufs = new ByteBuf[size];
                 var remaining = new int[]{size};

@@ -87,6 +87,13 @@ public class Request {
         this.data = data;
         this.isHttp = isHttp;
         this.isRepl = isRepl;
+        if (isRepl) {
+            this.cmd = REPL_AS_CMD;
+        } else if (data == null || data.length == 0 || data[0] == null) {
+            this.cmd = "";
+        } else {
+            this.cmd = fastCmd(data[0]);
+        }
     }
 
     /**
@@ -134,18 +141,18 @@ public class Request {
             return U.CheckCmdAndKeyResult.FALSE_WHEN_CHECK_CMD;
         }
 
-        if (RequestHandler.AUTH_COMMAND.equals(cmd())) {
+        if (RequestHandler.AUTH_COMMAND.equals(cmd)) {
             return U.CheckCmdAndKeyResult.TRUE;
         }
 
         if (!u.isOn()) {
             return U.CheckCmdAndKeyResult.FALSE_WHEN_CHECK_CMD;
         }
-        return u.checkCmdAndKey(cmd(), data, slotWithKeyHashList);
+        return u.checkCmdAndKey(cmd, data, slotWithKeyHashList);
     }
 
-    /** The command of the request. */
-    private String cmd;
+    /** The lowercase command of the request, eagerly resolved at construction. */
+    private final String cmd;
 
     /** The slot number for the request. */
     private short slotNumber;
@@ -377,17 +384,6 @@ public class Request {
      * @return the command string
      */
     public String cmd() {
-        if (isRepl) {
-            return REPL_AS_CMD;
-        }
-
-        if (cmd != null) {
-            return cmd;
-        }
-        if (data == null || data.length == 0 || data[0] == null) {
-            return "";
-        }
-        cmd = fastCmd(data[0]);
         return cmd;
     }
 
