@@ -185,23 +185,25 @@ public final class ShardStorage {
         var key = s.rawKey();
         var slot = s.slot();
 
-        OneSlot.BufOrCompressedValue bufOrCompressedValue;
+        CompressedValue cv;
         if (opts.bypass() != null) {
-            bufOrCompressedValue = opts.bypass().getBuf(slot, key, s.bucketIndex(), s.keyHash());
+            var bufOrCompressedValue = opts.bypass().getBuf(slot, key, s.bucketIndex(), s.keyHash());
+            if (bufOrCompressedValue == null) {
+                return null;
+            }
+            cv = bufOrCompressedValue.cv() != null ? bufOrCompressedValue.cv() :
+                    CompressedValue.decode(bufOrCompressedValue.buf(), Wal.keyBytes(key), s.keyHash());
         } else {
             var oneSlot = localPersist.oneSlot(slot);
             if (!oneSlot.isCanRead() && !opts.isXGroup()) {
                 throw new CannotReadException();
             }
-            bufOrCompressedValue = oneSlot.get(key, s.bucketIndex(), s.keyHash());
+            cv = oneSlot.getDecodedCv(key, s.bucketIndex(), s.keyHash());
+            if (cv == null) {
+                return null;
+            }
         }
 
-        if (bufOrCompressedValue == null) {
-            return null;
-        }
-
-        var cv = bufOrCompressedValue.cv() != null ? bufOrCompressedValue.cv() :
-                CompressedValue.decode(bufOrCompressedValue.buf(), Wal.keyBytes(key), s.keyHash());
         if (cv.isExpired()) {
             return null;
         }

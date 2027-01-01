@@ -1505,9 +1505,8 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     public byte getShortType(String key, int bucketIndex, long keyHash) {
         checkOwner();
 
-        var isExpiredFlagArray = new boolean[1];
-        var cvEncodedFromWal = getFromWal(key, bucketIndex, isExpiredFlagArray);
-        if (isExpiredFlagArray[0]) {
+        var cvEncodedFromWal = getFromWal(key, bucketIndex);
+        if (cvEncodedFromWal == WAL_EXPIRED_SENTINEL) {
             return -1;
         }
 
@@ -1574,11 +1573,113 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
      * @param keyHash     the key hash
      * @return the value as a buffer or compressed value, or null if absent or expired
      */
+    /**
+     * Loads and decodes the value for the key without allocating {@link BufOrCompressedValue} or a
+     * per-call expiry flag array.
+     *
+     * @param key         the key
+     * @param bucketIndex the bucket index
+     * @param keyHash     the key hash
+     * @return the decoded compressed value, or null if absent or expired
+     */
+    public @Nullable CompressedValue getDecodedCv(String key, int bucketIndex, long keyHash) {
+        checkOwner();
+
+        var cvEncodedFromWal = getFromWal(key, bucketIndex);
+        if (cvEncodedFromWal == WAL_EXPIRED_SENTINEL) {
+            return null;
+        }
+        if (cvEncodedFromWal != null) {
+            kvWalHitTotal++;
+            kvWalCvEncodedLengthTotal += cvEncodedFromWal.length;
+
+            if (CompressedValue.isDeleted(cvEncodedFromWal)) {
+                return null;
+            }
+            return CompressedValue.decode(cvEncodedFromWal, Wal.keyBytes(key), keyHash);
+        }
+
+        // from lru cache
+        var walGroupIndex = Wal.calcWalGroupIndex(bucketIndex);
+        var lru = kvByWalGroupIndexLRU[walGroupIndex];
+        var cvEncodedBytesFromLRU = lru.get(key);
+        if (cvEncodedBytesFromLRU != null) {
+            kvLRUHitTotal++;
+            kvLRUCvEncodedLengthTotal += cvEncodedBytesFromLRU.length;
+
+            return CompressedValue.decode(cvEncodedBytesFromLRU, Wal.keyBytes(key), keyHash);
+        }
+
+        kvLRUMissTotal++;
+
+        var valueBytesWithExpireAtAndSeq = keyLoader.getValueXByKey(bucketIndex, key, keyHash);
+        if (valueBytesWithExpireAtAndSeq == null) {
+            return null;
+        }
+
+        var expireAt = valueBytesWithExpireAtAndSeq.expireAt();
+        if (expireAt != CompressedValue.NO_EXPIRE && expireAt < System.currentTimeMillis()) {
+            if (bigKeyTopK != null) {
+                bigKeyTopK.remove(key);
+            }
+            return null;
+        }
+
+        var valueBytes = valueBytesWithExpireAtAndSeq.valueBytes();
+        if (!PersistValueMeta.isPvm(valueBytes)) {
+            if (shouldAdmitKvLruOnMiss()) {
+                lru.put(key, valueBytes);
+            }
+            return CompressedValue.decode(valueBytes, Wal.keyBytes(key), keyHash);
+        }
+
+        var pvm = PersistValueMeta.decode(valueBytes);
+        if (pvm.segmentIndex > chunk.getMaxSegmentIndex()) {
+            throw new PersistValueMetaCorruptedException("segmentIndex exceeds max segment index: " + pvm.segmentIndex + ", max=" + chunk.getMaxSegmentIndex());
+        }
+        var segmentBytes = getSegmentBytesBySegmentIndex(pvm.segmentIndex);
+        if (segmentBytes == null) {
+            throw new IllegalStateException("Load persisted segment bytes error, pvm=" + pvm);
+        }
+
+        if (SegmentBatch2.isSegmentBytesTight(segmentBytes, 0)) {
+            segmentBytes = SegmentBatch.decompressSegmentBytesFromOneSubBlock(slot, segmentBytes, pvm, chunk);
+        }
+        var buf = ByteBuf.wrapForReading(segmentBytes);
+        buf.head(pvm.segmentOffset);
+
+        var keyLength = buf.readShort();
+        if (keyLength > CompressedValue.KEY_MAX_LENGTH || keyLength <= 0) {
+            throw new IllegalStateException("Key length error, key length=" + keyLength);
+        }
+
+        var keyBytesRead = new byte[keyLength];
+        buf.read(keyBytesRead);
+
+        var keyBytes = Wal.keyBytes(key);
+        if (!Arrays.equals(keyBytesRead, keyBytes)) {
+            throw new IllegalStateException("Key not match, key=" + key + ", key persisted=" + Wal.keyString(keyBytesRead));
+        }
+
+        int encodedStart = buf.head();
+        var cv = CompressedValue.decode(buf, keyBytes, keyHash);
+        if (shouldAdmitKvLruOnMiss()) {
+            int encodedLen = buf.head() - encodedStart;
+            var encodedCopy = new byte[encodedLen];
+            System.arraycopy(segmentBytes, encodedStart, encodedCopy, 0, encodedLen);
+            lru.put(key, encodedCopy);
+        }
+
+        return cv;
+    }
+
     public BufOrCompressedValue get(String key, int bucketIndex, long keyHash) {
         checkOwner();
 
-        var isExpiredFlagArray = new boolean[1];
-        var cvEncodedFromWal = getFromWal(key, bucketIndex, isExpiredFlagArray);
+        var cvEncodedFromWal = getFromWal(key, bucketIndex);
+        if (cvEncodedFromWal == WAL_EXPIRED_SENTINEL) {
+            return null;
+        }
         if (cvEncodedFromWal != null) {
             kvWalHitTotal++;
             kvWalCvEncodedLengthTotal += cvEncodedFromWal.length;
@@ -1588,10 +1689,6 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
                 return null;
             }
             return new BufOrCompressedValue(ByteBuf.wrapForReading(cvEncodedFromWal), null);
-        }
-
-        if (isExpiredFlagArray[0]) {
-            return null;
         }
 
         // from lru cache
@@ -1775,7 +1872,9 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
         return admitEveryN <= 1 || (++kvLruMissAdmitCounter % admitEveryN) == 0;
     }
 
-    byte[] getFromWal(@NotNull String key, int bucketIndex, boolean[] isExpiredFlagArray) {
+    private static final byte[] WAL_EXPIRED_SENTINEL = new byte[0];
+
+    private byte[] getFromWal(@NotNull String key, int bucketIndex) {
         checkOwner();
 
         var walGroupIndex = Wal.calcWalGroupIndex(bucketIndex);
@@ -1788,10 +1887,18 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
             if (bigKeyTopK != null) {
                 bigKeyTopK.remove(key);
             }
+            return WAL_EXPIRED_SENTINEL;
+        }
+        return v.cvEncoded();
+    }
+
+    byte[] getFromWal(@NotNull String key, int bucketIndex, boolean[] isExpiredFlagArray) {
+        var r = getFromWal(key, bucketIndex);
+        if (r == WAL_EXPIRED_SENTINEL) {
             isExpiredFlagArray[0] = true;
             return null;
         }
-        return v.cvEncoded();
+        return r;
     }
 
     private byte[] getSegmentBytesBySegmentIndex(int segmentIndex) {
@@ -1809,17 +1916,15 @@ public class OneSlot implements InMemoryEstimate, InSlotMetricCollector, NeedCle
     public boolean exists(@NotNull String key, int bucketIndex, long keyHash) {
         checkOwner();
 
-        var isExpiredFlagArray = new boolean[1];
-        var cvEncodedFromWal = getFromWal(key, bucketIndex, isExpiredFlagArray);
+        var cvEncodedFromWal = getFromWal(key, bucketIndex);
+        if (cvEncodedFromWal == WAL_EXPIRED_SENTINEL) {
+            return false;
+        }
         if (cvEncodedFromWal != null) {
             // write batch kv is the newest
             // note: isDeleted true branch is dead code for current delete path (EXPIRE_NOW=-1 always expires first),
             // but isDeleted() IS executed for every normal WAL entry (JaCoCo confirms). see bug_17 doc.
             return !CompressedValue.isDeleted(cvEncodedFromWal);
-        }
-
-        if (isExpiredFlagArray[0]) {
-            return false;
         }
 
         var expireAtAndSeq = keyLoader.getExpireAtAndSeqByKey(bucketIndex, key, keyHash);
