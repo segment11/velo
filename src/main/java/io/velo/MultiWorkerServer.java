@@ -10,6 +10,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
@@ -813,14 +814,63 @@ public class MultiWorkerServer extends Launcher {
         }
     }
 
-    private final ThreadLocal<SlotBatch[]> pendingByWorkerScratch = new ThreadLocal<>();
+    private static final int MAX_PENDING_WORKER_SPAN = 256;
+
+    private record PendingByWorkerIndex(long minId, SlotBatch[][] byOffset, boolean complete) {
+        static final PendingByWorkerIndex EMPTY = new PendingByWorkerIndex(0L, new SlotBatch[0][], true);
+    }
+
+    private final ThreadLocal<SlotBatch[]> pendingByWorkerFallback = new ThreadLocal<>();
+    private final HashMap<Long, SlotBatch[]> pendingByWorkerMap = new HashMap<>();
+    private volatile PendingByWorkerIndex pendingByWorkerIndex = PendingByWorkerIndex.EMPTY;
 
     private SlotBatch[] acquirePendingByWorkerArray() {
         int len = requestHandlerArray.length;
-        var arr = pendingByWorkerScratch.get();
-        if (arr == null || arr.length != len) {
-            arr = new SlotBatch[len];
-            pendingByWorkerScratch.set(arr);
+        long tid = Thread.currentThread().threadId();
+        var idx = pendingByWorkerIndex;
+        long off = tid - idx.minId;
+        if (off >= 0 && off < idx.byOffset.length) {
+            var arr = idx.byOffset[(int) off];
+            if (arr != null && arr.length == len) {
+                return arr;
+            }
+        }
+        if (!idx.complete) {
+            var arr = pendingByWorkerFallback.get();
+            if (arr != null && arr.length == len) {
+                return arr;
+            }
+        }
+        return registerPendingByWorkerArray(tid, len);
+    }
+
+    private synchronized SlotBatch[] registerPendingByWorkerArray(long tid, int len) {
+        var existing = pendingByWorkerMap.get(tid);
+        if (existing != null && existing.length == len) {
+            return existing;
+        }
+        var arr = new SlotBatch[len];
+        pendingByWorkerMap.put(tid, arr);
+        long minId = Long.MAX_VALUE;
+        long maxId = Long.MIN_VALUE;
+        for (long key : pendingByWorkerMap.keySet()) {
+            if (key < minId) {
+                minId = key;
+            }
+            if (key > maxId) {
+                maxId = key;
+            }
+        }
+        long span = maxId - minId + 1;
+        if (span > 0 && span <= MAX_PENDING_WORKER_SPAN) {
+            var table = new SlotBatch[(int) span][];
+            for (var entry : pendingByWorkerMap.entrySet()) {
+                table[(int) (entry.getKey() - minId)] = entry.getValue();
+            }
+            pendingByWorkerIndex = new PendingByWorkerIndex(minId, table, true);
+        } else {
+            pendingByWorkerIndex = new PendingByWorkerIndex(0L, new SlotBatch[0][], false);
+            pendingByWorkerFallback.set(arr);
         }
         return arr;
     }
