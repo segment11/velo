@@ -364,7 +364,7 @@ class OneSlotTest extends Specification {
         // 300 keys will cause wal refresh to key buckets file
         ConfForSlot.global.confWal.shortValueSizeTrigger = 100
         def bucketIndex0KeyList = Mock.prepareTargetBucketIndexKeyList(n, bucketIndex)
-        def random = new Random()
+        def random = new Random(42L)
         int i = 0
         for (key in bucketIndex0KeyList) {
             def s = BaseCommand.slot(key, slotNumber)
@@ -373,16 +373,16 @@ class OneSlotTest extends Specification {
             cv.compressedData = new byte[length]
             cv.seq = oneSlot.snowFlake.nextId()
 
-            // 10% short int except the first one so keyList[0] stays a persisted non-short value
-            if (i > 0 && random.nextInt(10) == 1) {
+            // 10% short int except the first two keys (used directly as live non-short string keys by tests)
+            if (i > 1 && random.nextInt(10) == 1) {
                 cv.dictSeqOrSpType = CompressedValue.SP_TYPE_NUM_INT
                 def bytes = new byte[4]
                 ByteBuffer.wrap(bytes).putInt(random.nextInt(10000))
                 cv.compressedData = bytes
             }
 
-            // 10% expired except the first one
-            if (i > 0) {
+            // 10% expired except the first two keys (keyList[0]/keyList[1] asserted live by callers)
+            if (i > 1) {
                 cv.expireAt = random.nextInt(10) == 1 ? CompressedValue.EXPIRE_NOW : CompressedValue.NO_EXPIRE
             }
             oneSlot.put(key, s.bucketIndex(), cv)
@@ -1309,7 +1309,7 @@ class OneSlotTest extends Specification {
         and:
         def bucketIndex = 0
         def targetKeyList = Mock.prepareTargetBucketIndexKeyList(100, bucketIndex)
-        def random = new Random()
+        def random = new Random(42L)
 
         // do some successful writes to fill segments
         for (int i = 0; i < 50; i++) {
@@ -1408,7 +1408,7 @@ class OneSlotTest extends Specification {
         def walGroupIndex = 0
         def wal = oneSlot.getWalByGroupIndex(walGroupIndex)
         def bucketIndex = 0
-        def random = new Random()
+        def random = new Random(42L)
 
         // write non-short data — each batch of 10 triggers persist, creating HAS_DATA segments
         def targetKeyList = Mock.prepareTargetBucketIndexKeyList(50, bucketIndex)
